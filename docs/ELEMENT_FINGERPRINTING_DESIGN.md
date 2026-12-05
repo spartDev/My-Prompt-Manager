@@ -187,7 +187,8 @@ const HIGH_CONFIDENCE_SCORE = 50; // High confidence match
    c. Score based on content
    d. Score based on context
    e. Score based on attributes
-3. Return element with highest score (if > threshold)
+3. Return element with highest score (if >= threshold), unless another element scores as high:
+   then there is no match, since the fingerprint keeps no text that would tell twins apart
 4. If no match, try fallback selector
 5. If still no match, return null
 ```
@@ -397,7 +398,10 @@ if (referenceElement) {
 **Solution**:
 - Scoring system ranks matches by confidence
 - Context (parent, sibling position) disambiguates
-- If confidence is low, log warning and use first match
+- If two or more elements share the best score, `findElement` returns `null` and logs a warning: the
+  caller uses the fallback selector (`injector.ts`, `placement-repair.ts`), and with no selector the
+  button is placed as on a site with no pick. Since ticket My-Prompt-Manager-je37 a fingerprint keeps
+  no text, so two buttons that differ only by their text tie (35 each with the same `name` and `type`)
 
 ### 4. No Matches
 

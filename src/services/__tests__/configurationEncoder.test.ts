@@ -390,6 +390,62 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
     });
 
+    // CodeRabbit on PR #639: a label was cut to its first 160 characters (a placeholder to 120, an
+    // attribute's name to 60 and its value to 160) before its rule read it, so a word the rule
+    // refuses, past the cut, no longer refused it. The matcher compares them whole, so a cut value
+    // never matched the page's either: a value over its cap is left out, not cut
+    describe('a value longer than a configuration code keeps', () => {
+      const exported = async (fingerprint: ElementFingerprint): Promise<ElementFingerprint | undefined> => {
+        const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', fingerprint));
+        expectNoneOf(decompressFromEncodedURIComponent(encoded) ?? '');
+        const decoded = await ConfigurationEncoder.decode(encoded);
+        return decoded.positioning?.fingerprint;
+      };
+      const pastTheCut = (cap: number) => `${DRAFT}${' '.repeat(cap)}session`;
+
+      it('leaves out an aria-label whose sensitive word comes after its first 160 characters', async () => {
+        const kept = await exported({ ...storedFingerprint, primary: { ...storedFingerprint.primary, ariaLabel: pastTheCut(160) } });
+
+        expect(kept?.primary).toEqual({ id: 'prompt-input', dataTestId: 'composer-input' });
+      });
+
+      it('leaves out a placeholder whose sensitive word comes after its first 120 characters', async () => {
+        const kept = await exported({ ...storedFingerprint, secondary: { ...storedFingerprint.secondary, placeholder: pastTheCut(120) } });
+
+        expect(kept?.secondary).toEqual({ tagName: 'textarea' });
+      });
+
+      it('leaves out a label one character over its cap, and keeps one at its cap, whole', async () => {
+        const atCap = { ariaLabel: 'a'.repeat(160), placeholder: 'p'.repeat(120) };
+        const overCap = { ariaLabel: 'a'.repeat(161), placeholder: 'p'.repeat(121) };
+
+        const keptAtCap = await exported({
+          ...storedFingerprint,
+          primary: { ...storedFingerprint.primary, ariaLabel: atCap.ariaLabel },
+          secondary: { ...storedFingerprint.secondary, placeholder: atCap.placeholder }
+        });
+        const keptOverCap = await exported({
+          ...storedFingerprint,
+          primary: { ...storedFingerprint.primary, ariaLabel: overCap.ariaLabel },
+          secondary: { ...storedFingerprint.secondary, placeholder: overCap.placeholder }
+        });
+
+        expect(keptAtCap?.primary.ariaLabel).toBe(atCap.ariaLabel);
+        expect(keptAtCap?.secondary.placeholder).toBe(atCap.placeholder);
+        expect(keptOverCap?.primary).not.toHaveProperty('ariaLabel');
+        expect(keptOverCap?.secondary).not.toHaveProperty('placeholder');
+      });
+
+      it.each([
+        ['a list of ids whose last one, past the first 160 characters, holds session', 'aria-describedby', `${'hint '.repeat(32)}session-hint`],
+        ['a name whose sensitive word comes after its first 60 characters', `data-${'x'.repeat(55)}-session`, 'true']
+      ])('leaves out an attribute with %s', async (_case, name, value) => {
+        const kept = await exported({ ...storedFingerprint, attributes: { ...storedFingerprint.attributes, [name]: value } });
+
+        expect(kept?.attributes).toEqual(keptFingerprint.attributes);
+      });
+    });
+
     it('refuses to export a site whose only selector names such a value: there is nothing left to place the button by', async () => {
       await expect(ConfigurationEncoder.encode(storedSite('textarea[data-draft="hello"]', undefined))).rejects.toMatchObject({
         code: 'VALIDATION_ERROR',

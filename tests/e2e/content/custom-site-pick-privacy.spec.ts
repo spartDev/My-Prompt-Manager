@@ -13,6 +13,9 @@
  * address and the draft: it still places its button, stays stored as it was, and its configuration
  * code holds neither.
  *
+ * Last, a pick of one of two buttons that differ only by their text, which its fingerprint fits
+ * both: the button goes by the one its selector names (CodeRabbit on PR #639).
+ *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
  * Pick Element looks for is the active tab of the Settings window, which is Settings itself here: the
@@ -80,10 +83,10 @@ const pageBody = /* html */ `
 
 const note = createPromptSeed({ id: 'note', title: 'Meeting notes', content: 'Summarize the meeting in five bullets.' });
 
-const openStandIn = async (context: BrowserContext, url: string): Promise<Page> => {
+const openStandIn = async (context: BrowserContext, url: string, body = pageBody): Promise<Page> => {
   await context.route(`${CUSTOM_SITE_URL}**`, async (route) => {
     if (route.request().resourceType() === 'document') {
-      await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody });
+      await route.fulfill({ status: 200, contentType: 'text/html', body });
     } else {
       await route.abort();
     }
@@ -236,5 +239,54 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     const exported = JSON.parse(payload) as { p?: { s?: string; fp?: ElementFingerprint } };
     expect(exported.p?.s).toBe('');
     expect(exported.p?.fp?.primary).toEqual({ name: 'message' });
+  });
+
+  // CodeRabbit on PR #639: with no text in the pick, two buttons that differ only by their text fit
+  // its fingerprint as well (35 each); the button must go by the one the selector names
+  test('a pick of one of two buttons that differ only by their text places the button by that one', async ({ context, storage }) => {
+    const twinsBody = /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Team notes</title></head>
+  <body>
+    <main>
+      <textarea class="composer-box" placeholder="Write a note"></textarea>
+      <div class="actions">
+        <div><button type="button" name="action">Summarize</button></div>
+        <div><button type="button" name="action">Translate</button></div>
+      </div>
+    </main>
+  </body>
+</html>
+`;
+    // As this release stores a pick of Translate: no text, and the selector the picker builds for it
+    const pickedTranslate: CustomSite = {
+      hostname: CUSTOM_SITE_HOSTNAME,
+      displayName: 'Team notes',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: {
+        mode: 'custom',
+        placement: 'after',
+        selector: 'main > div > div:nth-of-type(2) > button',
+        fingerprint: {
+          primary: { name: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingIndex: 0, siblingCount: 1, depth: 5 },
+          attributes: {},
+          meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+        }
+      }
+    };
+    await seedLibrary(storage, { prompts: [note] });
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [pickedTranslate] } });
+
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/43`, twinsBody);
+
+    await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
+    const [summarize, translate] = [target.getByRole('button', { name: 'Summarize' }), target.getByRole('button', { name: 'Translate' })];
+    await expect(translate).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(summarize).not.toHaveAttribute('data-mpm-anchor-name');
   });
 });

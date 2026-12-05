@@ -216,12 +216,13 @@ export class ElementFingerprintGenerator {
    * Find an element in the current DOM that matches the given fingerprint.
    *
    * Uses a scoring system to match elements against the fingerprint's attributes.
-   * Only returns elements with a confidence score above MIN_CONFIDENCE_SCORE (30).
-   * Performance is monitored and logged if matching takes longer than 50ms.
+   * Only returns elements with a confidence score of at least MIN_CONFIDENCE_SCORE (30), and only
+   * when no other element scores as high: with a tie, it finds none, and the caller falls back to
+   * the pick's selector. Performance is monitored and logged if matching takes longer than 50ms.
    *
    * @param fingerprint - The element fingerprint to search for
-   * @returns The best matching HTML element if found with sufficient confidence,
-   *          null if no confident match is found
+   * @returns The best matching HTML element if found with sufficient confidence and alone at its
+   *          score, null otherwise
    *
    * @example
    * ```typescript
@@ -253,6 +254,10 @@ export class ElementFingerprintGenerator {
 
     let bestMatch: HTMLElement | null = null;
     let bestScore = 0;
+    // Another candidate scores as high as bestMatch: a pick keeps no text (ticket
+    // My-Prompt-Manager-je37), so twins that differ only by their text tie, and the first of them
+    // is no more the picked one than the others
+    let tied = false;
 
     // Score each candidate
     for (let i = 0; i < candidates.length; i++) {
@@ -262,6 +267,9 @@ export class ElementFingerprintGenerator {
       if (score > bestScore) {
         bestScore = score;
         bestMatch = candidate;
+        tied = false;
+      } else if (score === bestScore && bestMatch) {
+        tied = true;
       }
     }
 
@@ -275,6 +283,16 @@ export class ElementFingerprintGenerator {
         tagName,
         threshold: `${String(SLOW_MATCHING_THRESHOLD_MS)}ms`
       });
+    }
+
+    if (bestMatch && bestScore >= MIN_CONFIDENCE_SCORE && tied) {
+      // No match: the caller falls back to the pick's selector
+      warn('[ElementFingerprint] Several elements match the fingerprint as well', {
+        score: bestScore,
+        candidates: candidates.length,
+        duration: `${duration.toFixed(2)}ms`
+      });
+      return null;
     }
 
     if (bestMatch && bestScore >= MIN_CONFIDENCE_SCORE) {

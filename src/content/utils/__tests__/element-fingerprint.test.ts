@@ -236,6 +236,38 @@ describe('ElementFingerprintGenerator', () => {
 
        expect(found).toBe(btn2);
     });
+
+    // CodeRabbit on PR #639: a pick keeps no text since ticket My-Prompt-Manager-je37, so two
+    // elements that differ only by their text score the same (tag, name, type and place: 35)
+    describe('twins that differ only by their text', () => {
+      const addTwin = (text: string): HTMLButtonElement => {
+        const holder = document.createElement('div');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.name = 'action';
+        button.textContent = text;
+        holder.appendChild(button);
+        container.appendChild(holder);
+        return button;
+      };
+
+      it('finds neither, whichever was picked: no element is the match, so the selector decides', () => {
+        const summarize = addTwin('Summarize');
+        const translate = addTwin('Translate');
+
+        expect(generator.findElement(generator.generate(translate))).toBeNull();
+        expect(generator.findElement(generator.generate(summarize))).toBeNull();
+      });
+
+      it('finds the element that scores highest alone, though twins tie below it', () => {
+        addTwin('Summarize');
+        addTwin('Translate');
+        const send = addTwin('Send');
+        send.setAttribute('data-testid', 'send-action');
+
+        expect(generator.findElement(generator.generate(send))).toBe(send);
+      });
+    });
   });
 
   // My-Prompt-Manager-je37, AC3: a fingerprint stored before the change keeps the page's address and

@@ -38,6 +38,27 @@ const sanitizeTextValue = (value: unknown, maxLength = 200): string | undefined 
   return sanitized.length > 0 ? sanitized : undefined;
 };
 
+/**
+ * A value that a rule of src/utils/pickedValues.ts decides on, sanitized whole and left out when
+ * longer than maxLength, never cut: a cut could drop the word the rule refuses, as a label's
+ * `session` after its first 160 characters. The matcher compares such a value whole with the page's
+ * (calculateMatchScore in src/content/utils/element-fingerprint.ts), so a cut one never found the
+ * element either.
+ */
+const sanitizeWholeValue = (value: string, maxLength: number): string | undefined => {
+  const sanitized = sanitizeText(value);
+  return sanitized.length > 0 && sanitized.length <= maxLength ? sanitized : undefined;
+};
+
+/** A label (`aria-label`, `placeholder`) keepsLabel keeps, read as stored and again once sanitized */
+const keptLabel = (value: unknown, maxLength: number): string | undefined => {
+  if (typeof value !== 'string' || !keepsLabel(value)) {
+    return undefined;
+  }
+  const sanitized = sanitizeWholeValue(value, maxLength);
+  return keepsLabel(sanitized) ? sanitized : undefined;
+};
+
 const sanitizeNumericValue = (value: unknown): number | undefined => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return undefined;
@@ -45,9 +66,18 @@ const sanitizeNumericValue = (value: unknown): number | undefined => {
   return value;
 };
 
+/**
+ * The attributes `keeps` keeps, each name and value read as stored and again once sanitized, whole
+ * (sanitizeWholeValue)
+ */
 const sanitizeStringRecord = (
   value: unknown,
-  { maxEntries, maxKeyLength, maxValueLength }: { maxEntries: number; maxKeyLength: number; maxValueLength: number }
+  { maxEntries, maxKeyLength, maxValueLength, keeps }: {
+    maxEntries: number;
+    maxKeyLength: number;
+    maxValueLength: number;
+    keeps: (name: string, value: string) => boolean;
+  }
 ): Record<string, string> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {};
@@ -57,10 +87,13 @@ const sanitizeStringRecord = (
     .filter(([key]) => typeof key === 'string')
     .slice(0, maxEntries)
     .map(([key, rawValue]) => {
-      const sanitizedKey = sanitizeTextValue(key, maxKeyLength);
-      const sanitizedValue = sanitizeTextValue(rawValue, maxValueLength);
+      if (typeof rawValue !== 'string' || !keeps(key, rawValue)) {
+        return null;
+      }
+      const sanitizedKey = sanitizeWholeValue(key, maxKeyLength);
+      const sanitizedValue = sanitizeWholeValue(rawValue, maxValueLength);
 
-      if (!sanitizedKey || !sanitizedValue) {
+      if (!sanitizedKey || !sanitizedValue || !keeps(sanitizedKey, sanitizedValue)) {
         return null;
       }
 
@@ -139,8 +172,8 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
       sanitized.primary[key] = value;
     }
   }
-  const ariaLabel = sanitizeTextValue(primarySource.ariaLabel, 160);
-  if (keepsLabel(ariaLabel)) {
+  const ariaLabel = keptLabel(primarySource.ariaLabel, 160);
+  if (ariaLabel) {
     sanitized.primary.ariaLabel = ariaLabel;
   }
 
@@ -152,8 +185,8 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
       sanitized.secondary[key] = value;
     }
   }
-  const placeholder = sanitizeTextValue(secondarySource.placeholder, 120);
-  if (keepsLabel(placeholder)) {
+  const placeholder = keptLabel(secondarySource.placeholder, 120);
+  if (placeholder) {
     sanitized.secondary.placeholder = placeholder;
   }
 
@@ -182,13 +215,12 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
     }
   }
 
-  sanitized.attributes = Object.fromEntries(
-    Object.entries(sanitizeStringRecord(input.attributes, {
-      maxEntries: 20,
-      maxKeyLength: 60,
-      maxValueLength: 160
-    })).filter(([name, value]) => keepsAttribute(name, value))
-  );
+  sanitized.attributes = sanitizeStringRecord(input.attributes, {
+    maxEntries: 20,
+    maxKeyLength: 60,
+    maxValueLength: 160,
+    keeps: keepsAttribute
+  });
 
   const classPatterns = sanitizeStringArray(input.classPatterns, {
     maxEntries: 20,
