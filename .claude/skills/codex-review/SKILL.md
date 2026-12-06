@@ -94,7 +94,7 @@ Add a round to the `## Review rounds` section of the PR body (`.github/PULL_REQU
 bd update <id> --append-notes "PR #<PR>, <bot> round <n>: …"
 ```
 
-CodeRabbit reviews the new push by itself. Codex does not: it reviews a pull request when it opens, when it leaves draft, and when a comment asks. Once the round's fixes are pushed, ask it for the new head, once per push:
+CodeRabbit reviews the new push by itself. Codex does not: it reviews a pull request when it opens, when it leaves draft, and when a comment asks. Ask it for the new head after every push to the pull request, once per push, whether the push answers a finding, fixes a red check or brings `main` in:
 
 ```bash
 gh pr comment <PR> --body "@codex review"
@@ -106,6 +106,8 @@ Codex's summary comment on the pull request names the commit it last reviewed. T
 gh api --paginate repos/{owner}/{repo}/issues/<PR>/comments --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") | .body' | grep -o 'codex-review-state:v1 {.*}' | tail -n 1
 ```
 
-A `commit_sha` that is not the PR head (`gh pr view <PR> --json headRefOid -q .headRefOid`) means Codex has not reviewed the last push yet. The marker is Codex's own and nothing documents it: when the command prints nothing, read the summary comment itself. A new comment from either bot starts a new round at step 1.
+Codex has reviewed the head when `commit_sha` is the PR head (`gh pr view <PR> --json headRefOid -q .headRefOid`) and `status` is `completed`. Another `commit_sha` means it has not reviewed the last push yet, and `running` means wait. `failed` means the review did not happen, whatever the `commit_sha` (PR #547's marker ends on it): ask a second time, and no third. The marker is Codex's own and nothing documents it: when the command prints nothing, read Codex's comments themselves.
 
-Done when: the PR body and the ticket's notes both carry the round, and Codex's last review is of the PR head.
+Codex is not reviewing the pull request when the second ask also ends `failed`, when it answers the ask with something that is not a review (on PR #647: "To use Codex here, create a Codex account and connect to github"), or when the marker still names another commit an hour after the ask. Its review then stops holding the merge: write `Codex: no review of <head>, <what it answered>` in the round of the PR body and tell the user (Alan: in the report). A new comment from either bot starts a new round at step 1.
+
+Done when: the PR body and the ticket's notes both carry the round, and either Codex's last review is of the PR head and `completed`, or the round says that Codex is not reviewing and why.
