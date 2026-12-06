@@ -355,17 +355,28 @@ export function latestFile(dir: string): string | undefined {
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 /**
+ * Whether a signal that reached this process is passed on to the command. SIGTERM always: it is
+ * sent to one process. SIGINT only when this process has no terminal: a terminal's Ctrl-C goes to
+ * every process in the foreground, the command included, and passing it on would deliver it a
+ * second time, which a program may read as "quit now".
+ */
+export const passesOn = (signal: NodeJS.Signals, terminal: boolean): boolean => signal !== 'SIGINT' || !terminal;
+
+/**
  * Runs `command` to its end with `env`, the terminal passed through, and resolves with its exit
  * code: 127 when it cannot start, 128 plus the signal's number when a signal ended it. A signal
- * that asks this process to stop is passed on to the command, and this process still waits for
- * it to end: stopping the wrapper stops the session, and the report comes all the same.
+ * that asks this process to stop is passed on to the command when `passesOn` says so, and this
+ * process still waits for the command to end: stopping the wrapper stops the session, and the
+ * report comes all the same.
  */
 function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: string) => void): Promise<number> {
   const [program = '', ...args] = command;
   return new Promise<number>((resolve) => {
     const child = spawn(program, args, { stdio: 'inherit', env });
     const forward = (signal: NodeJS.Signals): void => {
-      child.kill(signal);
+      if (passesOn(signal, process.stdin.isTTY === true)) {
+        child.kill(signal);
+      }
     };
     const settle = (code: number): void => {
       for (const signal of STOP_SIGNALS) {

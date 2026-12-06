@@ -17,6 +17,7 @@ import {
   groupBy,
   latestFile,
   main,
+  passesOn,
   readRequests,
   run,
   sessionFileName,
@@ -139,6 +140,12 @@ describe('childEnv', () => {
 
     expect(Object.keys(env).filter((name) => name.includes('BETA'))).toEqual([]);
     expect(env).toMatchObject({ HOME: '/home/owner', OTEL_TRACES_EXPORTER: 'none', CLAUDE_CODE_ENABLE_TELEMETRY: '1' });
+  });
+});
+
+describe('passesOn', () => {
+  it('passes SIGTERM on always, and SIGINT only when there is no terminal to have sent it to the command already', () => {
+    expect([passesOn('SIGTERM', true), passesOn('SIGTERM', false), passesOn('SIGINT', false), passesOn('SIGINT', true)]).toEqual([true, true, true, false]);
   });
 });
 
@@ -522,40 +529,78 @@ describe('with a directory', () => {
       expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
     });
 
-    it('passes a signal that stops it on to the command, and still reports', async () => {
-      const pidFile = path.join(dir, 'pid');
-      const waits = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);`;
-      const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', waits], {
-        cwd: path.dirname(path.dirname(SCRIPT)),
-        env: { ...process.env, TELEMETRY_DIR: dir },
-        stdio: ['ignore', 'pipe', 'inherit']
-      });
-      const output: Buffer[] = [];
-      launcher.stdout.on('data', (chunk: Buffer) => {
-        output.push(chunk);
-      });
-      const pidOf = (): number => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
-
-      try {
-        await expect.poll(pidOf, { timeout: 20000 }).toBeGreaterThan(0);
-        launcher.kill('SIGTERM');
-        const [code] = (await once(launcher, 'close')) as [number | null];
-
-        expect(code).toBe(143);
-        expect(() => process.kill(pidOf(), 0)).toThrow();
-        expect(Buffer.concat(output).toString('utf8')).toBe('\nNo API request recorded.\nEvents received: none.\n');
-      } finally {
-        /* A failure must leave neither process behind */
-        launcher.kill('SIGKILL');
-        if (pidOf() > 0) {
-          try {
-            process.kill(pidOf(), 'SIGKILL');
-          } catch {
-            /* already gone, which is what the test expects */
+    describe('stopped by a signal', () => {
+      /** The launcher as its own process, without a terminal, running a command that writes its pid, then what `then` says, and waits. */
+      const launched = (then: string) => {
+        const pidFile = path.join(dir, 'pid');
+        const waits = `const fs = require('node:fs'); ${then} fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);`;
+        const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', waits], {
+          cwd: path.dirname(path.dirname(SCRIPT)),
+          env: { ...process.env, TELEMETRY_DIR: dir },
+          stdio: ['ignore', 'pipe', 'inherit']
+        });
+        const output: Buffer[] = [];
+        launcher.stdout.on('data', (chunk: Buffer) => {
+          output.push(chunk);
+        });
+        const pidOf = (): number => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
+        return {
+          /** Sends `signal` to the launcher once the command runs, and resolves with the launcher's exit code */
+          stoppedBy: async (signal: NodeJS.Signals): Promise<number | null> => {
+            await expect.poll(pidOf, { timeout: 20000 }).toBeGreaterThan(0);
+            launcher.kill(signal);
+            const [code] = (await once(launcher, 'close')) as [number | null];
+            return code;
+          },
+          commandRuns: (): boolean => {
+            try {
+              return process.kill(pidOf(), 0);
+            } catch {
+              return false;
+            }
+          },
+          output: () => Buffer.concat(output).toString('utf8'),
+          /** A failure must leave neither process behind */
+          cleanUp: () => {
+            launcher.kill('SIGKILL');
+            if (pidOf() > 0) {
+              try {
+                process.kill(pidOf(), 'SIGKILL');
+              } catch {
+                /* already gone, which is what the tests expect */
+              }
+            }
           }
+        };
+      };
+
+      it('passes SIGTERM on to the command, and still reports', async () => {
+        const session = launched('');
+
+        try {
+          expect(await session.stoppedBy('SIGTERM')).toBe(143);
+          expect(session.commandRuns()).toBe(false);
+          expect(session.output()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+        } finally {
+          session.cleanUp();
         }
-      }
-    }, 30000);
+      }, 30000);
+
+      it('passes SIGINT on once when it has no terminal, and still reports', async () => {
+        const counted = path.join(dir, 'interrupts');
+        /* The command counts its interrupts, and ends a moment after the first: a second one would be counted */
+        const counts = `let seen = 0; process.on('SIGINT', () => { seen += 1; fs.writeFileSync(${JSON.stringify(counted)}, String(seen)); setTimeout(() => process.exit(0), 500); });`;
+        const session = launched(counts);
+
+        try {
+          expect(await session.stoppedBy('SIGINT')).toBe(0);
+          expect(readFileSync(counted, 'utf8')).toBe('1');
+          expect(session.output()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+        } finally {
+          session.cleanUp();
+        }
+      }, 30000);
+    });
 
     it('exits 127 when the command cannot start', async () => {
       const [output, warnings] = [written(), written()];
