@@ -28,6 +28,8 @@
     "composers:capture": "tsx scripts/capture-composers.ts",
     "live:check": "tsx scripts/live-check.ts",
     "store:images": "tsx scripts/store-images.ts",
+    "alan": "tsx scripts/telemetry.ts run -- claude --agent alan",
+    "telemetry": "tsx scripts/telemetry.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/e2e/tsconfig.json && tsc --noEmit -p tsconfig.node.json"
   },
   "devDependencies": {

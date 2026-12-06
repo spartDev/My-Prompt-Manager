@@ -1,0 +1,508 @@
+// @vitest-environment node
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  type ApiRequest,
+  apiRequestOf,
+  childEnv,
+  eventsOf,
+  formatReport,
+  groupBy,
+  latestFile,
+  main,
+  readRequests,
+  run,
+  startSink,
+  telemetryEnv
+} from '../telemetry';
+
+type Value = string | number | boolean;
+
+const anyValue = (value: Value) => {
+  if (typeof value === 'string') {
+    return { stringValue: value };
+  }
+  if (typeof value === 'boolean') {
+    return { boolValue: value };
+  }
+  return Number.isInteger(value) ? { intValue: value } : { doubleValue: value };
+};
+
+/** A log record as Claude Code sends one: the prefixed name in the body, the bare one in `event.name`, the standard attributes first. */
+const record = (event: string, attributes: Record<string, Value> = {}) => ({
+  timeUnixNano: '1796582526210000000',
+  observedTimeUnixNano: '1796582526210000000',
+  body: { stringValue: `claude_code.${event}` },
+  attributes: Object.entries({
+    'user.id': 'f00d',
+    'session.id': 'session-1',
+    'terminal.type': 'iTerm.app',
+    'event.name': event,
+    'event.timestamp': '2026-12-06T18:42:06.210Z',
+    ...attributes
+  }).map(([key, value]) => ({ key, value: anyValue(value) }))
+});
+
+/**
+ * The body of a POST to /v1/logs, in the shape Claude Code 2.1.337 sent with
+ * OTEL_EXPORTER_OTLP_PROTOCOL=http/json: one resource, one scope, the records.
+ */
+const exportOf = (...logRecords: unknown[]) => ({
+  resourceLogs: [
+    {
+      resource: { attributes: [{ key: 'service.name', value: { stringValue: 'claude-code' } }] },
+      scopeLogs: [{ scope: { name: 'com.anthropic.claude_code.events', version: '2.1.337' }, logRecords }]
+    }
+  ]
+});
+
+/** The attributes of an `api_request` event, as the monitoring reference lists them. */
+const apiRequest = (attributes: Record<string, Value> = {}) =>
+  record('api_request', {
+    model: 'claude-opus-5-5',
+    cost_usd: 1.5,
+    duration_ms: 4200,
+    input_tokens: 1200,
+    output_tokens: 800,
+    cache_read_tokens: 250000,
+    cache_creation_tokens: 30000,
+    speed: 'normal',
+    query_source: 'repl_main_thread',
+    effort: 'xhigh',
+    ...attributes
+  });
+
+const request = (
+  role: string,
+  runId: string,
+  model: string,
+  effort: string,
+  [input, output, cacheRead, cacheWrite, costUsd]: [number, number, number, number, number]
+): ApiRequest => ({ at: '2026-12-06T18:42:06.210Z', session: 'session-1', role, run: runId, model, effort, input, output, cacheRead, cacheWrite, costUsd });
+
+const OPUS = 'claude-opus-5-5';
+
+const SESSION: ApiRequest[] = [
+  request('main', '', OPUS, 'xhigh', [1200, 800, 250000, 30000, 1.5]),
+  request('reviewer', 'a1f2', OPUS, 'max', [500, 4000, 60000, 20000, 3]),
+  request('main', '', OPUS, 'xhigh', [300, 200, 100000, 0, 0.5]),
+  request('dev-content', 'c3d4', OPUS, 'xhigh', [100, 2000, 40000, 5000, 1]),
+  request('reviewer', 'b2e3', OPUS, 'max', [400, 3000, 50000, 10000, 2]),
+  request('compact', '', 'claude-haiku-5-5', '', [50, 100, 0, 0, 0.01])
+];
+
+describe('telemetryEnv', () => {
+  it('switches telemetry on and sends the events, as JSON, to the receiver', () => {
+    expect(telemetryEnv(4321)).toEqual({
+      CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+      OTEL_LOGS_EXPORTER: 'otlp',
+      OTEL_METRICS_EXPORTER: 'none',
+      OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4321',
+      OTEL_LOG_TOOL_DETAILS: '1'
+    });
+  });
+});
+
+describe('childEnv', () => {
+  it('keeps the environment, without the telemetry settings it held', () => {
+    const env = childEnv({ PATH: '/usr/bin', OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: 'https://elsewhere.example/v1/logs', OTEL_LOG_USER_PROMPTS: '1' }, 4321);
+
+    expect(env.PATH).toBe('/usr/bin');
+    expect(env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT).toBeUndefined();
+    expect(env.OTEL_LOG_USER_PROMPTS).toBeUndefined();
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://127.0.0.1:4321');
+  });
+});
+
+describe('eventsOf', () => {
+  it('reads each record: its name without the prefix, its attributes as plain values', () => {
+    const events = eventsOf(exportOf(record('user_prompt', { prompt_length: '30' }), apiRequest()));
+
+    expect(events.map((event) => event.name)).toEqual(['user_prompt', 'api_request']);
+    expect(events[0]?.attributes).toMatchObject({ 'session.id': 'session-1', prompt_length: '30' });
+    expect(events[1]?.attributes).toMatchObject({ model: 'claude-opus-5-5', cost_usd: 1.5, input_tokens: 1200 });
+  });
+
+  it('takes the name from the body when the record has no event.name', () => {
+    const bare = { body: { stringValue: 'claude_code.api_request' }, attributes: [{ key: 'model', value: { stringValue: 'claude-opus-5-5' } }] };
+
+    expect(eventsOf(exportOf(bare))).toEqual([{ name: 'api_request', attributes: { model: 'claude-opus-5-5' } }]);
+  });
+
+  it('leaves out the attributes that are lists', () => {
+    const listed = {
+      body: { stringValue: 'claude_code.managed_settings_resolved' },
+      attributes: [
+        { key: 'managed_settings.sources', value: { arrayValue: { values: [] } } },
+        { key: 'custom_base_url', value: { boolValue: false } }
+      ]
+    };
+
+    expect(eventsOf(exportOf(listed))[0]?.attributes).toEqual({ custom_base_url: false });
+  });
+
+  it.each([undefined, null, 'text', 42, {}, { resourceLogs: 'none' }, { resourceLogs: [{ scopeLogs: [{ logRecords: 'none' }] }] }])(
+    'finds no event in %j',
+    (payload) => {
+      expect(eventsOf(payload)).toEqual([]);
+    }
+  );
+});
+
+describe('apiRequestOf', () => {
+  const only = (logRecord: unknown) => {
+    const [event] = eventsOf(exportOf(logRecord));
+    return event === undefined ? undefined : apiRequestOf(event);
+  };
+
+  it("keeps the counts and labels of the session's own request, as `main`", () => {
+    expect(only(apiRequest())).toEqual({
+      at: '2026-12-06T18:42:06.210Z',
+      session: 'session-1',
+      role: 'main',
+      run: '',
+      model: 'claude-opus-5-5',
+      effort: 'xhigh',
+      input: 1200,
+      output: 800,
+      cacheRead: 250000,
+      cacheWrite: 30000,
+      costUsd: 1.5
+    });
+  });
+
+  it('calls `claude -p`, whose requests come from `sdk`, `main` too', () => {
+    expect(only(apiRequest({ query_source: 'sdk' }))?.role).toBe('main');
+  });
+
+  it("names a subagent's request by its type, and keeps its run", () => {
+    const reviewer = only(apiRequest({ 'agent.name': 'reviewer', agent_id: 'a3f2c1b4d5e6f7a80', query_source: 'agent:custom', effort: 'max' }));
+
+    expect(reviewer).toMatchObject({ role: 'reviewer', run: 'a3f2c1b4d5e6f7a80', effort: 'max' });
+  });
+
+  it('names any other request by the subsystem that made it', () => {
+    expect(only(apiRequest({ query_source: 'compact' }))?.role).toBe('compact');
+    expect(only(record('api_request'))?.role).toBe('unknown');
+  });
+
+  it('reads counts sent as digit strings, and the cost in millionths when that is the one sent', () => {
+    const strings = only(record('api_request', { input_tokens: '1200', output_tokens: '800', cost_usd_micros: 1500000 }));
+
+    expect(strings).toMatchObject({ input: 1200, output: 800, cacheRead: 0, cacheWrite: 0, costUsd: 1.5 });
+  });
+
+  it('counts a value that is not a number as none', () => {
+    expect(only(record('api_request', { input_tokens: 'many' }))?.input).toBe(0);
+  });
+
+  it('is none for another event', () => {
+    expect(only(record('api_error', { model: 'claude-opus-5-5' }))).toBeUndefined();
+  });
+});
+
+describe('groupBy', () => {
+  it('adds up the requests of a key, the most expensive group first', () => {
+    const roles = groupBy(SESSION, (each) => [each.role]);
+
+    expect(roles.map((group) => [group.key[0], group.requests, group.costUsd])).toEqual([
+      ['reviewer', 2, 5],
+      ['main', 2, 2],
+      ['dev-content', 1, 1],
+      ['compact', 1, 0.01]
+    ]);
+    expect(roles[0]).toMatchObject({ input: 900, output: 7000, cacheRead: 110000, cacheWrite: 30000 });
+  });
+
+  it('puts the group with the most tokens first when no cost came', () => {
+    const free = [request('main', '', OPUS, 'xhigh', [10, 10, 0, 0, 0]), request('reviewer', 'a1f2', OPUS, 'max', [10, 500, 0, 0, 0])];
+
+    expect(groupBy(free, (each) => [each.role]).map((group) => group.key[0])).toEqual(['reviewer', 'main']);
+  });
+});
+
+describe('formatReport', () => {
+  it('says so when there is nothing to report', () => {
+    expect(formatReport([])).toBe('No API request recorded.\n');
+  });
+
+  it('gives the totals, the requests by role, model and effort, then by subagent run', () => {
+    expect(formatReport(SESSION)).toBe(
+      [
+        "6 API requests, 577,650 tokens, $8.01 (Claude Code's estimate at API prices)",
+        '',
+        'By role',
+        'role         model             effort  requests  input  output  cache read  cache write   cost  share',
+        'reviewer     claude-opus-5-5   max            2    900   7,000     110,000       30,000  $5.00    62%',
+        'main         claude-opus-5-5   xhigh          2  1,500   1,000     350,000       30,000  $2.00    25%',
+        'dev-content  claude-opus-5-5   xhigh          1    100   2,000      40,000        5,000  $1.00    12%',
+        'compact      claude-haiku-5-5  -              1     50     100           0            0  $0.01     0%',
+        'total                                         6  2,550  10,100     500,000       65,000  $8.01   100%',
+        '',
+        'By subagent run',
+        'role         run   requests  input  output  cache read  cache write   cost  share',
+        'reviewer     a1f2         1    500   4,000      60,000       20,000  $3.00    37%',
+        'reviewer     b2e3         1    400   3,000      50,000       10,000  $2.00    25%',
+        'dev-content  c3d4         1    100   2,000      40,000        5,000  $1.00    12%',
+        'total                     3  1,000   9,000     150,000       35,000  $6.00    75%',
+        ''
+      ].join('\n')
+    );
+  });
+
+  it('has no subagent section for a session that ran none, and no total under a single line', () => {
+    expect(formatReport(SESSION.slice(0, 1))).toBe(
+      [
+        "1 API request, 282,000 tokens, $1.50 (Claude Code's estimate at API prices)",
+        '',
+        'By role',
+        'role  model            effort  requests  input  output  cache read  cache write   cost  share',
+        'main  claude-opus-5-5  xhigh          1  1,200     800     250,000       30,000  $1.50   100%',
+        ''
+      ].join('\n')
+    );
+  });
+
+  it('shares out the tokens when no cost came', () => {
+    const free = [request('main', '', OPUS, 'xhigh', [100, 100, 0, 0, 0]), request('reviewer', 'a1f2', OPUS, 'max', [100, 500, 0, 0, 0])];
+
+    expect(formatReport(free)).toMatch(/^reviewer .* 75%$/m);
+  });
+
+  it('explains `custom`, the name an older Claude Code gives the agents of this repository', () => {
+    const hidden = formatReport([request('custom', 'a1f2', OPUS, 'max', [10, 20, 0, 0, 0])]);
+
+    expect(hidden).toContain('`custom` is every agent this repository defines');
+    expect(formatReport(SESSION)).not.toContain('`custom`');
+  });
+});
+
+describe('with a directory', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), 'telemetry-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** What a run or the command line wrote, kept for the test to read */
+  const written = () => {
+    const texts: string[] = [];
+    return {
+      write: (text: string) => {
+        texts.push(text);
+      },
+      text: () => texts.join('')
+    };
+  };
+
+  /** A request to the receiver, over node:http: the test setup replaces the global fetch with a mock. */
+  const post = (port: number, route: string, body: string, method = 'POST') =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const sent = httpRequest({ host: '127.0.0.1', port, path: route, method, headers: { 'content-type': 'application/json' } }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+        });
+        response.on('end', () => {
+          resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') });
+        });
+      });
+      sent.on('error', reject);
+      sent.end(body);
+    });
+
+  describe('startSink', () => {
+    it('keeps one line per API request and nothing of the other events', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file);
+      const sent = exportOf(
+        record('user_prompt', { prompt: 'a prompt that must not be kept' }),
+        apiRequest(),
+        record('tool_result', { tool_name: 'Bash', tool_parameters: '{"bash_command":"a command that must not be kept"}' }),
+        apiRequest({ 'agent.name': 'reviewer', agent_id: 'a1f2', effort: 'max' })
+      );
+
+      const response = await post(sink.port, '/v1/logs', JSON.stringify(sent));
+      await sink.close();
+
+      expect(response).toEqual({ status: 200, body: '{}' });
+      expect(sink.received()).toEqual({ user_prompt: 1, api_request: 2, tool_result: 1 });
+      const kept = readFileSync(file, 'utf8');
+      expect(kept).not.toContain('must not be kept');
+      expect(kept).not.toContain('f00d');
+      expect(readRequests([file]).map((each) => each.role)).toEqual(['main', 'reviewer']);
+    });
+
+    it('appends the exports of a session one after the other', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file);
+
+      await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest())));
+      await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest({ query_source: 'compact' }))));
+      await sink.close();
+
+      expect(readRequests([file]).map((each) => each.role)).toEqual(['main', 'compact']);
+    });
+
+    it('answers success to what it does not keep, and writes no file for it', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file);
+
+      const statuses = [
+        await post(sink.port, '/v1/metrics', JSON.stringify({ resourceMetrics: [] })),
+        await post(sink.port, '/v1/logs', 'not json'),
+        await post(sink.port, '/v1/logs', JSON.stringify(exportOf(record('api_error')))),
+        await post(sink.port, '/v1/logs', '', 'GET')
+      ].map((response) => response.status);
+      await sink.close();
+
+      expect(statuses).toEqual([200, 200, 200, 200]);
+      expect(sink.received()).toEqual({ api_error: 1 });
+      expect(existsSync(file)).toBe(false);
+    });
+  });
+
+  describe('readRequests and latestFile', () => {
+    it('reads the requests of several files, skipping the lines that are not one', () => {
+      const [first, second] = [path.join(dir, 'a.jsonl'), path.join(dir, 'b.jsonl')];
+      writeFileSync(first, `${JSON.stringify(SESSION[0])}\nnot json\n{"role":"main"}\n\n`);
+      writeFileSync(second, `${JSON.stringify(SESSION[1])}\n`);
+
+      expect(readRequests([first, second])).toEqual([SESSION[0], SESSION[1]]);
+    });
+
+    it('finds the newest session file by its name', () => {
+      writeFileSync(path.join(dir, '2026-12-06T18-42-06-210Z.jsonl'), '');
+      writeFileSync(path.join(dir, '2026-12-07T09-00-00-000Z.jsonl'), '');
+      writeFileSync(path.join(dir, 'notes.txt'), '');
+
+      expect(latestFile(dir)).toBe(path.join(dir, '2026-12-07T09-00-00-000Z.jsonl'));
+    });
+
+    it('reports the files named on the command line as one session', async () => {
+      const [first, second, output] = [path.join(dir, 'a.jsonl'), path.join(dir, 'b.jsonl'), written()];
+      writeFileSync(first, `${JSON.stringify(SESSION[0])}\n`);
+      writeFileSync(second, `${JSON.stringify(SESSION[1])}\n`);
+
+      expect(await main(['report', first, second], { dir, write: output.write })).toBe(0);
+      expect(output.text()).toContain('2 API requests, 366,500 tokens, $4.50');
+    });
+
+    it('reports the last session when no file is named, and says so when there is none', async () => {
+      const [none, last] = [written(), written()];
+
+      expect(await main(['report'], { dir, write: none.write })).toBe(0);
+      writeFileSync(path.join(dir, '2026-12-06T18-42-06-210Z.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+      writeFileSync(path.join(dir, '2026-12-07T09-00-00-000Z.jsonl'), `${JSON.stringify(SESSION[1])}\n`);
+      expect(await main(['report'], { dir, write: last.write })).toBe(0);
+
+      expect(none.text()).toBe('No session recorded yet: npm run alan records one.\n');
+      expect(last.text()).toContain('1 API request, 84,500 tokens, $3.00');
+    });
+
+    it.each([[[]], [['run']], [['run', '--']], [['measure']]])('prints the usage and exits 2 for %j', async (argv) => {
+      const warnings = written();
+
+      expect(await main(argv, { dir, warn: warnings.write })).toBe(2);
+      expect(warnings.text()).toMatch(/^Usage: /);
+    });
+
+    it('finds none in a directory without one, or that does not exist', () => {
+      expect(latestFile(dir)).toBeUndefined();
+      expect(latestFile(path.join(dir, 'missing'))).toBeUndefined();
+    });
+  });
+
+  describe('run', () => {
+    const NOW = new Date('2026-12-06T18:42:06.210Z');
+    const FILE = '2026-12-06T18-42-06-210Z.jsonl';
+    const ENV = ['TELEMETRY_TEST_EXPORT', 'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT'] as const;
+
+    /** A stand-in for claude: it checks that no telemetry setting of the caller reached it, posts the export it was given to the receiver, and exits 3. */
+    const POSTS = `
+      if (process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT || process.env.CLAUDE_CODE_ENABLE_TELEMETRY !== '1') { process.exit(9); }
+      fetch(process.env.OTEL_EXPORTER_OTLP_ENDPOINT + '/v1/logs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: process.env.TELEMETRY_TEST_EXPORT })
+        .then(() => process.exit(3), () => process.exit(8));
+    `;
+
+    afterEach(() => {
+      for (const name of ENV) {
+        delete process.env[name];
+      }
+    });
+
+    it('measures the command it runs, reports it, and passes its exit code on', async () => {
+      process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest(), apiRequest({ 'agent.name': 'reviewer', agent_id: 'a1f2', effort: 'max' })));
+      process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = 'http://127.0.0.1:9/v1/logs';
+      const output = written();
+
+      const code = await run([process.execPath, '-e', POSTS], { dir: path.join(dir, 'made'), now: NOW, write: output.write });
+
+      expect(code).toBe(3);
+      expect(readRequests([path.join(dir, 'made', FILE)]).map((each) => each.role)).toEqual(['main', 'reviewer']);
+      expect(output.text()).toContain('2 API requests, 564,000 tokens, $3.00');
+      expect(output.text()).toContain('By subagent run');
+      expect(output.text()).toContain(`Kept in ${path.relative(process.cwd(), path.join(dir, 'made', FILE))}`);
+    });
+
+    it('says what came when no API request did', async () => {
+      process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(record('user_prompt'), record('api_error'), record('api_error')));
+      const output = written();
+
+      await run([process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write });
+
+      expect(output.text()).toBe('\nNo API request recorded.\nEvents received: user_prompt x1, api_error x2.\n');
+      expect(existsSync(path.join(dir, FILE))).toBe(false);
+    });
+
+    it('lets the command finish and says so when the requests cannot be kept', async () => {
+      process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest()));
+      mkdirSync(path.join(dir, FILE));
+      const [output, warnings] = [written(), written()];
+
+      const code = await run([process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write, warn: warnings.write });
+
+      expect(code).toBe(3);
+      expect(warnings.text()).toMatch(/^Could not keep this session's requests: EISDIR/);
+      expect(output.text()).toBe('\nNo API request recorded.\nEvents received: api_request x1.\n');
+    });
+
+    it('says that nothing came from a command that sent nothing', async () => {
+      const output = written();
+
+      const code = await run([process.execPath, '-e', ''], { dir, now: NOW, write: output.write });
+
+      expect(code).toBe(0);
+      expect(output.text()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+    });
+
+    it('is what `run -- <command>` on the command line does', async () => {
+      process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest()));
+      const output = written();
+
+      const code = await main(['run', '--', process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write });
+
+      expect(code).toBe(3);
+      expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
+    });
+
+    it('exits 127 when the command cannot start', async () => {
+      const [output, warnings] = [written(), written()];
+
+      const code = await run([path.join(dir, 'no-such-program')], { dir, now: NOW, write: output.write, warn: warnings.write });
+
+      expect(code).toBe(127);
+      expect(warnings.text()).toMatch(/^Could not start .*no-such-program: /);
+    });
+  });
+});
