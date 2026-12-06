@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -17,6 +19,7 @@ import {
   main,
   readRequests,
   run,
+  sessionFileName,
   startSink,
   telemetryEnv
 } from '../telemetry';
@@ -87,6 +90,8 @@ const request = (
 
 const OPUS = 'claude-opus-5-5';
 
+const SCRIPT = path.resolve(__dirname, '..', 'telemetry.ts');
+
 const SESSION: ApiRequest[] = [
   request('main', '', OPUS, 'xhigh', [1200, 800, 250000, 30000, 1.5]),
   request('reviewer', 'a1f2', OPUS, 'max', [500, 4000, 60000, 20000, 3]),
@@ -102,6 +107,7 @@ describe('telemetryEnv', () => {
       CLAUDE_CODE_ENABLE_TELEMETRY: '1',
       OTEL_LOGS_EXPORTER: 'otlp',
       OTEL_METRICS_EXPORTER: 'none',
+      OTEL_TRACES_EXPORTER: 'none',
       OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4321',
       OTEL_LOG_TOOL_DETAILS: '1'
@@ -117,6 +123,22 @@ describe('childEnv', () => {
     expect(env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT).toBeUndefined();
     expect(env.OTEL_LOG_USER_PROMPTS).toBeUndefined();
     expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe('http://127.0.0.1:4321');
+  });
+
+  it('drops the beta tracing settings, whose endpoint would take the events elsewhere', () => {
+    const env = childEnv(
+      {
+        HOME: '/home/owner',
+        ENABLE_BETA_TRACING_DETAILED: '1',
+        BETA_TRACING_ENDPOINT: 'https://elsewhere.example',
+        CLAUDE_CODE_ENHANCED_TELEMETRY_BETA: '1',
+        ENABLE_ENHANCED_TELEMETRY_BETA: '1'
+      },
+      4321
+    );
+
+    expect(Object.keys(env).filter((name) => name.includes('BETA'))).toEqual([]);
+    expect(env).toMatchObject({ HOME: '/home/owner', OTEL_TRACES_EXPORTER: 'none', CLAUDE_CODE_ENABLE_TELEMETRY: '1' });
   });
 });
 
@@ -375,18 +397,18 @@ describe('with a directory', () => {
   describe('readRequests and latestFile', () => {
     it('reads the requests of several files, skipping the lines that are not one', () => {
       const [first, second] = [path.join(dir, 'a.jsonl'), path.join(dir, 'b.jsonl')];
-      writeFileSync(first, `${JSON.stringify(SESSION[0])}\nnot json\n{"role":"main"}\n\n`);
+      writeFileSync(first, `${JSON.stringify(SESSION[0])}\nnot json\n{"role":"main","model":"m","input":1}\n${JSON.stringify({ ...SESSION[0], output: null })}\n\n`);
       writeFileSync(second, `${JSON.stringify(SESSION[1])}\n`);
 
       expect(readRequests([first, second])).toEqual([SESSION[0], SESSION[1]]);
     });
 
     it('finds the newest session file by its name', () => {
-      writeFileSync(path.join(dir, '2026-12-06T18-42-06-210Z.jsonl'), '');
-      writeFileSync(path.join(dir, '2026-12-07T09-00-00-000Z.jsonl'), '');
+      writeFileSync(path.join(dir, '2026-12-06T18-42-06-210Z-977.jsonl'), '');
+      writeFileSync(path.join(dir, '2026-12-07T09-00-00-000Z-12.jsonl'), '');
       writeFileSync(path.join(dir, 'notes.txt'), '');
 
-      expect(latestFile(dir)).toBe(path.join(dir, '2026-12-07T09-00-00-000Z.jsonl'));
+      expect(latestFile(dir)).toBe(path.join(dir, '2026-12-07T09-00-00-000Z-12.jsonl'));
     });
 
     it('reports the files named on the command line as one session', async () => {
@@ -402,8 +424,8 @@ describe('with a directory', () => {
       const [none, last] = [written(), written()];
 
       expect(await main(['report'], { dir, write: none.write })).toBe(0);
-      writeFileSync(path.join(dir, '2026-12-06T18-42-06-210Z.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
-      writeFileSync(path.join(dir, '2026-12-07T09-00-00-000Z.jsonl'), `${JSON.stringify(SESSION[1])}\n`);
+      writeFileSync(path.join(dir, '2026-12-06T18-42-06-210Z-977.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+      writeFileSync(path.join(dir, '2026-12-07T09-00-00-000Z-12.jsonl'), `${JSON.stringify(SESSION[1])}\n`);
       expect(await main(['report'], { dir, write: last.write })).toBe(0);
 
       expect(none.text()).toBe('No session recorded yet: npm run alan records one.\n');
@@ -425,7 +447,11 @@ describe('with a directory', () => {
 
   describe('run', () => {
     const NOW = new Date('2026-12-06T18:42:06.210Z');
-    const FILE = '2026-12-06T18-42-06-210Z.jsonl';
+    const FILE = sessionFileName(NOW, process.pid);
+
+    it('names the file of a session by its start, then by the process that runs it', () => {
+      expect(sessionFileName(NOW, 4242)).toBe('2026-12-06T18-42-06-210Z-4242.jsonl');
+    });
     const ENV = ['TELEMETRY_TEST_EXPORT', 'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT'] as const;
 
     /** A stand-in for claude: it checks that no telemetry setting of the caller reached it, posts the export it was given to the receiver, and exits 3. */
@@ -495,6 +521,41 @@ describe('with a directory', () => {
       expect(code).toBe(3);
       expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
     });
+
+    it('passes a signal that stops it on to the command, and still reports', async () => {
+      const pidFile = path.join(dir, 'pid');
+      const waits = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);`;
+      const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', waits], {
+        cwd: path.dirname(path.dirname(SCRIPT)),
+        env: { ...process.env, TELEMETRY_DIR: dir },
+        stdio: ['ignore', 'pipe', 'inherit']
+      });
+      const output: Buffer[] = [];
+      launcher.stdout.on('data', (chunk: Buffer) => {
+        output.push(chunk);
+      });
+      const pidOf = (): number => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
+
+      try {
+        await expect.poll(pidOf, { timeout: 20000 }).toBeGreaterThan(0);
+        launcher.kill('SIGTERM');
+        const [code] = (await once(launcher, 'close')) as [number | null];
+
+        expect(code).toBe(143);
+        expect(() => process.kill(pidOf(), 0)).toThrow();
+        expect(Buffer.concat(output).toString('utf8')).toBe('\nNo API request recorded.\nEvents received: none.\n');
+      } finally {
+        /* A failure must leave neither process behind */
+        launcher.kill('SIGKILL');
+        if (pidOf() > 0) {
+          try {
+            process.kill(pidOf(), 'SIGKILL');
+          } catch {
+            /* already gone, which is what the test expects */
+          }
+        }
+      }
+    }, 30000);
 
     it('exits 127 when the command cannot start', async () => {
       const [output, warnings] = [written(), written()];

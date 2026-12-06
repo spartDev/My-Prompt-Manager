@@ -18,17 +18,22 @@
  *   npm run telemetry -- report .telemetry/*.jsonl      several sessions as one
  *
  * The cost is Claude Code's estimate at API prices: on a subscription it is a weight, not a bill.
+ * TELEMETRY_DIR=<directory> keeps the session files somewhere else. Managed settings that pin a
+ * collector win over this script: the report then says that no event came. For macOS and Linux,
+ * like the repository's shell scripts: the command is started without a shell, which the .cmd
+ * shim of a Windows install needs (WSL runs it).
  */
 
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const TELEMETRY_DIR = path.join(ROOT, '.telemetry');
+export const TELEMETRY_DIR = process.env.TELEMETRY_DIR || path.join(ROOT, '.telemetry');
 
 const USAGE = 'Usage: telemetry.ts run -- <command> [arguments]  |  telemetry.ts report [file ...]\n';
 
@@ -71,15 +76,28 @@ export function telemetryEnv(port: number): Record<string, string> {
     CLAUDE_CODE_ENABLE_TELEMETRY: '1',
     OTEL_LOGS_EXPORTER: 'otlp',
     OTEL_METRICS_EXPORTER: 'none',
+    OTEL_TRACES_EXPORTER: 'none',
     OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
     OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}`,
     OTEL_LOG_TOOL_DETAILS: '1'
   };
 }
 
-/** The environment of the measured process: `env` without the telemetry settings it may hold (a signal's own endpoint would win over the receiver's), then the receiver's */
+/**
+ * The telemetry settings of Claude Code whose names do not start with OTEL_. The detailed beta
+ * tracing pair sends the logs and traces to its own endpoint instead of the exporters', which
+ * would take this session's events, tool inputs included, off this machine.
+ */
+const TELEMETRY_SWITCHES = ['ENABLE_BETA_TRACING_DETAILED', 'BETA_TRACING_ENDPOINT', 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA', 'ENABLE_ENHANCED_TELEMETRY_BETA'];
+
+/**
+ * The environment of the measured process: `env` without the telemetry settings it may hold (a
+ * signal's own endpoint would win over the receiver's, the beta tracing endpoint over both), then
+ * the receiver's.
+ */
 export function childEnv(env: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
-  return { ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('OTEL_'))), ...telemetryEnv(port) };
+  const kept = Object.entries(env).filter(([name]) => !name.startsWith('OTEL_') && !TELEMETRY_SWITCHES.includes(name));
+  return { ...Object.fromEntries(kept), ...telemetryEnv(port) };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
@@ -312,8 +330,12 @@ function parsed(text: string): unknown {
   }
 }
 
+const LABELS = ['at', 'session', 'role', 'run', 'model', 'effort'] as const;
+const COUNTS = ['input', 'output', 'cacheRead', 'cacheWrite', 'costUsd'] as const;
+
+/** A kept line read back: every label a string and every count a finite number, or the report would add up to NaN */
 const isApiRequest = (value: unknown): value is ApiRequest =>
-  isRecord(value) && typeof value.role === 'string' && typeof value.model === 'string' && typeof value.input === 'number';
+  isRecord(value) && LABELS.every((label) => typeof value[label] === 'string') && COUNTS.every((name) => Number.isFinite(value[name]));
 
 /** The API requests kept in session files; a line that is not one is skipped */
 export function readRequests(files: string[]): ApiRequest[] {
@@ -330,25 +352,37 @@ export function latestFile(dir: string): string | undefined {
   return last === undefined ? undefined : path.join(dir, last);
 }
 
-/** Runs `command` to its end with `env`, the terminal passed through, and resolves with its exit code: 127 when it cannot start */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+
+/**
+ * Runs `command` to its end with `env`, the terminal passed through, and resolves with its exit
+ * code: 127 when it cannot start, 128 plus the signal's number when a signal ended it. A signal
+ * that asks this process to stop is passed on to the command, and this process still waits for
+ * it to end: stopping the wrapper stops the session, and the report comes all the same.
+ */
 function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: string) => void): Promise<number> {
   const [program = '', ...args] = command;
-  /* An interrupt is for the session: it reaches the child too, and this process waits for it to end */
-  const wait = (): void => undefined;
-  process.on('SIGINT', wait);
-  process.on('SIGTERM', wait);
   return new Promise<number>((resolve) => {
     const child = spawn(program, args, { stdio: 'inherit', env });
+    const forward = (signal: NodeJS.Signals): void => {
+      child.kill(signal);
+    };
+    const settle = (code: number): void => {
+      for (const signal of STOP_SIGNALS) {
+        process.off(signal, forward);
+      }
+      resolve(code);
+    };
+    for (const signal of STOP_SIGNALS) {
+      process.on(signal, forward);
+    }
     child.once('error', (error) => {
       warn(`Could not start ${program}: ${error.message}\n`);
-      resolve(127);
+      settle(127);
     });
-    child.once('close', (code) => {
-      resolve(code ?? 1);
+    child.once('close', (code, signal) => {
+      settle(code ?? 128 + (signal === null ? 0 : constants.signals[signal]));
     });
-  }).finally(() => {
-    process.off('SIGINT', wait);
-    process.off('SIGTERM', wait);
   });
 }
 
@@ -363,6 +397,9 @@ const toStderr = (text: string): void => {
   process.stderr.write(text);
 };
 
+/** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
+export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
+
 /**
  * Runs `command` with telemetry on, then writes the report of what it did. Resolves with the
  * command's exit code. When no API request came, the report says what did, which tells a session
@@ -371,7 +408,7 @@ const toStderr = (text: string): void => {
 export async function run(command: string[], options: RunOptions = {}): Promise<number> {
   const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr } = options;
   mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${now.toISOString().replace(/[:.]/g, '-')}.jsonl`);
+  const file = path.join(dir, sessionFileName(now, process.pid));
   const sink = await startSink(file);
   const code = await exitCodeOf(command, childEnv(process.env, sink.port), warn);
   await sink.close();
