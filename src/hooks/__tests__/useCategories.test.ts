@@ -2,9 +2,10 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { StorageManager } from '../../services/storage';
 import { buildCategory } from '../../test/builders';
 import { getMockStorageManager } from '../../test/mocks';
-import type { Category } from '../../types';
+import type { Category, DeletedCategory } from '../../types';
 import { DEFAULT_CATEGORY } from '../../types';
 import { useCategories } from '../useCategories';
 
@@ -509,6 +510,110 @@ describe('useCategories', () => {
       // Verify category was deleted
       const data = await chrome.storage.local.get('categories');
       expect((data.categories as Category[]).find(c => c.id === 'cat-2')).toBeUndefined();
+    });
+  });
+
+  // The stored place of a deleted Category counts every stored entry, those that are not a Category
+  // too, which no read shows: the Undo shows it where a fresh read does (My-Prompt-Manager-d8e9)
+  describe('Undo of a deletion, an entry that is not a Category stored before it (My-Prompt-Manager-d8e9)', () => {
+    const stored: unknown[] = [
+      buildCategory({ id: 'cat-1', name: DEFAULT_CATEGORY }),
+      null,
+      buildCategory({ id: 'work', name: 'Work', color: '#3B82F6' }),
+      buildCategory({ id: 'notes', name: 'Notes', color: '#8B5CF6' })
+    ];
+    const names = (categories: readonly Category[]): string[] => categories.map(category => category.name);
+    const beforeTheUndo = [DEFAULT_CATEGORY, 'Notes'];
+    const afterTheUndo = [DEFAULT_CATEGORY, 'Work', 'Notes'];
+
+    /** The hook with `stored` read and Work deleted, and the names of every list it renders from then on */
+    const workDeleted = async () => {
+      await chrome.storage.local.set({ categories: stored });
+      const shown: string[][] = [];
+      const hook = renderHook(() => {
+        const categories = useCategories();
+        shown.push(names(categories.categories));
+        return categories;
+      });
+      await waitFor(() => { expect(hook.result.current.loading).toBe(false); });
+      let deleted: DeletedCategory | undefined;
+      await act(async () => { deleted = await hook.result.current.deleteCategory('work'); });
+      if (!deleted) {
+        throw new Error('Work was not deleted');
+      }
+      expect(names(hook.result.current.categories)).toEqual(beforeTheUndo);
+      shown.length = 0;
+      return { result: hook.result, deleted, shown };
+    };
+
+    it('puts the Category back where a fresh read of the Categories shows it', async () => {
+      const { result, deleted } = await workDeleted();
+
+      await act(async () => { await result.current.restoreCategory(deleted); });
+
+      const freshRead = await StorageManager.getInstance().getCategories();
+      expect(names(freshRead)).toEqual(afterTheUndo);
+      expect(result.current.categories).toEqual(freshRead);
+      expect(result.current.error).toBeNull();
+      expect(result.current.loading).toBe(false);
+    });
+
+    // The read after the restore is held, so any list the hook shows between the restore's write and
+    // that read is rendered and recorded
+    it('shows no other order on the way: the list from before the Undo, then the fresh read', async () => {
+      const { result, deleted, shown } = await workDeleted();
+      const storage = getMockStorageManager();
+      let letTheReadEnd: () => void = () => undefined;
+      const readHeld = new Promise<void>((resolve) => { letTheReadEnd = resolve; });
+      let reading = false;
+      storage.getCategories.mockImplementationOnce(async () => {
+        reading = true;
+        await readHeld;
+        return StorageManager.prototype.getCategories.call(storage);
+      });
+
+      let restoring: Promise<unknown> = Promise.resolve();
+      act(() => { restoring = result.current.restoreCategory(deleted); });
+      let ended = false;
+      void restoring.then(() => { ended = true; });
+      await waitFor(() => { expect(reading || ended).toBe(true); });
+      await act(async () => {
+        letTheReadEnd();
+        await restoring;
+      });
+
+      expect(names(result.current.categories)).toEqual(afterTheUndo);
+      expect([...new Set(shown.map(list => list.join(', ')))]).toEqual([beforeTheUndo.join(', '), afterTheUndo.join(', ')]);
+    });
+
+    it('stored, then the Categories not read again: it resolves to the restored Category, and the failed read is the error, as every failed read of the Categories', async () => {
+      const { result, deleted } = await workDeleted();
+      getMockStorageManager().getCategories.mockRejectedValueOnce(new Error('Storage unavailable'));
+
+      let restored: Category | undefined;
+      await act(async () => { restored = await result.current.restoreCategory(deleted); });
+
+      expect(restored?.name).toBe('Work');
+      expect(result.current.error?.message).toBe('Storage unavailable');
+      expect(result.current.loading).toBe(false);
+      expect(names(await StorageManager.getInstance().getCategories())).toEqual(afterTheUndo);
+    });
+
+    it('a read started before the Undo that ends after it does not bring back the list from before the Undo', async () => {
+      const { result, deleted } = await workDeleted();
+      let endTheEarlierRead: (categories: Category[]) => void = () => undefined;
+      getMockStorageManager().getCategories.mockImplementationOnce(() => new Promise<Category[]>((resolve) => { endTheEarlierRead = resolve; }));
+      let earlier: Promise<boolean> = Promise.resolve(false);
+      act(() => { earlier = result.current.refreshCategories(); });
+      const listBeforeTheUndo = result.current.categories;
+
+      await act(async () => { await result.current.restoreCategory(deleted); });
+      await act(async () => {
+        endTheEarlierRead(listBeforeTheUndo);
+        await earlier;
+      });
+
+      expect(names(result.current.categories)).toEqual(afterTheUndo);
     });
   });
 

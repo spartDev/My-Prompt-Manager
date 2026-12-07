@@ -42,7 +42,11 @@ export interface Category {
 /** What deleting a Category changed, kept so the deletion can be undone */
 export interface DeletedCategory {
   category: Category;
-  /** Its place among the stored Categories */
+  /**
+   * Its place among the stored entries under the categories key, those that are not a Category
+   * counted: where restoreCategory puts it back in storage. Not its place on screen, as a read skips
+   * those entries
+   */
   index: number;
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
   movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
