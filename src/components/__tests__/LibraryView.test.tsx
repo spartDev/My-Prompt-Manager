@@ -304,6 +304,70 @@ describe('LibraryView', () => {
       expect(screen.getByRole('status')).toBeInTheDocument();
       expect(screen.getByText(/loading your prompts/i)).toBeInTheDocument();
     });
+
+    // My-Prompt-Manager-xhtx: the Library filter was disabled while the Library was read or written, so
+    // the review filter's pill could not take the keyboard as Review left with Analytics
+    it('keeps the Library filter at hand while the Library is read or written: no pill disabled, a press changes the filter', async () => {
+      const onLibraryFilterChange = vi.fn();
+      render(<LibraryView {...defaultProps} libraryFilter={{ kind: 'neverUsed' }} onLibraryFilterChange={onLibraryFilterChange} loading />);
+
+      for (const radio of screen.getAllByRole('radio')) {
+        expect(radio).toBeEnabled();
+      }
+      expect(screen.getByRole('button', { name: 'Clear the Never used filter' })).toBeEnabled();
+      await userEvent.click(screen.getByRole('radio', { name: 'Pinned' }));
+
+      expect(onLibraryFilterChange).toHaveBeenCalledWith({ kind: 'pinned' });
+    });
+
+    it('gives the keyboard to the active pill when asked while the Library is read, as Review asks it, and says it is done', () => {
+      const onLibraryFilterFocused = vi.fn();
+
+      render(<LibraryView {...defaultProps} libraryFilter={{ kind: 'neverUsed' }} focusLibraryFilter onLibraryFilterFocused={onLibraryFilterFocused} loading />);
+
+      expect(screen.getByRole('radio', { name: 'Never used' })).toHaveFocus();
+      expect(onLibraryFilterFocused).toHaveBeenCalledTimes(1);
+    });
+
+    describe('the Library read found empty', () => {
+      const emptied = { ...defaultProps, prompts: [], searchWithDebounce: createMockSearchWithDebounce([]) };
+      const writeFirst = (): HTMLElement => screen.getByRole('button', { name: /write your first prompt/i });
+
+      it('while a pill has the keyboard: the pill leaves with the Library filter, and "Write your first prompt" takes the keyboard', () => {
+        const { rerender } = render(<LibraryView {...defaultProps} libraryFilter={{ kind: 'neverUsed' }} loading />);
+        const pill = screen.getByRole('radio', { name: 'Never used' });
+        act(() => { pill.focus(); });
+
+        rerender(<LibraryView {...emptied} libraryFilter={{ kind: 'neverUsed' }} loading={false} />);
+
+        expect(pill).not.toBeInTheDocument();
+        expect(writeFirst()).toHaveFocus();
+      });
+
+      it('with the keyboard on no element, as at an opening: it stays there', () => {
+        const { rerender } = render(<LibraryView {...defaultProps} loading />);
+
+        rerender(<LibraryView {...emptied} loading={false} />);
+
+        expect(writeFirst()).toBeInTheDocument();
+        expect(document.body).toHaveFocus();
+      });
+
+      it('with the keyboard on a control that stays: it stays there', () => {
+        const elsewhere = document.createElement('button');
+        document.body.append(elsewhere);
+        try {
+          const { rerender } = render(<LibraryView {...defaultProps} loading />);
+          elsewhere.focus();
+
+          rerender(<LibraryView {...emptied} loading={false} />);
+
+          expect(elsewhere).toHaveFocus();
+        } finally {
+          elsewhere.remove();
+        }
+      });
+    });
   });
 
   describe('Prompt list', () => {

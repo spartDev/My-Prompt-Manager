@@ -5,10 +5,15 @@
  * then one pill per Category that holds a Prompt. Exactly one is active (see CONTEXT.md).
  */
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
 import type { Page } from '@playwright/test';
 
 import { expect, test } from '../fixtures/extension';
 import { LibraryPage } from '../pages/LibraryPage';
+import { animationsDone } from '../utils/animations';
+import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { tabNavigation } from '../utils/navigation';
 import { getSortedPromptTitles } from '../utils/sort-helpers';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
@@ -42,6 +47,37 @@ const openPopup = async (page: Page, extensionId: string): Promise<LibraryPage> 
 };
 
 const pillRow = (page: Page) => page.getByRole('radiogroup', { name: 'Library filter' });
+
+const SCREENSHOTS_DIR = process.env.LIBRARY_FILTER_SCREENSHOTS ?? 'test-results/library-filter';
+
+/** What the patch of the page holds: the write of the Prompts it waits on, and the way to let it go */
+interface HeldWrite {
+  held: boolean;
+  release?: () => void;
+}
+
+/** In the page, before its own scripts: the next write of the Prompts waits until the test lets it go */
+const holdTheNextPromptsWrite = (): void => {
+  const state: HeldWrite = { held: false };
+  (window as Window & { __heldWrite?: HeldWrite }).__heldWrite = state;
+  const local = chrome.storage.local;
+  const set = local.set.bind(local) as (items: Record<string, unknown>) => Promise<void>;
+  (local as unknown as { set: (items: Record<string, unknown>) => Promise<void> }).set = (items) => {
+    if (state.held || !Object.keys(items).includes('prompts')) {
+      return set(items);
+    }
+    state.held = true;
+    return new Promise((resolve, reject) => {
+      state.release = () => { set(items).then(resolve, reject); };
+    });
+  };
+};
+
+const writeHeld = (page: Page): Promise<boolean> =>
+  page.evaluate(() => (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.held === true);
+
+const releaseTheHeldWrite = (page: Page): Promise<void> =>
+  page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.release?.(); });
 
 test.describe('Library filter', () => {
   test.beforeEach(async ({ storage }) => {
@@ -216,6 +252,56 @@ test.describe('Library filter', () => {
       'Bug report', 'Meeting notes', 'Blog outline', 'Code review', 'Email reply', 'Paper summary'
     ]);
   });
+
+  // Review round 1 of My-Prompt-Manager-xhtx: the pills stay enabled while the Library is written, so
+  // the editor's way back gives the keyboard to the active Category's pill while the deletion of its
+  // last Prompt is still being written. The write landing takes that pill away: All takes the keyboard
+  // in the same commit. On the round 1 build it stayed on the document for good
+  for (const theme of ['light', 'dark'] as const) {
+    test(`the last Prompt of the active Category deleted from its editor, the write held past the sheet's exit (${theme}): the keyboard on the Category's pill while the write runs; the write let go, the pill leaves and All takes the keyboard, :focus-visible; never on the document from the write's end`, async ({ page, storage, extensionId }) => {
+      await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { theme } });
+      await page.addInitScript(holdTheNextPromptsWrite);
+      await page.setViewportSize({ width: 400, height: 500 });
+      const library = await openPopup(page, extensionId);
+      if (theme === 'dark') {
+        await expect(page.locator('html')).toHaveClass(/dark/);
+      } else {
+        await expect(page.locator('html')).not.toHaveClass(/dark/);
+      }
+      await library.selectLibraryFilter('Research');
+      await expect(library.getPromptCards()).toHaveCount(1);
+
+      // From the keyboard: Edit, Delete prompt, then Delete in the confirmation
+      await page.getByRole('button', { name: 'Edit Paper summary' }).press('Enter');
+      await page.getByRole('button', { name: 'Delete prompt' }).press('Enter');
+      await page.getByRole('button', { name: /^delete$/i }).press('Enter');
+
+      // The sheet has left, the deletion still being written: the way back has put the keyboard on
+      // the active filter's pill, Research, which still holds the Prompt
+      await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
+      expect(await writeHeld(page)).toBe(true);
+      const research = library.getLibraryFilterPill('Research');
+      await expect(research).toBeFocused();
+      await expect(page.getByText('Loading your prompts...')).toBeVisible();
+      await watchTheKeyboard(page);
+
+      await releaseTheHeldWrite(page);
+
+      const all = library.getLibraryFilterPill('All');
+      await expect(all).toBeFocused();
+      await expect(all).toHaveAttribute('aria-checked', 'true');
+      await expect(research).toHaveCount(0);
+      await expect(library.getPromptCards()).toHaveCount(PROMPTS.length - 1);
+      expect(await all.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+      expect((await storage.getPrompts()).map((prompt) => prompt.id)).not.toContain('paper-summary');
+      await expectNeverOnTheDocument(page, `All, Research's pill gone with its last Prompt (${theme})`);
+
+      await animationsDone(page);
+      await page.mouse.move(2, 498);
+      await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `all-after-category-emptied-${theme}.png`) });
+    });
+  }
 
   for (const theme of ['light', 'dark'] as const) {
     test(`proof screenshots in ${theme} mode`, async ({ page, storage, extensionId }, testInfo) => {
