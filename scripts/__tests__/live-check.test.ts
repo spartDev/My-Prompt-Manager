@@ -93,17 +93,21 @@ describe('judgeSlash with no field', () => {
 });
 
 describe('judgeLateToolbar', () => {
+  /** The Prompts button at (0, 0) with this placement and anchor, measured from no element: the judge reads only those two */
+  const iconState = (placement: string, anchor: string | null) =>
+    ({ placement, anchor, x: 0, y: 0, fromAnchor: null, anchorElement: null, beside: null, inComposer: null });
+
   it('passes when the Prompts button ends on the toolbar', () => {
-    expect(judgeLateToolbar({ placement: 'toolbar', anchor: '0', x: 0, y: 0 })).toEqual({ pass: true, detail: 'placement toolbar, anchor 0' });
+    expect(judgeLateToolbar(iconState('toolbar', '0'))).toEqual({ pass: true, detail: 'placement toolbar, anchor 0' });
   });
 
   it('fails on the Anchored overlay, and with no Prompts button', () => {
-    expect(judgeLateToolbar({ placement: 'overlay', anchor: null, x: 0, y: 0 })).toEqual({ pass: false, detail: 'placement overlay, anchor none' });
+    expect(judgeLateToolbar(iconState('overlay', null))).toEqual({ pass: false, detail: 'placement overlay, anchor none' });
     expect(judgeLateToolbar(null)).toEqual({ pass: false, detail: 'no Prompts button' });
   });
 
   it('passes on the Anchored overlay when it is the designed fallback, and says so', () => {
-    expect(judgeLateToolbar({ placement: 'overlay', anchor: null, x: 0, y: 0 }, 'fr'))
+    expect(judgeLateToolbar(iconState('overlay', null), 'fr'))
       .toEqual({ pass: true, detail: 'placement overlay, anchor none (the fallback of a chain read by English labels, page language fr)' });
     expect(judgeLateToolbar(null, 'fr')).toEqual({ pass: false, detail: 'no Prompts button' });
   });
