@@ -555,7 +555,8 @@ describe('storeStatus', () => {
 
     expect(result).toEqual({ ok: false, plan: { action: 'refuse', reason: expect.stringContaining('2.0.0 is in Store review (PENDING_REVIEW)') } });
     expect(store.requests()).toEqual(['GET fetchStatus']);
-    expect(lines).toContain(`A Submission of 1.9.1 would be refused: ${result.plan?.reason}`);
+    if (result.plan?.action !== 'refuse') { throw new Error('the plan is not a refusal'); }
+    expect(lines).toContain(`A Submission of 1.9.1 would be refused: ${result.plan.reason}`);
   });
 
   it("fails with Google's message verbatim when the call is refused", async () => {
