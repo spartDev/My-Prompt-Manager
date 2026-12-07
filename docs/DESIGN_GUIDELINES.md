@@ -747,7 +747,7 @@ The footer holds the Category, the Variables and the use count, then Copy and Sh
 <div className="mt-3 flex items-center gap-2">
   <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
     <span className="flex min-w-0 max-w-max grow basis-24">
-      <CategoryBadge category={category} size="sm" className="min-w-0" />
+      <CategoryBadge category={category} className="min-w-0" />
     </span>
     <span className="max-w-full truncate rounded-full px-2.5 py-1 text-xs font-semibold bg-subtle text-secondary">2 variables</span>
     <span className="ml-auto max-w-full truncate text-xs text-tertiary">Never used</span>
