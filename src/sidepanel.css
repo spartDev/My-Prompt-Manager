@@ -22,14 +22,29 @@ body {
 }
 
 /*
-  The Notification read whole (Toast.whole: the exit of the Welcome, two lines high, 238px wide) comes
-  down to the height of the Library's close button, at the header's top right: 24px in from the edge
-  (the header's p-6), 36px wide. In the side panel, the one surface with that button, it keeps 8px clear
-  of it: centered while it can be (from about 374px wide), moved left by what it must, never nearer the
-  left edge than its 16px room, which wins at 320px and leaves 6px (My-Prompt-Manager-h1dh).
-  `translate` adds to the transform of its entrance (toast-in, which centers it by translateX(-50%)):
-  in it, 50% is half the pill's width and 50vw half the side panel's.
+  The side panel, the one surface with a close button, has it at the top right of every Section's
+  header, in the band of a floating Notification: 24px in from the edge in the Library (ViewHeader's
+  p-6), 20px in Categories, Settings and Analytics (SectionHeader's px-5), 36px wide. A floating
+  Notification keeps 8px clear of the Library's, the nearer of the two. Error Loading Data has no close
+  button: ToastContainer's `centered` gives its pill neither rule.
+
+  toast-clear-close, on every floating pill: centered while it can be, moved left by what it must, never
+  nearer the left edge than its 16px room (My-Prompt-Manager-h1dh). `translate` adds to the transform of
+  its entrance (toast-in, which centers it by translateX(-50%)): in it, 50% is half the pill's width and
+  50vw half the side panel's.
+
+  toast-room-clear-close, on every floating pill whose text gives way where its room ends (all but the
+  one read whole): that room runs from 16px of the left edge to 8px short of the button, the side panel
+  less 84px, so a pill as wide as its room still keeps clear of it (My-Prompt-Manager-dclj). At 320px
+  that leaves its text 170px, 124px beside Undo, which cuts more of it (docs/DESIGN_GUIDELINES.md,
+  Notification; My-Prompt-Manager-2dqm). The pill read whole (Toast.whole, the exit of the Welcome: two
+  lines, 238px wide, never cut) keeps its width, as 236px would break its second line: at 320px it
+  stands from 16px to 254px, 6px from the button.
 */
 .toast-clear-close {
   translate: clamp(calc(16px - 50vw + 50%), calc(50vw - 68px - 50%), 0px) 0;
+}
+
+.toast-room-clear-close {
+  max-width: calc(100% - 84px);
 }

@@ -13,9 +13,11 @@
  *   button (My-Prompt-Manager-h1dh); "Your library is ready" (a Debug replay over Packs already in) as
  *   well. Screenshots in WELCOME_EXIT_SCREENSHOTS (test-results/welcome-exit when unset).
  * - The side panel's close button free all along the exit Notification (My-Prompt-Manager-h1dh): at
- *   320 x 600 and 360 x 600, light and dark, every pixel of the button's box is hit tested on every
- *   frame the Notification is in the document, and none reaches the pill; each reaches the button
- *   whenever it does with no Notification. A one-line Notification shown next stays centered. A click
+ *   320 x 600, 360 x 600 and 400 x 600, light and dark, every pixel of the button's box is hit tested on
+ *   every frame the Notification is in the document, and none reaches the pill; each reaches the button
+ *   whenever it does with no Notification. A one-line Notification shown next keeps clear of it too,
+ *   centered unless it must give way (My-Prompt-Manager-dclj, proven frame by frame in
+ *   tests/e2e/sidepanel/notification-close-button.spec.ts). A click
  *   on each corner, each edge and the centre of the button, while the Notification shows, reaches the
  *   button's close and never the pill, the pointer resting there never holds its time, and a real
  *   click on the corner the pill used to cover closes the side panel. The editor opened with New while
@@ -503,10 +505,14 @@ const expectSixSeconds = async (page: Page, timeline: ExitTimeline): Promise<voi
   await expect(page.getByTestId('toast')).toHaveCount(0);
 };
 
-/** Where the side panel's close button is checked free all along the exit Notification (My-Prompt-Manager-h1dh) */
+/**
+ * Where the side panel's close button is checked free all along the exit Notification
+ * (My-Prompt-Manager-h1dh): where the pill gives way to it, and at 400px, where it is centered
+ */
 const CLOSE_SURFACES = [
   { width: 320, height: 600 },
-  { width: 360, height: 600 }
+  { width: 360, height: 600 },
+  { width: 400, height: 600 }
 ] as const;
 
 /** A pixel of a control's box, hit tested at its centre */
@@ -866,7 +872,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
   // time, and a click there was lost. It keeps clear of the button now, every frame of its six seconds
   for (const { width, height } of CLOSE_SURFACES) {
     for (const theme of ['light', 'dark'] as const) {
-      test(`the side panel's close button stays free all along the exit Notification: no pixel of it under the pill in any frame, and a one-line Notification next stays centered (sidepanel ${String(width)} x ${String(height)}, ${theme})`, async ({ page, context, storage, extensionId }) => {
+      test(`the side panel's close button stays free all along the exit Notification: no pixel of it under the pill in any frame, and a one-line Notification next keeps clear of it too (sidepanel ${String(width)} x ${String(height)}, ${theme})`, async ({ page, context, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await context.grantPermissions(['clipboard-read', 'clipboard-write']);
         await page.setViewportSize({ width, height });
@@ -896,16 +902,19 @@ test.describe('Leaving the Welcome in the real extension', () => {
         expect(watch.controls.close.frames.length, 'frames with the close button').toBe(watch.frames);
         expectReachableThroughout('the close button', watch.controls.close, rest);
 
-        // No other Notification moves: a one-line one, the copy of the first card, stays centered
+        // A one-line Notification, the copy of the first card, keeps clear of the button too
+        // (My-Prompt-Manager-dclj): centered while it can be, moved left by what it must
         await firstCardCopy(page).click();
         const copied = page.getByTestId('toast');
         await expect(copied.getByText('Prompt copied', { exact: true })).toBeVisible();
         await animationsDone(page);
         const oneLine = boxOf(await copied.boundingBox(), 'the one-line Notification');
-        test.info().annotations.push({ type: 'one-line Notification (px)', description: JSON.stringify(oneLine) });
+        const close = boxOf(await page.locator(LIBRARY_CLOSE).boundingBox(), 'the close button');
+        test.info().annotations.push({ type: 'one-line Notification (px)', description: JSON.stringify({ oneLine, close }) });
         await fs.writeFile(path.join(EXIT_SCREENSHOTS_DIR, `close-button-free-sidepanel-${String(width)}x${String(height)}-${theme}.json`), `${JSON.stringify({ ...report, oneLine }, null, 2)}\n`);
         expect(oneLine.height, 'one line high').toBe(40);
-        expect(oneLine.left, 'the one-line Notification, centered').toBeCloseTo(width - oneLine.right, 0);
+        expect(oneLine.left, 'the one-line Notification, centered unless it gives way to the close button').toBeCloseTo(expectedPillLeft(oneLine, width, close), 0);
+        expect(close.left - oneLine.right, 'room between the one-line Notification and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
       });
     }
 

@@ -185,6 +185,34 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
     });
   });
 
+  // Code review of My-Prompt-Manager-dclj: in the side panel a floating Notification keeps clear of the
+  // close button (src/sidepanel.css). Error Loading Data has none, so the Notification over it stays
+  // centered, with its whole room, as in the popup
+  it('the Notification over Error Loading Data, which has no close button, stays centered: it carries neither rule that keeps clear of it', async () => {
+    await seed();
+    const user = userEvent.setup();
+    render(<App context="sidepanel" />);
+    // On the Library, which has the close button, a Notification keeps clear of it
+    await user.click((await screen.findAllByRole('button', { name: /^Copy content of / }))[0]);
+    expect(await screen.findByTestId('toast')).toHaveClass('toast-clear-close', 'toast-room-clear-close');
+
+    await user.click(screen.getByRole('tab', { name: 'Categories' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+    // The deletion itself goes through; the read of the Prompts after it fails
+    const storageManager = getMockStorageManager();
+    vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce({ category: work, index: 1, movedPrompts: [] });
+    storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+    await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+
+    expect(await screen.findByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Close/ })).not.toBeInTheDocument();
+    const notification = await screen.findByTestId('toast');
+    expect(notification).toHaveTextContent(/Category deleted|Couldn't delete Category/);
+    expect(notification).toHaveClass('fixed', 'left-1/2', 'max-w-[calc(100%-32px)]');
+    expect(notification).not.toHaveClass('toast-clear-close');
+    expect(notification).not.toHaveClass('toast-room-clear-close');
+  });
+
   describe('Try again shows that it reads, and says how it went (My-Prompt-Manager-p4y9)', () => {
     /** How long Try again waits for a read before it can be pressed again (RETRY_READ_BOUND_MS) */
     const BOUND_MS = 10_000;
