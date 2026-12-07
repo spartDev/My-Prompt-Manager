@@ -29,7 +29,7 @@ Category colors are **user data, not tokens**: each Category stores one hex colo
 
 ## Chip rule
 
-`getSoftBadgeColors(color, mode)` gives the colors of the soft chip (`<CategoryBadge variant="soft" />`, on Library cards). It works for any color, preset or custom.
+`getSoftBadgeColors(color, mode)` gives the colors of the soft chip (`<CategoryBadge />`, on Library cards). It works for any color, preset or custom.
 
 | | Light | Dark |
 |---|---|---|
