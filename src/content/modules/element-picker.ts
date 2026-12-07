@@ -905,7 +905,8 @@ export class ElementPicker {
   /**
    * Generate a unique selector for an element. It names an id or a `data-` attribute only when the
    * fingerprint would keep it (src/utils/pickedValues.ts), an ancestor's id included: a page's token,
-   * or a draft it copies into `data-draft`, never goes into the selector
+   * or a draft it copies into `data-draft`, goes into the selector only in a shape those rules keep
+   * (a token such as `deadbeef123`, a draft that is only `true` or `false`)
    */
   private generateSelector(element: Element): string {
     // Try ID first

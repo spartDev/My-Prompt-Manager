@@ -78,7 +78,7 @@ Instead of relying on brittle CSS selectors, we create a **unique fingerprint** 
 9. **Parent context** (parent ID, parent `data-testid`)
 10. **Sibling context** (position among same-type siblings)
 
-A value is kept only as `src/utils/pickedValues.ts` says: an id shaped as an identifier, never a token, a UUID or an e-mail address, and the other attributes from an allow-list. The list, and what happens to a fingerprint stored before it: [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3.
+A value is kept only as `src/utils/pickedValues.ts` says: an id shaped as an identifier, never a UUID or an e-mail address, nor a token unless it has the identifier's shape, each of its parts, between `-` or `_`, a lowercase word, words in camelCase or two to five capitals, with up to three digits after it, or a number of up to three digits (`deadbeef123` and `cafe-123` are kept; [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3), and the other attributes from an allow-list. The list, and what happens to a fingerprint stored before it: [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3.
 
 ### 2. Fingerprint Structure
 
@@ -187,8 +187,9 @@ const HIGH_CONFIDENCE_SCORE = 50; // High confidence match
    c. Score based on content
    d. Score based on context
    e. Score based on attributes
-3. Return element with highest score (if >= threshold), unless another element scores as high:
-   then there is no match, since the fingerprint keeps no text that would tell twins apart
+3. Return element with highest score (if >= threshold), unless another element scores as high, or
+   would with the place among siblings set aside: then there is no match, since the fingerprint
+   keeps no text that would tell twins apart, and a page can reorder siblings
 4. If no match, try fallback selector
 5. If still no match, return null
 ```
@@ -402,6 +403,10 @@ if (referenceElement) {
   caller uses the fallback selector (`injector.ts`, `placement-repair.ts`), and with no selector the
   button is placed as on a site with no pick. Since ticket My-Prompt-Manager-je37 a fingerprint keeps
   no text, so two buttons that differ only by their text tie (35 each with the same `name` and `type`)
+- The place among siblings (`siblingIndexMatch`, 3 points) never chooses on its own: when another
+  element would score as high as the best with that place set aside, `findElement` returns `null`
+  too. Two sibling buttons that differ only by their text are told apart by their place alone, and a
+  page that swaps them would give the button to the other one (CodeRabbit on PR #639)
 
 ### 4. No Matches
 

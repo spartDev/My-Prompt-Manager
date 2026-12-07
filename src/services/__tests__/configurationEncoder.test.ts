@@ -446,6 +446,21 @@ describe('ConfigurationEncoder', () => {
       });
     });
 
+    // CodeRabbit on PR #639, pass 2: an identifier was read only once sanitized, so ` prompt-input `
+    // was kept as `prompt-input`, a value the page never gave the element. The matcher compares it
+    // whole, so it no longer found the element picked, and could find another whose id it is
+    it('leaves out an identifier that is shaped as one only once sanitized, as stored it is not', async () => {
+      const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', {
+        ...storedFingerprint,
+        primary: { id: ' prompt-input ', dataTestId: '<b>composer-input</b>', dataId: 'composer\n', name: ' message', ariaLabel: 'Write a message' },
+        context: { ...storedFingerprint.context, parentId: ' composer-root ', parentDataTestId: '<i>composer</i>' }
+      }));
+
+      const kept = (await ConfigurationEncoder.decode(encoded)).positioning?.fingerprint;
+      expect(kept?.primary).toEqual({ ariaLabel: 'Write a message' });
+      expect(kept?.context).toEqual(keptFingerprint.context);
+    });
+
     it('refuses to export a site whose only selector names such a value: there is nothing left to place the button by', async () => {
       await expect(ConfigurationEncoder.encode(storedSite('textarea[data-draft="hello"]', undefined))).rejects.toMatchObject({
         code: 'VALIDATION_ERROR',

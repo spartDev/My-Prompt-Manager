@@ -50,6 +50,19 @@ const sanitizeWholeValue = (value: string, maxLength: number): string | undefine
   return sanitized.length > 0 && sanitized.length <= maxLength ? sanitized : undefined;
 };
 
+/**
+ * An identifier (an `id`, a test id, a `name`) keepsIdentifier keeps, read as stored and again once
+ * sanitized: sanitizing trims and strips tags, so ` composer ` would become `composer`, a value the
+ * page never gave the element, which the matcher would look for on another one
+ */
+const keptIdentifier = (value: unknown): string | undefined => {
+  if (typeof value !== 'string' || !keepsIdentifier(value)) {
+    return undefined;
+  }
+  const sanitized = sanitizeText(value);
+  return keepsIdentifier(sanitized) ? sanitized : undefined;
+};
+
 /** A label (`aria-label`, `placeholder`) keepsLabel keeps, read as stored and again once sanitized */
 const keptLabel = (value: unknown, maxLength: number): string | undefined => {
   if (typeof value !== 'string' || !keepsLabel(value)) {
@@ -167,8 +180,8 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
   const primarySource: Partial<ElementFingerprint['primary']> = input.primary ?? {};
   const primaryKeys = ['id', 'dataTestId', 'dataId', 'name'] as const;
   for (const key of primaryKeys) {
-    const value = sanitizeTextValue(primarySource[key], 160);
-    if (keepsIdentifier(value)) {
+    const value = keptIdentifier(primarySource[key]);
+    if (value) {
       sanitized.primary[key] = value;
     }
   }
@@ -196,8 +209,8 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
     const context: Partial<ElementFingerprint['context']> = input.context;
     const contextIdentifierKeys = ['parentId', 'parentDataTestId'] as const;
     for (const key of contextIdentifierKeys) {
-      const value = sanitizeTextValue(context[key], 160);
-      if (keepsIdentifier(value)) {
+      const value = keptIdentifier(context[key]);
+      if (value) {
         sanitized.context[key] = value;
       }
     }

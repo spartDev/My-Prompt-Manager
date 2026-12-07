@@ -14,7 +14,8 @@
  * code holds neither.
  *
  * Last, a pick of one of two buttons that differ only by their text, which its fingerprint fits
- * both: the button goes by the one its selector names (CodeRabbit on PR #639).
+ * both, and a pick of one of two sibling buttons that the page then swaps, which only their place
+ * told apart: the button goes by the one its selector names (CodeRabbit on PR #639).
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
@@ -288,5 +289,57 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     const [summarize, translate] = [target.getByRole('button', { name: 'Summarize' }), target.getByRole('button', { name: 'Translate' })];
     await expect(translate).toHaveAttribute('data-mpm-anchor-name', /.+/);
     await expect(summarize).not.toHaveAttribute('data-mpm-anchor-name');
+  });
+
+  // CodeRabbit on PR #639, pass 2: Send was picked second of two sibling buttons that differ only by
+  // their text and its class `SendAction`, which a pick does not keep as a pattern. The page now puts
+  // Send first: Attach stands at the place picked, and that place alone must not take the button
+  // there (35 to 32); the selector finds Send
+  test('a pick of one of two sibling buttons that the page then swaps places the button by the one picked', async ({ context, storage }) => {
+    const swappedBody = /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Team notes</title></head>
+  <body>
+    <main>
+      <textarea class="composer-box" placeholder="Write a note"></textarea>
+      <div class="actions">
+        <button type="button" name="action" class="SendAction">Send</button>
+        <button type="button" name="action">Attach</button>
+      </div>
+    </main>
+  </body>
+</html>
+`;
+    // As this release stores a pick of Send made while Attach came first: no text, no class pattern,
+    // and the selector the picker builds for it
+    const pickedSend: CustomSite = {
+      hostname: CUSTOM_SITE_HOSTNAME,
+      displayName: 'Team notes',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: {
+        mode: 'custom',
+        placement: 'after',
+        selector: 'button.SendAction',
+        fingerprint: {
+          primary: { name: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingIndex: 1, siblingCount: 2, depth: 4 },
+          attributes: {},
+          meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+        }
+      }
+    };
+    await seedLibrary(storage, { prompts: [note] });
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [pickedSend] } });
+
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/44`, swappedBody);
+
+    await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
+    const [send, attach] = [target.getByRole('button', { name: 'Send', exact: true }), target.getByRole('button', { name: 'Attach', exact: true })];
+    await expect(send).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(attach).not.toHaveAttribute('data-mpm-anchor-name');
   });
 });

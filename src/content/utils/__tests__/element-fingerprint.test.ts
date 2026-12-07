@@ -268,6 +268,75 @@ describe('ElementFingerprintGenerator', () => {
         expect(generator.findElement(generator.generate(send))).toBe(send);
       });
     });
+
+    // CodeRabbit on PR #639, pass 2: two sibling buttons that differ only by their text and by a
+    // class a pick does not keep as a pattern (`SendAction`). Send, picked second, took the 3 points
+    // of its place among its siblings; once the page puts it first, Attach stands at that place and
+    // scored 35 to Send's 32, so the button went by Attach. Their place alone does not tell which one
+    // was picked: the selector, `button.SendAction`, does
+    describe('siblings that only their place among them tells apart', () => {
+      const toolbar = (sendClass: string, order: 'attach-first' | 'send-first') => {
+        container.innerHTML = '';
+        const holder = document.createElement('div');
+        const button = (text: string) => {
+          const element = document.createElement('button');
+          element.type = 'button';
+          element.name = 'action';
+          element.textContent = text;
+          return element;
+        };
+        const attach = button('Attach');
+        const send = button('Send');
+        send.className = sendClass;
+        holder.append(...(order === 'attach-first' ? [attach, send] : [send, attach]));
+        container.appendChild(holder);
+        return { attach, send };
+      };
+
+      it('finds neither once the page has swapped them, though the other now stands at the place picked', () => {
+        const picked = generator.generate(toolbar('SendAction', 'attach-first').send);
+        toolbar('SendAction', 'send-first');
+
+        expect(generator.findElement(picked)).toBeNull();
+      });
+
+      it('finds neither in the order they were picked in either: the place is all that tells them apart', () => {
+        const { send } = toolbar('SendAction', 'attach-first');
+
+        expect(generator.findElement(generator.generate(send))).toBeNull();
+      });
+
+      it('finds neither when the place picks one and a value the pick keeps picks the other', () => {
+        // `send-action` is kept as a class pattern: 2 points, against the place's 3
+        const picked = generator.generate(toolbar('send-action', 'attach-first').send);
+        toolbar('send-action', 'send-first');
+
+        expect(generator.findElement(picked)).toBeNull();
+      });
+
+      it('finds neither when the first matches a value the pick keeps and another as many points with its place', () => {
+        // The first button matches the test id (35, no place); the second of the toolbar has none,
+        // but stands at the place picked among as many siblings (32 + 3 = 35): a tie at the best score
+        const picked: ElementFingerprint = {
+          primary: { name: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingIndex: 1, siblingCount: 2 },
+          attributes: { 'data-qa': 'send' },
+          meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+        };
+        container.innerHTML = '<div><button type="button" name="action" data-qa="send">Send</button></div>'
+          + '<div><button type="button" name="action">Attach</button><button type="button" name="action">Share</button></div>';
+
+        expect(generator.findElement(picked)).toBeNull();
+      });
+
+      it('finds the one picked while it stays where it was, when a value the pick keeps names it alone', () => {
+        const { send } = toolbar('send-action', 'attach-first');
+
+        expect(generator.findElement(generator.generate(send))).toBe(send);
+      });
+    });
   });
 
   // My-Prompt-Manager-je37, AC3: a fingerprint stored before the change keeps the page's address and
@@ -351,9 +420,11 @@ describe('ElementFingerprintGenerator', () => {
         const btn = document.createElement('button');
         btn.className = 'common-btn';
         btn.textContent = `Button ${i}`;
-        // Add stable attributes to enable reliable element identification
+        // Add stable attributes to enable reliable element identification: a pick keeps no text
+        // (ticket My-Prompt-Manager-je37), and the place among siblings alone chooses none
         btn.setAttribute('type', 'button');
         btn.setAttribute('role', 'button');
+        btn.setAttribute('data-testid', `button-${String(i)}`);
         container.appendChild(btn);
         elements.push(btn);
       }

@@ -49,7 +49,8 @@ import { debug, warn } from './logger';
  *    - Useful when multiple similar elements exist
  *    - `parentId` (6 pts): Parent container ID - provides strong context
  *    - `parentDataTestId` (5 pts): Parent test ID - testing-friendly context
- *    - `siblingIndexMatch` (3 pts): Position among siblings - can shift
+ *    - `siblingIndexMatch` (3 pts): Position among siblings - can shift, so it never chooses
+ *      between two elements on its own (findElement)
  *    - `siblingCountMatch` (2 pts): Total sibling count - weakest signal
  *
  * 5. OTHER ATTRIBUTES (5 points each): test ids, switches and ARIA tokens
@@ -163,6 +164,14 @@ const MAX_SEMANTIC_CLASS_LENGTH = 30;
 // Performance threshold for slow fingerprint matching (milliseconds)
 const SLOW_MATCHING_THRESHOLD_MS = 50;
 
+/** How well an element matches a fingerprint */
+interface MatchScore {
+  /** The points of every value of the fingerprint the element matches */
+  score: number;
+  /** The part of score its place among its siblings gives (siblingIndexMatch), which a page can change */
+  place: number;
+}
+
 export class ElementFingerprintGenerator {
   /**
    * Generate a comprehensive fingerprint for an HTML element.
@@ -170,8 +179,8 @@ export class ElementFingerprintGenerator {
    * The fingerprint captures multiple stable attributes including IDs, ARIA labels,
    * data attributes, and structural context. This multi-attribute approach provides
    * robustness against DOM changes and A/B testing. It keeps only what the rules of
-   * src/utils/pickedValues.ts keep: neither the page's address nor the element's text,
-   * which can be what the user typed, and no value that is not shaped as an identifier.
+   * src/utils/pickedValues.ts keep: it records neither the page's address nor the element's
+   * text, which can be what the user typed, and keeps an identifier only when it is shaped as one.
    *
    * @param element - The HTML element to fingerprint
    * @returns An ElementFingerprint object containing primary, secondary, content,
@@ -217,12 +226,15 @@ export class ElementFingerprintGenerator {
    *
    * Uses a scoring system to match elements against the fingerprint's attributes.
    * Only returns elements with a confidence score of at least MIN_CONFIDENCE_SCORE (30), and only
-   * when no other element scores as high: with a tie, it finds none, and the caller falls back to
-   * the pick's selector. Performance is monitored and logged if matching takes longer than 50ms.
+   * when no other element scores as high, with or without the points of the place among its
+   * siblings: with a tie, it finds none, and the caller falls back to the pick's selector. A page can
+   * reorder siblings, so their place alone never chooses between two elements that match the
+   * fingerprint's other values as well. Performance is monitored and logged if matching takes
+   * longer than 50ms.
    *
    * @param fingerprint - The element fingerprint to search for
    * @returns The best matching HTML element if found with sufficient confidence and alone at its
-   *          score, null otherwise
+   *          score, its place set aside or not, null otherwise
    *
    * @example
    * ```typescript
@@ -252,26 +264,20 @@ export class ElementFingerprintGenerator {
       candidates: candidates.length
     });
 
-    let bestMatch: HTMLElement | null = null;
-    let bestScore = 0;
-    // Another candidate scores as high as bestMatch: a pick keeps no text (ticket
-    // My-Prompt-Manager-je37), so twins that differ only by their text tie, and the first of them
-    // is no more the picked one than the others
-    let tied = false;
-
     // Score each candidate
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i] as HTMLElement;
-      const score = this.calculateMatchScore(candidate, fingerprint);
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestMatch = candidate;
-        tied = false;
-      } else if (score === bestScore && bestMatch) {
-        tied = true;
-      }
-    }
+    const scored = Array.from(candidates, (candidate) => {
+      const element = candidate as HTMLElement;
+      return { element, ...this.calculateMatchScore(element, fingerprint) };
+    });
+    const best = scored.reduce<(typeof scored)[number] | null>((top, entry) => (!top || entry.score > top.score ? entry : top), null);
+    const bestMatch = best?.element ?? null;
+    const bestScore = best?.score ?? 0;
+    // Another candidate scores as high as the best, or would with the place among siblings set
+    // aside: a pick keeps no text (ticket My-Prompt-Manager-je37), so twins that differ only by their
+    // text tie, and the first of them, or the one that now stands at the place picked, is no more the
+    // picked one than the others
+    const tied = best !== null && scored.some((entry) => entry !== best
+      && (entry.score === best.score || entry.score - entry.place >= best.score - best.place));
 
     const duration = performance.now() - startTime;
 
@@ -418,7 +424,8 @@ export class ElementFingerprintGenerator {
 
   /**
    * Extract the other attributes a pick keeps: test ids, switches and ARIA tokens (keepsAttribute).
-   * An attribute where the page may copy what the user types, such as `data-draft`, is not one.
+   * An attribute where the page may copy what the user types, such as `data-draft`, is kept only as
+   * a switch (its value empty, `true` or `false`).
    */
   private extractStableAttributes(element: HTMLElement): { [key: string]: string } {
     const attributes: { [key: string]: string } = {};
@@ -522,12 +529,13 @@ export class ElementFingerprintGenerator {
   private calculateMatchScore(
     element: HTMLElement,
     fingerprint: ElementFingerprint
-  ): number {
+  ): MatchScore {
     let score = 0;
+    let place = 0;
 
     // Tag name MUST match (required)
     if (element.tagName.toLowerCase() !== fingerprint.secondary.tagName) {
-      return 0;
+      return { score: 0, place: 0 };
     }
     score += MATCH_WEIGHTS.tagName;
 
@@ -623,7 +631,8 @@ export class ElementFingerprintGenerator {
         const currentIndex = siblings.indexOf(element);
         
         if (currentIndex === fingerprint.context.siblingIndex) {
-          score += MATCH_WEIGHTS.siblingIndexMatch;
+          place = MATCH_WEIGHTS.siblingIndexMatch;
+          score += place;
         }
 
         if (siblings.length === fingerprint.context.siblingCount) {
@@ -652,7 +661,7 @@ export class ElementFingerprintGenerator {
       }
     }
 
-    return score;
+    return { score, place };
   }
 
   /**

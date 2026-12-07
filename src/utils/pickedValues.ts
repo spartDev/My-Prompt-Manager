@@ -1,6 +1,8 @@
 /**
- * What the Element picker keeps of the element a user picks: the names the page's authors gave it,
- * never what the page holds for the user (docs/ELEMENT_PICKER_SECURITY.md, section 3). The
+ * What the Element picker keeps of the element a user picks: values shaped as the names a page's
+ * authors give an element, in the attributes that hold them (docs/ELEMENT_PICKER_SECURITY.md, section
+ * 3). The rules read a value's shape and attribute, not where the page took it from, so a value the
+ * page made from the user's data passes when it has a kept shape. The
  * fingerprint (src/content/utils/element-fingerprint.ts) and the fallback selector (generateSelector
  * in src/content/modules/element-picker.ts) keep a value only through these rules, and a Custom
  * site's configuration code applies them again, in and out (sanitizePositioning in
@@ -20,8 +22,9 @@ const IDENTIFIER_CHARACTERS = /^[A-Za-z][A-Za-z0-9_-]*$/;
 /**
  * A part of an identifier, between two `-` or `_`: a lowercase word, or words in camelCase (each one
  * after the first a capital and at least two lowercase letters), or two to five capitals, followed by
- * up to three digits; or a number of up to three digits. A random token mixes letters and digits, or
- * capitals and lowercase letters, in a way no such part does.
+ * up to three digits; or a number of up to three digits. Most random tokens mix letters and digits,
+ * or capitals and lowercase letters, in a way no such part does; one that does not, such as
+ * `deadbeef123`, passes.
  */
 const IDENTIFIER_PART = /^(?:(?:[a-z]+|[A-Z][a-z]*)(?:[A-Z][a-z]{2,})*|[A-Z]{2,5})[0-9]{0,3}$|^[0-9]{1,3}$/;
 
@@ -29,8 +32,10 @@ const IDENTIFIER_PART = /^(?:(?:[a-z]+|[A-Z][a-z]*)(?:[A-Z][a-z]{2,})*|[A-Z]{2,5
  * Whether a value is shaped as an identifier a page's authors write to name an element
  * (`prompt-textarea`, `chatInput`, `send_button`, `mat-input-0`): up to 48 characters, a letter
  * then letters, digits, `-` and `_`, each part between them as IDENTIFIER_PART says, up to 24
- * characters. Refused, among others: an e-mail address, an address, a JWT, a UUID, a hex or base64
- * token, a number of four digits or more, and any text with a space.
+ * characters. Refused, among others: an e-mail address, an address, a JWT, a UUID, a run of four
+ * digits or more, any text with a space, and a hex or base64 token with a part that mixes letters and
+ * digits otherwise; one whose every part is letters followed by up to three digits (`deadbeef`,
+ * `deadbeef123`) passes.
  */
 export function isIdentifierShaped(value: string): boolean {
   if (value.length > MAX_IDENTIFIER_LENGTH || !IDENTIFIER_CHARACTERS.test(value)) {
@@ -97,7 +102,10 @@ const ARIA_TOKENS: ReadonlySet<string> = new Set([
  * other than `aria-label` (kept with the identifiers) whose value is an ARIA token, or, for one that
  * names other elements, ids a pick keeps. Nothing else: an attribute where the page may copy a draft
  * (`data-draft`, `data-value`), hold a record's id or a token (`data-state`), or a framework's state
- * (`ng-reflect-*`) is not kept.
+ * (`ng-reflect-*`) is not on the list: an attribute that is neither `data-` nor `aria-` is never
+ * kept, and a `data-` one only as a switch, so a draft that is only `true` or `false` in `data-draft`
+ * is kept. An attribute that names other elements keeps a draft whose every word is an identifier
+ * (`aria-describedby="merger closes friday"`).
  */
 export function keepsAttribute(name: string, value: string): boolean {
   const lowered = name.toLowerCase();
