@@ -13,11 +13,25 @@ How the tests are set up and run, and the gotchas the config files do not explai
 
 Other commands: `npm run test:coverage` (what CI runs, with the coverage threshold), `npm run test:ui`, `npx vitest <path>` for one file. "Done means green" in `AGENTS.md` lists the checks a change must pass.
 
+## What `npm run typecheck` checks
+
+`tsc` checks the TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`) of `src/` through `tsconfig.json`, of `tests/e2e/` through `tests/e2e/tsconfig.json`, and of `scripts/__tests__/` and `.github/scripts/__tests__/` through `tsconfig.node.json`, but those below; `tsconfig.node.json` also takes the `.ts` files directly in `scripts/composers/` and `scripts/store-images/`. Vitest and Playwright also run test files that `tsc` does not check:
+
+- A test outside those folders, but for a `.ts` one directly in `scripts/composers/` or `scripts/store-images/`: Vitest takes a `*.test.*` or `*.spec.*` file anywhere but `node_modules/`, `.git/`, `tests/e2e/`, `.worktrees/` and `.claude/`, so one at the root, beside a script in `scripts/`, in another folder of `tests/`, or a `.mts` one in `scripts/composers/` runs unchecked. Put a unit test under `src/`, and a script's test in `scripts/__tests__/`.
+- A test in JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`): `allowJs` is off, so `tsc` takes no JavaScript file. Write tests in TypeScript.
+- A file whose name starts with a dot, or any file in a folder whose name does (`.cases/x.test.ts`), at any depth: TypeScript's wildcards skip them. `.github/scripts/__tests__/` is checked only because `tsconfig.node.json` names it. The wildcards skip as well any file in a folder named `bower_components` or `jspm_packages`, as they skip `node_modules/`.
+- A `.tsx` beside a `.ts` of the same name (`x.test.ts` and `x.test.tsx`): `tsc` keeps the `.ts` only.
+- A `.ts` test whose name holds `.d.` (`x.d.test.ts`): TypeScript reads it as a declaration file, and `skipLibCheck` skips those.
+
+My-Prompt-Manager-ad98 tracks a guardrail test that would catch all of these.
+
+Vitest does not transform `.cts` (Vite's TypeScript transform takes `.ts`, `.mts` and `.tsx`), so TypeScript syntax in a `.cts` test fails to parse: write a unit test in `.ts`, `.tsx` or `.mts`.
+
 ## Vitest
 
 The config is `vitest.config.ts`; read it for the exact settings. What matters when you write a test:
 
-`npm run typecheck` checks the tests of `src/` through `tsconfig.json`, and every file of `scripts/__tests__/` and `.github/scripts/__tests__/` through `tsconfig.node.json`, whatever its extension (`.ts`, `.mts`, `.cts`, `.tsx`). A test there that imports a `.mjs` script needs the script's declarations beside it, as `scripts/check-deps.d.mts` gives them for `scripts/check-deps.mjs`; without them the import fails with TS7016.
+A test that imports a `.mjs` script needs the script's declarations beside it, as `scripts/check-deps.d.mts` gives them for `scripts/check-deps.mjs`; without them the import fails with TS7016.
 
 ### Environment: happy-dom by default
 
