@@ -168,7 +168,7 @@ const PromptCard: FC<PromptCardProps> = ({
           {category ? (
             // Counts 6rem when the line breaks, then grows into the room left, never past its name
             <span className="flex min-w-0 max-w-max grow basis-24">
-              <CategoryBadge category={category} variant="soft" size="sm" className="min-w-0" />
+              <CategoryBadge category={category} size="sm" className="min-w-0" />
             </span>
           ) : null}
           {variableCount > 0 ? (

@@ -70,7 +70,7 @@ A failed read of the Library, its Prompts or its Categories, replaces the Sectio
 | `src/components/SearchBar.tsx` | The search field of the Library, a pill with the badge of its shortcut or a clear button. Presentation only: the debounce is in `useSearchWithDebounce`, the Cmd/Ctrl+K shortcut in `App` |
 | `src/components/emptyStates/EmptyState.tsx` | The base of an empty state: illustration, title, explanation, actions. `LibraryEmpty` (no Prompt) and `CategoriesEmpty` (only the Default Category, with the starter Categories) build on it. A starter tapped creates its Category at once; while it is created every starter keeps the keyboard, `aria-disabled` at full strength, a press doing nothing, the one tapped with the spinner (the Loading State of DESIGN_GUIDELINES.md, `useBusyButton`, My-Prompt-Manager-tg6l); `analytics/StatsEmpty.tsx` (no Insertion in the period) has its own shape. The conditions are the selectors of `src/utils/emptyStates.ts` |
 | `src/components/SearchEmptyState.tsx` | What a search that finds nothing shows: the search, Create it (the editor opens titled with it) and, under a Library filter, Search all prompts |
-| `src/components/CategoryBadge.tsx` | A Category name on its color, with readable text contrast |
+| `src/components/CategoryBadge.tsx` | The Category chip of a Library card: its name on a pale tint of its color, readable in light and dark; display only |
 
 ### Shared primitives
 
