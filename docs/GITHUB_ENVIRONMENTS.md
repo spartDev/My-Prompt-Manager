@@ -154,7 +154,7 @@ The provider of step 4 needs no change: it names the repository by its ID, which
 
 ## 6. Add the service account in the Developer Dashboard
 
-In the [Developer Dashboard](https://chrome.google.com/webstore/devconsole), signed in as the publisher's owner, open **Publisher > Settings > Service account** (in French, **Éditeur > Paramètres > Compte de service**), click **Add a service account**, and enter the service account's e-mail (printed at step 3). The **Account** part of the menu holds only Profile and Notifications: the service account is not there.
+In the [Developer Dashboard](https://chrome.google.com/webstore/devconsole), signed in as the publisher's owner, open **Publisher > Settings > Service account** (in French, **Éditeur > Paramètres > Compte de service**), click **Add a service account**, and enter the service account's e-mail (printed at step 3). With more than one publisher, switch to the one that owns the extension first: a service account added to another publisher cannot manage this extension, and every call answers 403. The **Account** part of the menu holds only Profile and Notifications: the service account is not there.
 
 Only one service account fits per publisher. If the section already shows one, it is the account the store trusts today: the e-mail of step 3 must take its place, once you know nothing else publishes with the old one.
 
@@ -163,7 +163,7 @@ This link is what lets the service account manage the publisher's items; without
 ## 7. The publisher ID and the extension ID
 
 - **Publisher ID**: in the Developer Dashboard, **Publisher > Settings** (**Éditeur > Paramètres**). With more than one publisher, switch to this one first.
-- **Extension ID**: the ID of the store item, 32 letters from a to p. It is on the item's **Package** tab in the Developer Dashboard, and it ends the item's store URL, `https://chromewebstore.google.com/detail/<name>/<extension-id>`. Do not read it from a build you loaded yourself: a build loaded unpacked gets another ID, because `manifest.json` has no `key`, and that ID has no store item. `chrome://extensions` shows the store item's ID only on the copy installed from the store.
+- **Extension ID**: the ID of the store item, 32 letters from a to p. It is on the item's **Package** tab in the Developer Dashboard, and it is the last path segment of the item's store URL, before any `?` (such as `?hl=fr`): `https://chromewebstore.google.com/detail/<name>/<extension-id>`. Do not read it from a build you loaded yourself: a build loaded unpacked gets another ID, because `manifest.json` has no `key`, and that ID has no store item. `chrome://extensions` shows IDs only with **Developer mode** on, and the store item's ID only on the copy installed from the store.
 
 Check the extension ID: `https://chromewebstore.google.com/detail/<extension-id>` must open the extension's store page. Then put both IDs in the values file.
 
@@ -191,26 +191,36 @@ gh api -X POST "repos/$REPO/environments/chrome-webstore/deployment-branch-polic
 
 The environment holds no secret.
 
-Check it before step 9: the owner as its only reviewer, custom deployment policies, and the two policies.
+Check it before step 9: the owner as its only reviewer, allowed to approve the runs they start, custom deployment policies, and the two policies. The check only reads; it changes nothing.
 
 ```sh
 . ~/.config/my-prompt-manager/cws-setup.sh
 gh api "repos/$REPO/environments/chrome-webstore" \
-  --jq '(.protection_rules[] | select(.type == "required_reviewers") | .reviewers[] | "reviewer \(.reviewer.login)"), "custom_branch_policies \(.deployment_branch_policy.custom_branch_policies)"'
-gh api "repos/$REPO/environments/chrome-webstore/deployment-branch-policies" --jq '.branch_policies[] | "\(.type) \(.name)"'
+  --jq '(.protection_rules[] | select(.type == "required_reviewers") | (.reviewers[] | "reviewer \(.reviewer.login)"), "prevent_self_review \(.prevent_self_review)"), "custom_branch_policies \(.deployment_branch_policy.custom_branch_policies)"'
+gh api "repos/$REPO/environments/chrome-webstore/deployment-branch-policies" \
+  --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | .[]'
 ```
 
-It must print these four lines, and only these, with your GitHub login in place of `<owner-login>`:
+It must print these five lines, in this order, and only these, with your GitHub login in place of `<owner-login>`. The second command sorts the policies, so their order does not depend on the order they were added in. In a terminal, `gh` may also print a notice that a newer `gh` exists: it is not part of the check.
 
 ```text
 reviewer <owner-login>
+prevent_self_review false
 custom_branch_policies true
 branch main
 tag v*
 ```
 
-- The first two lines differ: run the `PUT` block again, then this check.
-- The line `tag v*` is missing: no tag may deploy to the environment, and the Submission job of every Release fails before it reaches the store. The line `branch main` is missing: the rehearsal of step 10 fails the same way. Run the policies block (the two `POST`) again, then this check.
+- One of the first three lines differs, or a second `reviewer` line appears: run the `PUT` block again, then this check. The `PUT` sets the reviewers to the owner alone and `prevent_self_review` back to `false`.
+- The line `tag v*` is missing: no tag may deploy to the environment, and the Submission job of every Release fails before its first step (Troubleshooting). The line `branch main` is missing: the rehearsal of step 10 fails the same way. Run the policies block (the two `POST`) again, then this check.
+- Any other `branch` or `tag` line, such as `branch *` added in the repository's settings: a workflow run on a branch or tag that policy admits may use the environment, and with it the Google identity that can publish, with only the owner's approval left to stop it. Delete the policy: in **Settings > Environments > chrome-webstore**, under **Deployment branches and tags**, or with the API. The first command below prints each policy's ID before its type and name; put the extra policy's ID in place of `<policy-id>` in the second, then run this check again.
+
+```sh
+. ~/.config/my-prompt-manager/cws-setup.sh
+gh api "repos/$REPO/environments/chrome-webstore/deployment-branch-policies" \
+  --jq '.branch_policies[] | "\(.id) \(.type) \(.name)"'
+gh api -X DELETE "repos/$REPO/environments/chrome-webstore/deployment-branch-policies/<policy-id>"
+```
 
 ## 9. The four repository variables
 
@@ -249,6 +259,7 @@ The **🔎 Chrome Web Store Status** job then waits for approval: open the run i
 
 | Where it fails | What it says | Cause |
 | --- | --- | --- |
+| 🔎 Chrome Web Store Status or 🚀 Chrome Web Store Submission, before its first step | the job fails without running a step: the `chrome-webstore` environment refuses the run's branch or tag. No run of this repository has been refused yet, so GitHub's exact message is not quoted here | the environment's deployment policies do not admit the run's ref: no `tag v*` policy (a Release's Submission), no `branch main` policy (the rehearsal's status job), or no custom policies at all. Run the check of step 8 and follow its remedy, then **Re-run failed jobs** |
 | 🔑 Authenticate to Google Cloud | the credential is rejected by the attribute condition | the job is not in the `chrome-webstore` environment, or the repository ID in the condition is wrong (step 4) |
 | 🔑 Authenticate to Google Cloud | `Permission 'iam.serviceAccounts.getAccessToken' denied` | the binding of step 5 is missing, not applied yet (wait 5 minutes), or names another subject: after a rename or a transfer of the repository, or since `use_immutable_subject` turned `true` (step 5) |
 | 🔑 Authenticate to Google Cloud | an API is not enabled | step 2 |
