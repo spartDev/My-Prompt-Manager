@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -383,7 +383,31 @@ describe('with a directory', () => {
       expect(readRequests([file]).map((each) => each.role)).toEqual(['main', 'compact']);
     });
 
-    it('answers success to what it does not keep, and writes no file for it', async () => {
+    it('has its file from the start, empty', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file);
+      await sink.close();
+
+      expect(readFileSync(file, 'utf8')).toBe('');
+      expect(sink.failure()).toBeUndefined();
+    });
+
+    it('remembers the first write that failed, and goes on answering', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const full = () => {
+        throw new Error('disk full');
+      };
+      const sink = await startSink(file, full);
+
+      const response = await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest())));
+      await sink.close();
+
+      expect(response.status).toBe(200);
+      expect(sink.failure()).toBe('disk full');
+      expect(sink.received()).toEqual({ api_request: 1 });
+    });
+
+    it('answers success to what it does not keep, and leaves its file empty', async () => {
       const file = path.join(dir, 'session.jsonl');
       const sink = await startSink(file);
 
@@ -397,7 +421,7 @@ describe('with a directory', () => {
 
       expect(statuses).toEqual([200, 200, 200, 200]);
       expect(sink.received()).toEqual({ api_error: 1 });
-      expect(existsSync(file)).toBe(false);
+      expect(readFileSync(file, 'utf8')).toBe('');
     });
   });
 
@@ -425,6 +449,15 @@ describe('with a directory', () => {
 
       expect(await main(['report', first, second], { dir, write: output.write })).toBe(0);
       expect(output.text()).toContain('2 API requests, 366,500 tokens, $4.50');
+    });
+
+    it('reports the files named without looking for the last session', async () => {
+      const [named, notADirectory, output] = [path.join(dir, 'a.jsonl'), path.join(dir, 'file'), written()];
+      writeFileSync(named, `${JSON.stringify(SESSION[0])}\n`);
+      writeFileSync(notADirectory, '');
+
+      expect(await main(['report', named], { dir: notADirectory, write: output.write })).toBe(0);
+      expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
     });
 
     it('reports the last session when no file is named, and says so when there is none', async () => {
@@ -468,6 +501,12 @@ describe('with a directory', () => {
         .then(() => process.exit(3), () => process.exit(8));
     `;
 
+    /** The same, posting its export twice, one request after the other. */
+    const POSTS_TWICE = `
+      const post = () => fetch(process.env.OTEL_EXPORTER_OTLP_ENDPOINT + '/v1/logs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: process.env.TELEMETRY_TEST_EXPORT });
+      post().then(post).then(() => process.exit(3), () => process.exit(8));
+    `;
+
     afterEach(() => {
       for (const name of ENV) {
         delete process.env[name];
@@ -495,7 +534,7 @@ describe('with a directory', () => {
       await run([process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write });
 
       expect(output.text()).toBe('\nNo API request recorded.\nEvents received: user_prompt x1, api_error x2.\n');
-      expect(existsSync(path.join(dir, FILE))).toBe(false);
+      expect(readFileSync(path.join(dir, FILE), 'utf8')).toBe('');
     });
 
     it('lets the command finish and says so when the requests cannot be kept', async () => {
@@ -506,8 +545,48 @@ describe('with a directory', () => {
       const code = await run([process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write, warn: warnings.write });
 
       expect(code).toBe(3);
-      expect(warnings.text()).toMatch(/^Could not keep this session's requests: EISDIR/);
+      expect(warnings.text()).toMatch(/^Could not keep every request of this session, so its report is incomplete: EISDIR/);
       expect(output.text()).toBe('\nNo API request recorded.\nEvents received: api_request x1.\n');
+    });
+
+    it('reports what it kept when a later write fails, and says the report is incomplete', async () => {
+      process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest()));
+      const [output, warnings] = [written(), written()];
+      const calls: string[] = [];
+      /* The file's creation and the first export are written, the second export is not */
+      const fillsUp = (file: string, text: string) => {
+        calls.push(text);
+        if (calls.length > 2) {
+          throw new Error('disk full');
+        }
+        appendFileSync(file, text);
+      };
+
+      const code = await run([process.execPath, '-e', POSTS_TWICE], { dir, now: NOW, write: output.write, warn: warnings.write, append: fillsUp });
+
+      expect(code).toBe(3);
+      expect(warnings.text()).toBe('Could not keep every request of this session, so its report is incomplete: disk full\n');
+      expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
+    });
+
+    it('makes a session without a request the last session, which `report` then shows', async () => {
+      writeFileSync(path.join(dir, '2026-12-05T10-00-00-000Z-977.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+      const [output, report] = [written(), written()];
+
+      await run([process.execPath, '-e', ''], { dir, now: NOW, write: output.write });
+
+      expect(await main(['report'], { dir, write: report.write })).toBe(0);
+      expect(report.text()).toBe('No API request recorded.\n');
+    });
+
+    it('exits 127 for a command name that cannot be one, the receiver closed', async () => {
+      const [output, warnings] = [written(), written()];
+
+      const code = await run([''], { dir, now: NOW, write: output.write, warn: warnings.write });
+
+      expect(code).toBe(127);
+      expect(warnings.text()).toMatch(/^Could not start : /);
+      expect(output.text()).toBe('\nNo API request recorded.\nEvents received: none.\n');
     });
 
     it('says that nothing came from a command that sent nothing', async () => {
@@ -536,18 +615,19 @@ describe('with a directory', () => {
       /** The same, counting its interrupts first: it ends a moment after the first, so that a second one would be counted. */
       const COUNTS = `let seen = 0; process.on('SIGINT', () => { seen += 1; require('node:fs').writeFileSync(process.env.TELEMETRY_TEST_COUNT_FILE, String(seen)); setTimeout(() => process.exit(0), 500); }); ${WAITS}`;
 
-      /** The launcher as its own process, without a terminal, running `command` */
+      /** The launcher as its own process, none of its streams a terminal wherever the tests run, running `command` */
       const launched = (command: string) => {
         const [pidFile, countFile] = [path.join(dir, 'pid'), path.join(dir, 'interrupts')];
         const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', command], {
           cwd: path.dirname(path.dirname(SCRIPT)),
           env: { ...process.env, TELEMETRY_DIR: dir, TELEMETRY_TEST_PID_FILE: pidFile, TELEMETRY_TEST_COUNT_FILE: countFile },
-          stdio: ['ignore', 'pipe', 'inherit']
+          stdio: ['ignore', 'pipe', 'pipe']
         });
         const output: Buffer[] = [];
         launcher.stdout.on('data', (chunk: Buffer) => {
           output.push(chunk);
         });
+        launcher.stderr.resume();
         const pidOf = (): number => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
         return {
           /** Sends `signal` to the launcher once the command runs, and resolves with the launcher's exit code */

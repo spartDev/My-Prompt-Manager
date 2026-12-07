@@ -24,7 +24,7 @@
  * shim of a Windows install needs (WSL runs it).
  */
 
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -273,12 +273,21 @@ export type Sink = {
 /**
  * Listens on 127.0.0.1, on a port the system picks, for OTLP/HTTP JSON exports, and appends to
  * `file` one line per API request. It answers every export with success, so that Claude Code never
- * retries or logs an error, and keeps nothing of the events that are not API requests. A write
- * that fails is remembered, not thrown: the session it measures goes on.
+ * retries or logs an error, and keeps nothing of the events that are not API requests. The file
+ * is there from the start, empty: a session that made no request is still the last session. A
+ * write that fails is remembered, not thrown: the session it measures goes on.
  */
-export function startSink(file: string): Promise<Sink> {
+export function startSink(file: string, append: (file: string, text: string) => void = appendFileSync): Promise<Sink> {
   const received = new Map<string, number>();
   const failures: string[] = [];
+  const keep = (text: string): void => {
+    try {
+      append(file, text);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  keep('');
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => {
@@ -292,11 +301,7 @@ export function startSink(file: string): Promise<Sink> {
         }
         const lines = events.flatMap((event) => apiRequestOf(event) ?? []).map((apiRequest) => `${JSON.stringify(apiRequest)}\n`);
         if (lines.length > 0) {
-          try {
-            appendFileSync(file, lines.join(''));
-          } catch (error) {
-            failures.push(error instanceof Error ? error.message : String(error));
-          }
+          keep(lines.join(''));
         }
       }
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -356,13 +361,25 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 /**
  * Whether a signal that reached this process is passed on to the command. SIGTERM always: it is
- * sent to one process. SIGINT only when this process has no terminal: a terminal's Ctrl-C goes to
+ * sent to one process. SIGINT only when this process is not in a terminal: a terminal's Ctrl-C goes to
  * every process in the foreground, the command included, and passing it on would deliver it a
  * second time, which a program may read as "quit now". The price: a SIGINT aimed at this process
  * alone while it runs in a terminal cannot be told from a Ctrl-C, so it is not passed on. SIGTERM,
  * which `kill` sends by default, is.
  */
 export const passesOn = (signal: NodeJS.Signals, terminal: boolean): boolean => signal !== 'SIGINT' || !terminal;
+
+/** Whether this process runs in a terminal: one of its standard streams is one. A prompt piped in leaves the other two on the terminal, whose Ctrl-C still reaches the command. */
+const inTerminal = (): boolean => [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY === true);
+
+/** The command as a process, or why it cannot be one: spawn throws at once on a name it cannot take, an empty one for instance */
+function started(program: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess | Error {
+  try {
+    return spawn(program, args, { stdio: 'inherit', env });
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
 
 /**
  * Runs `command` to its end with `env`, the terminal passed through, and resolves with its exit
@@ -374,9 +391,14 @@ export const passesOn = (signal: NodeJS.Signals, terminal: boolean): boolean => 
 function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: string) => void): Promise<number> {
   const [program = '', ...args] = command;
   return new Promise<number>((resolve) => {
-    const child = spawn(program, args, { stdio: 'inherit', env });
+    const child = started(program, args, env);
+    if (child instanceof Error) {
+      warn(`Could not start ${program}: ${child.message}\n`);
+      resolve(127);
+      return;
+    }
     const forward = (signal: NodeJS.Signals): void => {
-      if (passesOn(signal, process.stdin.isTTY === true)) {
+      if (passesOn(signal, inTerminal())) {
         child.kill(signal);
       }
     };
@@ -400,7 +422,13 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
 }
 
 /** Where a run keeps its file and writes its report: the repository's .telemetry and the terminal, unless a test says otherwise */
-export type RunOptions = { dir?: string; now?: Date; write?: (text: string) => void; warn?: (text: string) => void };
+export type RunOptions = {
+  dir?: string;
+  now?: Date;
+  write?: (text: string) => void;
+  warn?: (text: string) => void;
+  append?: (file: string, text: string) => void;
+};
 
 const toStdout = (text: string): void => {
   process.stdout.write(text);
@@ -413,24 +441,33 @@ const toStderr = (text: string): void => {
 /** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
 export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
 
+/** What a session file holds, none when it cannot be read: after a write that failed, the report is of what was kept */
+function savedRequests(file: string): ApiRequest[] {
+  try {
+    return readRequests([file]);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Runs `command` with telemetry on, then writes the report of what it did. Resolves with the
  * command's exit code. When no API request came, the report says what did, which tells a session
  * that made none from a Claude Code that sent nothing.
  */
 export async function run(command: string[], options: RunOptions = {}): Promise<number> {
-  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr } = options;
+  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr, append = appendFileSync } = options;
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, sessionFileName(now, process.pid));
-  const sink = await startSink(file);
+  const sink = await startSink(file, append);
   const code = await exitCodeOf(command, childEnv(process.env, sink.port), warn);
   await sink.close();
 
   const failure = sink.failure();
   if (failure !== undefined) {
-    warn(`Could not keep this session's requests: ${failure}\n`);
+    warn(`Could not keep every request of this session, so its report is incomplete: ${failure}\n`);
   }
-  const requests = failure === undefined && existsSync(file) ? readRequests([file]) : [];
+  const requests = savedRequests(file);
   const events = Object.entries(sink.received())
     .map(([name, times]) => `${name} x${times}`)
     .join(', ');
@@ -449,8 +486,7 @@ export async function main(argv: string[], options: RunOptions = {}): Promise<nu
     return code;
   }
   if (action === 'report') {
-    const latest = latestFile(dir);
-    const files = rest.length > 0 ? rest : latest === undefined ? [] : [latest];
+    const files = rest.length > 0 ? rest : [latestFile(dir)].flatMap((file) => file ?? []);
     write(files.length > 0 ? formatReport(readRequests(files)) : 'No session recorded yet: npm run alan records one.\n');
     return 0;
   }
