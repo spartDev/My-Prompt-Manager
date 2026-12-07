@@ -89,23 +89,23 @@ export const useCategories = (): UseCategoriesReturn => {
     }
   }, []);
 
-  // Undoes a deletion: the Category comes back at its place
+  // Undoes a deletion: the Category comes back at its place, which the Categories read again show.
+  // Its stored place counts the stored entries that are not a Category, which no read shows, so it
+  // is not its place on screen (My-Prompt-Manager-d8e9). The list changes once, from the one before
+  // the Undo to the one read, and only the newest read counts. That read failing is the hook's error,
+  // as every failed read of the Categories, while the Undo, stored, still resolves
   const restoreCategory = useCallback(async (deleted: DeletedCategory): Promise<Category> => {
+    setLoading(true);
+    let restored: Category;
     try {
-      setLoading(true);
-
-      const restored = await StorageManager.getInstance().restoreCategory(deleted);
-
-      setCategories(prev => {
-        const next = prev.filter(category => category.id !== restored.id);
-        next.splice(Math.min(deleted.index, next.length), 0, restored);
-        return next;
-      });
-      return restored;
-    } finally {
+      restored = await StorageManager.getInstance().restoreCategory(deleted);
+    } catch (error) {
       setLoading(false);
+      throw error;
     }
-  }, []);
+    await refreshCategories();
+    return restored;
+  }, [refreshCategories]);
 
   // Initial load
   useEffect(() => {

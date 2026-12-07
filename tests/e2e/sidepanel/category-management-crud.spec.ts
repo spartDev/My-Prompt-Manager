@@ -8,6 +8,8 @@ import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/stor
 
 type SeedOptions = Parameters<typeof seedLibrary>[1];
 
+const SCREENSHOT_DIR = 'test-results/category-undo-place';
+
 /** Seeds the Library, opens the side panel on the Categories section */
 const openCategories = async (
   page: Page,
@@ -350,6 +352,45 @@ test.describe('Category Management - Core CRUD Operations', () => {
       await library.expectPromptVisible('Work Prompt 1');
       await library.expectPromptVisible('Work Prompt 2');
     });
+
+    // An entry that is not a Category, stored before Work, counts in Work's stored place and shows
+    // nowhere: Undo shows Work where a fresh read does, on both screens (My-Prompt-Manager-d8e9)
+    for (const theme of ['light', 'dark'] as const) {
+      test(`Undo puts the Category back where a fresh read shows it, an entry that is not a Category stored before it (${theme})`, async ({ page, storage, extensionId }) => {
+        const uncategorized = createCategorySeed({ id: 'default-category', name: DEFAULT_CATEGORY });
+        const work = createCategorySeed({ id: 'work', name: 'Work', color: '#0F766E' });
+        const notes = createCategorySeed({ id: 'notes', name: 'Notes', color: '#DB2777' });
+        await seedLibrary(storage, {
+          // A pill shows only for a Category that holds a Prompt
+          prompts: [
+            createPromptSeed({ id: 'w1', title: 'Work Prompt', category: 'Work' }),
+            createPromptSeed({ id: 'n1', title: 'Notes Prompt', category: 'Notes' })
+          ],
+          settings: { ...DEFAULT_SETTINGS, interfaceMode: 'sidepanel', theme },
+          interfaceMode: 'sidepanel'
+        });
+        await storage.seed({ categories: [uncategorized, null, work, notes] });
+        await page.goto(`chrome-extension://${extensionId}/src/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+        const categories = new CategoryManagerPage(page);
+        await categories.openFromLibrary();
+        await expect(categories.getCategoryRows()).toHaveText([/Uncategorized/, /Work/, /Notes/]);
+
+        await categories.deleteCategory('Work');
+        await categories.undoDelete();
+
+        await expect(categories.getCategoryRows()).toHaveText([/Uncategorized/, /Work/, /Notes/]);
+        // Storage has the entry that is not a Category where it was, Work after it
+        await expect.poll(() => storage.getCategories()).toEqual([uncategorized, null, work, notes]);
+        expect((await storage.getPrompts()).map(prompt => prompt.category)).toEqual(['Work', 'Notes']);
+        await expect(page.getByTestId('toast')).toHaveCount(0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/categories-after-undo-${theme}.png`, animations: 'disabled' });
+
+        await categories.closeToLibrary();
+        const filters = page.getByRole('radiogroup', { name: 'Library filter' }).getByRole('radio');
+        await expect.poll(async () => (await filters.allTextContents()).map(name => name.trim()).filter(name => name === 'Work' || name === 'Notes'))
+          .toEqual(['Work', 'Notes']);
+      });
+    }
 
     test('moves the Prompts of a deleted Category to "Uncategorized"', async ({ page, storage, extensionId }) => {
       const categories = await openCategories(page, storage, extensionId, {

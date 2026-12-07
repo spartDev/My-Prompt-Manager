@@ -115,6 +115,7 @@ It is never submitted again. Fix it, then release the fix as the next version, w
 | lint or tests fail in Release Validation | run `npm run lint` and `npm test` locally on the tagged commit; a rerun runs that same commit, so a fix ships as the next version (Rerunning) |
 | `Manifest version (A) doesn't match release (B)` | `manifest.json` was not bumped with `package.json` |
 | `... has no manifest.json at its root` | the zip step changed: it must zip the contents of `dist/`, not the folder |
+| 🔎 Chrome Web Store Status or 🚀 Chrome Web Store Submission fails before its first step, refused by the `chrome-webstore` environment (no run of this repository has been refused yet, so GitHub's message is not quoted) | the environment does not admit the run's branch or tag: run the check of [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), step 8, follow its remedy, then Re-run failed jobs |
 | `Repository variables not set: ...` | [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), step 9 |
 | 🔑 Authenticate to Google Cloud fails | [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), Troubleshooting |
 | the store refuses a call | the job summary holds Google's message verbatim; for an HTTP 403 `Permission denied on resource 'publishers/<publisher>/items/<item>' (or it might not exist).`, [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), Troubleshooting |

@@ -182,3 +182,6 @@ hive-mind-prompt-*.txt
 
 # Beads runtime lock
 .beads.gate.lock
+
+# Token counts of measured Claude Code sessions (npm run alan)
+.telemetry/

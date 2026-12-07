@@ -6,7 +6,7 @@ argument-hint: "<PR number>"
 
 # Codex review
 
-Codex reviews every pull request; CodeRabbit reviews most of them, but skips the ones a bot opened (Renovate's) and stops at its free review limit ("Review limit reached"); CodeQL flags the alerts it finds in one. `main` requires every conversation resolved, so each unanswered bot thread blocks the merge. Take each finding through five steps. Step 3 is a hand-off: the user decides what gets fixed. When Alan runs the pull request (`.claude/agents/alan.md`, step 4 of Ship), the hand-off goes to him: he sends the finding to the ticket's developer, and the fix goes through the reviewer. A developer agent handed a bot finding stops at step 3 and reports to Alan: committing, pushing, replying and resolving are his.
+Codex reviews every pull request when it opens, and a later push only when asked (step 5); CodeRabbit reviews most of them, each push included, but skips the ones a bot opened (Renovate's) and stops at its free review limit ("Review limit reached"); CodeQL flags the alerts it finds in one. `main` requires every conversation resolved, so each unanswered bot thread blocks the merge. Take each finding through five steps. Step 3 is a hand-off: the user decides what gets fixed. When Alan runs the pull request (`.claude/agents/alan.md`, step 4 of Ship), the hand-off goes to him: he sends the finding to the ticket's developer, and the fix goes through the reviewer. A developer agent handed a bot finding stops at step 3 and reports to Alan: committing, pushing, replying, resolving and asking Codex again are his.
 
 ## 1. Fetch the open findings
 
@@ -94,6 +94,20 @@ Add a round to the `## Review rounds` section of the PR body (`.github/PULL_REQU
 bd update <id> --append-notes "PR #<PR>, <bot> round <n>: …"
 ```
 
-The bots review the new push too. A new comment starts a new round at step 1.
+CodeRabbit reviews the new push by itself. Codex does not: it reviews a pull request when it opens, when it leaves draft, and when a comment asks. Ask it for the new head after every push to the pull request, once per push, whether the push answers a finding, fixes a red check or brings `main` in:
 
-Done when: the PR body and the ticket's notes both carry the round.
+```bash
+gh pr comment <PR> --body "@codex review"
+```
+
+Codex's summary comment on the pull request names the commit it last reviewed. This prints that state (`commit_sha`, `status`, `has_unresolved_findings`):
+
+```bash
+gh api --paginate repos/{owner}/{repo}/issues/<PR>/comments --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") | .body' | grep -o 'codex-review-state:v1 {.*}' | tail -n 1
+```
+
+Codex has reviewed the head when `commit_sha` is the PR head (`gh pr view <PR> --json headRefOid -q .headRefOid`) and `status` is `completed`. Another `commit_sha`, whatever its `status`, is an earlier ask's: Codex has not reviewed the last push yet. For the head, `running` means wait, and `failed` means the review did not happen (PR #547's marker ends on that status): ask a second time for that head, and no third. The marker is Codex's own and nothing documents it: when the command prints nothing, read Codex's comments themselves.
+
+Codex is not reviewing the pull request when the head's second ask also ends `failed`, when it answers the ask with something that is not a review (on PR #647: "To use Codex here, create a Codex account and connect to github"), or when an hour after the ask the marker does not show the head `completed`: it names another commit, still says `running`, or there is none. Its review then stops holding the merge: write `Codex: no review of <head>, <what it answered>` in the round of the PR body and tell the user (Alan: in the report). A new comment from either bot starts a new round at step 1.
+
+Done when: the PR body and the ticket's notes both carry the round, and either Codex's last review is of the PR head and `completed`, or the round says that Codex is not reviewing and why.

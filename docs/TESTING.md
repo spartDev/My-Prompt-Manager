@@ -17,6 +17,8 @@ Other commands: `npm run test:coverage` (what CI runs, with the coverage thresho
 
 The config is `vitest.config.ts`; read it for the exact settings. What matters when you write a test:
 
+`npm run typecheck` checks the tests of `src/` through `tsconfig.json`, and every file of `scripts/__tests__/` through `tsconfig.node.json`. A test there that imports a `.mjs` script needs the script's declarations beside it, as `scripts/check-deps.d.mts` gives them for `scripts/check-deps.mjs`; without them the import fails with TS7016.
+
 ### Environment: happy-dom by default
 
 Every test file runs in **happy-dom** unless it says otherwise in a comment at its top:
@@ -49,6 +51,7 @@ What the test cleans up itself:
 | `src/test/builders/index.ts` | `buildPrompt()` and `buildCategory()`: test data with defaults |
 | `src/test/helpers/hostile-text.ts` | `HOSTILE_TEXTS` and `expectNoMarkupIn`: prove Prompt text stays text wherever it is shown or inserted (Verbatim, ADR-001) |
 | `src/test/utils/FakeLockManager.ts` | A fake `navigator.locks`; two `AsyncMutex` given the same fake stand for two contexts of the extension |
+| `src/test/utils/storageGates.ts` | Holds a read (`pauseRead`) or a removal (`slowClear`) of the storage fake so another context acts meanwhile; `settle` lets the other contexts run, `settledWithin` fails a test whose operations wait on a lock that is never released |
 | `src/test/utils/InMemoryStorage.ts` | The storage fake, for a test that needs its own instance |
 | `src/test/helpers/theme-helpers.ts` | Theme setup and toggle checks |
 

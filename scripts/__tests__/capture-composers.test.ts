@@ -1,15 +1,17 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { SUPPORTED_PLATFORMS } from '../../src/config/platforms';
+import { type PlatformDefinition, SUPPORTED_PLATFORMS } from '../../src/config/platforms';
 import { resolveIconPlacement } from '../../src/content/core/icon-placement';
+import { PlatformManager } from '../../src/content/platforms/platform-manager';
 import { STRATEGY_CONSTRUCTORS } from '../../src/content/platforms/strategy-constructors';
 import {
   addressAsPrinted,
   type CaptureResult,
   captureExitCode,
+  editorSelectorsOf,
   fixtureHeaderUrl,
   headerUrl,
   parseCaptureArgs,
@@ -19,6 +21,11 @@ import {
 } from '../capture-composers';
 import { composerFixturePath } from '../composers/fixtures';
 import { classNamesOf, composerFixture, EDITOR_MARKER, sanitizeComposer, sanitizeRulesOf, serializeComposer } from '../composers/sanitize';
+
+// No Custom site: PlatformManager reads only the strategies' selectors
+vi.mock('../../src/content/utils/storage', () => ({
+  getSettings: vi.fn().mockResolvedValue({ customSites: [], debugMode: false })
+}));
 
 const FIXTURES = path.resolve(__dirname, '../../tests/fixtures/composers');
 
@@ -643,6 +650,87 @@ describe('strategyEditorSelectors', () => {
 
   it('holds only selectors that name a class', () => {
     expect(strategyEditorSelectors().every((selector) => classNamesOf([selector]).length > 0)).toBe(true);
+  });
+});
+
+describe('editorSelectorsOf', () => {
+  const realLocation = window.location;
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    Object.defineProperty(window, 'location', { value: realLocation, writable: true, configurable: true });
+  });
+
+  /** What PlatformManager.getAllSelectors() returns on the Platform's hostname, at the root of the site */
+  async function extensionSelectorsOn(platform: PlatformDefinition): Promise<string[]> {
+    Object.defineProperty(window, 'location', {
+      value: { hostname: platform.hostname, pathname: '/', href: `https://${platform.hostname}/` },
+      writable: true,
+      configurable: true
+    });
+    const manager = new PlatformManager();
+    await manager.initializeStrategies();
+    return manager.getAllSelectors();
+  }
+
+  /** Every element of the page these selectors match, each once, in the selectors' order */
+  const found = (selectors: readonly string[]): Element[] => [...new Set(selectors.flatMap((selector) => [...document.querySelectorAll(selector)]))];
+
+  /**
+   * The element a lookup by these selectors takes when every element shows: the first match of
+   * the first selector that matches. live:check's findEditor and the injector's
+   * findTextareaWithCaching both take that one
+   */
+  const firstFound = (selectors: readonly string[]): Element | null => found(selectors)[0] ?? null;
+
+  it.each(Object.keys(SUPPORTED_PLATFORMS))('on %s, looks for the editor with the selectors the extension finds the input field with', async (id) => {
+    const platform = SUPPORTED_PLATFORMS[id];
+
+    expect(editorSelectorsOf(platform)).toEqual(await extensionSelectorsOn(platform));
+  });
+
+  // The three pages where a probe saw live:check and the extension take different elements
+  // (ticket My-Prompt-Manager-12r8), when live:check read the config's selectors and any editable element
+  it.each<[page: string, id: string, html: string, taken: string | null]>([
+    [
+      'claude.ai with a <p contenteditable> and no editor of Claude\'s (none)',
+      'claude',
+      '<p id="title" contenteditable="true">A conversation</p>',
+      null
+    ],
+    [
+      'claude.ai with a plaintext-only <span role="textbox"> (the span)',
+      'claude',
+      '<span id="editor" role="textbox" contenteditable="plaintext-only"></span>',
+      'editor'
+    ],
+    [
+      'www.perplexity.ai with a textarea before #ask-input (#ask-input)',
+      'perplexity',
+      '<textarea id="search" placeholder="Ask anything"></textarea><div id="ask-input" contenteditable="true" role="textbox"></div>',
+      'ask-input'
+    ]
+  ])('on %s, finds the element the extension takes', async (_page, id, html, taken) => {
+    document.body.innerHTML = html;
+    const platform = SUPPORTED_PLATFORMS[id];
+    const extensionTakes = firstFound(await extensionSelectorsOn(platform));
+
+    expect(extensionTakes?.id ?? null).toBe(taken);
+    expect(firstFound(editorSelectorsOf(platform))).toBe(extensionTakes);
+  });
+
+  // The extension gives the Prompts button only to a textarea or an editable element on a built-in
+  // Platform (platformFieldSelector()): neither does live:check find an element that rule rejects
+  it('does not find a search box or a row that ChatGPT\'s catch-all selectors name, as the extension does not', () => {
+    document.body.innerHTML = '<input id="search" type="text"><div id="row" class="sidebar-input"></div>';
+
+    expect(found(editorSelectorsOf(SUPPORTED_PLATFORMS.chatgpt))).toEqual([]);
+  });
+
+  it('still finds the textarea and the editable elements that ChatGPT\'s catch-all selectors name', () => {
+    document.body.innerHTML = '<textarea id="field" class="chat-input"></textarea><div id="editor" class="chat-input" contenteditable="plaintext-only"></div><div id="off" class="chat-input" contenteditable="false"></div>';
+
+    expect(found(editorSelectorsOf(SUPPORTED_PLATFORMS.chatgpt)).map((element) => element.id)).toEqual(['field', 'editor']);
   });
 });
 

@@ -1,7 +1,7 @@
 import type { ErrorInfo, ReactNode } from 'react';
 import { Component } from 'react';
 
-import { clearStorageKeepingRecords, withKeptRecordLocks } from '../services/clearStorage';
+import { StorageManager } from '../services/storage';
 import { Logger, toError } from '../utils';
 
 const WarningIcon = (
@@ -91,16 +91,10 @@ class ErrorBoundary extends Component<Props, State> {
   };
 
   private handleReset = () => {
-    // Clear extension storage, but for the What's new and Welcome records, and reload
+    // Clear extension storage, but for the What's new and Welcome records, under the locks of Clear
+    // All Data, so a write in flight in another context cannot land after it; then reload
     if (chrome?.storage?.local) {
-      void withKeptRecordLocks(clearStorageKeepingRecords)
-        .catch(async (error: unknown) => {
-          // The records could not be kept: still reset the data, which is what this button is for
-          Logger.error('Could not keep the What\'s new and Welcome records while resetting data', toError(error), {
-            component: 'ErrorBoundary'
-          });
-          await chrome.storage.local.clear();
-        })
+      void StorageManager.getInstance().resetData()
         .catch((error: unknown) => {
           Logger.error('Could not reset data', toError(error), { component: 'ErrorBoundary' });
         })
