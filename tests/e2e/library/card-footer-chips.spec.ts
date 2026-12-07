@@ -12,8 +12,10 @@
  * - only the Category may be cut, and with an ellipsis that shows: the box that cuts it is a block
  *   container with `text-overflow: ellipsis` (a flex container never draws one), wide enough for its
  *   first letter and the ellipsis;
- * - a text that no box cuts is whole only if it is drawn within its own piece: one that runs past it
- *   (`whitespace-nowrap` with no `truncate`) is drawn over what lies beside it;
+ * - a text that no box cuts is whole only if it is drawn within its own piece: across, inside its
+ *   content box; above and below, inside its border box, 1px over at most (My-Prompt-Manager-fh06).
+ *   One that runs past it (`whitespace-nowrap` with no `truncate`, or a chip too short for its line)
+ *   is drawn over what lies beside it;
  * - at 480px, where every Category has 6rem and more beside the rest, every footer stays on one line.
  * Screenshots of the side panel at 320 x 600, light and dark, in CARD_CHIPS_SCREENSHOTS
  * (test-results/card-footer-chips when unset), named for scripts/pr-assets.sh: the first card (the
@@ -159,15 +161,28 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
         clipper = clipper.parentElement;
       }
       if (clipper === null || clipper === piece.parentElement) {
+        // Across, the text keeps to its piece's content box. Above and below, to its border box, the
+        // pill drawn behind it: a text's box is its font's height, which may exceed its line-height,
+        // so a piece with no padding (the use count) may hold it 1px over its edges, never more
         const own = contentBox(piece);
-        const past = Math.max(own.left - laidOut.left, laidOut.right - own.right);
-        return past <= 0.5
+        const pill = piece.getBoundingClientRect();
+        const runs: string[] = [];
+        const across = Math.max(own.left - laidOut.left, laidOut.right - own.right);
+        if (across > 0.5) {
+          runs.push(
+            `it runs ${across.toFixed(1)}px past its piece's content box [${own.left.toFixed(1)}, ${own.right.toFixed(1)}]`
+          );
+        }
+        const above = pill.top - laidOut.top;
+        const below = laidOut.bottom - pill.bottom;
+        if (Math.max(above, below) > 1) {
+          runs.push(
+            `it runs ${Math.max(above, below).toFixed(1)}px ${above > below ? 'above' : 'below'} its piece's border box, ${pill.top.toFixed(1)} to ${pill.bottom.toFixed(1)}, from ${laidOut.top.toFixed(1)} to ${laidOut.bottom.toFixed(1)}`
+          );
+        }
+        return runs.length === 0
           ? { text, fit: 'whole', why: null }
-          : {
-              text,
-              fit: 'overflows',
-              why: `no box clips it, and it runs ${past.toFixed(1)}px past its piece's content box [${own.left.toFixed(1)}, ${own.right.toFixed(1)}]`,
-            };
+          : { text, fit: 'overflows', why: `no box clips it, and ${runs.join(', and ')}` };
       }
       const room = contentBox(clipper);
       if (laidOut.left >= room.left - 0.5 && laidOut.right <= room.right + 0.5) {
