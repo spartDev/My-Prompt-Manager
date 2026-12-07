@@ -14,21 +14,24 @@ The Renovate version is pinned by hand in the `lint:renovate` script of `package
 
 ### See which PRs would automerge
 
-A valid config can still automerge the wrong PR. A dry run on a copy of the repo shows each branch Renovate would open and whether it automerges. Run it from the repository root:
+A valid config can still automerge the wrong PR. A dry run on a copy of the repo shows each branch Renovate would open and whether it automerges. Run it from the repository root. It sets the version comments of the copy back to the .0 patch (`# v7.0.1` to `# v7.0.0`) so that updates exist:
 
 ```bash
-ver=$(node -p "require('./package.json').scripts['lint:renovate'].match(/renovate@([0-9][0-9A-Za-z.+-]*)/)[1]")
-dir=$(mktemp -d)
-mkdir -p "$dir/.github" && cp -R .github/workflows "$dir/.github/" && cp renovate.json "$dir/"
-# in $dir, set a few version comments back (# v7.0.1 to # v7.0.0 after actions/checkout) so that updates exist
-cd "$dir"
-RENOVATE_PLATFORM=local RENOVATE_DRY_RUN=lookup RENOVATE_GITHUB_COM_TOKEN=$(gh auth token) LOG_LEVEL=trace LOG_FORMAT=json \
-  npx -y --package "renovate@${ver:?}" renovate > renovate.log
-jq -cR 'fromjson? | select(.msg == "generateBranchConfig") | {branch: .config[0].branchName, automerge: (.config | all(.automerge)), files: (.config | map(.packageFile) | unique)}' renovate.log
-cd - > /dev/null && rm -rf "$dir"
+(
+  ver=$(node -p "require('./package.json').scripts['lint:renovate'].match(/renovate@([0-9][0-9A-Za-z.+-]*)/)[1]") || exit
+  dir=$(mktemp -d) || exit
+  trap 'rm -rf "$dir"' EXIT
+  trap 'exit 130' INT TERM
+  mkdir -p "$dir/.github" && cp -R .github/workflows "$dir/.github/" && cp renovate.json "$dir/"
+  perl -pi -e 's/(# v\d+\.\d+\.)[1-9]\d*$/${1}0/' "$dir"/.github/workflows/*.yml
+  cd "$dir"
+  RENOVATE_PLATFORM=local RENOVATE_DRY_RUN=lookup RENOVATE_GITHUB_COM_TOKEN=$(gh auth token) LOG_LEVEL=trace LOG_FORMAT=json \
+    npx -y --package "renovate@${ver:?}" renovate > renovate.log || echo "renovate exited $?"
+  jq -cR 'fromjson? | select(.msg == "generateBranchConfig") | {branch: .config[0].branchName, automerge: (.config | all(.automerge)), files: (.config | map(.packageFile) | unique)}' renovate.log
+)
 ```
 
-Each line is one branch, so one PR. Renovate automerges a branch only when every update in it automerges (`all(.automerge)` is its rule). The copy keeps the edited version comments out of the checkout. It holds only `.github/workflows` and `renovate.json`, so the run checks the GitHub Actions rules and the disabled `renovate-config` npm rule (without it, `renovate.json`'s `constraints.npm` opens `renovate/npm-12.x` and `renovate/pin-dependencies`); the other npm rules see no `package.json` and produce no branch. The token lets it look up action tags on GitHub; Renovate redacts it from the log. On a Node newer than `^24.11` it logs `Unsupported node environment` and exits 1 after a complete run. The trace log weighs 300 to 400 MB: the last line deletes `$dir` with it.
+Each line is one branch, so one PR. Renovate automerges a branch only when every update in it automerges (`all(.automerge)` is its rule). The copy keeps the edited version comments out of the checkout. It holds only `.github/workflows` and `renovate.json`, so the run checks the GitHub Actions rules and the disabled `renovate-config` npm rule (without it, `renovate.json`'s `constraints.npm` opens `renovate/npm-12.x` and `renovate/pin-dependencies`); the other npm rules see no `package.json` and produce no branch. The token lets it look up action tags on GitHub; Renovate redacts it from the log. On a Node newer than `^24.11` it logs `Unsupported node environment` and exits 1 after a complete run: the block prints `renovate exited 1` and still lists the branches. The trace log weighs about 400 MB: the `trap` deletes `$dir` with it when the subshell ends, whether Renovate succeeds or fails, and an unreadable pin stops it before the copy. To test a major, add a line before `perl` that sets one comment back a major version (`# v7.0.1` to `# v6.0.0`).
 
 ## Why the rules exist
 
