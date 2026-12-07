@@ -1,0 +1,577 @@
+/**
+ * npm run alan: runs `claude --agent alan` with Claude Code's telemetry switched on for that one
+ * process, receives it on this machine and, when the session ends, prints where its tokens went:
+ * by role (the main session, each developer agent, the reviewer), by model and by effort, then
+ * by subagent run.
+ *
+ * Claude Code ignores the telemetry variables in a repository's .claude/settings.json, so nothing
+ * checked in can switch it on: this script sets them in the environment of the process it starts.
+ * The events go to a receiver it opens on 127.0.0.1, unless Claude Code's user or managed settings
+ * name a collector of their own: a settings file wins over the environment, so the session's
+ * events go to that collector, with the tool details this script asks for, and the report says
+ * that no event came. It keeps one line per API request (time, session, role, subagent run, model,
+ * effort, token counts, estimated cost) in .telemetry/<start time>.jsonl, which git ignores, and
+ * writes nothing else of what it receives: no prompt, no tool input, no account.
+ *
+ *   npm run alan                                        Alan, then the report
+ *   npm run alan -- --resume                            the same, with more arguments for claude
+ *   npm run telemetry -- run -- claude                  any other session, measured the same way
+ *   npm run telemetry -- report                         the last session's report again
+ *   npm run telemetry -- report .telemetry/*.jsonl      several sessions as one
+ *
+ * The cost is Claude Code's estimate at API prices: on a subscription it is a weight, not a bill.
+ * TELEMETRY_DIR=<directory> keeps the session files somewhere else. For macOS and Linux, like the
+ * repository's shell scripts: the command is started without a shell, which the .cmd shim of a
+ * Windows install needs (WSL runs it), and `ps` says whether a terminal's Ctrl-C reaches it.
+ */
+
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo, Socket } from 'node:net';
+import { constants } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const TELEMETRY_DIR = process.env.TELEMETRY_DIR || path.join(ROOT, '.telemetry');
+
+const USAGE = 'Usage: telemetry.ts run -- <command> [arguments]  |  telemetry.ts report [file ...]\n';
+
+/** One API request of a session as this script keeps it: labels and counts, no content. */
+export type ApiRequest = {
+  at: string;
+  session: string;
+  /** The agent that made the request: `main` for the session itself, else the subagent's type, else the subsystem (`compact`…) */
+  role: string;
+  /** The subagent run that made the request, empty for the main session: two reviewer rounds are two runs */
+  run: string;
+  model: string;
+  effort: string;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  costUsd: number;
+};
+
+type Scalar = string | number | boolean;
+type Attributes = Record<string, Scalar>;
+
+/** A log record of Claude Code's telemetry: its event name without the `claude_code.` prefix, and its attributes */
+export type TelemetryEvent = { name: string; attributes: Attributes };
+
+type Totals = Pick<ApiRequest, 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'costUsd'> & { requests: number };
+
+/** The requests that share a key (a role, model and effort, or a subagent run), added up */
+export type Group = Totals & { key: string[] };
+
+/**
+ * What switches telemetry on in the process this script starts, and sends it to the receiver on
+ * `port`. Events only: each API request is one, so no metric is needed. OTEL_LOG_TOOL_DETAILS is
+ * what makes Claude Code name this repository's agents (`reviewer`, `dev-content`) instead of
+ * `custom`; it also adds tool inputs to other events, which the receiver does not write.
+ */
+export function telemetryEnv(port: number): Record<string, string> {
+  return {
+    CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+    OTEL_LOGS_EXPORTER: 'otlp',
+    OTEL_METRICS_EXPORTER: 'none',
+    OTEL_TRACES_EXPORTER: 'none',
+    OTEL_EXPORTER_OTLP_PROTOCOL: 'http/json',
+    OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}`,
+    OTEL_LOG_TOOL_DETAILS: '1'
+  };
+}
+
+/**
+ * The telemetry settings of Claude Code whose names do not start with OTEL_. The detailed beta
+ * tracing pair sends the logs and traces to its own endpoint instead of the exporters', which
+ * would take this session's events, tool inputs included, off this machine.
+ */
+const TELEMETRY_SWITCHES = ['ENABLE_BETA_TRACING_DETAILED', 'BETA_TRACING_ENDPOINT', 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA', 'ENABLE_ENHANCED_TELEMETRY_BETA'];
+
+/**
+ * The environment of the measured process: `env` without the telemetry settings it may hold (a
+ * signal's own endpoint would win over the receiver's, the beta tracing endpoint over both), then
+ * the receiver's. What Claude Code's user or managed settings set is out of its reach: see the
+ * header.
+ */
+export function childEnv(env: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
+  const kept = Object.entries(env).filter(([name]) => !name.startsWith('OTEL_') && !TELEMETRY_SWITCHES.includes(name));
+  return { ...Object.fromEntries(kept), ...telemetryEnv(port) };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
+const listOf = (value: unknown, key: string): unknown[] => {
+  const list = isRecord(value) ? value[key] : undefined;
+  return Array.isArray(list) ? list : [];
+};
+
+const isScalar = (value: unknown): value is Scalar => ['string', 'number', 'boolean'].includes(typeof value);
+
+/** The value of an OTLP `AnyValue` ({ stringValue } | { intValue } | { doubleValue } | { boolValue }); lists and maps are left out */
+const scalarOf = (value: unknown): Scalar | undefined =>
+  isRecord(value) ? [value.stringValue, value.intValue, value.doubleValue, value.boolValue].find(isScalar) : undefined;
+
+const attributesOf = (record: unknown): Attributes =>
+  Object.fromEntries(
+    listOf(record, 'attributes').flatMap((attribute): [string, Scalar][] => {
+      const value = isRecord(attribute) ? scalarOf(attribute.value) : undefined;
+      return isRecord(attribute) && typeof attribute.key === 'string' && value !== undefined ? [[attribute.key, value]] : [];
+    })
+  );
+
+/** The events of one OTLP/HTTP JSON logs export (the body of a POST to /v1/logs), whatever its shape: a body that is not one holds none. */
+export function eventsOf(payload: unknown): TelemetryEvent[] {
+  return listOf(payload, 'resourceLogs')
+    .flatMap((resource) => listOf(resource, 'scopeLogs'))
+    .flatMap((scope) => listOf(scope, 'logRecords'))
+    .map((record) => {
+      const attributes = attributesOf(record);
+      const name = attributes['event.name'] ?? (isRecord(record) ? scalarOf(record.body) : undefined) ?? '';
+      return { name: String(name).replace(/^claude_code\./, ''), attributes };
+    });
+}
+
+/** Claude Code sends some counts as numbers and some as digit strings */
+const numberOf = (value: Scalar | undefined): number => {
+  const number = Number(value ?? 0);
+  return Number.isFinite(number) ? number : 0;
+};
+
+const textOf = (value: Scalar | undefined): string => (value === undefined ? '' : String(value));
+
+/** `query_source` of a request the session itself made: interactive, then `claude -p` */
+const MAIN_SOURCES = ['repl_main_thread', 'sdk'];
+
+/** Who made a request: the subagent's type when Claude Code names one, else the subsystem that issued it, the session's own being `main` */
+function roleOf(attributes: Attributes): string {
+  const source = textOf(attributes.query_source);
+  return textOf(attributes['agent.name']) || (MAIN_SOURCES.includes(source) ? 'main' : source || 'unknown');
+}
+
+/** The API request an `api_request` event describes; any other event is none */
+export function apiRequestOf({ name, attributes }: TelemetryEvent): ApiRequest | undefined {
+  if (name !== 'api_request') {
+    return undefined;
+  }
+  return {
+    at: textOf(attributes['event.timestamp']),
+    session: textOf(attributes['session.id']),
+    role: roleOf(attributes),
+    run: textOf(attributes.agent_id),
+    model: textOf(attributes.model),
+    effort: textOf(attributes.effort),
+    input: numberOf(attributes.input_tokens),
+    output: numberOf(attributes.output_tokens),
+    cacheRead: numberOf(attributes.cache_read_tokens),
+    cacheWrite: numberOf(attributes.cache_creation_tokens),
+    costUsd: attributes.cost_usd === undefined ? numberOf(attributes.cost_usd_micros) / 1e6 : numberOf(attributes.cost_usd)
+  };
+}
+
+const NOTHING: Totals = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 };
+
+const plus = (totals: Totals, request: Totals): Totals => ({
+  requests: totals.requests + request.requests,
+  input: totals.input + request.input,
+  output: totals.output + request.output,
+  cacheRead: totals.cacheRead + request.cacheRead,
+  cacheWrite: totals.cacheWrite + request.cacheWrite,
+  costUsd: totals.costUsd + request.costUsd
+});
+
+const tokensOf = (totals: Totals): number => totals.input + totals.output + totals.cacheRead + totals.cacheWrite;
+
+/** The requests added up by `keyOf`, the most expensive group first (the one with the most tokens when no cost came) */
+export function groupBy(requests: ApiRequest[], keyOf: (request: ApiRequest) => string[]): Group[] {
+  const groups = requests.reduce<Record<string, Group>>((all, request) => {
+    const key = keyOf(request);
+    const id = JSON.stringify(key);
+    return { ...all, [id]: { key, ...plus(all[id] ?? NOTHING, { ...request, requests: 1 }) } };
+  }, {});
+  return Object.values(groups).sort(
+    (a, b) => b.costUsd - a.costUsd || tokensOf(b) - tokensOf(a) || JSON.stringify(a.key).localeCompare(JSON.stringify(b.key))
+  );
+}
+
+const count = (value: number): string => value.toLocaleString('en-US');
+const dollars = (value: number): string => `$${value.toFixed(2)}`;
+
+/** Rows as aligned columns: the first `labels` columns flush left, the numbers flush right */
+function table(rows: string[][], labels: number): string {
+  const widths = rows.reduce<number[]>((all, row) => row.map((cell, column) => Math.max(all[column] ?? 0, cell.length)), []);
+  return rows
+    .map((row) =>
+      row
+        .map((cell, column) => (column < labels ? cell.padEnd(widths[column] ?? 0) : cell.padStart(widths[column] ?? 0)))
+        .join('  ')
+        .trimEnd()
+    )
+    .join('\n');
+}
+
+const NUMBERS = ['requests', 'input', 'output', 'cache read', 'cache write', 'cost', 'share'];
+
+function numbersOf(totals: Totals, all: Totals): string[] {
+  const share = all.costUsd > 0 ? totals.costUsd / all.costUsd : tokensOf(totals) / Math.max(tokensOf(all), 1);
+  return [
+    count(totals.requests),
+    count(totals.input),
+    count(totals.output),
+    count(totals.cacheRead),
+    count(totals.cacheWrite),
+    dollars(totals.costUsd),
+    `${Math.round(share * 100)}%`
+  ];
+}
+
+/**
+ * The report of a session's requests: one line of totals, the requests by role, model and effort,
+ * then by subagent run when subagents ran. `share` is the share of the cost, or of the tokens when
+ * Claude Code sent no cost.
+ */
+export function formatReport(requests: ApiRequest[]): string {
+  if (requests.length === 0) {
+    return 'No API request recorded.\n';
+  }
+  const all = requests.reduce<Totals>((totals, request) => plus(totals, { ...request, requests: 1 }), NOTHING);
+  const section = (title: string, labels: string[], groups: Group[]): string =>
+    `${title}\n${table(
+      [
+        [...labels, ...NUMBERS],
+        ...groups.map((group) => [...group.key.map((label) => label || '-'), ...numbersOf(group, all)]),
+        ...(groups.length > 1 ? [['total', ...labels.slice(1).map(() => ''), ...numbersOf(groups.reduce<Totals>(plus, NOTHING), all)]] : [])
+      ],
+      labels.length
+    )}\n`;
+
+  const runs = groupBy(
+    requests.filter((request) => request.run !== ''),
+    (request) => [request.role, request.run]
+  );
+  return [
+    `${count(all.requests)} API request${all.requests === 1 ? '' : 's'}, ${count(tokensOf(all))} tokens, ${dollars(all.costUsd)} (Claude Code's estimate at API prices)\n`,
+    section('By role', ['role', 'model', 'effort'], groupBy(requests, (request) => [request.role, request.model, request.effort])),
+    ...(runs.length > 0 ? [section('By subagent run', ['role', 'run'], runs)] : []),
+    ...(requests.some((request) => request.role === 'custom')
+      ? ['`custom` is every agent this repository defines: Claude Code names them from v2.1.273 on.\n']
+      : [])
+  ].join('\n');
+}
+
+/** How long a closing receiver waits for the connections still open: Claude Code itself gives the answer to its last export about that long before it leaves */
+const CLOSE_GRACE_MS = 2000;
+
+/** A receiver of Claude Code's telemetry on this machine */
+export type Sink = {
+  port: number;
+  /** How many events of each name it has received, the ones it did not keep included */
+  received: () => Record<string, number>;
+  /** Why it could not write to its file, the first time it could not; undefined while every write worked */
+  failure: () => string | undefined;
+  close: () => Promise<void>;
+};
+
+/**
+ * Listens on 127.0.0.1, on a port the system picks, for OTLP/HTTP JSON exports, and appends to
+ * `file` one line per API request. It answers every export with success, so that Claude Code never
+ * retries or logs an error, and keeps nothing of the events that are not API requests. The file
+ * is there from the start, empty: a session that made no request is still the last session. A
+ * write that fails is remembered, not thrown: the session it measures goes on, and the write
+ * after it starts on a new line, since the failed one may have left part of a line. Each
+ * connection carries one export, and closing waits for the ones still open to end, `graceMs` at
+ * most: an export the command sent just before it ended is kept.
+ */
+export function startSink(
+  file: string,
+  append: (file: string, text: string) => void = appendFileSync,
+  graceMs: number = CLOSE_GRACE_MS
+): Promise<Sink> {
+  const received = new Map<string, number>();
+  const failures: string[] = [];
+  const state = { torn: false };
+  const keep = (text: string): void => {
+    try {
+      append(file, state.torn ? `\n${text}` : text);
+      state.torn = false;
+    } catch (error) {
+      state.torn = true;
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  };
+  keep('');
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    request.on('end', () => {
+      if (request.method === 'POST' && request.url?.endsWith('/v1/logs')) {
+        const events = eventsOf(parsed(Buffer.concat(chunks).toString('utf8')));
+        for (const event of events) {
+          received.set(event.name, (received.get(event.name) ?? 0) + 1);
+        }
+        const lines = events.flatMap((event) => apiRequestOf(event) ?? []).map((apiRequest) => `${JSON.stringify(apiRequest)}\n`);
+        if (lines.length > 0) {
+          keep(lines.join(''));
+        }
+      }
+      response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      response.end('{}');
+    });
+  });
+  const open = new Set<Socket>();
+  const whenNoneIsOpen: Array<() => void> = [];
+  server.on('connection', (socket) => {
+    open.add(socket);
+    socket.once('close', () => {
+      open.delete(socket);
+      if (open.size === 0) {
+        for (const done of whenNoneIsOpen.splice(0)) {
+          done();
+        }
+      }
+    });
+  });
+  /** No connection is open any more, or `graceMs` have passed. One turn of the event loop comes first: it takes in a connection made just before the command ended. */
+  const drained = (): Promise<void> =>
+    new Promise((resolve) => {
+      setImmediate(() => {
+        if (open.size === 0) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, graceMs);
+        whenNoneIsOpen.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: (server.address() as AddressInfo).port,
+        received: () => Object.fromEntries(received),
+        failure: () => failures[0],
+        close: async () => {
+          await drained();
+          await new Promise<void>((closed) => {
+            server.close(() => {
+              closed();
+            });
+            server.closeAllConnections();
+          });
+        }
+      });
+    });
+  });
+}
+
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+const LABELS = ['at', 'session', 'role', 'run', 'model', 'effort'] as const;
+const COUNTS = ['input', 'output', 'cacheRead', 'cacheWrite', 'costUsd'] as const;
+
+/** A kept line read back: every label a string and every count a finite number, or the report would add up to NaN */
+const isApiRequest = (value: unknown): value is ApiRequest =>
+  isRecord(value) && LABELS.every((label) => typeof value[label] === 'string') && COUNTS.every((name) => Number.isFinite(value[name]));
+
+/** The API requests kept in session files; a line that is not one is skipped */
+export function readRequests(files: string[]): ApiRequest[] {
+  return files
+    .flatMap((file) => readFileSync(file, 'utf8').split('\n'))
+    .map(parsed)
+    .filter(isApiRequest);
+}
+
+/** The newest session file of `dir` (their names are their start times), if it holds any */
+export function latestFile(dir: string): string | undefined {
+  const names = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith('.jsonl')).sort() : [];
+  const last = names.at(-1);
+  return last === undefined ? undefined : path.join(dir, last);
+}
+
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
+
+/**
+ * Whether a signal that reached this process is passed on to the command. SIGTERM always: it is
+ * sent to one process. SIGINT only when no terminal has this process in its foreground: a
+ * terminal's Ctrl-C goes to every process in the foreground, the command included, and passing it
+ * on would deliver it a second time, which a program may read as "quit now". The price: a SIGINT
+ * aimed at this process alone while it is in a terminal's foreground cannot be told from a
+ * Ctrl-C, so it is not passed on. SIGTERM, which `kill` sends by default, is.
+ */
+export const passesOn = (signal: NodeJS.Signals, terminal: boolean): boolean => signal !== 'SIGINT' || !terminal;
+
+/**
+ * Whether a terminal has this process in its foreground, read from what `ps -o pgid= -o tpgid=`
+ * says of it: its process group, then the group its terminal sends Ctrl-C to. The command is in
+ * the same group, so the Ctrl-C reaches it too, wherever the standard streams go. Undefined when
+ * that is not two numbers.
+ */
+export const inForeground = (groups: string): boolean | undefined => {
+  const [group, foreground, ...more] = groups.trim().split(/\s+/).map(Number);
+  return group === undefined || foreground === undefined || more.length > 0 || !Number.isInteger(group) || !Number.isInteger(foreground)
+    ? undefined
+    : group > 0 && group === foreground;
+};
+
+/** What `ps` says of this process's groups, nothing when it cannot be asked */
+function ownGroups(): string {
+  try {
+    return execFileSync('ps', ['-o', 'pgid=', '-o', 'tpgid=', '-p', String(process.pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 });
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a terminal's Ctrl-C reaches the command by itself: `ps` says so, and when it says nothing, one of the standard streams being a terminal does. */
+const inTerminal = (): boolean => inForeground(ownGroups()) ?? [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY === true);
+
+/** The command as a process, or why it cannot be one: spawn throws at once on a name it cannot take, an empty one for instance */
+function started(program: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess | Error {
+  try {
+    return spawn(program, args, { stdio: 'inherit', env });
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
+}
+
+/**
+ * Runs `command` to its end with `env`, the terminal passed through, and resolves with its exit
+ * code: 127 when it cannot start, 128 plus the signal's number when a signal ended it. A signal
+ * that asks this process to stop is passed on to the command when `passesOn` says so, and this
+ * process still waits for the command to end: stopping the wrapper stops the session, and the
+ * report comes all the same.
+ */
+function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: string) => void): Promise<number> {
+  const [program = '', ...args] = command;
+  return new Promise<number>((resolve) => {
+    const child = started(program, args, env);
+    if (child instanceof Error) {
+      warn(`Could not start ${program}: ${child.message}\n`);
+      resolve(127);
+      return;
+    }
+    const forward = (signal: NodeJS.Signals): void => {
+      if (passesOn(signal, signal === 'SIGINT' && inTerminal())) {
+        child.kill(signal);
+      }
+    };
+    const settle = (code: number): void => {
+      for (const signal of STOP_SIGNALS) {
+        process.off(signal, forward);
+      }
+      resolve(code);
+    };
+    for (const signal of STOP_SIGNALS) {
+      process.on(signal, forward);
+    }
+    child.once('error', (error) => {
+      warn(`Could not start ${program}: ${error.message}\n`);
+      settle(127);
+    });
+    child.once('close', (code, signal) => {
+      settle(code ?? 128 + (signal === null ? 0 : constants.signals[signal]));
+    });
+  });
+}
+
+/** Where a run keeps its file and writes its report: the repository's .telemetry and the terminal, unless a test says otherwise */
+export type RunOptions = {
+  dir?: string;
+  now?: Date;
+  write?: (text: string) => void;
+  warn?: (text: string) => void;
+  append?: (file: string, text: string) => void;
+};
+
+const toStdout = (text: string): void => {
+  process.stdout.write(text);
+};
+
+const toStderr = (text: string): void => {
+  process.stderr.write(text);
+};
+
+/** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
+export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
+
+/** What the report says came when nothing did, with the one cause this script cannot see */
+const NONE = 'none. If the command is Claude Code, a collector named in its user or managed settings gets them instead';
+
+/** What a session file holds, none when it cannot be read: after a write that failed, the report is of what was kept */
+function savedRequests(file: string): ApiRequest[] {
+  try {
+    return readRequests([file]);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Runs `command` with telemetry on, then writes the report of what it did. Resolves with the
+ * command's exit code. When no API request came, the report says what did, which tells a session
+ * that made none from a Claude Code that sent nothing.
+ */
+export async function run(command: string[], options: RunOptions = {}): Promise<number> {
+  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr, append = appendFileSync } = options;
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, sessionFileName(now, process.pid));
+  const sink = await startSink(file, append);
+  const code = await exitCodeOf(command, childEnv(process.env, sink.port), warn);
+  await sink.close();
+
+  const failure = sink.failure();
+  if (failure !== undefined) {
+    warn(`Could not keep every request of this session, so its report is incomplete: ${failure}\n`);
+  }
+  const requests = savedRequests(file);
+  const events = Object.entries(sink.received())
+    .map(([name, times]) => `${name} x${times}`)
+    .join(', ');
+  write(`\n${formatReport(requests)}`);
+  write(requests.length > 0 ? `\nKept in ${path.relative(process.cwd(), file)}\n` : `Events received: ${events || NONE}.\n`);
+  return code;
+}
+
+/** The command line: `run [--] <command>` measures a command, `report [file ...]` prints the report of the files, or of the last session. Resolves with the exit code. */
+export async function main(argv: string[], options: RunOptions = {}): Promise<number> {
+  const { dir = TELEMETRY_DIR, write = toStdout, warn = toStderr } = options;
+  const [action, ...rest] = argv;
+  const command = rest[0] === '--' ? rest.slice(1) : rest;
+  if (action === 'run' && command.length > 0) {
+    const code = await run(command, options);
+    return code;
+  }
+  if (action === 'report') {
+    const files = rest.length > 0 ? rest : [latestFile(dir)].flatMap((file) => file ?? []);
+    write(files.length > 0 ? formatReport(readRequests(files)) : 'No session recorded yet: npm run alan records one.\n');
+    return 0;
+  }
+  warn(USAGE);
+  return 2;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (err: unknown) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+      process.exitCode = 2;
+    }
+  );
+}
