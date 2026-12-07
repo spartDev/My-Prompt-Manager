@@ -14,7 +14,7 @@ After a code change, `npm test && npm run lint && npm run lint:changed && npm ru
 
 For a change to `src/content`, also run `npm run live:check` (signed-in profile, see `docs/TESTING.md`): it checks `//` and the Prompts button's placement on the live Platforms.
 
-A pull request is done when its CI checks are green. The e2e job takes about 25 minutes, longer than a foreground command may run: watch `gh pr checks <number> --watch` in the background. Each push starts the checks again, and a review from each bot: answer a review round in one push.
+A pull request is done when its CI checks are green. The e2e job takes about 25 minutes, longer than a foreground command may run: watch `gh pr checks <number> --watch` in the background. Each push starts the checks again and a CodeRabbit review, and Codex has to be asked for the new head (step 5 of the `codex-review` skill): answer a review round in one push.
 
 ## Work tracking
 
