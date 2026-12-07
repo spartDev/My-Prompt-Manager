@@ -17,7 +17,7 @@ Other commands: `npm run test:coverage` (what CI runs, with the coverage thresho
 
 The config is `vitest.config.ts`; read it for the exact settings. What matters when you write a test:
 
-`npm run typecheck` checks the tests of `src/` through `tsconfig.json`, and every file of `scripts/__tests__/` through `tsconfig.node.json`. A test there that imports a `.mjs` script needs the script's declarations beside it, as `scripts/check-deps.d.mts` gives them for `scripts/check-deps.mjs`; without them the import fails with TS7016.
+`npm run typecheck` checks the tests of `src/` through `tsconfig.json`, and every file of `scripts/__tests__/` and `.github/scripts/__tests__/` through `tsconfig.node.json`, whatever its extension (`.ts`, `.mts`, `.cts`, `.tsx`). A test there that imports a `.mjs` script needs the script's declarations beside it, as `scripts/check-deps.d.mts` gives them for `scripts/check-deps.mjs`; without them the import fails with TS7016.
 
 ### Environment: happy-dom by default
 
