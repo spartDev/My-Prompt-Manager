@@ -244,18 +244,6 @@ export class PromptManager {
     }
   }
 
-  async getPromptsByDateRange(startDate: number, endDate: number): Promise<Prompt[]> {
-    try {
-      const allPrompts = await this.storageManager.getPrompts();
-      
-      return allPrompts.filter(prompt => 
-        prompt.createdAt >= startDate && prompt.createdAt <= endDate
-      );
-    } catch (error) {
-      throw this.handleError(error);
-    }
-  }
-
   // Sorting functionality
   async getSortedPrompts(sortBy: SortOrder, order: SortDirection = 'desc'): Promise<Prompt[]> {
     try {

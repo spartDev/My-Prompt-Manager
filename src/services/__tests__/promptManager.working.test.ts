@@ -382,24 +382,6 @@ describe('PromptManager - Working Tests', () => {
   });
 
   describe('Advanced Features', () => {
-    it('should filter by date range', async () => {
-      const startDate = FIXED_TIME - 3000;
-      const endDate = FIXED_TIME;
-      const createdBeforeTheWindow = {
-        id: '3',
-        title: 'Old Notes',
-        content: 'Summarise these meeting notes',
-        category: 'Development',
-        createdAt: FIXED_TIME - 5000,
-        updatedAt: FIXED_TIME - 5000
-      };
-      storageManagerMock.getPrompts.mockResolvedValueOnce([...mockPrompts, createdBeforeTheWindow]);
-
-      const results = await promptManager.getPromptsByDateRange(startDate, endDate);
-
-      expect(results.map(prompt => prompt.id)).toEqual(['1', '2']);
-    });
-
     it('should get prompt statistics', async () => {
       const stats = await promptManager.getPromptStatistics();
 
