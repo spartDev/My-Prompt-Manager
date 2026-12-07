@@ -32,6 +32,11 @@
   --text-color-accent: #5b21b6;
   --text-color-accent-strong: #4c1d95;
   --border-color-accent: #c4b5fd;
+  /* An unavailable primary button that keeps the keyboard (My-Prompt-Manager-bbit): bg-accent and
+     text-on-accent at 45% on bg-card, as opaque colors, so the focus ring it draws keeps its full
+     strength (an opacity dims it). Under 3:1 by design: an inactive control's colors */
+  --background-color-accent-unavailable: #bd9eee;
+  --text-color-on-accent-unavailable: #ffffff;
 
   /* Brand gradient: the logo only, the same in both modes */
   --background-image-brand: linear-gradient(135deg, #6d28d9 0%, #4c1d95 100%);
@@ -395,6 +400,8 @@
     --text-color-accent: #c4b5fd;
     --text-color-accent-strong: #ddd3fe;
     --border-color-accent: #6d4fc4;
+    --background-color-accent-unavailable: #4f318a;
+    --text-color-on-accent-unavailable: #86828f;
 
     /* States */
     --background-color-success: #10b981;

@@ -84,6 +84,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `text-accent` | `#5B21B6` | `#C4B5FD` | Links, accent icons |
 | `text-accent-strong` | `#4C1D95` | `#DDD3FE` | Text of a chosen item |
 | `border-accent` | `#C4B5FD` | `#6D4FC4` | Accent borders |
+| `bg-accent-unavailable` / `text-on-accent-unavailable` | `#BD9EEE` / `#FFFFFF` | `#4F318A` / `#86828F` | An unavailable primary button that keeps the keyboard ([Unavailable State](#unavailable-state)): `bg-accent` and `text-on-accent` at 45% on `bg-card`. Under 3:1 by design, never a focus ring |
 | `outline-accent`, `ring-accent` | accent | accent | Focus rings |
 | `--scrollbar-color-thumb` (variable, no class) | `#8B5CF6` | `#8B5CF6` | Scrollbar thumb, read by `popup.css` (at least 3:1 on every surface) |
 
@@ -552,6 +553,28 @@ Import in Settings and the starter Categories of the empty Categories also follo
       <span>Trying again...</span>
     </span>
   ) : 'Try again'}
+</button>
+```
+
+#### Unavailable State
+
+A button that cannot act yet but keeps its place in the keyboard's path (the Category sheet's Create while the name is blank, My-Prompt-Manager-bbit) takes `aria-disabled`, never `disabled`, as a busy one does: a screen reader names it unavailable where it stands, and a press does nothing. It looks unavailable through its colors, never through `opacity`: an outline is drawn with its element, so `opacity-45` on Create took the ring of `focus-primary` to 2.26:1 in light and 1.66:1 in dark, under the 3:1 of a focus indicator. A primary button takes `bg-accent-unavailable` and `text-on-accent-unavailable`, the accent and its label at 45% on `bg-card` as opaque colors; another kind of button gets tokens of its own, made the same way from its colors and its surface (see [Adding or changing a token](#adding-or-changing-a-token)). It is flat (no shadow), keeps the default cursor (`cursor-default`), and has no hover or press change. Its focus ring stays whole and at full strength, 3:1 or more against the surface: WCAG 1.4.11 exempts the colors of an inactive control, not the indicator that shows where the keyboard is. Once it can act, it takes its usual classes back, over its 200 ms transition.
+
+Busy and unavailable are two states: a busy button has been pressed and waits, at its full colors with the spinner ([Loading State](#loading-state)); an unavailable one waits for the user. The `disabled:opacity-50` of the [Primary Button](#primary-button) is for a `disabled` button, which leaves the keyboard: no ring is ever drawn on it.
+
+```tsx
+<button
+  type="submit"
+  aria-disabled={blank ? true : undefined}
+  onClick={(event) => { if (blank) { event.preventDefault(); } }}
+  className={cn(
+    'h-11 px-[22px] rounded-full text-sm font-bold transition-[background-color,color,box-shadow,scale] duration-200 focus-primary',
+    blank
+      ? 'bg-accent-unavailable text-on-accent-unavailable cursor-default'
+      : 'bg-accent text-on-accent shadow-sm hover:bg-accent-hover active:scale-95'
+  )}
+>
+  Create
 </button>
 ```
 
@@ -1234,7 +1257,9 @@ technology too: while the sheet is open, the screen behind and the tab bar are `
 is `inert` while it leaves or while the delete confirmation is on top of it. While a create, save or
 delete runs, Escape, the backdrop, Close and Cancel wait for it to end, and a save and a deletion never
 run together. While a create, save or deletion runs, the name is read-only and the swatches and Save are
-`aria-disabled`. A refused name has `border-error`, with the reason under it.
+`aria-disabled`. While the name is blank, Create is unavailable ([Unavailable State](#unavailable-state)):
+`aria-disabled`, in `bg-accent-unavailable`, its focus ring at full strength. A refused name has
+`border-error`, with the reason under it.
 
 ```tsx
 <div className="fixed inset-0 z-40">
@@ -1685,6 +1710,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - Text on fills and tints (`text-on-accent` on `bg-accent` and `bg-danger`, each state text on its `-subtle` background, `text-on-inverse` on `bg-inverse`): 4.5:1
 - Controls (`border-input`, the focus ring, `text-pin`, the Notification rounds, the scrollbar thumb): 3:1
 - `text-faint` is under 3:1: decorative and disabled content only
+- `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`
 
 ### Screen Reader Support
 
@@ -1739,6 +1765,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - **Don't forget hover states** on interactive elements
 - **Don't use multiple transition durations** - stick to 200ms
 - **Don't create custom focus styles** - use the predefined classes
+- **Don't dim a control that keeps the keyboard with `opacity`**: its focus ring dims with it (see [Unavailable State](#unavailable-state))
 - **Don't forget ARIA labels** on icon-only buttons
 - **Don't use box-shadow directly** - use Tailwind shadow utilities
 - **Don't skip the loading state** for async operations

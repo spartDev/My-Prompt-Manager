@@ -224,3 +224,46 @@ export const ringContrast = async (page: Page, ring: FocusRing): Promise<RingCon
   }
   return { ...lowest, samples };
 };
+
+/** Resolves once every finite animation and transition of the page has ended (a spinner turns for good) */
+export const animationsDone = (page: Page): Promise<void> =>
+  page.evaluate(async () => {
+    await Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.timeline instanceof DocumentTimeline && animation.effect?.getComputedTiming().endTime !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined))
+    );
+  });
+
+export interface DrawnFocus {
+  /** Its opacity times every ancestor's: under 1, the ring it draws is dimmed with it */
+  opacity: number;
+  cursor: string;
+  ring: FocusRing;
+  sides: RingSide[];
+  contrast: RingContrast;
+}
+
+/**
+ * The element with the keyboard, as drawn (My-Prompt-Manager-tg6l, My-Prompt-Manager-bbit): its
+ * opacity times its ancestors', its cursor, its ring's box and four sides, and the ring's lowest
+ * contrast against the surface beside it. Read with the pointer away, once the page's finite
+ * animations have ended
+ */
+export const focusedAsDrawn = async (page: Page): Promise<DrawnFocus> => {
+  await page.mouse.move(1, 1);
+  await animationsDone(page);
+  const focused = page.locator(':focus');
+  const { opacity, cursor } = await focused.evaluate((element) => {
+    let product = 1;
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      product *= Number(getComputedStyle(node).opacity);
+    }
+    return { opacity: product, cursor: getComputedStyle(element).cursor };
+  });
+  const ring = await focusRingOf(focused);
+  const sides = await ringSides(page, ring);
+  const contrast = await ringContrast(page, ring);
+  return { opacity, cursor, ring, sides, contrast };
+};
