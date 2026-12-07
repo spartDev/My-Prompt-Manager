@@ -79,14 +79,16 @@ Then for each finding again:
    A CodeRabbit thread waits for CodeRabbit's answer to your reply. Most answers come within 15 minutes, some close to an hour later, and CodeRabbit often resolves its thread itself without a word. Read the thread's replies with the comment id the listing gave; their time tells which ones come after your last reply:
 
    ```bash
-   gh api --paginate repos/{owner}/{repo}/pulls/<PR>/comments --jq '.[] | select(.in_reply_to_id == <comment id>) | "\(.user.login) \(.created_at): \(.body)"'
+   gh api --paginate repos/{owner}/{repo}/pulls/<PR>/comments --jq '.[] | select(.in_reply_to_id == <comment id>) | "\(.user.login) \(.created_at) \(.html_url): \(.body)"'
    ```
 
    - An answer that agrees and leaves the thread open: resolve it.
    - An answer that disputes yours: a new finding, back to step 2.
    - No answer an hour after your reply, and the thread still open: resolve it.
 
-Done when: `scripts/pr-review.sh <PR>` prints nothing (it lists unresolved threads, so a reply whose resolve failed still shows), and, just before the merge, the command above run again on each CodeRabbit thread you replied to shows no answer after your last reply that disputes it. An answer that comes after its thread was resolved never reaches the listing: when one disputes your reply, reopen the thread and go back to step 2.
+   A thread a person started waits for that person, however long: resolve it once they have replied in it, from their own account, agreeing with yours. gh runs as the owner's account, so every reply `scripts/pr-review.sh reply` sends carries the owner's login, as the owner's own replies do: an agreement is a reply whose link is not one the reply command printed for you. Read its replies with the command above. Until that agreement, the thread stays open: tell the user it still holds the merge.
+
+Done when: `scripts/pr-review.sh <PR>` prints nothing (it lists unresolved threads, so a reply whose resolve failed still shows), each thread a person started is resolved on that person's agreement or named to the user as still open, and, just before the merge, the command above run again on each CodeRabbit thread you replied to shows no answer after your last reply that disputes it. An answer that comes after its thread was resolved never reaches the listing: when one disputes your reply, reopen the thread and go back to step 2.
 
 ```bash
 gh api graphql -f thread=<thread id> -f query='mutation($thread: ID!) { unresolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }'
