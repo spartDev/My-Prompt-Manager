@@ -173,16 +173,10 @@ const DataStorageSection: FC<DataStorageSectionProps> = ({
         }
       }
 
-      const failure = await onImport({
+      return await onImport({
         prompts: typedData.prompts,
         categories: typedData.categories || []
       });
-
-      // Reset file input
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-      return failure;
     } catch (error) {
       Logger.error('Import failed', toError(error));
 
@@ -194,7 +188,10 @@ const DataStorageSection: FC<DataStorageSectionProps> = ({
   };
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const file = event.currentTarget.files?.[0];
+    // Emptied at once, whatever the import gives: the browser fires no change event for the file the
+    // input already holds, so the same file chosen again after a failure would do nothing
+    event.currentTarget.value = '';
     if (!file) {
       return;
     }

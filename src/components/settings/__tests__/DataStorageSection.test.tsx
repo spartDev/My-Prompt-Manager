@@ -62,31 +62,31 @@ describe('DataStorageSection storage', () => {
 // of docs/DESIGN_GUIDELINES.md: aria-disabled, never disabled, the spinner, full strength; a press
 // meanwhile does nothing; a success ends it at once, a failure no sooner than RETRY_FAILURE_HOLD_MS
 // after the file is chosen, shown with the idle button
+const backupFile = (contents: string): File => {
+  const file = new File([contents], 'backup.json', { type: 'application/json' });
+  Object.defineProperty(file, 'text', { value: () => Promise.resolve(contents), configurable: true });
+  return file;
+};
+const BACKUP = JSON.stringify({ prompts: [prompt('p1')], categories: [], version: '1.0' });
+
+const renderImport = (onImport: (data: { prompts: Prompt[]; categories: Category[] }) => Promise<BusyResult>) => {
+  const onShowToast = vi.fn();
+  render(
+    <DataStorageSection
+      prompts={[]}
+      categories={[]}
+      storageUsage={null}
+      onImport={onImport}
+      onClearData={vi.fn()}
+      onShowToast={onShowToast}
+    />
+  );
+  const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement;
+  return { fileInput, onShowToast, importButton: screen.getByRole('button', { name: 'Import' }) };
+};
+
 describe('DataStorageSection Import busy', () => {
   afterEach(() => { vi.useRealTimers(); });
-
-  const backupFile = (contents: string): File => {
-    const file = new File([contents], 'backup.json', { type: 'application/json' });
-    Object.defineProperty(file, 'text', { value: () => Promise.resolve(contents), configurable: true });
-    return file;
-  };
-  const BACKUP = JSON.stringify({ prompts: [prompt('p1')], categories: [], version: '1.0' });
-
-  const renderImport = (onImport: (data: { prompts: Prompt[]; categories: Category[] }) => Promise<BusyResult>) => {
-    const onShowToast = vi.fn();
-    render(
-      <DataStorageSection
-        prompts={[]}
-        categories={[]}
-        storageUsage={null}
-        onImport={onImport}
-        onClearData={vi.fn()}
-        onShowToast={onShowToast}
-      />
-    );
-    const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]') as HTMLInputElement;
-    return { fileInput, onShowToast, importButton: screen.getByRole('button', { name: 'Import' }) };
-  };
 
   /** Chooses `file` as the file chooser does */
   const choose = (fileInput: HTMLInputElement, file: File) => {
@@ -173,5 +173,41 @@ describe('DataStorageSection Import busy', () => {
 
     expect(importButton).toHaveAccessibleName('Import');
     expect(importButton).not.toHaveAttribute('aria-disabled');
+  });
+});
+
+// My-Prompt-Manager-c6ao: the browser fires no change event when the file chosen is the one the input
+// already holds, so the input is emptied as soon as a file is chosen, and the same file chosen again
+// after a failure is read and checked again. user-event's upload skips the change event as the browser
+// does. Real timers: under Vitest's fake timers, Testing Library's async wrapper never resolves an upload
+describe('DataStorageSection Import, the same file chosen again', () => {
+  it('an invalid file chosen twice in a row: "Import failed" both times, then the idle Import', async () => {
+    const user = userEvent.setup();
+    const onImport = vi.fn(() => Promise.resolve<BusyResult>(undefined));
+    const { fileInput, importButton, onShowToast } = renderImport(onImport);
+    const invalid = backupFile('not a backup');
+
+    for (const attempt of [1, 2]) {
+      await user.upload(fileInput, invalid);
+
+      await waitFor(() => { expect(onShowToast, `attempt ${String(attempt)}`).toHaveBeenCalledTimes(attempt); });
+      expect(onShowToast).toHaveBeenLastCalledWith('Import failed', 'error', { sub: 'Invalid JSON format. Please select a valid backup file.' });
+      expect(importButton).toHaveAccessibleName('Import');
+    }
+    expect(onImport).not.toHaveBeenCalled();
+  });
+
+  it('a Backup restored, then chosen again: restored again', async () => {
+    const user = userEvent.setup();
+    const onImport = vi.fn(() => Promise.resolve<BusyResult>(undefined));
+    const { fileInput, importButton } = renderImport(onImport);
+    const backup = backupFile(BACKUP);
+
+    for (const attempt of [1, 2]) {
+      await user.upload(fileInput, backup);
+
+      await waitFor(() => { expect(onImport, `attempt ${String(attempt)}`).toHaveBeenCalledTimes(attempt); });
+      await waitFor(() => { expect(importButton).toHaveAccessibleName('Import'); });
+    }
   });
 });
