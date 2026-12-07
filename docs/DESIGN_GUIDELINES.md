@@ -968,19 +968,46 @@ A choice among two or three options (the theme, popup or side panel): `src/compo
 
 ### Notification
 
-A Notification (Atelier 1C) is a 40px pill at the top center of the popup or side panel, on
-`bg-inverse` in both modes (`#1D1530` in light, `#4A3D6B` in dark). Only one shows at a time: a new
-one replaces it. A confirmation (success, info) has a violet check round (`bg-inverse-mark`) and
-leaves after 2.7s (the exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
+A Notification (Atelier 1C) is a 40px pill at the top of the popup or side panel, centered (in the
+side panel a wide one moves left, off the close button: below), on `bg-inverse` in both modes
+(`#1D1530` in light, `#4A3D6B` in dark). Only one shows at a time: a new one replaces it. A
+confirmation (success, info) has a violet check round (`bg-inverse-mark`) and leaves after 2.7s (the
+exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
 round (`bg-inverse-alert`), is a `role="alert"`, and leaves after 6s. There is no close button and no
 progress bar: Escape closes it.
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
 Category) can be reached and read; it runs out the rest once neither is.
 Settings has one switch for all of them.
 
-The bold message stays whole; the optional sub (the object's name, or the reason) is cut with an
-ellipsis when the pill runs out of room. Write the message short (`Prompt saved`, `Couldn't delete
-Prompt`) and put the name in the sub.
+In the popup and in a side panel 360px wide or more, the bold message stays whole and the optional sub
+(the object's name, or the reason) is cut with an ellipsis when the pill runs out of room; a 320px side
+panel cuts more (below). Write the message short (`Prompt saved`, `Couldn't delete Prompt`) and put the
+name in the sub.
+
+In the side panel the close button is in the pill's band, at the top right of every Section's header:
+24px in from the edge in the Library, 20px in Categories, Settings and Analytics, 36px wide. There a
+floating pill keeps 8px clear of the Library's, the nearer (`src/sidepanel.css`, My-Prompt-Manager-h1dh
+and My-Prompt-Manager-dclj): centered while it can be, moved left by what it must, never nearer the left
+edge than its 16px room (`toast-clear-close`); and the room of a pill whose text gives way ends 8px short
+of the button, the side panel less 84px (`toast-room-clear-close`). A one-line pill as wide as its room
+stands from 16px to 252px at 320px (the button from 260px), to 292px at 360px, to 332px at 400px; one no
+wider than the side panel less 136px stays centered. No pixel of the button is under a pill in any frame,
+the pill's entrance and a Section's slide included (the button holds still as its Section slides in from
+the left: Section transition, below), so a click anywhere on it closes the side panel and a pointer
+resting there never holds a Notification's time. A pill moves sideways only (`translate`, which adds to
+the entrance's transform). The popup has no close button: there every pill stays centered, 16px from each edge at its
+widest. Nor has Error Loading Data, whose Notification stays centered in the side panel too, with that
+room (`centered` of `ToastContainer`).
+
+That room costs text in a 320px side panel. The pill's text has 170px there, 124px beside Undo (222px
+and 176px with the side panel less 32px). A longer message is cut with an ellipsis: "Couldn't save the
+sort order", "Couldn't export configuration" and "Couldn't import configuration". A sub left less room
+than its first letter and the ellipsis shows that letter clipped, with no ellipsis, or nothing:
+"Category deleted" leaves 8px to the Category's name ("Work" shows "W"); "Couldn't delete Prompt" and
+the failures to create, save, restore or delete a Category keep under 20px of their sub; "Clipboard
+access blocked" and the failed export and import of a configuration keep none, so their reason is
+gone. From 360px every message is whole and every sub keeps 20px or more. My-Prompt-Manager-2dqm lists
+each Notification and is where this is to be fixed.
 
 On the Welcome (My-Prompt-Manager-ojz.20, My-Prompt-Manager-5lf), the Notification passes two opt-in
 props of `ToastContainer` that nothing else passes. `wrap`: the message wraps onto a second line
@@ -1010,20 +1037,16 @@ py-1.5 rounded-[20px]`), and the sub takes a line of its own under the message (
 items-start`), never cut: 238px wide and 48px high, whole from the 320px side panel to the popup. It
 ends 60px from the top, above the search field (96px in the popup, 124px in a 320px side panel).
 
-Two lines high, it comes down to the height of the side panel's close button, at the Library header's
-top right (24px in from the edge, 36px wide), so in the side panel it keeps 8px clear of it
-(`toast-clear-close`, in `src/sidepanel.css`, My-Prompt-Manager-h1dh): centered while it can be, from
-about 374px wide; narrower, moved left by what it must, never nearer the left edge than its 16px room,
-which wins at 320px. At 320px it stands from 16px to 254px, 6px from the button (260px to 296px); at
-360px from 54px to 292px; at 400px centered, as in the popup, which has no close button. No pixel of
-the button is under it in any frame, its entrance included, so a click anywhere on the button closes the
-side panel and a pointer resting there never holds its time. It moves sideways only (`translate`, which
-adds to the entrance's transform). Moved left, it would cover the Cancel of an editor opened while it
-shows (the editor's bar, Cancel at the left and Save at the right, is in its band), so in the side panel
-it leaves as the editor opens, New or Edit (App's `openEditor`): the user has moved on from the
-Library it was about. It stays over everything else (z-50), What's new of a Debug replay included. Every
-other Notification stays centered, and stays as the editor opens; in the popup the exit Notification
-stays too. A one-line pill as wide as its room still reaches the button's top 8px in a 320px side panel.
+Two lines high, it comes down to the height of the side panel's close button, and keeps clear of it as
+every floating pill does (above, My-Prompt-Manager-h1dh), at the width of its two lines: the room of a
+pill whose text gives way, 236px at 320px, would break its second line. Centered from about 374px wide;
+narrower, moved left by what it must, its 16px room winning at 320px. At 320px it stands from 16px to
+254px, 6px from the button (260px to 296px); at 360px from 54px to 292px; at 400px centered, as in the
+popup. In the side panel it leaves as the editor opens, New or Edit (App's `openEditor`): the user has
+moved on from the Library it is about, and its 6s, over twice a confirmation's, would keep it over the
+editor's bar (Cancel at the left, Save at the right, both in its band) long after. It stays over
+everything else (z-50), What's new of a Debug replay included. Every other Notification stays as the
+editor opens; in the popup the exit Notification stays too.
 
 It stays 6s, not a confirmation's 2.7s (My-Prompt-Manager-syj): its 9 words take about 2.3s to read
 and `//` comes last. `useWelcomeExit` passes `duration: 6000`, for "Your library is ready" (a Debug
@@ -1170,7 +1193,7 @@ duration or a curve: it uses a class, and a timer reads `MOTION`.
 | `animate-category-sheet-in` / `animate-category-sheet-out` (`MOTION.categorySheetIn` / `categorySheetOut`) | `sheet-in` 500ms / `sheet-out` 280ms, both ease-sheet | the Category sheet, which rises slower and leaves faster than the editor; it unmounts after (`useCategorySheet`) |
 | `animate-backdrop-in` / `animate-backdrop-out` (`MOTION.backdropIn` / `backdropOut`) | `backdrop-in` 300ms / `backdrop-out` 280ms, ease | the backdrop of the Category sheet, from 0 to full opacity and back |
 | `animate-category-pop` (`MOTION.categoryPop`) | `pop` 500ms, ease-spring | a Category appearing in the list (created, or back from Undo) |
-| `animate-toast-in` | `toast-in` 450ms, ease-spring | the Notification pill, from 14px above the top center |
+| `animate-toast-in` | `toast-in` 450ms, ease-spring | the Notification pill, from 14px above where it rests at the top |
 | `animate-bar-grow` (`MOTION.barGrow`) | `bar-grow` 800ms, ease-spring | an Analytics bar growing from the bottom: the hero's weekday bars set `animationDelay` to `MOTION.barDelay` + index × `MOTION.barStagger` (200ms, then 60ms apart); the Daily use and Time of day pills spread the same stagger over as long as seven bars take |
 | `animate-card-rise` (`MOTION.cardRise`) | `card-rise` 500ms, ease-spring | the blocks of an [empty state](#empty-states), `MOTION.emptyStagger` (70ms) apart; the Top platform and Top category cards rising 12px, at 100ms and 180ms (`cardDelay`, `cardStagger`), and the Tidy up callout; in the full-page view the Platforms, Categories, Daily use and Time of day cards follow, each `cardStagger` later |
 | `animate-clear-pop` (`MOTION.clearPop`) | `pop` 350ms, ease-spring | the clear button of the Library search appearing |
@@ -1237,6 +1260,8 @@ Arriving on a Section from the tab bar slides it 26px in from the side of its ta
 | `--duration-section` (`MOTION.sectionIn`) | 450ms | Its length; 1ms under `prefers-reduced-motion` |
 
 The slide moves the Section with `left`, relatively positioned for the length of the animation only, never with `transform`: a transformed Section would become the containing block of any fixed element inside it. The fade would still dim one, so every sheet and dialog opened from a Section portals to `document.body` (Clear history in Analytics included), out of reach of the slide and the fade. The wrapper around the Section (`editor-beneath` in `App`) clips horizontal overflow (`overflow-x-clip`), so the 26px of the slide never make the popup scroll sideways; a clip, unlike a transform, leaves those fixed dialogs on the viewport.
+
+In the side panel, the close button holds still while its Section slides in from the left (`side-panel-close`, in `src/sidepanel.css`, My-Prompt-Manager-dclj): it takes the opposite slide, on the same length, easing and start, so it rests where it will stay and fades in there with its Section. Sliding with its header, it came under the right end of a wide Notification already resting there for the first 80ms or so: 18px of the Library's button, 14px of the other Sections'. From the right the Section slides away from the pill, and the button slides with it.
 
 ### Keyframe Animations
 

@@ -152,9 +152,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
   const openEditor = (next: EditorState) => {
     editorTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    // In the side panel the exit Notification of the Welcome (`whole`) stands left of center, off the
-    // close button, and so over the editor's Cancel: it leaves as the editor opens. Every other
-    // Notification, and the popup, keep theirs (My-Prompt-Manager-h1dh)
+    // In the side panel the exit Notification of the Welcome (`whole`) leaves as the editor opens: it is
+    // about the Library the user has moved on from, and its 6 s, over twice a confirmation's, would keep
+    // it over the editor's bar (Cancel, Save) long after. Every other Notification, and the popup, keep
+    // theirs (My-Prompt-Manager-h1dh)
     if (context === 'sidepanel' && toast?.whole === true) {
       hideToast(toast.id);
     }
@@ -771,8 +772,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           </div>
         </div>
         {loadStatusRegion}
-        {/* A Notification stays: the Undo of a deletion whose Prompts could not be read again is in it */}
-        <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} />
+        {/* A Notification stays: the Undo of a deletion whose Prompts could not be read again is in it.
+            The screen has no close button, so the pill stays centered in the side panel too */}
+        <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} centered />
       </ThemeProvider>
     );
   }

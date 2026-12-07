@@ -36,24 +36,34 @@ interface ToastContainerProps {
    * Opt-in, for a screen that makes room for the Notification in its own layout (the Welcome, under
    * its header, My-Prompt-Manager-5lf): the pill takes its place in the flow of its parent, centered
    * in it and never wider, instead of floating at the top of the screen, so it covers nothing of the
-   * screen. Left out, the pill floats at the top center
+   * screen. Left out, the pill floats at the top of the screen
    */
   inFlow?: boolean;
+  /**
+   * Opt-in, for a screen with no close button (Error Loading Data): the floating pill stays centered,
+   * with the room it has in the popup, in the side panel too, as it has nothing there to keep clear of.
+   * Left out, a floating pill keeps clear of the side panel's close button
+   */
+  centered?: boolean;
 }
 
 /**
- * The Notification pill of the Atelier 1C design: always at the top center, one at a time. A new
- * Notification has a new key, so it mounts again and replays its entrance; it leaves at once.
- * `wrap` and `inFlow` are opt-ins for one screen (the Welcome); without them nothing changes.
+ * The Notification pill of the Atelier 1C design, at the top of the screen, one at a time: centered,
+ * but in the side panel moved left by what keeps it off the close button. A new Notification has a new
+ * key, so it mounts again and replays its entrance; it leaves at once.
+ * `wrap` and `inFlow` are opt-ins for one screen (the Welcome), `centered` for another (Error Loading
+ * Data); without them nothing changes.
  * One Notification can ask to be read whole wherever it shows (`Toast.whole`, the exit of the Welcome
  * on the Library): the pill grows as with `wrap`, and the sub takes a line of its own, never cut.
- * Two lines high, it reaches the side panel's close button, so there it keeps clear of it
- * (`toast-clear-close`, in src/sidepanel.css, My-Prompt-Manager-h1dh).
+ * Floating, every pill keeps clear of the side panel's close button, in its band: moved left by what
+ * it must, and, unless it is read whole, its room ending short of the button (`toast-clear-close` and
+ * `toast-room-clear-close`, in src/sidepanel.css, My-Prompt-Manager-h1dh and My-Prompt-Manager-dclj).
+ * In a 320px side panel that room cuts more (docs/DESIGN_GUIDELINES.md, Notification).
  * One can ask its action to take the keyboard as it shows (`Toast.focusAction`, the Welcome's Try
  * again refused again): it does when the keyboard is on no element, the pressed action having left
  * with the Notification before; otherwise no Notification ever moves the keyboard.
  */
-const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, onResume, wrap = false, inFlow = false }) => {
+const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, onResume, wrap = false, inFlow = false, centered = false }) => {
   const pillRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef<HTMLButtonElement>(null);
   const toastId = toast?.id;
@@ -133,6 +143,8 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
   // makes it, on whichever screen it shows, its sub on a line of its own under the message
   const whole = toast.whole === true;
   const grows = wrap || whole;
+  // Floating over a screen with the side panel's close button, which is in its band
+  const clearsClose = !inFlow && !centered;
 
   return (
     <div
@@ -151,9 +163,11 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
         inFlow ? 'relative max-w-full' : 'fixed top-3 max-w-[calc(100%-32px)]',
         // Wrapped, the pill grows a line at a time: 40px for one line, as the default one, rounded the same
         grows ? 'w-max min-h-10 py-1.5 rounded-[20px]' : 'h-10 rounded-full',
-        // Read whole and floating, it is two lines high: in the side panel it moves left, by what it
-        // must, off the Library's close button (src/sidepanel.css). Every other pill stays centered
-        whole && !inFlow && 'toast-clear-close'
+        // Floating, it is in the band of the side panel's close button: there it moves left by what it
+        // must, and the room of a pill whose text gives way ends short of the button, so even as wide as
+        // that room it covers none of it. Read whole, it keeps the width of its two lines (src/sidepanel.css)
+        clearsClose && 'toast-clear-close',
+        clearsClose && !whole && 'toast-room-clear-close'
       )}
     >
       <span
