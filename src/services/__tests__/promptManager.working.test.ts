@@ -14,22 +14,26 @@ describe('PromptManager - Working Tests', () => {
     { id: '2', name: 'Test Category', color: '#FF0000' }
   ];
 
+  // A fixed instant, never the clock: these fixtures are built when the file is collected and the
+  // tests run later, so a date window read from Date.now() would depend on how long that took.
+  const FIXED_TIME = new Date('2025-01-01T00:00:00Z').getTime();
+
   const mockPrompts = [
     {
       id: '1',
       title: 'JavaScript Function',
       content: 'Create a JavaScript function that handles user input',
       category: 'Development',
-      createdAt: Date.now() - 2000,
-      updatedAt: Date.now() - 1000
+      createdAt: FIXED_TIME - 2000,
+      updatedAt: FIXED_TIME - 1000
     },
     {
       id: '2',
       title: 'Python Script',
       content: 'Write a Python script for data processing',
       category: 'Development',
-      createdAt: Date.now() - 1000,
-      updatedAt: Date.now()
+      createdAt: FIXED_TIME - 1000,
+      updatedAt: FIXED_TIME
     }
   ];
 
@@ -379,12 +383,21 @@ describe('PromptManager - Working Tests', () => {
 
   describe('Advanced Features', () => {
     it('should filter by date range', async () => {
-      const startDate = Date.now() - 3000;
-      const endDate = Date.now();
+      const startDate = FIXED_TIME - 3000;
+      const endDate = FIXED_TIME;
+      const createdBeforeTheWindow = {
+        id: '3',
+        title: 'Old Notes',
+        content: 'Summarise these meeting notes',
+        category: 'Development',
+        createdAt: FIXED_TIME - 5000,
+        updatedAt: FIXED_TIME - 5000
+      };
+      storageManagerMock.getPrompts.mockResolvedValueOnce([...mockPrompts, createdBeforeTheWindow]);
 
       const results = await promptManager.getPromptsByDateRange(startDate, endDate);
 
-      expect(results).toHaveLength(2);
+      expect(results.map(prompt => prompt.id)).toEqual(['1', '2']);
     });
 
     it('should get prompt statistics', async () => {
