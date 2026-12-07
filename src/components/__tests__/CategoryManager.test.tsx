@@ -285,7 +285,9 @@ describe('CategoryManager', () => {
       if (typed) {await user.keyboard(typed);}
       const create = screen.getByRole('button', { name: 'Create' });
       expect(create).toHaveAttribute('aria-disabled', 'true');
-      expect(create).toHaveClass('opacity-45');
+      // Unavailable by its colors, never an opacity, which would dim its focus ring (DESIGN_GUIDELINES, Unavailable State)
+      expect(create).toHaveClass('bg-accent-unavailable', 'text-on-accent-unavailable');
+      expect(create.className).not.toMatch(/\bopacity-/);
 
       await user.click(create);
       await user.keyboard('{Enter}');
@@ -501,8 +503,12 @@ describe('CategoryManager', () => {
       expect(name).toHaveAttribute('readonly');
       expect(within(sheet).getByRole('button', { name: 'Pink' })).toHaveAttribute('aria-pressed', 'true');
       expect(within(sheet).getByRole('button', { name: 'Teal' })).toHaveAttribute('aria-disabled', 'true');
-      expect(within(sheet).getByRole('button', { name: 'Save' })).toHaveAttribute('aria-disabled', 'true');
-      await user.click(within(sheet).getByRole('button', { name: 'Save' }));
+      const save = within(sheet).getByRole('button', { name: 'Save' });
+      expect(save).toHaveAttribute('aria-disabled', 'true');
+      // Busy, not unavailable: it keeps its full colors (DESIGN_GUIDELINES, Loading State and Unavailable State)
+      expect(save).toHaveClass('bg-accent', 'text-on-accent');
+      expect(save).not.toHaveClass('bg-accent-unavailable');
+      await user.click(save);
       expect(props.onUpdateCategory).not.toHaveBeenCalled();
       expect(sheet).toHaveClass('animate-category-sheet-in');
 

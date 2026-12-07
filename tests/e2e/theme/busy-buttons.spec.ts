@@ -22,7 +22,7 @@ import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 
 import { expect, test } from '../fixtures/extension';
-import { focusRingOf, RING_TOLERANCE, ringContrast, ringSides } from '../utils/focusRing';
+import { type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -101,17 +101,6 @@ const heldWrites = (page: Page): Promise<{ writes: number; held: boolean } | und
 const releaseTheHeldWrite = (page: Page): Promise<void> =>
   page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.release?.(); });
 
-/** Resolves once every finite animation of the page has ended (the spinner turns for good) */
-const animationsDone = (page: Page): Promise<void> =>
-  page.evaluate(async () => {
-    await Promise.all(
-      document
-        .getAnimations()
-        .filter((animation) => animation.timeline instanceof DocumentTimeline && animation.effect?.getComputedTiming().endTime !== Infinity)
-        .map((animation) => animation.finished.catch(() => undefined))
-    );
-  });
-
 const open = async (page: Page, extensionId: string, surface: (typeof SURFACES)[number], theme: 'light' | 'dark'): Promise<void> => {
   await page.addInitScript(holdTheNextWrite);
   await page.setViewportSize({ width: surface.width, height: surface.height });
@@ -119,31 +108,15 @@ const open = async (page: Page, extensionId: string, surface: (typeof SURFACES)[
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
 };
 
-/**
- * The control with the keyboard, as drawn: its opacity times its ancestors', its cursor, its ring's
- * box and four sides, and the ring's lowest contrast against the surface beside it. Read with the
- * pointer away, once the page's finite animations have ended
- */
-const measureFocused = async (page: Page, label: string) => {
-  await page.mouse.move(1, 1);
-  await animationsDone(page);
-  const focused = page.locator(':focus');
-  const { opacity, cursor } = await focused.evaluate((element) => {
-    let product = 1;
-    for (let node: Element | null = element; node !== null; node = node.parentElement) {
-      product *= Number(getComputedStyle(node).opacity);
-    }
-    return { opacity: product, cursor: getComputedStyle(element).cursor };
-  });
-  const ring = await focusRingOf(focused);
-  const sides = await ringSides(page, ring);
-  const contrast = await ringContrast(page, ring);
-  test.info().annotations.push({ type: 'busy', description: JSON.stringify({ label, opacity, cursor, ring, sides, contrast }) });
-  return { opacity, cursor, ring, sides, contrast };
+/** The control with the keyboard, as drawn (`focusedAsDrawn`), noted in the test's `busy` annotation */
+const measureFocused = async (page: Page, label: string): Promise<DrawnFocus> => {
+  const measured = await focusedAsDrawn(page);
+  test.info().annotations.push({ type: 'busy', description: JSON.stringify({ label, ...measured }) });
+  return measured;
 };
 
 /** The Loading State at full strength: opacity 1, the busy cursor, a ring whole and at least 3:1 */
-const expectFullStrength = (measured: Awaited<ReturnType<typeof measureFocused>>, label: string): void => {
+const expectFullStrength = (measured: DrawnFocus, label: string): void => {
   const { opacity, cursor, ring, sides, contrast } = measured;
   expect.soft(opacity, `${label}: its opacity times its ancestors'`).toBe(1);
   expect.soft(contrast.lowest, `${label}: its ring ${contrast.ring} against ${contrast.surface}, at its lowest of ${String(contrast.samples)} points`).toBeGreaterThanOrEqual(FOCUS_CONTRAST);
