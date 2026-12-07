@@ -48,3 +48,29 @@ body {
 .toast-room-clear-close {
   max-width: calc(100% - 84px);
 }
+
+/*
+  A Section arriving from a tab further left slides in from 26px left of where it rests
+  (animate-section-back: section-from-left in src/theme/tokens.css), its header with it. The close
+  button came under the right end of a wide Notification already resting there, for the first 80ms or
+  so of the slide: 18px of the Library's, 14px of the others' (Codex on PR #669, My-Prompt-Manager-dclj).
+  It holds still instead: the opposite slide, on the same length, easing and start, cancels its
+  Section's at every frame, and it fades in where it rests, with its Section. From a tab further right
+  the Section slides in from 26px right, away from the pill, and the button goes with it. A header put
+  in after its Section began to slide would start this later, and so stand right of its place, never
+  left of it.
+*/
+.animate-section-back .side-panel-close {
+  animation: side-panel-close-hold var(--duration-section) var(--ease-section) backwards;
+}
+
+@keyframes side-panel-close-hold {
+  from {
+    position: relative;
+    left: 26px;
+  }
+  to {
+    position: relative;
+    left: 0;
+  }
+}

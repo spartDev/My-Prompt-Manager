@@ -17,7 +17,11 @@
  * pixel reaches the button as with no Notification. At rest the pill is one line high and fills its
  * room, from 16px of the left edge to 8px short of the Library's close button (the screen less 68px),
  * its sub cut: 8px or more from the button. Settings and Analytics put the button where Categories
- * does. The Welcome's exit Notification, two lines high, is hit tested the same way in
+ * does. With "Category deleted" resting, the side panel then goes to the Library, Categories, Analytics
+ * and Categories again: a Section arriving from a tab further left slides in from 26px left of where it
+ * rests, and its close button came under the pill for the first frames of the slide (Codex on PR #669);
+ * in every frame of the four slides, none of its pixels reaches the pill, and from the left it holds
+ * still where it rests. The Welcome's exit Notification, two lines high, is hit tested the same way in
  * tests/e2e/welcome/welcome-exit.spec.ts.
  * In the popup, which has no close button, the same Notification stays centered, 16px from each edge.
  *
@@ -100,6 +104,20 @@ interface CloseWatch {
   lastHits?: CloseHits;
   shownAt?: number;
   goneAt?: number;
+  /** Each frame: the Section's tab, whether it slides in and by how much, the button's left edge and its pixels under the pill */
+  log: FrameLog[];
+}
+
+interface FrameLog {
+  frame: number;
+  t: number;
+  /** The selected tab's data-testid */
+  tab: string | null;
+  /** The Section slides in (section-from-left or -right), and its offset, its computed `left` */
+  sliding: boolean;
+  offset: number;
+  closeLeft: number | null;
+  underPill: number;
 }
 
 type CloseWatchWindow = typeof globalThis & {
@@ -113,7 +131,7 @@ type CloseWatchWindow = typeof globalThis & {
  */
 const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
   page.evaluate(({ watched, selector }) => {
-    const watch: CloseWatch = { frames: 0, framesWithoutButton: 0, framesUnderPill: 0, underPill: [], pillRightmost: null };
+    const watch: CloseWatch = { frames: 0, framesWithoutButton: 0, framesUnderPill: 0, underPill: [], pillRightmost: null, log: [] };
     const boxOf = (element: Element): Box => {
       const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
       return { left, top, right, bottom, width, height };
@@ -156,6 +174,17 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
       watch.pillRightmost = Math.max(watch.pillRightmost ?? pillBox.right, pillBox.right);
       watch.lastPill = pillBox;
       const frame = hits();
+      const section = document.querySelector<HTMLElement>('[data-testid="section"]');
+      const offset = section ? Number.parseFloat(getComputedStyle(section).left) : Number.NaN;
+      watch.log.push({
+        frame: watch.frames,
+        t: performance.now(),
+        tab: document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute('data-testid') ?? null,
+        sliding: section ? section.getAnimations().length > 0 : false,
+        offset: Number.isNaN(offset) ? 0 : offset,
+        closeLeft: frame?.box.left ?? null,
+        underPill: frame?.underPill.length ?? 0
+      });
       if (frame === null) {
         watch.framesWithoutButton++;
       } else {
@@ -335,6 +364,88 @@ test.describe('The side panel\'s close button under a one-line Notification as w
             expect({ left: there.x, top: there.y, width: there.width, height: there.height }, `the close button of ${section}, where Categories has it`)
               .toEqual({ left: close.left, top: close.top, width: close.width, height: close.height });
           }
+        }
+      });
+    }
+  }
+
+  // Codex on PR #669: a Section arriving from a tab further left slides in from 26px left of where it
+  // rests (section-from-left), its header and close button with it, so for the 450ms of the slide the
+  // button came under the right end of a wide Notification already resting there. From a tab further
+  // right it slides in from 26px right, away from the pill
+  const CROSSINGS = [
+    { tab: 'library', arrives: 'back' },
+    { tab: 'categories', arrives: 'forward' },
+    { tab: 'analytics', arrives: 'forward' },
+    { tab: 'categories', arrives: 'back' }
+  ] as const;
+
+  for (const width of SIDE_PANEL_WIDTHS) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`from Section to Section under a wide Notification already resting: no pixel of the close button under it in any frame of the slides, from the left or the right (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts, categories, settings: { theme } });
+        await openSidePanel(page, extensionId, width, theme);
+        const categoryManager = new CategoryManagerPage(page);
+        await categoryManager.openFromLibrary();
+        await categoryManager.openEditSheet(LONG_CATEGORY);
+
+        // "Category deleted" with Undo, 6s: as wide as its room, resting before the first slide
+        await watchTheCloseButton(page, 'Category deleted');
+        await categoryManager.getSheetDeleteButton().click();
+        await expect(page.getByTestId('toast').getByText('Category deleted', { exact: true })).toBeVisible();
+        await categoryManager.expectSheetClosed();
+        await animationsDone(page);
+        const resting = await pillAtRest(page);
+
+        for (const { tab } of CROSSINGS) {
+          await page.getByTestId(`tab-${tab}`).click();
+          await expect(page.getByTestId(`tab-${tab}`)).toHaveAttribute('aria-selected', 'true');
+          await animationsDone(page);
+        }
+        await expect.poll(async () => (await closeWatchOf(page)).goneAt, { timeout: 15_000 }).toBeDefined();
+
+        const watch = await closeWatchOf(page);
+        // The frames in runs of one selected tab: Categories where the pill came to rest, then one run a crossing
+        const runs: FrameLog[][] = [];
+        for (const frame of watch.log) {
+          const run = runs.at(-1);
+          if (run !== undefined && run[0].tab === frame.tab) {
+            run.push(frame);
+          } else {
+            runs.push([frame]);
+          }
+        }
+        expect(runs.map((run) => run[0].tab), 'the Sections the Notification was over, in order').toEqual(['tab-categories', ...CROSSINGS.map(({ tab }) => `tab-${tab}`)]);
+        const crossings = CROSSINGS.map(({ tab, arrives }, index) => {
+          const frames = runs[index + 1];
+          const sliding = frames.filter((frame) => frame.sliding);
+          return {
+            tab,
+            arrives,
+            frames: frames.length,
+            slidingFrames: sliding.length,
+            framesUnderPill: frames.filter((frame) => frame.underPill > 0).length,
+            mostUnderPill: Math.max(0, ...frames.map((frame) => frame.underPill)),
+            offsets: [Math.min(0, ...sliding.map((frame) => frame.offset)), Math.max(0, ...sliding.map((frame) => frame.offset))],
+            closeLeft: [Math.min(...frames.flatMap((frame) => frame.closeLeft ?? [])), Math.max(...frames.flatMap((frame) => frame.closeLeft ?? []))]
+          };
+        });
+        const report = { resting, crossings, frames: watch.frames, framesUnderPill: watch.framesUnderPill, underPill: watch.underPill, log: watch.log };
+        test.info().annotations.push({ type: 'close button through the slides (px)', description: JSON.stringify({ resting: resting.pill, crossings }) });
+        await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
+        await fs.writeFile(path.join(SCREENSHOT_DIR, `crossings-sidepanel-${String(width)}-${theme}.json`), `${JSON.stringify(report, null, 2)}\n`);
+
+        expect(resting.pill.right, 'the pill as wide as its room, resting before the first slide').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
+        for (const crossing of crossings) {
+          expect(crossing.slidingFrames, `frames of the slide into ${crossing.tab} (${crossing.arrives}) sampled with the Notification`).toBeGreaterThan(0);
+        }
+        expect(watch.underPill, 'pixels of the close button under the Notification').toEqual([]);
+        expect(crossings.map(({ tab, arrives, framesUnderPill }) => ({ tab, arrives, framesUnderPill })), 'frames of each crossing with a pixel of the close button under the Notification')
+          .toEqual(CROSSINGS.map(({ tab, arrives }) => ({ tab, arrives, framesUnderPill: 0 })));
+        // From the left, the button holds still where it rests while its Section slides 26px under it
+        for (const crossing of crossings.filter(({ arrives }) => arrives === 'back')) {
+          expect(crossing.offsets[0], `the slide into ${crossing.tab}, from 26px left`).toBeCloseTo(-26, 0);
+          expect(crossing.closeLeft[1] - crossing.closeLeft[0], `how far the close button of ${crossing.tab} moved during its slide`).toBeLessThan(0.5);
         }
       });
     }

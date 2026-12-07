@@ -969,9 +969,10 @@ edge than its 16px room (`toast-clear-close`); and the room of a pill whose text
 of the button, the side panel less 84px (`toast-room-clear-close`). A one-line pill as wide as its room
 stands from 16px to 252px at 320px (the button from 260px), to 292px at 360px, to 332px at 400px; one no
 wider than the side panel less 136px stays centered. No pixel of the button is under a pill in any frame,
-its entrance included, so a click anywhere on it closes the side panel and a pointer resting there never
-holds a Notification's time. A pill moves sideways only (`translate`, which adds to the entrance's
-transform). The popup has no close button: there every pill stays centered, 16px from each edge at its
+the pill's entrance and a Section's slide included (the button holds still as its Section slides in from
+the left: Section transition, below), so a click anywhere on it closes the side panel and a pointer
+resting there never holds a Notification's time. A pill moves sideways only (`translate`, which adds to
+the entrance's transform). The popup has no close button: there every pill stays centered, 16px from each edge at its
 widest. Nor has Error Loading Data, whose Notification stays centered in the side panel too, with that
 room (`centered` of `ToastContainer`).
 
@@ -1236,6 +1237,8 @@ Arriving on a Section from the tab bar slides it 26px in from the side of its ta
 | `--duration-section` (`MOTION.sectionIn`) | 450ms | Its length; 1ms under `prefers-reduced-motion` |
 
 The slide moves the Section with `left`, relatively positioned for the length of the animation only, never with `transform`: a transformed Section would become the containing block of any fixed element inside it. The fade would still dim one, so every sheet and dialog opened from a Section portals to `document.body` (Clear history in Analytics included), out of reach of the slide and the fade. The wrapper around the Section (`editor-beneath` in `App`) clips horizontal overflow (`overflow-x-clip`), so the 26px of the slide never make the popup scroll sideways; a clip, unlike a transform, leaves those fixed dialogs on the viewport.
+
+In the side panel, the close button holds still while its Section slides in from the left (`side-panel-close`, in `src/sidepanel.css`, My-Prompt-Manager-dclj): it takes the opposite slide, on the same length, easing and start, so it rests where it will stay and fades in there with its Section. Sliding with its header, it came under the right end of a wide Notification already resting there for the first 80ms or so: 18px of the Library's button, 14px of the other Sections'. From the right the Section slides away from the pill, and the button slides with it.
 
 ### Keyframe Animations
 
