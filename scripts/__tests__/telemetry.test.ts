@@ -370,10 +370,13 @@ describe('with a directory', () => {
   const rawPost = (body: string): string =>
     `POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
 
+  /** For a test whose exports are all answered before the receiver closes: none can still be on its way, so closing need not listen on */
+  const ANSWERED = { listenMs: 0 };
+
   describe('startSink', () => {
     it('keeps one line per API request and nothing of the other events', async () => {
       const file = path.join(dir, 'session.jsonl');
-      const sink = await startSink(file);
+      const sink = await startSink(file, ANSWERED);
       const sent = exportOf(
         record('user_prompt', { prompt: 'a prompt that must not be kept' }),
         apiRequest(),
@@ -394,7 +397,7 @@ describe('with a directory', () => {
 
     it('appends the exports of a session one after the other', async () => {
       const file = path.join(dir, 'session.jsonl');
-      const sink = await startSink(file);
+      const sink = await startSink(file, ANSWERED);
 
       await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest())));
       await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest({ query_source: 'compact' }))));
@@ -405,7 +408,7 @@ describe('with a directory', () => {
 
     it('has its file from the start, empty', async () => {
       const file = path.join(dir, 'session.jsonl');
-      const sink = await startSink(file);
+      const sink = await startSink(file, ANSWERED);
       await sink.close();
 
       expect(readFileSync(file, 'utf8')).toBe('');
@@ -417,7 +420,7 @@ describe('with a directory', () => {
       const full = () => {
         throw new Error('disk full');
       };
-      const sink = await startSink(file, full);
+      const sink = await startSink(file, { ...ANSWERED, append: full });
 
       const response = await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest())));
       await sink.close();
@@ -429,7 +432,7 @@ describe('with a directory', () => {
 
     it('answers success to what it does not keep, and leaves its file empty', async () => {
       const file = path.join(dir, 'session.jsonl');
-      const sink = await startSink(file);
+      const sink = await startSink(file, ANSWERED);
 
       const statuses = [
         await post(sink.port, '/v1/metrics', JSON.stringify({ resourceMetrics: [] })),
@@ -456,7 +459,7 @@ describe('with a directory', () => {
         }
         appendFileSync(target, text);
       };
-      const sink = await startSink(file, fullOnce);
+      const sink = await startSink(file, { ...ANSWERED, append: fullOnce });
 
       await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest())));
       await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest({ query_source: 'compact' }), apiRequest({ 'agent.name': 'reviewer' }))));
@@ -482,9 +485,48 @@ describe('with a directory', () => {
       expect(readRequests([file]).map((each) => each.role)).toEqual(['main']);
     });
 
+    it('keeps the export of a connection it hears of only after the command ended', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file);
+
+      /* The system can tell the receiver of a connection a turn of its event loop after the end of the command that made it reached the receiver: here the connection comes a turn after closing has begun */
+      const closed = sink.close();
+      await new Promise((turn) => {
+        setImmediate(turn);
+      });
+      const socket = connect(sink.port, '127.0.0.1');
+      socket.on('error', () => undefined);
+      socket.resume();
+      socket.end(rawPost(JSON.stringify(exportOf(apiRequest()))));
+      await closed;
+
+      expect(readRequests([file]).map((each) => each.role)).toEqual(['main']);
+    });
+
+    it('keeps the export still arriving once it has stopped listening, within its grace', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file, { listenMs: 100, graceMs: 2000 });
+      const socket = connect(sink.port, '127.0.0.1');
+      socket.on('error', () => undefined);
+      socket.resume();
+      await once(socket, 'connect');
+      const sent = rawPost(JSON.stringify(exportOf(apiRequest())));
+
+      /* The export's last bytes come 300 ms after closing began: once the receiver has listened on and counted the connection, before its grace is over */
+      socket.write(sent.slice(0, -10));
+      const closed = sink.close();
+      await new Promise((later) => {
+        setTimeout(later, 300);
+      });
+      socket.end(sent.slice(-10));
+      await closed;
+
+      expect(readRequests([file]).map((each) => each.role)).toEqual(['main']);
+    });
+
     it('waits no longer than its grace for a connection that never finishes its export', async () => {
       const file = path.join(dir, 'session.jsonl');
-      const sink = await startSink(file, appendFileSync, 50);
+      const sink = await startSink(file, { graceMs: 50 });
       const socket = connect(sink.port, '127.0.0.1');
       socket.on('error', () => undefined);
       await once(socket, 'connect');
@@ -595,7 +637,7 @@ describe('with a directory', () => {
       process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = 'http://127.0.0.1:9/v1/logs';
       const output = written();
 
-      const code = await run([process.execPath, '-e', POSTS], { dir: path.join(dir, 'made'), now: NOW, write: output.write });
+      const code = await run([process.execPath, '-e', POSTS], { ...ANSWERED, dir: path.join(dir, 'made'), now: NOW, write: output.write });
 
       expect(code).toBe(3);
       expect(readRequests([path.join(dir, 'made', FILE)]).map((each) => each.role)).toEqual(['main', 'reviewer']);
@@ -608,7 +650,7 @@ describe('with a directory', () => {
       process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(record('user_prompt'), record('api_error'), record('api_error')));
       const output = written();
 
-      await run([process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write });
+      await run([process.execPath, '-e', POSTS], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(output.text()).toBe('\nNo API request recorded.\nEvents received: user_prompt x1, api_error x2.\n');
       expect(readFileSync(path.join(dir, FILE), 'utf8')).toBe('');
@@ -619,7 +661,7 @@ describe('with a directory', () => {
       mkdirSync(path.join(dir, FILE));
       const [output, warnings] = [written(), written()];
 
-      const code = await run([process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write, warn: warnings.write });
+      const code = await run([process.execPath, '-e', POSTS], { ...ANSWERED, dir, now: NOW, write: output.write, warn: warnings.write });
 
       expect(code).toBe(3);
       expect(warnings.text()).toMatch(/^Could not keep every request of this session, so its report is incomplete: EISDIR/);
@@ -639,7 +681,7 @@ describe('with a directory', () => {
         appendFileSync(file, text);
       };
 
-      const code = await run([process.execPath, '-e', POSTS_TWICE], { dir, now: NOW, write: output.write, warn: warnings.write, append: fillsUp });
+      const code = await run([process.execPath, '-e', POSTS_TWICE], { ...ANSWERED, dir, now: NOW, write: output.write, warn: warnings.write, append: fillsUp });
 
       expect(code).toBe(3);
       expect(warnings.text()).toBe('Could not keep every request of this session, so its report is incomplete: disk full\n');
@@ -650,7 +692,7 @@ describe('with a directory', () => {
       writeFileSync(path.join(dir, '2026-12-05T10-00-00-000Z-977.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
       const [output, report] = [written(), written()];
 
-      await run([process.execPath, '-e', ''], { dir, now: NOW, write: output.write });
+      await run([process.execPath, '-e', ''], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(await main(['report'], { dir, write: report.write })).toBe(0);
       expect(report.text()).toBe('No API request recorded.\n');
@@ -659,7 +701,7 @@ describe('with a directory', () => {
     it('exits 127 for a command name that cannot be one, the receiver closed', async () => {
       const [output, warnings] = [written(), written()];
 
-      const code = await run([''], { dir, now: NOW, write: output.write, warn: warnings.write });
+      const code = await run([''], { ...ANSWERED, dir, now: NOW, write: output.write, warn: warnings.write });
 
       expect(code).toBe(127);
       expect(warnings.text()).toMatch(/^Could not start : /);
@@ -669,7 +711,7 @@ describe('with a directory', () => {
     it('says that nothing came from a command that sent nothing', async () => {
       const output = written();
 
-      const code = await run([process.execPath, '-e', ''], { dir, now: NOW, write: output.write });
+      const code = await run([process.execPath, '-e', ''], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(0);
       expect(output.text()).toBe(NOTHING_CAME);
@@ -679,7 +721,7 @@ describe('with a directory', () => {
       process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest()));
       const output = written();
 
-      const code = await main(['run', '--', process.execPath, '-e', POSTS], { dir, now: NOW, write: output.write });
+      const code = await main(['run', '--', process.execPath, '-e', POSTS], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(3);
       expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
@@ -766,7 +808,7 @@ describe('with a directory', () => {
     it('exits 127 when the command cannot start', async () => {
       const [output, warnings] = [written(), written()];
 
-      const code = await run([path.join(dir, 'no-such-program')], { dir, now: NOW, write: output.write, warn: warnings.write });
+      const code = await run([path.join(dir, 'no-such-program')], { ...ANSWERED, dir, now: NOW, write: output.write, warn: warnings.write });
 
       expect(code).toBe(127);
       expect(warnings.text()).toMatch(/^Could not start .*no-such-program: /);
