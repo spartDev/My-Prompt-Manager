@@ -63,7 +63,7 @@ export const SUPPORTED_PLATFORMS: Record<string, PlatformDefinition> = {
     displayName: 'Your AI Platform',             // Human-readable name
     priority: 70,                                 // 60-79 for new platforms
     defaultEnabled: true,                         // On for every user who never switched it, existing users included
-    selectors: [                                  // CSS selectors (most specific first); only a textarea or an editable element they name is taken (Step 1)
+    selectors: [                                  // Read only by the strategies that ask for them (Copilot, M365 Copilot) and by composers:capture; the input field is found by your strategy's getSelectors() (Step 3), then DefaultStrategy's
       'textarea[data-testid="chat-input"]',
       'div[contenteditable="true"][role="textbox"]',
       '[role="textbox"]'                         // Generic fallback

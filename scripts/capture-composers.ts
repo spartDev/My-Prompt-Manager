@@ -29,6 +29,7 @@ import { JSDOM } from 'jsdom';
 import { type BrowserContext, chromium, type ElementHandle, type Page } from 'playwright';
 
 import { type PlatformDefinition, SUPPORTED_PLATFORMS } from '../src/config/platforms';
+import { DefaultStrategy } from '../src/content/platforms/default-strategy';
 import { platformFieldSelector } from '../src/content/platforms/platform-field';
 import { STRATEGY_CONSTRUCTORS } from '../src/content/platforms/strategy-constructors';
 
@@ -299,9 +300,6 @@ export function captureExitCode(results: readonly CaptureResult[], testsStatus?:
   return results.length > 0 && results.every((result) => result.outcome === 'captured' && result.composerFound) ? 0 : 1;
 }
 
-/** Tried after a Platform's own selectors, in this order */
-const GENERIC_EDITORS = ['[contenteditable="true"][role="textbox"]', '[contenteditable="true"]', 'textarea'];
-
 /** How long to wait for the editor again after the settle, in ms */
 const REFIND_TIMEOUT = 5_000;
 
@@ -309,13 +307,21 @@ const REFIND_TIMEOUT = 5_000;
 const FALLBACK_DEPTH = 5;
 
 /**
- * Where a Platform's editor is looked for: the config's selectors first, narrowed by
- * platformFieldSelector(), the extension's rule for a built-in Platform's input field, to the
- * textareas and editable elements they name, so live:check never finds an element that rule
- * rejects; the strategies find some editors by other means (ChatGPT's and Perplexity's are
- * contenteditable, their selectors name textareas), so then any editable element
+ * Where a Platform's editor is looked for: the selectors PlatformManager.getAllSelectors() returns
+ * on its hostname, so live:check finds the element the extension takes. Those are the selectors of
+ * its strategy, then DefaultStrategy's (highest priority first, as the manager sorts them), each
+ * narrowed by platformFieldSelector(), each once. The config's `selectors` count only through a
+ * strategy that reads them (Copilot's, M365 Copilot's). Built here, not by a PlatformManager, which
+ * needs a page; a unit test holds the two equal on every Platform.
  */
-export const editorSelectorsOf = (platform: PlatformDefinition): string[] => [...platform.selectors.map(platformFieldSelector), ...GENERIC_EDITORS];
+export function editorSelectorsOf(platform: PlatformDefinition): string[] {
+  // A strategy class that names no strategy leaves DefaultStrategy alone, as in the manager
+  const own = Object.hasOwn(STRATEGY_CONSTRUCTORS, platform.strategyClass) ? [STRATEGY_CONSTRUCTORS[platform.strategyClass]] : [];
+  const strategies = [...own, DefaultStrategy]
+    .map((Strategy) => new Strategy(platform.hostname))
+    .sort((a, b) => b.priority - a.priority);
+  return [...new Set(strategies.flatMap((strategy) => strategy.getSelectors().map(platformFieldSelector)))];
+}
 
 /**
  * The first visible editor, by the selectors' order, or null when none shows within the timeout.
