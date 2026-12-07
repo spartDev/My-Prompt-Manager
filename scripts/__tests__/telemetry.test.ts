@@ -530,13 +530,18 @@ describe('with a directory', () => {
     });
 
     describe('stopped by a signal', () => {
-      /** The launcher as its own process, without a terminal, running a command that writes its pid, then what `then` says, and waits. */
-      const launched = (then: string) => {
-        const pidFile = path.join(dir, 'pid');
-        const waits = `const fs = require('node:fs'); ${then} fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60000);`;
-        const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', waits], {
+      /** A stand-in for claude that says it runs by writing its pid, then waits. The files it writes are named in its environment, so that its code holds no value of the test's. */
+      const WAITS = `require('node:fs').writeFileSync(process.env.TELEMETRY_TEST_PID_FILE, String(process.pid)); setTimeout(() => {}, 60000);`;
+
+      /** The same, counting its interrupts first: it ends a moment after the first, so that a second one would be counted. */
+      const COUNTS = `let seen = 0; process.on('SIGINT', () => { seen += 1; require('node:fs').writeFileSync(process.env.TELEMETRY_TEST_COUNT_FILE, String(seen)); setTimeout(() => process.exit(0), 500); }); ${WAITS}`;
+
+      /** The launcher as its own process, without a terminal, running `command` */
+      const launched = (command: string) => {
+        const [pidFile, countFile] = [path.join(dir, 'pid'), path.join(dir, 'interrupts')];
+        const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', command], {
           cwd: path.dirname(path.dirname(SCRIPT)),
-          env: { ...process.env, TELEMETRY_DIR: dir },
+          env: { ...process.env, TELEMETRY_DIR: dir, TELEMETRY_TEST_PID_FILE: pidFile, TELEMETRY_TEST_COUNT_FILE: countFile },
           stdio: ['ignore', 'pipe', 'inherit']
         });
         const output: Buffer[] = [];
@@ -560,6 +565,7 @@ describe('with a directory', () => {
             }
           },
           output: () => Buffer.concat(output).toString('utf8'),
+          interrupts: () => readFileSync(countFile, 'utf8'),
           /** A failure must leave neither process behind */
           cleanUp: () => {
             launcher.kill('SIGKILL');
@@ -575,7 +581,7 @@ describe('with a directory', () => {
       };
 
       it('passes SIGTERM on to the command, and still reports', async () => {
-        const session = launched('');
+        const session = launched(WAITS);
 
         try {
           expect(await session.stoppedBy('SIGTERM')).toBe(143);
@@ -587,14 +593,11 @@ describe('with a directory', () => {
       }, 30000);
 
       it('passes SIGINT on once when it has no terminal, and still reports', async () => {
-        const counted = path.join(dir, 'interrupts');
-        /* The command counts its interrupts, and ends a moment after the first: a second one would be counted */
-        const counts = `let seen = 0; process.on('SIGINT', () => { seen += 1; fs.writeFileSync(${JSON.stringify(counted)}, String(seen)); setTimeout(() => process.exit(0), 500); });`;
-        const session = launched(counts);
+        const session = launched(COUNTS);
 
         try {
           expect(await session.stoppedBy('SIGINT')).toBe(0);
-          expect(readFileSync(counted, 'utf8')).toBe('1');
+          expect(session.interrupts()).toBe('1');
           expect(session.output()).toBe('\nNo API request recorded.\nEvents received: none.\n');
         } finally {
           session.cleanUp();

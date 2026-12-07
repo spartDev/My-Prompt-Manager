@@ -358,7 +358,9 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
  * Whether a signal that reached this process is passed on to the command. SIGTERM always: it is
  * sent to one process. SIGINT only when this process has no terminal: a terminal's Ctrl-C goes to
  * every process in the foreground, the command included, and passing it on would deliver it a
- * second time, which a program may read as "quit now".
+ * second time, which a program may read as "quit now". The price: a SIGINT aimed at this process
+ * alone while it runs in a terminal cannot be told from a Ctrl-C, so it is not passed on. SIGTERM,
+ * which `kill` sends by default, is.
  */
 export const passesOn = (signal: NodeJS.Signals, terminal: boolean): boolean => signal !== 'SIGINT' || !terminal;
 
