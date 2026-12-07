@@ -5,20 +5,29 @@
  * landed; then the reads go through. Each of the four places Try again gives the keyboard:
  *
  * - The Library, at an ordinary opening (a Library with Prompts, no Welcome under way):
+ *   - Error Loading Data at the opening leaves the keyboard on no element, as a normal opening does
+ *     (My-Prompt-Manager-648m, AC2): the first Tab reaches Try again;
  *   - read failing twice (the opening and the first Try again): Enter on Try again leaves the keyboard
  *     on Try again, its focus ring (focus-primary) drawn whole, read back from the pixels; the screen
  *     never gives way on the way. The next Try again brings the Library, the keyboard on All;
  *   - read failing once: Enter on Try again brings the Library, the keyboard on its active Library
  *     filter, All, drawn as :focus-visible.
  * - The empty Library (no Prompt stored, read failing once): the keyboard on "Write your first prompt".
- * - Another Section: Work deleted from its Category sheet, the read of the Prompts after the deletion
- *   failing. Try again brings the Categories back, the keyboard on their tab, selected.
+ * - Another Section: Work deleted from its Category sheet with the keyboard, the read of the Prompts
+ *   after the deletion failing. Error Loading Data shows with the keyboard on Try again, its ring drawn
+ *   whole (My-Prompt-Manager-648m, AC1); Enter on it brings the Categories back, the keyboard on their
+ *   tab, selected.
  * - The Welcome's exit with Packs (Skip, then Enter on "Add 9 prompts", the read of the Prompts after
- *   the add failing): Try again brings the Library, the keyboard on the first card's Copy.
- * - In each, the document never has the keyboard from the press of Try again on: an in-page probe reads
- *   document.activeElement at every animation frame and at every change of the document. The keyboard
- *   moves in the commit that shows its control (layout effects of LibraryFilterBar, LibraryView and
- *   TabBar); moved by a passive effect, it is on the document in between, and the probe sees it.
+ *   the add failing): Error Loading Data shows with the keyboard on Try again, its ring drawn whole
+ *   (My-Prompt-Manager-648m, AC1); Enter on it brings the Library, the keyboard on the first card's
+ *   Copy. With the Enter on "Add 9 prompts" held, its repeats that reach Try again press nothing.
+ * - In each, the document never has the keyboard from the press of Try again on, and in the two above
+ *   from the press of Delete or of "Add 9 prompts" on: an in-page probe reads document.activeElement at
+ *   every animation frame and at every change of the document. The keyboard moves in the commit that
+ *   shows its control (layout effects of App, LibraryFilterBar, LibraryView and TabBar); moved by a
+ *   passive effect, it is on the document in between, and the probe sees it. Not for App's after a
+ *   Category deleted: React runs that passive effect before the probe reads, and only the unit test in
+ *   App.loadError, which reads the keyboard at each commit, sees that revert.
  *
  * - Try again busy (My-Prompt-Manager-p4y9): the read it makes held until the test lets it go, the
  *   button shows the Loading State's spinner and "Trying again...", aria-disabled, the keyboard on it
@@ -37,8 +46,10 @@
  * Light and dark, popup 400 x 500. Screenshots in LOAD_ERROR_FOCUS_SCREENSHOTS
  * (test-results/load-error-focus when unset): try-again-failed-again-<theme>.png (the keyboard on Try
  * again after a Try again that failed), library-back-<theme>.png (the keyboard on All),
- * try-again-busy-<theme>.png (Try again while it reads) and library-kept-after-late-failure-<theme>.png
- * (the Library after the held read was refused).
+ * try-again-busy-<theme>.png (Try again while it reads), library-kept-after-late-failure-<theme>.png
+ * (the Library after the held read was refused), try-again-after-category-deletion-<theme>.png and
+ * try-again-after-welcome-exit-<theme>.png (Error Loading Data as the user's action brings it, the
+ * keyboard on Try again).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -283,6 +294,29 @@ const tabToTryAgain = async (page: Page): Promise<Locator> => {
   return tryAgain;
 };
 
+/** Whether the keyboard is on no element of the page: on the body, as a normal opening leaves it */
+const keyboardOnTheDocument = (page: Page): Promise<boolean> =>
+  page.evaluate(() => document.activeElement === null || document.activeElement === document.body);
+
+/**
+ * Try again with the keyboard, drawn as a keyboard user sees it: :focus-visible, and the ring of
+ * focus-primary whole on its four sides, read back from the pixels once the Primary Button's
+ * transition-all (200ms) has brought it in and with the pointer off the button
+ */
+const expectTryAgainRingWhole = async (page: Page, tryAgain: Locator, theme: 'light' | 'dark', when: string): Promise<void> => {
+  await expect(tryAgain).toBeFocused();
+  expect(await tryAgain.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+  await animationsDone(page);
+  await page.mouse.move(2, HEIGHT - 2);
+  const ring = await focusRingOf(tryAgain);
+  expect({ style: ring.style, width: ring.width, reach: ring.reach }).toEqual({ style: 'solid', width: PRIMARY_RING.width, reach: PRIMARY_RING.width + PRIMARY_RING.offset });
+  const sides = await ringSides(page, ring);
+  test.info().annotations.push({ type: 'ring', description: JSON.stringify({ theme, when, color: ring.color, sides }) });
+  for (const side of sides) {
+    expect(side.worst, `the Try again ring's ${side.side} side, ${when}, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+  }
+};
+
 /** The probe's reads since the press of Try again: some, and none that found the keyboard on the document */
 const expectNeverOnTheDocument = async (page: Page, landing: string): Promise<void> => {
   const probe = await focusProbe(page);
@@ -306,6 +340,10 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
         await expect(heading).toBeVisible();
         await expect(page.getByText(READ_FAILURE)).toBeVisible();
         expect(await rejectedReads(page)).toBe(1);
+        // A plain opening: no control had the keyboard, and Error Loading Data leaves it on no element,
+        // where a normal opening leaves it (My-Prompt-Manager-648m, AC2)
+        await animationsDone(page);
+        expect(await keyboardOnTheDocument(page), 'the keyboard on no element at the opening').toBe(true);
 
         // A keyboard user: Tab to Try again, then Enter
         await page.keyboard.press('Tab');
@@ -318,19 +356,8 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
           await expect.poll(() => rejectedReads(page)).toBe(2);
           // Refused again: the screen, its Try again with the keyboard, the ring of focus-primary drawn whole
           await expect(heading).toBeVisible();
-          await expect(tryAgain).toBeFocused();
-          expect(await tryAgain.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
           await expect(page.getByTestId('prompt-card')).toHaveCount(0);
-          // The Primary Button's transition-all brings the ring in over 200ms: read it once drawn
-          await animationsDone(page);
-          await page.mouse.move(2, HEIGHT - 2);
-          const ring = await focusRingOf(tryAgain);
-          expect({ style: ring.style, width: ring.width, reach: ring.reach }).toEqual({ style: 'solid', width: PRIMARY_RING.width, reach: PRIMARY_RING.width + PRIMARY_RING.offset });
-          const sides = await ringSides(page, ring);
-          test.info().annotations.push({ type: 'ring', description: JSON.stringify({ theme, color: ring.color, sides }) });
-          for (const side of sides) {
-            expect(side.worst, `the Try again ring's ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
-          }
+          await expectTryAgainRingWhole(page, tryAgain, theme, 'refused again');
           await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `try-again-failed-again-${theme}.png`) });
 
           await page.keyboard.press('Enter');
@@ -372,20 +399,29 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expectNeverOnTheDocument(page, `Write your first prompt (${theme})`);
     });
 
-    test(`another Section, the Prompts read after a Category's deletion failing (${theme}): Enter on Try again brings the Categories back, the keyboard on their tab; never on the document`, async ({ page, storage, extensionId }) => {
+    test(`another Section, a Category deleted from the keyboard, the Prompts read after the deletion failing (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; Enter on it brings the Categories back, the keyboard on their tab; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'categories' });
       await expect(page.getByTestId('prompt-card')).toHaveCount(PROMPTS.length);
-      await page.getByTestId('tab-categories').click();
-      await page.getByRole('button', { name: 'Edit category Work', exact: true }).click();
-      await page.getByRole('dialog', { name: 'Edit category', exact: true }).getByRole('button', { name: /delete/i }).click();
+      // A keyboard user: Enter on the Categories tab, on Work's row, then on Delete in its sheet
+      await page.getByTestId('tab-categories').press('Enter');
+      await page.getByRole('button', { name: 'Edit category Work', exact: true }).press('Enter');
+      const del = page.getByRole('dialog', { name: 'Edit category', exact: true }).getByRole('button', { name: /delete/i });
+      await expect(del).toBeVisible();
+      await del.focus();
+      await watchTheKeyboard(page);
 
-      // The deletion stored, the read of the Prompts after it refused: Error Loading Data over the Categories
+      await page.keyboard.press('Enter');
+
+      // The deletion stored, the read of the Prompts after it refused: Error Loading Data over the
+      // Categories. Delete left with them, and Try again has the keyboard (My-Prompt-Manager-648m)
+      const tryAgain = page.getByRole('button', { name: 'Try again' });
       await expect(page.getByRole('heading', { name: ERROR_TITLE })).toBeVisible();
       expect(await rejectedReads(page)).toBe(1);
       expect((await storage.getCategories()).map((category) => category.name)).not.toContain('Work');
-      await tabToTryAgain(page);
-      await watchTheKeyboard(page);
+      await expectTryAgainRingWhole(page, tryAgain, theme, 'after a Category deleted');
+      await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `try-again-after-category-deletion-${theme}.png`) });
 
       await page.keyboard.press('Enter');
 
@@ -395,23 +431,29 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expect(page.getByRole('heading', { name: ERROR_TITLE })).toHaveCount(0);
       expect(await tab.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
       expect(await rejectedReads(page)).toBe(1);
-      await expectNeverOnTheDocument(page, `the Categories tab (${theme})`);
+      await expectNeverOnTheDocument(page, `Try again, then the Categories tab (${theme})`);
     });
 
-    test(`the Welcome's exit with Packs, the Prompts read after the add failing (${theme}): Enter on Try again brings the Library, the keyboard on the first card's Copy; never on the document`, async ({ page, storage, extensionId }) => {
+    test(`the Welcome's exit with Packs, the Prompts read after the add failing (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; Enter on it brings the Library, the keyboard on the first card's Copy; never on the document`, async ({ page, storage, extensionId }) => {
       await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 0 }, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'prompts' });
       await expect(page.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '0');
       await page.getByRole('button', { name: 'Skip' }).click();
       await expect(page.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
-      await page.getByTestId('welcome-primary').press('Enter');
+      await page.getByTestId('welcome-primary').focus();
+      await watchTheKeyboard(page);
 
-      // The Packs stored, the read of the Prompts after them refused: Error Loading Data
+      await page.keyboard.press('Enter');
+
+      // The Packs stored, the read of the Prompts after them refused: Error Loading Data. "Add 9 prompts"
+      // left with the Welcome, and Try again has the keyboard (My-Prompt-Manager-648m)
+      const tryAgain = page.getByRole('button', { name: 'Try again' });
       await expect(page.getByTestId('welcome')).toHaveCount(0);
       await expect(page.getByRole('heading', { name: ERROR_TITLE })).toBeVisible();
       expect(await rejectedReads(page)).toBe(1);
-      await tabToTryAgain(page);
-      await watchTheKeyboard(page);
+      await expectTryAgainRingWhole(page, tryAgain, theme, 'after the Welcome\'s exit');
+      await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `try-again-after-welcome-exit-${theme}.png`) });
 
       await page.keyboard.press('Enter');
 
@@ -422,7 +464,7 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expect(page.getByRole('heading', { name: ERROR_TITLE })).toHaveCount(0);
       expect(await copy.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
       expect(await rejectedReads(page)).toBe(1);
-      await expectNeverOnTheDocument(page, `the first card's Copy (${theme})`);
+      await expectNeverOnTheDocument(page, `Try again, then the first card's Copy (${theme})`);
     });
 
     // CodeRabbit on PR #610 (src/App.tsx:568): the Copy asked by the Welcome's exit is still pending at
@@ -587,4 +629,36 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expectNeverOnTheDocument(page, `Try again, its read failing again at once (${theme})`);
     });
   }
+
+  // My-Prompt-Manager-648m: Try again takes the keyboard while the Enter that brought the screen can
+  // still be down. Its auto-repeat would read the Library again unasked, as the Copy after the Welcome
+  test('the Welcome\'s exit with Enter held, the Prompts read after the add failing: the repeats that reach Try again press nothing; a fresh Enter brings the Library', async ({ page, storage, extensionId }) => {
+    await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme: 'light' } });
+    await openPopup(page, extensionId, 'light', { message: READ_FAILURE, count: 1, afterWriteOf: 'prompts' });
+    const heading = page.getByRole('heading', { name: ERROR_TITLE });
+    const tryAgain = page.getByRole('button', { name: 'Try again' });
+    await page.getByTestId('welcome-primary').focus();
+
+    // Enter down on "Add 9 prompts", and held: the Packs added, the read after them refused
+    await page.keyboard.down('Enter');
+    await expect(heading).toBeVisible();
+    await expect(tryAgain).toBeFocused();
+    // The key's auto-repeat, on Try again now, then the key let go
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+    // Long enough for a read the repeats would have asked to bring the Library back
+    await page.waitForTimeout(500);
+
+    await expect(heading).toBeVisible();
+    await expect(tryAgain).toBeFocused();
+    await expect(tryAgain).not.toHaveAttribute('aria-disabled');
+    await expect(page.getByTestId('prompt-card')).toHaveCount(0);
+    expect(await rejectedReads(page)).toBe(1);
+
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByTestId('prompt-card').first()).toBeVisible();
+    await expect(heading).toHaveCount(0);
+  });
 });
