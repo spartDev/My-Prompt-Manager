@@ -511,7 +511,7 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
   });
 }
 
-/** Where a run keeps its file and writes its report: the repository's .telemetry and the terminal, unless a test says otherwise */
+/** Where a run keeps its file and writes its report, how its receiver writes to the file and how long it listens on as it closes: the repository's .telemetry, the terminal, `appendFileSync` and `CLOSE_LISTEN_MS`, unless a test says otherwise */
 export type RunOptions = Pick<SinkOptions, 'append' | 'listenMs'> & {
   dir?: string;
   now?: Date;

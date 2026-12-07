@@ -1,9 +1,9 @@
 // @vitest-environment node
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { connect } from 'node:net';
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -373,6 +373,35 @@ describe('with a directory', () => {
   /** For a test whose exports are all answered before the receiver closes: none can still be on its way, so closing need not listen on */
   const ANSWERED = { listenMs: 0 };
 
+  /** A command that connects to the receiver on the port of its first argument, sends the bytes of its second and ends without waiting for the answer */
+  const SENDS_AND_LEAVES = `const socket = require('node:net').connect(Number(process.argv[1]), '127.0.0.1', () => { socket.end(process.argv[2], () => process.exit(0)); }); socket.on('error', () => process.exit(8));`;
+
+  /**
+   * Waits the 30 ms after which a test's export reaches a closing receiver, and says whether the timer came
+   * on time, less than 60 ms late. An event loop held up across this timer and the end of the receiver's
+   * listening, 100 ms, fires both in the same turn: the export then reaches the receiver as its listening
+   * ends, later than the system was ever seen to tell of a connection, and may be lost.
+   */
+  const waited30msOnTime = async (): Promise<boolean> => {
+    const started = performance.now();
+    await new Promise((later) => {
+      setTimeout(later, 30);
+    });
+    return performance.now() - started < 90;
+  };
+
+  /** What a test says when its last run's 30 ms came late too */
+  const LATE_THRICE = 'the 30 ms came 60 ms late or more in each of three runs: the event loop was held up';
+
+  /** Runs `attempt` again while its 30 ms came late, three runs at most, and resolves with what the last run gave */
+  const untilOnTime = async <Run extends { onTime: boolean }>(attempt: (run: number) => Promise<Run>): Promise<Run> => {
+    let last = await attempt(1);
+    for (let run = 2; run <= 3 && !last.onTime; run += 1) {
+      last = await attempt(run);
+    }
+    return last;
+  };
+
   describe('startSink', () => {
     it('keeps one line per API request and nothing of the other events', async () => {
       const file = path.join(dir, 'session.jsonl');
@@ -486,24 +515,51 @@ describe('with a directory', () => {
     });
 
     it('keeps the export of a connection it hears of only after the command ended', async () => {
-      const file = path.join(dir, 'session.jsonl');
-      const sink = await startSink(file);
+      /* The system can tell the receiver of a connection after the end of the command that made it reached the receiver, a turn of its event loop later as a rule, 12 ms at most as measured: here the connection comes 30 ms after closing has begun, well within the default listening */
+      const { onTime, roles } = await untilOnTime(async (run) => {
+        const file = path.join(dir, `session-${run}.jsonl`);
+        const sink = await startSink(file);
 
-      /* The system can tell the receiver of a connection a turn of its event loop after the end of the command that made it reached the receiver: here the connection comes a turn after closing has begun */
-      const closed = sink.close();
-      await new Promise((turn) => {
-        setImmediate(turn);
+        const closed = sink.close();
+        const onTime = await waited30msOnTime();
+        const socket = connect(sink.port, '127.0.0.1');
+        socket.on('error', () => undefined);
+        socket.resume();
+        socket.end(rawPost(JSON.stringify(exportOf(apiRequest()))));
+        await closed;
+
+        return { onTime, roles: readRequests([file]).map((each) => each.role) };
       });
-      const socket = connect(sink.port, '127.0.0.1');
-      socket.on('error', () => undefined);
-      socket.resume();
-      socket.end(rawPost(JSON.stringify(exportOf(apiRequest()))));
+
+      expect(roles, onTime ? undefined : LATE_THRICE).toEqual(['main']);
+    });
+
+    it('takes in, once its listening is over, a connection the system told it of while its event loop was held up', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file, { listenMs: 0 });
+      /* The test goes on from a timers phase, as run() closes from a phase before the check phase: a turn that closing takes before the end of its listening then comes in the next check phase, before the command below holds the event loop up, and takes nothing in */
+      await new Promise((tick) => {
+        setTimeout(tick, 0);
+      });
+
+      /* A command sends its export and ends while the receiver's event loop is held up past the end of the listening: when the loop goes on, the listening ends before the receiver has taken the connection in, and only a turn after the listening takes it in */
+      const closed = sink.close();
+      await new Promise<void>((held, failed) => {
+        setImmediate(() => {
+          try {
+            execFileSync(process.execPath, ['-e', SENDS_AND_LEAVES, String(sink.port), rawPost(JSON.stringify(exportOf(apiRequest())))], { timeout: 10_000 });
+            held();
+          } catch (error) {
+            failed(error);
+          }
+        });
+      });
       await closed;
 
       expect(readRequests([file]).map((each) => each.role)).toEqual(['main']);
     });
 
-    it('keeps the export still arriving once it has stopped listening, within its grace', async () => {
+    it('keeps the export still arriving after it has counted the open connections, within its grace', async () => {
       const file = path.join(dir, 'session.jsonl');
       const sink = await startSink(file, { listenMs: 100, graceMs: 2000 });
       const socket = connect(sink.port, '127.0.0.1');
@@ -611,7 +667,7 @@ describe('with a directory', () => {
     it('names the file of a session by its start, then by the process that runs it', () => {
       expect(sessionFileName(NOW, 4242)).toBe('2026-12-06T18-42-06-210Z-4242.jsonl');
     });
-    const ENV = ['TELEMETRY_TEST_EXPORT', 'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT'] as const;
+    const ENV = ['TELEMETRY_TEST_EXPORT', 'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT', 'TELEMETRY_TEST_WATCH_PORT'] as const;
 
     /** A stand-in for claude: it checks that no telemetry setting of the caller reached it, posts the export it was given to the receiver, and exits 3. */
     const POSTS = `
@@ -624,6 +680,14 @@ describe('with a directory', () => {
     const POSTS_TWICE = `
       const post = () => fetch(process.env.OTEL_EXPORTER_OTLP_ENDPOINT + '/v1/logs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: process.env.TELEMETRY_TEST_EXPORT });
       post().then(post).then(() => process.exit(3), () => process.exit(8));
+    `;
+
+    /** A stand-in for claude that writes its receiver's port on a connection to the port of TELEMETRY_TEST_WATCH_PORT, then exits 3: the connection closes as it ends */
+    const TELLS_ITS_RECEIVER = `
+      const socket = require('node:net').connect(Number(process.env.TELEMETRY_TEST_WATCH_PORT), '127.0.0.1', () => {
+        socket.write(new URL(process.env.OTEL_EXPORTER_OTLP_ENDPOINT).port, () => process.exit(3));
+      });
+      socket.on('error', () => process.exit(8));
     `;
 
     afterEach(() => {
@@ -644,6 +708,48 @@ describe('with a directory', () => {
       expect(output.text()).toContain('2 API requests, 564,000 tokens, $3.00');
       expect(output.text()).toContain('By subagent run');
       expect(output.text()).toContain(`Kept in ${path.relative(process.cwd(), path.join(dir, 'made', FILE))}`);
+    });
+
+    it('listens on once the command has ended, and keeps an export that reaches the receiver then', async () => {
+      const watch = createServer();
+      await new Promise<void>((listening) => {
+        watch.listen(0, '127.0.0.1', listening);
+      });
+      process.env.TELEMETRY_TEST_WATCH_PORT = String((watch.address() as AddressInfo).port);
+
+      try {
+        const { onTime, roles, report } = await untilOnTime(async (attempt) => {
+          /* The export reaches the receiver 30 ms after the command ended, as the system can tell the receiver of the command's last connection only then. The test's timer runs in the receiver's process, beside its listening: see waited30msOnTime for an event loop held up across both */
+          const sentLate = (async () => {
+            const [told] = (await once(watch, 'connection')) as [Socket];
+            const port: Buffer[] = [];
+            told.on('data', (chunk: Buffer) => {
+              port.push(chunk);
+            });
+            told.on('error', () => undefined);
+            await new Promise((closed) => {
+              told.once('close', closed);
+            });
+            const inTime = await waited30msOnTime();
+            const socket = connect(Number(Buffer.concat(port).toString('utf8')), '127.0.0.1');
+            socket.on('error', () => undefined);
+            socket.resume();
+            socket.end(rawPost(JSON.stringify(exportOf(apiRequest()))));
+            return inTime;
+          })();
+          const [output, runDir] = [written(), path.join(dir, String(attempt))];
+
+          const code = await run([process.execPath, '-e', TELLS_ITS_RECEIVER], { dir: runDir, now: NOW, write: output.write });
+
+          expect(code).toBe(3);
+          return { onTime: await sentLate, roles: readRequests([path.join(runDir, FILE)]).map((each) => each.role), report: output.text() };
+        });
+
+        expect(roles, onTime ? undefined : LATE_THRICE).toEqual(['main']);
+        expect(report).toContain('1 API request, 282,000 tokens, $1.50');
+      } finally {
+        watch.close();
+      }
     });
 
     it('says what came when no API request did', async () => {
