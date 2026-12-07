@@ -169,6 +169,54 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       );
     });
 
+    it('with --all, lists the unresolved threads a person started beside the bots\', the person as author and the first line as title', () => {
+      fakeGh({
+        pages: [
+          [
+            thread(1),
+            thread(4, {
+              path: 'src/c.ts',
+              line: 7,
+              first: { databaseId: 4, author: OWNER, body: '<!-- a note -->\n**Rename** this to `promptCount`.\n\nIt reads better next to `categoryCount`.' },
+            }),
+            thread(5, { isResolved: true, first: { databaseId: 5, author: OWNER, body: 'Answered already.' } }),
+          ],
+        ],
+      });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(
+        ['1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 1', '4\tPRRT_4\tspartDev\tsrc/c.ts:7\t-\tRename this to `promptCount`.', ''].join('\n')
+      );
+      expect(calls()[0]).toEqual(expect.arrayContaining(['number=606']));
+    });
+
+    it('with --all, gives a person\'s thread "-" as priority and its first line as title, even a line that reads like a bot\'s', () => {
+      fakeGh({
+        pages: [
+          [
+            thread(4, { first: { databaseId: 4, author: OWNER, body: '**Nit** · **naming**\n\n**Call it `promptCount`.**\n\nIt reads better.' } }),
+            thread(5, { first: { databaseId: 5, author: OWNER, body: '![P1 Badge](https://img.shields.io/badge/P1-red?style=flat) Codex was right here.' } }),
+          ],
+        ],
+      });
+
+      expect(run(['--all', '606']).stdout).toBe(
+        ['4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tNit · naming', '5\tPRRT_5\tspartDev\tsrc/a.ts:12\t-\tCodex was right here.', ''].join('\n')
+      );
+    });
+
+    it('with --all, prints nothing once every thread is resolved, a person\'s included', () => {
+      fakeGh({ pages: [[thread(1, { isResolved: true }), thread(4, { isResolved: true, first: { databaseId: 4, author: OWNER, body: 'A note of my own.' } })]] });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('');
+    });
+
     it('reads the severity and the title of a CodeRabbit finding past its comments and its folded analysis', () => {
       const analysis = [
         '<details>',
@@ -359,6 +407,9 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
     { refused: 'no argument', args: [] },
     { refused: 'a PR that is not a number', args: ['abc'] },
     { refused: 'two PR numbers', args: ['12', '13'] },
+    { refused: '--all without a PR', args: ['--all'] },
+    { refused: '--all with a PR that is not a number', args: ['--all', 'abc'] },
+    { refused: '--all after the PR number', args: ['12', '--all'] },
     { refused: 'a reply to an id that is not a number', args: ['reply', 'abc', 'body'] },
     { refused: 'a reply without a body', args: ['reply', '12'] },
     { refused: 'a reply with an empty body', args: ['reply', '12', ''] },
