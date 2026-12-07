@@ -265,6 +265,14 @@ export function formatReport(requests: ApiRequest[]): string {
 /** How long a closing receiver waits for the connections still open: Claude Code itself gives the answer to its last export about that long before it leaves */
 const CLOSE_GRACE_MS = 2000;
 
+/**
+ * How long a closing receiver goes on listening before it counts the connections still open. The
+ * system can tell it of a connection after the end of the command that made it, and closing would
+ * then reset that connection, its export lost: measured on macOS, a turn of the event loop later
+ * as a rule, 12 ms at most under a load of 110.
+ */
+const CLOSE_LISTEN_MS = 100;
+
 /** A receiver of Claude Code's telemetry on this machine */
 export type Sink = {
   port: number;
@@ -275,6 +283,15 @@ export type Sink = {
   close: () => Promise<void>;
 };
 
+/** How a receiver writes its lines and how long it closes, unless a test says otherwise */
+export type SinkOptions = {
+  append?: (file: string, text: string) => void;
+  /** How long closing waits for the connections still open once it has counted them, `CLOSE_GRACE_MS` by default */
+  graceMs?: number;
+  /** How long closing goes on listening before it counts them, `CLOSE_LISTEN_MS` by default: 0 for a command that waits for the answer to each export */
+  listenMs?: number;
+};
+
 /**
  * Listens on 127.0.0.1, on a port the system picks, for OTLP/HTTP JSON exports, and appends to
  * `file` one line per API request. It answers every export with success, so that Claude Code never
@@ -282,14 +299,12 @@ export type Sink = {
  * is there from the start, empty: a session that made no request is still the last session. A
  * write that fails is remembered, not thrown: the session it measures goes on, and the write
  * after it starts on a new line, since the failed one may have left part of a line. Each
- * connection carries one export, and closing waits for the ones still open to end, `graceMs` at
- * most: an export the command sent just before it ended is kept.
+ * connection carries one export. Closing listens on for `listenMs`, then waits for the
+ * connections still open to end, `graceMs` at most: an export the command sent just before it
+ * ended is kept, even when the system tells the receiver of its connection only afterwards.
  */
-export function startSink(
-  file: string,
-  append: (file: string, text: string) => void = appendFileSync,
-  graceMs: number = CLOSE_GRACE_MS
-): Promise<Sink> {
+export function startSink(file: string, options: SinkOptions = {}): Promise<Sink> {
+  const { append = appendFileSync, graceMs = CLOSE_GRACE_MS, listenMs = CLOSE_LISTEN_MS } = options;
   const received = new Map<string, number>();
   const failures: string[] = [];
   const state = { torn: false };
@@ -336,21 +351,29 @@ export function startSink(
       }
     });
   });
-  /** No connection is open any more, or `graceMs` have passed. One turn of the event loop comes first: it takes in a connection made just before the command ended. */
-  const drained = (): Promise<void> =>
-    new Promise((resolve) => {
-      setImmediate(() => {
-        if (open.size === 0) {
-          resolve();
-          return;
-        }
-        const timer = setTimeout(resolve, graceMs);
-        whenNoneIsOpen.push(() => {
-          clearTimeout(timer);
-          resolve();
-        });
+  /**
+   * No connection is open any more, or `graceMs` have passed since they were counted. They are
+   * counted `listenMs` after closing began, then one turn of the event loop later: a timer comes
+   * before the connections of its turn, and the turn takes them in.
+   */
+  const drained = async (): Promise<void> => {
+    await new Promise((listened) => {
+      setTimeout(listened, listenMs);
+    });
+    await new Promise((turn) => {
+      setImmediate(turn);
+    });
+    if (open.size === 0) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, graceMs);
+      whenNoneIsOpen.push(() => {
+        clearTimeout(timer);
+        resolve();
       });
     });
+  };
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -489,12 +512,11 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
 }
 
 /** Where a run keeps its file and writes its report: the repository's .telemetry and the terminal, unless a test says otherwise */
-export type RunOptions = {
+export type RunOptions = Pick<SinkOptions, 'append' | 'listenMs'> & {
   dir?: string;
   now?: Date;
   write?: (text: string) => void;
   warn?: (text: string) => void;
-  append?: (file: string, text: string) => void;
 };
 
 const toStdout = (text: string): void => {
@@ -526,10 +548,10 @@ function savedRequests(file: string): ApiRequest[] {
  * that made none from a Claude Code that sent nothing.
  */
 export async function run(command: string[], options: RunOptions = {}): Promise<number> {
-  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr, append = appendFileSync } = options;
+  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr, append, listenMs } = options;
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, sessionFileName(now, process.pid));
-  const sink = await startSink(file, append);
+  const sink = await startSink(file, { append, listenMs });
   const code = await exitCodeOf(command, childEnv(process.env, sink.port), warn);
   await sink.close();
 
