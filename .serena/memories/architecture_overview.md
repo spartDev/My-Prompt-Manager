@@ -44,6 +44,6 @@ Chrome Storage API ← → StorageManager (singleton)
 
 ## Critical Services
 - **StorageManager**: Singleton with mutex locking for concurrent operations
-- **PromptManager**: Search, validation, duplicate detection (Levenshtein distance)
+- **PromptManager**: Validation, sorting, duplicate detection (Levenshtein distance)
 - **InsertionManager**: Platform-agnostic text insertion coordination
 - **EventManager**: Centralized event listener management with cleanup

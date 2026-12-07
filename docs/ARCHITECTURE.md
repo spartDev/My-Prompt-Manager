@@ -294,8 +294,8 @@ const strategy = new ClaudeStrategy('claude.ai'); // No mocking needed!
 
 **Applied Throughout**:
 - `PlatformStrategy` accepts optional `hostname`
-- `StorageManager` accepts optional `chrome` object (test mocking)
-- `PromptManager` accepts `StorageManager` instance
+- `StorageManager` takes no argument: its constructor is private, and it reads the global `chrome`, which `src/test/setup.ts` replaces with a fake in tests
+- `PromptManager` takes no argument: its `StorageManager` is `StorageManager.getInstance()`, which `src/test/setup.ts` spies on so a test gets an instance whose methods it can mock
 
 ---
 
@@ -432,7 +432,7 @@ src/content/
 | `UIElementFactory` | Create platform-specific UI elements | Factory |
 | `StorageManager` | Centralized storage with keyed locks shared across contexts (Web Locks API) | Singleton |
 | `promptAdmission` | Admission of Prompt text, the one reader of stored Prompts, the upgrade scrubs (shared by popup, service worker and content script) | Pure module |
-| `PromptManager` | Business logic (search, validation, duplicates) | Service |
+| `PromptManager` | Business logic (creating and updating Prompts, validation, sorting, duplicates) | Service |
 | `PromptSelectorController` | Open, place and close the Prompt selector in its shadow root; hand the chosen Prompt back for Insertion; confirm it and undo it | Controller |
 | `selectorMachine`, `selectorKeys` | State and keyboard rules of the Prompt selector | Pure modules |
 | `EventManager` | Centralized event listener cleanup | Manager |
@@ -507,9 +507,10 @@ Chrome Storage API (storage.local)
     │   │
     │   └─► PromptManager (Business Logic)
     │       │
-    │       ├─► Search (fuzzy matching)
-    │       ├─► Duplicate detection (Levenshtein distance)
-    │       └─► Category management
+    │       ├─► Creating and updating Prompts
+    │       ├─► Validation
+    │       ├─► Sorting
+    │       └─► Duplicate detection (Levenshtein distance)
     │
     ▼
 React Hooks (usePrompts, useCategories, useSettings)
@@ -1214,7 +1215,7 @@ npm run build
 
 3. **Service Tests** (`services/__tests__/`)
    - Storage operations
-   - Prompt management (CRUD, search, duplicates)
+   - Prompt management (CRUD, duplicates)
    - Settings persistence
 
 4. **Security Tests**
