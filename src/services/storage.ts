@@ -14,6 +14,7 @@ import {
 } from '../types';
 import { AsyncMutex } from '../utils/asyncMutex';
 import { ensureStorageAvailable } from '../utils/chromeStorage';
+import { toError } from '../utils/error';
 import * as Logger from '../utils/logger';
 import {
   checkQuotaAvailability,
@@ -162,7 +163,7 @@ export class StorageManager {
   // overwrite a write made in between from another, nor write back after Clear All Data.
   // Lock order: CATEGORIES -> PROMPTS -> SETTINGS, then the usage history lock, the Site settings
   // lock, the icon placement repairs lock, the What's new lock and the Welcome lock (those five
-  // nested by clearAllData only).
+  // nested only by Clear All Data and the error screen's Reset Data, both through withEveryLock).
   private readonly mutex = new AsyncMutex({ scope: 'StorageManager' });
 
   private constructor() {}
@@ -899,13 +900,12 @@ export class StorageManager {
   }
 
   /**
-   * Clear All Data: empties chrome.storage but for the What's new record (the Release of the first
-   * install and the Last seen Release, kept so What's new does not come back) and the Welcome
-   * record (kept so the Welcome never comes back), under every lock, in the documented order, so a
-   * locked write from another context lands either before the clear (and is cleared) or after it
-   * (on an emptied store), never in the middle of it.
+   * Runs an operation under every lock of the stored data, in the documented order
+   * (docs/SERVICES_AND_HOOKS.md, locks), so a locked write from another context lands either
+   * before it or after it, never in the middle of it. Clear All Data and Reset Data only: no other
+   * operation needs them all.
    */
-  clearAllData(): Promise<void> {
+  private withEveryLock<T>(operation: () => Promise<T>): Promise<T> {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () =>
       this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, () =>
         this.mutex.withLock(this.STORAGE_KEYS.SETTINGS, () =>
@@ -916,19 +916,53 @@ export class StorageManager {
           withUsageHistoryLock(() =>
             withSiteSettingsLock(() =>
               withIconPlacementRepairsLock(() =>
-                withKeptRecordLocks(async () => {
-                  try {
-                    await clearStorageKeepingRecords();
-                  } catch (error) {
-                    throw this.handleStorageError(error);
-                  }
-                })
+                withKeptRecordLocks(operation)
               )
             )
           )
         )
       )
     );
+  }
+
+  /**
+   * Clear All Data: empties chrome.storage but for the What's new record (the Release of the first
+   * install and the Last seen Release, kept so What's new does not come back) and the Welcome
+   * record (kept so the Welcome never comes back), under every lock, in the documented order, so a
+   * locked write from another context lands either before the clear (and is cleared) or after it
+   * (on an emptied store), never in the middle of it.
+   */
+  clearAllData(): Promise<void> {
+    return this.withEveryLock(async () => {
+      try {
+        await clearStorageKeepingRecords();
+      } catch (error) {
+        throw this.handleStorageError(error);
+      }
+    });
+  }
+
+  /**
+   * Reset Data, the way out of the error screen (src/components/ErrorBoundary.tsx): Clear All Data,
+   * under the same locks. When the records cannot be kept (storage cannot be read, or the other
+   * keys cannot be removed), it empties storage whole, the two records included, still under the
+   * locks: emptying storage is what the button is for.
+   */
+  resetData(): Promise<void> {
+    return this.withEveryLock(async () => {
+      try {
+        await clearStorageKeepingRecords();
+      } catch (error) {
+        Logger.error('Could not keep the What\'s new and Welcome records while resetting data', toError(error), {
+          component: 'StorageManager'
+        });
+        try {
+          await chrome.storage.local.clear();
+        } catch (clearError) {
+          throw this.handleStorageError(clearError);
+        }
+      }
+    });
   }
 
   async getStorageUsage(): Promise<{ used: number; total: number }> {
