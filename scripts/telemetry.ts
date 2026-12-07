@@ -6,10 +6,12 @@
  *
  * Claude Code ignores the telemetry variables in a repository's .claude/settings.json, so nothing
  * checked in can switch it on: this script sets them in the environment of the process it starts.
- * The events go to a receiver it opens on 127.0.0.1 and nowhere else. It keeps one line per API
- * request (time, session, role, subagent run, model, effort, token counts, estimated cost) in
- * .telemetry/<start time>.jsonl, which git ignores, and writes nothing else of what it receives:
- * no prompt, no tool input, no account.
+ * The events go to a receiver it opens on 127.0.0.1, unless Claude Code's user or managed settings
+ * name a collector of their own: a settings file wins over the environment, so the session's
+ * events go to that collector, with the tool details this script asks for, and the report says
+ * that no event came. It keeps one line per API request (time, session, role, subagent run, model,
+ * effort, token counts, estimated cost) in .telemetry/<start time>.jsonl, which git ignores, and
+ * writes nothing else of what it receives: no prompt, no tool input, no account.
  *
  *   npm run alan                                        Alan, then the report
  *   npm run alan -- --resume                            the same, with more arguments for claude
@@ -18,16 +20,15 @@
  *   npm run telemetry -- report .telemetry/*.jsonl      several sessions as one
  *
  * The cost is Claude Code's estimate at API prices: on a subscription it is a weight, not a bill.
- * TELEMETRY_DIR=<directory> keeps the session files somewhere else. Managed settings that pin a
- * collector win over this script: the report then says that no event came. For macOS and Linux,
- * like the repository's shell scripts: the command is started without a shell, which the .cmd
- * shim of a Windows install needs (WSL runs it).
+ * TELEMETRY_DIR=<directory> keeps the session files somewhere else. For macOS and Linux, like the
+ * repository's shell scripts: the command is started without a shell, which the .cmd shim of a
+ * Windows install needs (WSL runs it), and `ps` says whether a terminal's Ctrl-C reaches it.
  */
 
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +94,8 @@ const TELEMETRY_SWITCHES = ['ENABLE_BETA_TRACING_DETAILED', 'BETA_TRACING_ENDPOI
 /**
  * The environment of the measured process: `env` without the telemetry settings it may hold (a
  * signal's own endpoint would win over the receiver's, the beta tracing endpoint over both), then
- * the receiver's.
+ * the receiver's. What Claude Code's user or managed settings set is out of its reach: see the
+ * header.
  */
 export function childEnv(env: NodeJS.ProcessEnv, port: number): NodeJS.ProcessEnv {
   const kept = Object.entries(env).filter(([name]) => !name.startsWith('OTEL_') && !TELEMETRY_SWITCHES.includes(name));
@@ -260,6 +262,9 @@ export function formatReport(requests: ApiRequest[]): string {
   ].join('\n');
 }
 
+/** How long a closing receiver waits for the connections still open: Claude Code itself gives the answer to its last export about that long before it leaves */
+const CLOSE_GRACE_MS = 2000;
+
 /** A receiver of Claude Code's telemetry on this machine */
 export type Sink = {
   port: number;
@@ -275,15 +280,25 @@ export type Sink = {
  * `file` one line per API request. It answers every export with success, so that Claude Code never
  * retries or logs an error, and keeps nothing of the events that are not API requests. The file
  * is there from the start, empty: a session that made no request is still the last session. A
- * write that fails is remembered, not thrown: the session it measures goes on.
+ * write that fails is remembered, not thrown: the session it measures goes on, and the write
+ * after it starts on a new line, since the failed one may have left part of a line. Each
+ * connection carries one export, and closing waits for the ones still open to end, `graceMs` at
+ * most: an export the command sent just before it ended is kept.
  */
-export function startSink(file: string, append: (file: string, text: string) => void = appendFileSync): Promise<Sink> {
+export function startSink(
+  file: string,
+  append: (file: string, text: string) => void = appendFileSync,
+  graceMs: number = CLOSE_GRACE_MS
+): Promise<Sink> {
   const received = new Map<string, number>();
   const failures: string[] = [];
+  const state = { torn: false };
   const keep = (text: string): void => {
     try {
-      append(file, text);
+      append(file, state.torn ? `\n${text}` : text);
+      state.torn = false;
     } catch (error) {
+      state.torn = true;
       failures.push(error instanceof Error ? error.message : String(error));
     }
   };
@@ -304,10 +319,38 @@ export function startSink(file: string, append: (file: string, text: string) => 
           keep(lines.join(''));
         }
       }
-      response.writeHead(200, { 'content-type': 'application/json' });
+      response.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
       response.end('{}');
     });
   });
+  const open = new Set<Socket>();
+  const whenNoneIsOpen: Array<() => void> = [];
+  server.on('connection', (socket) => {
+    open.add(socket);
+    socket.once('close', () => {
+      open.delete(socket);
+      if (open.size === 0) {
+        for (const done of whenNoneIsOpen.splice(0)) {
+          done();
+        }
+      }
+    });
+  });
+  /** No connection is open any more, or `graceMs` have passed. One turn of the event loop comes first: it takes in a connection made just before the command ended. */
+  const drained = (): Promise<void> =>
+    new Promise((resolve) => {
+      setImmediate(() => {
+        if (open.size === 0) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(resolve, graceMs);
+        whenNoneIsOpen.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', () => {
@@ -315,13 +358,15 @@ export function startSink(file: string, append: (file: string, text: string) => 
         port: (server.address() as AddressInfo).port,
         received: () => Object.fromEntries(received),
         failure: () => failures[0],
-        close: () =>
-          new Promise<void>((closed) => {
+        close: async () => {
+          await drained();
+          await new Promise<void>((closed) => {
             server.close(() => {
               closed();
             });
             server.closeAllConnections();
-          })
+          });
+        }
       });
     });
   });
@@ -361,16 +406,38 @@ const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 /**
  * Whether a signal that reached this process is passed on to the command. SIGTERM always: it is
- * sent to one process. SIGINT only when this process is not in a terminal: a terminal's Ctrl-C goes to
- * every process in the foreground, the command included, and passing it on would deliver it a
- * second time, which a program may read as "quit now". The price: a SIGINT aimed at this process
- * alone while it runs in a terminal cannot be told from a Ctrl-C, so it is not passed on. SIGTERM,
- * which `kill` sends by default, is.
+ * sent to one process. SIGINT only when no terminal has this process in its foreground: a
+ * terminal's Ctrl-C goes to every process in the foreground, the command included, and passing it
+ * on would deliver it a second time, which a program may read as "quit now". The price: a SIGINT
+ * aimed at this process alone while it is in a terminal's foreground cannot be told from a
+ * Ctrl-C, so it is not passed on. SIGTERM, which `kill` sends by default, is.
  */
 export const passesOn = (signal: NodeJS.Signals, terminal: boolean): boolean => signal !== 'SIGINT' || !terminal;
 
-/** Whether this process runs in a terminal: one of its standard streams is one. A prompt piped in leaves the other two on the terminal, whose Ctrl-C still reaches the command. */
-const inTerminal = (): boolean => [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY === true);
+/**
+ * Whether a terminal has this process in its foreground, read from what `ps -o pgid= -o tpgid=`
+ * says of it: its process group, then the group its terminal sends Ctrl-C to. The command is in
+ * the same group, so the Ctrl-C reaches it too, wherever the standard streams go. Undefined when
+ * that is not two numbers.
+ */
+export const inForeground = (groups: string): boolean | undefined => {
+  const [group, foreground, ...more] = groups.trim().split(/\s+/).map(Number);
+  return group === undefined || foreground === undefined || more.length > 0 || !Number.isInteger(group) || !Number.isInteger(foreground)
+    ? undefined
+    : group > 0 && group === foreground;
+};
+
+/** What `ps` says of this process's groups, nothing when it cannot be asked */
+function ownGroups(): string {
+  try {
+    return execFileSync('ps', ['-o', 'pgid=', '-o', 'tpgid=', '-p', String(process.pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 });
+  } catch {
+    return '';
+  }
+}
+
+/** Whether a terminal's Ctrl-C reaches the command by itself: `ps` says so, and when it says nothing, one of the standard streams being a terminal does. */
+const inTerminal = (): boolean => inForeground(ownGroups()) ?? [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY === true);
 
 /** The command as a process, or why it cannot be one: spawn throws at once on a name it cannot take, an empty one for instance */
 function started(program: string, args: string[], env: NodeJS.ProcessEnv): ChildProcess | Error {
@@ -398,7 +465,7 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
       return;
     }
     const forward = (signal: NodeJS.Signals): void => {
-      if (passesOn(signal, inTerminal())) {
+      if (passesOn(signal, signal === 'SIGINT' && inTerminal())) {
         child.kill(signal);
       }
     };
@@ -441,6 +508,9 @@ const toStderr = (text: string): void => {
 /** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
 export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
 
+/** What the report says came when nothing did, with the one cause this script cannot see */
+const NONE = 'none. If the command is Claude Code, a collector named in its user or managed settings gets them instead';
+
 /** What a session file holds, none when it cannot be read: after a write that failed, the report is of what was kept */
 function savedRequests(file: string): ApiRequest[] {
   try {
@@ -472,7 +542,7 @@ export async function run(command: string[], options: RunOptions = {}): Promise<
     .map(([name, times]) => `${name} x${times}`)
     .join(', ');
   write(`\n${formatReport(requests)}`);
-  write(requests.length > 0 ? `\nKept in ${path.relative(process.cwd(), file)}\n` : `Events received: ${events || 'none'}.\n`);
+  write(requests.length > 0 ? `\nKept in ${path.relative(process.cwd(), file)}\n` : `Events received: ${events || NONE}.\n`);
   return code;
 }
 

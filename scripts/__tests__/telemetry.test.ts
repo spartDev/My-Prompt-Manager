@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -15,6 +16,7 @@ import {
   eventsOf,
   formatReport,
   groupBy,
+  inForeground,
   latestFile,
   main,
   passesOn,
@@ -93,6 +95,10 @@ const OPUS = 'claude-opus-5-5';
 
 const SCRIPT = path.resolve(__dirname, '..', 'telemetry.ts');
 
+/** What a run writes when no event came */
+const NOTHING_CAME =
+  '\nNo API request recorded.\nEvents received: none. If the command is Claude Code, a collector named in its user or managed settings gets them instead.\n';
+
 const SESSION: ApiRequest[] = [
   request('main', '', OPUS, 'xhigh', [1200, 800, 250000, 30000, 1.5]),
   request('reviewer', 'a1f2', OPUS, 'max', [500, 4000, 60000, 20000, 3]),
@@ -146,6 +152,16 @@ describe('childEnv', () => {
 describe('passesOn', () => {
   it('passes SIGTERM on always, and SIGINT only when there is no terminal to have sent it to the command already', () => {
     expect([passesOn('SIGTERM', true), passesOn('SIGTERM', false), passesOn('SIGINT', false), passesOn('SIGINT', true)]).toEqual([true, true, true, false]);
+  });
+});
+
+describe('inForeground', () => {
+  it("reads from `ps` whether this process's group is the one its terminal sends Ctrl-C to", () => {
+    expect([inForeground(' 4242  4242\n'), inForeground(' 4242   977\n'), inForeground(' 4242    -1\n'), inForeground('4242 0')]).toEqual([true, false, false, false]);
+  });
+
+  it('says nothing when `ps` did not answer with two numbers', () => {
+    expect([inForeground(''), inForeground('4242'), inForeground('PGID TPGID')]).toEqual([undefined, undefined, undefined]);
   });
 });
 
@@ -350,6 +366,10 @@ describe('with a directory', () => {
       sent.end(body);
     });
 
+  /** An export as the bytes of its POST, for a test that writes them on a socket itself */
+  const rawPost = (body: string): string =>
+    `POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+
   describe('startSink', () => {
     it('keeps one line per API request and nothing of the other events', async () => {
       const file = path.join(dir, 'session.jsonl');
@@ -421,6 +441,63 @@ describe('with a directory', () => {
 
       expect(statuses).toEqual([200, 200, 200, 200]);
       expect(sink.received()).toEqual({ api_error: 1 });
+      expect(readFileSync(file, 'utf8')).toBe('');
+    });
+
+    it('starts on a new line after a write that failed part way, so that the next export is read whole', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const calls: string[] = [];
+      /* The file's creation is written, the first export only its first 20 characters, the second export whole */
+      const fullOnce = (target: string, text: string) => {
+        calls.push(text);
+        if (calls.length === 2) {
+          appendFileSync(target, text.slice(0, 20));
+          throw new Error('disk full');
+        }
+        appendFileSync(target, text);
+      };
+      const sink = await startSink(file, fullOnce);
+
+      await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest())));
+      await post(sink.port, '/v1/logs', JSON.stringify(exportOf(apiRequest({ query_source: 'compact' }), apiRequest({ 'agent.name': 'reviewer' }))));
+      await sink.close();
+
+      expect(sink.failure()).toBe('disk full');
+      expect(readRequests([file]).map((each) => each.role)).toEqual(['compact', 'reviewer']);
+    });
+
+    it('keeps the export a command sent just before it ended, without waiting for the answer', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file);
+
+      await new Promise<void>((sent) => {
+        const socket = connect(sink.port, '127.0.0.1', () => {
+          socket.end(rawPost(JSON.stringify(exportOf(apiRequest()))), sent);
+        });
+        socket.on('error', () => undefined);
+        socket.resume();
+      });
+      await sink.close();
+
+      expect(readRequests([file]).map((each) => each.role)).toEqual(['main']);
+    });
+
+    it('waits no longer than its grace for a connection that never finishes its export', async () => {
+      const file = path.join(dir, 'session.jsonl');
+      const sink = await startSink(file, appendFileSync, 50);
+      const socket = connect(sink.port, '127.0.0.1');
+      socket.on('error', () => undefined);
+      await once(socket, 'connect');
+      const gone = new Promise<void>((resolve) => {
+        socket.once('close', () => {
+          resolve();
+        });
+      });
+      socket.write(rawPost(JSON.stringify(exportOf(apiRequest()))).slice(0, -10));
+
+      await sink.close();
+      await gone;
+
       expect(readFileSync(file, 'utf8')).toBe('');
     });
   });
@@ -586,7 +663,7 @@ describe('with a directory', () => {
 
       expect(code).toBe(127);
       expect(warnings.text()).toMatch(/^Could not start : /);
-      expect(output.text()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+      expect(output.text()).toBe(NOTHING_CAME);
     });
 
     it('says that nothing came from a command that sent nothing', async () => {
@@ -595,7 +672,7 @@ describe('with a directory', () => {
       const code = await run([process.execPath, '-e', ''], { dir, now: NOW, write: output.write });
 
       expect(code).toBe(0);
-      expect(output.text()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+      expect(output.text()).toBe(NOTHING_CAME);
     });
 
     it('is what `run -- <command>` on the command line does', async () => {
@@ -615,13 +692,14 @@ describe('with a directory', () => {
       /** The same, counting its interrupts first: it ends a moment after the first, so that a second one would be counted. */
       const COUNTS = `let seen = 0; process.on('SIGINT', () => { seen += 1; require('node:fs').writeFileSync(process.env.TELEMETRY_TEST_COUNT_FILE, String(seen)); setTimeout(() => process.exit(0), 500); }); ${WAITS}`;
 
-      /** The launcher as its own process, none of its streams a terminal wherever the tests run, running `command` */
+      /** The launcher as its own process, running `command`, in a session of its own: no terminal sends it a Ctrl-C, wherever the tests run */
       const launched = (command: string) => {
         const [pidFile, countFile] = [path.join(dir, 'pid'), path.join(dir, 'interrupts')];
         const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', command], {
           cwd: path.dirname(path.dirname(SCRIPT)),
           env: { ...process.env, TELEMETRY_DIR: dir, TELEMETRY_TEST_PID_FILE: pidFile, TELEMETRY_TEST_COUNT_FILE: countFile },
-          stdio: ['ignore', 'pipe', 'pipe']
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true
         });
         const output: Buffer[] = [];
         launcher.stdout.on('data', (chunk: Buffer) => {
@@ -666,7 +744,7 @@ describe('with a directory', () => {
         try {
           expect(await session.stoppedBy('SIGTERM')).toBe(143);
           expect(session.commandRuns()).toBe(false);
-          expect(session.output()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+          expect(session.output()).toBe(NOTHING_CAME);
         } finally {
           session.cleanUp();
         }
@@ -678,7 +756,7 @@ describe('with a directory', () => {
         try {
           expect(await session.stoppedBy('SIGINT')).toBe(0);
           expect(session.interrupts()).toBe('1');
-          expect(session.output()).toBe('\nNo API request recorded.\nEvents received: none.\n');
+          expect(session.output()).toBe(NOTHING_CAME);
         } finally {
           session.cleanUp();
         }
