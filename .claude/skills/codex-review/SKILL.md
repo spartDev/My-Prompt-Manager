@@ -54,7 +54,13 @@ For each finding the user approved, in turn:
 
 1. Write the test first and watch it go **red** on the bug: a unit test, or an e2e spec that stays in the suite.
 2. Fix it, and the test goes green. Commit, citing the finding.
-3. Run `npm test && npm run lint && npm run lint:changed && npm run typecheck`, then push.
+
+Then once for the round, when every approved finding has its commit:
+
+3. Run `npm test && npm run lint && npm run lint:changed && npm run typecheck`, then push: one push for the round. Each push starts the checks again (about half an hour to `✅ Quality Gate Summary`) and a review from each bot, and CodeRabbit's free reviews run out.
+
+Then for each finding again:
+
 4. Reply in the thread, following the replies already on this repository's PRs: what reproduced and how, the commit that fixes it, the test that failed before it. The body goes on stdin, so quotes and backticks stay as written:
 
    ```bash
