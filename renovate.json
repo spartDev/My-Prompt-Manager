@@ -134,28 +134,55 @@
       "enabled": false
     },
     {
-      "description": "Automerge dev dependencies patches",
+      "description": "Automerge dev dependencies patches, except @types/chrome, @crxjs/vite-plugin and the Git hooks. An automerge rule leaves out what must not automerge rather than count on a later automerge: false, which loses once moved above it (#466); src/test/guardrails/renovateAutomerge.test.ts moves every rule",
       "matchDepTypes": [
         "devDependencies"
       ],
       "matchUpdateTypes": [
         "patch"
       ],
+      "matchPackageNames": [
+        "!@types/chrome",
+        "!@crxjs/vite-plugin",
+        "!husky",
+        "!lint-staged"
+      ],
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": true
     },
     {
-      "description": "Group GitHub Actions updates",
+      "description": "Group GitHub Actions updates, except release.yml's, which have their own group",
       "matchManagers": [
         "github-actions"
       ],
-      "groupName": "github actions",
+      "matchFileNames": [
+        "!.github/workflows/release.yml"
+      ],
+      "groupName": "github actions"
+    },
+    {
+      "description": "Automerge GitHub Actions updates outside release.yml, majors excluded: the update types an action can have but major, and not bump either, which a major can also be (an action has no lock file, so lockFileMaintenance and lockfileUpdate are not listed). An automerge rule leaves out what must not automerge rather than count on a later automerge: false (#466)",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchFileNames": [
+        "!.github/workflows/release.yml"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "pinDigest",
+        "digest",
+        "rollback",
+        "replacement"
+      ],
       "automerge": true,
       "automergeType": "pr"
     },
     {
-      "description": "Major updates - require manual review; the PR opens only once ticked in the Dependency Dashboard. After the GitHub Actions rule: a later rule wins, so an action major is not automerged once ticked",
+      "description": "Major updates - require manual review; the PR opens only once ticked in the Dependency Dashboard",
       "matchUpdateTypes": [
         "major"
       ],
@@ -169,7 +196,7 @@
       "prPriority": -1
     },
     {
-      "description": "release.yml runs the Chrome Web Store jobs: its updates get their own PR and a human merge, see docs/RENOVATE_CONFIGURATION.md. After the GitHub Actions rule: a later rule wins",
+      "description": "release.yml runs the Chrome Web Store jobs: its updates get their own PR and a human merge, see docs/RENOVATE_CONFIGURATION.md. The GitHub Actions rules leave the file out",
       "matchFileNames": [
         ".github/workflows/release.yml"
       ],
@@ -187,7 +214,7 @@
       "automerge": false
     },
     {
-      "description": "Handle Chrome extension types carefully. After the devDependency patch automerge rule: a later rule wins",
+      "description": "Handle Chrome extension types carefully. The devDependency patch automerge rule leaves them out; automerge: false is a backstop",
       "matchPackageNames": [
         "@types/chrome"
       ],
@@ -196,7 +223,7 @@
       "prPriority": 5
     },
     {
-      "description": "Pin Chrome extension critical deps. After the devDependency patch automerge rule: a later rule wins",
+      "description": "Pin Chrome extension critical deps. The devDependency patch automerge rule leaves it out; automerge: false is a backstop",
       "matchPackageNames": [
         "@crxjs/vite-plugin"
       ],
