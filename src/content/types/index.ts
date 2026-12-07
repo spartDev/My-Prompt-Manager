@@ -74,3 +74,5 @@ export type {
   ToastNotification,
   UIElementFactoryOptions
 } from './ui';
+
+export type { PromptLibraryDebugApi } from './window';
