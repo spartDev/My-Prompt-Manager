@@ -7,9 +7,13 @@
  * card's footer is read from the page:
  * - the Category chip, the Variables chip, the use count, Copy and Share overlap none of the others,
  *   and all stay inside the card's padding;
- * - each piece of text is whole, or cut with an ellipsis that shows: the box that cuts it is a block
+ * - the Variables chip and the use count are whole at every size: the footer wraps them onto a line of
+ *   their own rather than cut them (My-Prompt-Manager-y33a);
+ * - only the Category may be cut, and with an ellipsis that shows: the box that cuts it is a block
  *   container with `text-overflow: ellipsis` (a flex container never draws one), wide enough for its
  *   first letter and the ellipsis;
+ * - a text that no box cuts is whole only if it is drawn within its own piece: one that runs past it
+ *   (`whitespace-nowrap` with no `truncate`) is drawn over what lies beside it;
  * - at 480px, where every Category has 6rem and more beside the rest, every footer stays on one line.
  * Screenshots of the side panel at 320 x 600, light and dark, in CARD_CHIPS_SCREENSHOTS
  * (test-results/card-footer-chips when unset), named for scripts/pr-assets.sh: the first card (the
@@ -20,14 +24,15 @@ import path from 'node:path';
 
 import type { Page } from '@playwright/test';
 
+import { PROMPT_LIMITS } from '../../../src/services/promptAdmission';
 import type { Category, Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = process.env.CARD_CHIPS_SCREENSHOTS ?? 'test-results/card-footer-chips';
 
-/** A Category name of the 50 characters a name may have */
-const LONG_CATEGORY = 'Customer research, interviews and usability tests';
+/** A Category name of the 50 characters a name may have (PROMPT_LIMITS.category, checked below) */
+const LONG_CATEGORY = 'Customer research, interviews, and usability tests';
 
 const categories: Category[] = [
   { id: 'research', name: LONG_CATEGORY, color: '#7C3AED' },
@@ -72,6 +77,13 @@ const prompts: Prompt[] = [
   }),
 ];
 
+/** The pieces each card's footer shows, in the order of `prompts`: the last Prompt has no Variables */
+const FOOTER_PIECES = prompts.map(({ id }) =>
+  id === 'no-variables'
+    ? ['Category', 'use count', 'Copy', 'Share']
+    : ['Category', 'Variables', 'use count', 'Copy', 'Share']
+);
+
 const SIDE_PANEL_WIDTHS = [320, 360, 400, 480] as const;
 
 /** One piece of a card's footer as the page lays it out */
@@ -83,9 +95,12 @@ interface FooterPiece {
   bottom: number;
   /** The text the piece shows, when it shows one */
   text: string | null;
-  /** How the text fits: whole, cut with an ellipsis that shows, or cut without one */
-  fit: 'whole' | 'ellipsis' | 'cut' | null;
-  /** Why a cut text has no ellipsis that shows */
+  /**
+   * How the text fits: whole, cut with an ellipsis that shows, cut without one, or cut by no box and
+   * drawn past its piece
+   */
+  fit: 'whole' | 'ellipsis' | 'cut' | 'overflows' | null;
+  /** Why a cut text has no ellipsis that shows, or how far a text runs past its piece */
   why: string | null;
 }
 
@@ -119,7 +134,10 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
       return { left: box.left + inset('Left'), right: box.right - inset('Right') };
     };
 
-    /** How a text node fits: the nearest ancestor that clips it decides, and draws the ellipsis or not */
+    /**
+     * How a text node fits: the nearest ancestor that clips it decides, and draws the ellipsis or not.
+     * With none, the text is drawn whole wherever it runs, so it must lie within its own piece
+     */
     const fitOf = (piece: Element): Pick<FooterPiece, 'text' | 'fit' | 'why'> => {
       const walker = document.createTreeWalker(piece, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode();
@@ -141,7 +159,15 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
         clipper = clipper.parentElement;
       }
       if (clipper === null || clipper === piece.parentElement) {
-        return { text, fit: 'whole', why: null };
+        const own = contentBox(piece);
+        const past = Math.max(own.left - laidOut.left, laidOut.right - own.right);
+        return past <= 0.5
+          ? { text, fit: 'whole', why: null }
+          : {
+              text,
+              fit: 'overflows',
+              why: `no box clips it, and it runs ${past.toFixed(1)}px past its piece's content box [${own.left.toFixed(1)}, ${own.right.toFixed(1)}]`,
+            };
       }
       const room = contentBox(clipper);
       if (laidOut.left >= room.left - 0.5 && laidOut.right <= room.right + 0.5) {
@@ -195,7 +221,10 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
     });
   });
 
-/** Every overlap, piece outside the card's padding and text cut with no ellipsis, as sentences */
+/**
+ * Every overlap, piece outside the card's padding, text cut with no ellipsis, text drawn past its piece
+ * and piece other than the Category cut at all, as sentences
+ */
 const problemsOf = (footers: CardFooter[]): string[] =>
   footers.flatMap(({ title, content, pieces }) => {
     const problems: string[] = [];
@@ -205,8 +234,15 @@ const problemsOf = (footers: CardFooter[]): string[] =>
           `${title}: ${piece.name} [${piece.left.toFixed(1)}, ${piece.right.toFixed(1)}] leaves the card's padding [${content.left.toFixed(1)}, ${content.right.toFixed(1)}]`
         );
       }
+      const subject = `${title}: ${piece.name} "${piece.text ?? ''}"`;
       if (piece.fit === 'cut') {
-        problems.push(`${title}: ${piece.name} "${piece.text ?? ''}" is cut with no ellipsis (${piece.why ?? ''})`);
+        problems.push(`${subject} is cut with no ellipsis (${piece.why ?? ''})`);
+      }
+      if (piece.fit === 'overflows') {
+        problems.push(`${subject} is drawn over what lies beside it (${piece.why ?? ''})`);
+      }
+      if (piece.fit === 'ellipsis' && piece.name !== 'Category') {
+        problems.push(`${subject} is cut with an ellipsis: only the Category may be cut, the footer wraps the rest`);
       }
     }
     pieces.forEach((a, index) => {
@@ -243,7 +279,7 @@ const openLibrary = async (page: Page, extensionId: string, surface: 'sidepanel'
 test.describe('Prompt card footer chips', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const width of SIDE_PANEL_WIDTHS) {
-      test(`side panel ${String(width)} x 600 (${theme}): no chip overlaps another, each whole or cut with an ellipsis`, async ({ page, storage, extensionId }) => {
+      test(`side panel ${String(width)} x 600 (${theme}): no chip overlaps another, all whole but the Category, cut with an ellipsis`, async ({ page, storage, extensionId }) => {
         await seed(storage, theme);
         await openLibrary(page, extensionId, 'sidepanel', width, 600);
         await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
@@ -257,10 +293,11 @@ test.describe('Prompt card footer chips', () => {
           });
         }
 
-        // The first card shows its Category, Variables and Never used, then Copy and Share
-        const first = footers[0];
-        expect(first.pieces.map((piece) => piece.name)).toEqual(['Category', 'Variables', 'use count', 'Copy', 'Share']);
-        expect(first.pieces.map((piece) => piece.text)).toEqual([LONG_CATEGORY, '2 variables', 'Never used', null, null]);
+        // Every piece is found on every card, so none of them passes by being missed. The first card
+        // shows its Category, as long as a name may be, Variables and Never used, then Copy and Share
+        expect(footers.map(({ pieces }) => pieces.map((piece) => piece.name))).toEqual(FOOTER_PIECES);
+        expect(LONG_CATEGORY).toHaveLength(PROMPT_LIMITS.category);
+        expect(footers[0].pieces.map((piece) => piece.text)).toEqual([LONG_CATEGORY, '2 variables', 'Never used', null, null]);
         expect(problemsOf(footers)).toEqual([]);
 
         // The Welcome's own case: the Product Pack's first Prompt, as the exit leaves it
@@ -283,12 +320,13 @@ test.describe('Prompt card footer chips', () => {
       });
     }
 
-    test(`popup 400 x 500 (${theme}): no chip overlaps another, each whole or cut with an ellipsis`, async ({ page, storage, extensionId }) => {
+    test(`popup 400 x 500 (${theme}): no chip overlaps another, all whole but the Category, cut with an ellipsis`, async ({ page, storage, extensionId }) => {
       await seed(storage, theme);
       await openLibrary(page, extensionId, 'popup', 400, 500);
 
       const footers = await readFooters(page);
       test.info().annotations.push({ type: 'footers', description: JSON.stringify(footers) });
+      expect(footers.map(({ pieces }) => pieces.map((piece) => piece.name))).toEqual(FOOTER_PIECES);
       expect(problemsOf(footers)).toEqual([]);
     });
   }

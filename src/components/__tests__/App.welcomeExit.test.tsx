@@ -302,8 +302,8 @@ describe('App: leaving the Welcome for a ready Library', () => {
       await settle(MOTION.welcomeEditorDelay + 50);
       expect(screen.getByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
       expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument();
+      // Start empty left with the Welcome: Try again has the keyboard it had (My-Prompt-Manager-648m)
       const tryAgain = screen.getByRole('button', { name: 'Try again' });
-      await user.tab();
       expect(tryAgain).toHaveFocus();
 
       await user.keyboard('{Enter}');
@@ -646,6 +646,24 @@ describe('App: leaving the Welcome for a ready Library', () => {
       // The failure shows once the busy state's hold has passed (RETRY_FAILURE_HOLD_MS)
       expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument();
       expect(screen.queryAllByTestId('prompt-card')).toHaveLength(0);
+    });
+
+    // My-Prompt-Manager-648m, AC1: the primary button that had the keyboard leaves with the Welcome
+    it('the exit from the keyboard, the Prompts read after the add refused: Try again takes the keyboard in the commit that shows Error Loading Data, never on the document from the press', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      const keyboard = keyboardAtCommits();
+      await openWelcome(2, keyboard.wrap);
+      readsFailOnceAfterTheAdd(['getPrompts']);
+      const user = userEvent.setup();
+      primary().focus();
+      keyboard.start();
+
+      await user.keyboard('{Enter}');
+
+      expect(await screen.findByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
     });
 
     // My-Prompt-Manager-ou48, AC1: the exit of the Welcome asked the keyboard for the first Prompt's

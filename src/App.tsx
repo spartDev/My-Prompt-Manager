@@ -1,5 +1,5 @@
-import type { FC } from 'react';
-import { useCallback, useEffect, useOptimistic, useRef, useState, useTransition } from 'react';
+import type { FC, KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useOptimistic, useRef, useState, useTransition } from 'react';
 
 import { AnalyticsTab } from './components/analytics';
 import CategoryManager from './components/CategoryManager';
@@ -52,6 +52,23 @@ const LOAD_STATUS = {
 
 /** A Category name refused (by Admission, or taken): the Category sheet shows why, so no failure Notification */
 const isRefusal = (error: AppError): boolean => error.type === 'VALIDATION_ERROR';
+
+/** Whether the keyboard is on an element of the page, not on the document (on the body, or on an element removed) */
+const keyboardOnAnElement = (): boolean => {
+  const active = document.activeElement;
+  return active !== null && active !== document.body && active.isConnected;
+};
+
+/**
+ * A held Enter presses Try again once: it takes the keyboard while the Enter that brought Error Loading
+ * Data (on the Welcome's "Add N prompts", on a Category's Delete) can still be down, and its auto-repeat
+ * would read the Library again unasked (My-Prompt-Manager-648m), as the Copy after the Welcome ignores it
+ */
+const ignoreRepeatedEnter = (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
+  if (event.key === 'Enter' && event.repeat) {
+    event.preventDefault();
+  }
+};
 
 interface AppProps {
   context?: 'popup' | 'sidepanel';
@@ -577,6 +594,30 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       setLoadStatus('');
     }
   }
+  // Error Loading Data on screen, in place of the Section or of the Welcome, as the returns below decide
+  const errorScreenShown = !launch.loading && !welcomeShown && shownLoadError !== null;
+  // When Error Loading Data takes the place of a screen while a control of it has the keyboard (the
+  // Welcome's exit with Packs, a Category deleted, then a read of the Library that fails), that control
+  // leaves with the screen: Try again takes the keyboard, so it is not left on the document
+  // (My-Prompt-Manager-648m). When no control has it as the screen changes, nothing moves: at a plain
+  // opening it stays where a normal opening leaves it, on no element; after Review in Analytics' Tidy
+  // up, whose Library filter is disabled while its read runs, it is on the document, unless the user
+  // has moved it, and stays there. Read while rendering the change of screen, before its commit removes that control; set
+  // while rendering, as the status above
+  const [errorScreenOn, setErrorScreenOn] = useState(false);
+  const [tryAgainTakesKeyboard, setTryAgainTakesKeyboard] = useState(false);
+  if (errorScreenShown !== errorScreenOn) {
+    setErrorScreenOn(errorScreenShown);
+    setTryAgainTakesKeyboard(errorScreenShown && keyboardOnAnElement());
+  }
+  // In the commit that shows the screen, as the Section's own landings, so the keyboard is never on the
+  // document in between
+  const tryAgainRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (tryAgainTakesKeyboard && !keyboardOnAnElement()) {
+      tryAgainRef.current?.focus();
+    }
+  }, [tryAgainTakesKeyboard]);
   // The press an outcome belongs to: reads left pending past the bound, then overtaken by another
   // press, say nothing when they settle
   const retryAttempt = useRef(0);
@@ -714,8 +755,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
                 Busy, it keeps its fill, label and focus ring at full strength: opacity-50 would take the
                 ring to 2.39:1 in light and 1.83:1 in dark, under the 3:1 of a focus indicator */}
             <button
+              ref={tryAgainRef}
               type="button"
               onClick={retryLoad}
+              onKeyDown={ignoreRepeatedEnter}
               aria-disabled={retryBusy ? true : undefined}
               className="mt-5 px-6 py-3 text-sm font-semibold text-on-accent bg-accent hover:bg-accent-hover rounded-xl transition-all duration-200 shadow-lg hover:shadow-xl focus-primary aria-disabled:cursor-wait aria-disabled:hover:bg-accent aria-disabled:hover:shadow-lg"
             >

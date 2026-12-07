@@ -255,8 +255,12 @@ const CategorySheet: FC<CategorySheetProps> = ({
               aria-disabled={blank || busy ? true : undefined}
               onClick={handlePrimaryClick}
               className={cn(
-                'h-11 px-[22px] rounded-full bg-accent text-sm font-bold text-on-accent shadow-sm transition-[opacity,scale] duration-200 focus-primary',
-                blank ? 'opacity-45 cursor-default' : 'hover:bg-accent-hover active:scale-95'
+                'h-11 px-[22px] rounded-full text-sm font-bold transition-[background-color,color,box-shadow,scale] duration-200 focus-primary',
+                // Unavailable while the name is blank, by its colors: an opacity would dim the focus ring it
+                // keeps (DESIGN_GUIDELINES, Unavailable State). Busy, it keeps its full colors
+                blank
+                  ? 'bg-accent-unavailable text-on-accent-unavailable cursor-default'
+                  : 'bg-accent text-on-accent shadow-sm hover:bg-accent-hover active:scale-95'
               )}
             >
               {isEdit ? 'Save' : 'Create'}

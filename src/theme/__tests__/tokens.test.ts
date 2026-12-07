@@ -156,6 +156,20 @@ describe('Color tokens', () => {
     }
   });
 
+  it('an unavailable primary button is bg-accent and text-on-accent at 45% on bg-card, as opaque colors, in light and dark', async () => {
+    const tokens = await readTokens();
+    const channels = (hex: string): number[] => [1, 3, 5].map(start => parseInt(hex.slice(start, start + 2), 16));
+    // `top` at `alpha` over `bottom`, as Chrome draws an opacity
+    const over = (top: string, bottom: string, alpha: number): string =>
+      `#${channels(top).map((channel, index) => Math.round(alpha * channel + (1 - alpha) * channels(bottom)[index]).toString(16).padStart(2, '0')).join('')}`;
+
+    for (const mode of [tokens.light, tokens.dark]) {
+      const card = mode['--background-color-card'];
+      expect(mode['--background-color-accent-unavailable']).toBe(over(mode['--background-color-accent'], card, 0.45));
+      expect(mode['--text-color-on-accent-unavailable']).toBe(over(mode['--text-color-on-accent'], card, 0.45));
+    }
+  });
+
   it('every color token states its dark value, so none keeps its light value by omission', async () => {
     const { light, dark } = await readDeclarations();
     const literalColorTokens = Object.entries(light)
@@ -184,7 +198,9 @@ describe('Color tokens', () => {
       // The Welcome's inactive progress dot (My-Prompt-Manager-ojz.7)
       'bg-step-dot',
       // The Welcome's primary button and the check of a selected Pack (My-Prompt-Manager-ojz.11)
-      'bg-welcome-primary', 'text-on-welcome-primary', 'text-on-pack-check'
+      'bg-welcome-primary', 'text-on-welcome-primary', 'text-on-pack-check',
+      // An unavailable primary button that keeps the keyboard (My-Prompt-Manager-bbit)
+      'bg-accent-unavailable', 'text-on-accent-unavailable'
     ];
     const css = await buildCss(classes);
 

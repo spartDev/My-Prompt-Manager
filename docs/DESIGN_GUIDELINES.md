@@ -84,6 +84,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `text-accent` | `#5B21B6` | `#C4B5FD` | Links, accent icons |
 | `text-accent-strong` | `#4C1D95` | `#DDD3FE` | Text of a chosen item |
 | `border-accent` | `#C4B5FD` | `#6D4FC4` | Accent borders |
+| `bg-accent-unavailable` / `text-on-accent-unavailable` | `#BD9EEE` / `#FFFFFF` | `#4F318A` / `#86828F` | An unavailable primary button that keeps the keyboard ([Unavailable State](#unavailable-state)): `bg-accent` and `text-on-accent` at 45% on `bg-card`. Under 3:1 by design, never a focus ring |
 | `outline-accent`, `ring-accent` | accent | accent | Focus rings |
 | `--scrollbar-color-thumb` (variable, no class) | `#8B5CF6` | `#8B5CF6` | Scrollbar thumb, read by `popup.css` (at least 3:1 on every surface) |
 
@@ -552,6 +553,28 @@ Import in Settings and the starter Categories of the empty Categories also follo
       <span>Trying again...</span>
     </span>
   ) : 'Try again'}
+</button>
+```
+
+#### Unavailable State
+
+A button that cannot act yet but keeps its place in the keyboard's path (the Category sheet's Create while the name is blank, My-Prompt-Manager-bbit) takes `aria-disabled`, never `disabled`, as a busy one does: a screen reader names it unavailable where it stands, and a press does nothing. It looks unavailable through its colors, never through `opacity`: an outline is drawn with its element, so `opacity-45` on Create took the ring of `focus-primary` to 2.26:1 in light and 1.66:1 in dark, under the 3:1 of a focus indicator. A primary button takes `bg-accent-unavailable` and `text-on-accent-unavailable`, the accent and its label at 45% on `bg-card` as opaque colors; another kind of button gets tokens of its own, made the same way from its colors and its surface (see [Adding or changing a token](#adding-or-changing-a-token)). It is flat (no shadow), keeps the default cursor (`cursor-default`), and has no hover or press change. Its focus ring stays whole and at full strength, 3:1 or more against the surface: WCAG 1.4.11 exempts the colors of an inactive control, not the indicator that shows where the keyboard is. Once it can act, it takes its usual classes back, over its 200 ms transition.
+
+Busy and unavailable are two states: a busy button has been pressed and waits, at its full colors with the spinner ([Loading State](#loading-state)); an unavailable one waits for the user. The `disabled:opacity-50` of the [Primary Button](#primary-button) is for a `disabled` button, which leaves the keyboard: no ring is ever drawn on it.
+
+```tsx
+<button
+  type="submit"
+  aria-disabled={blank ? true : undefined}
+  onClick={(event) => { if (blank) { event.preventDefault(); } }}
+  className={cn(
+    'h-11 px-[22px] rounded-full text-sm font-bold transition-[background-color,color,box-shadow,scale] duration-200 focus-primary',
+    blank
+      ? 'bg-accent-unavailable text-on-accent-unavailable cursor-default'
+      : 'bg-accent text-on-accent shadow-sm hover:bg-accent-hover active:scale-95'
+  )}
+>
+  Create
 </button>
 ```
 
@@ -1259,7 +1282,9 @@ technology too: while the sheet is open, the screen behind and the tab bar are `
 is `inert` while it leaves or while the delete confirmation is on top of it. While a create, save or
 delete runs, Escape, the backdrop, Close and Cancel wait for it to end, and a save and a deletion never
 run together. While a create, save or deletion runs, the name is read-only and the swatches and Save are
-`aria-disabled`. A refused name has `border-error`, with the reason under it.
+`aria-disabled`. While the name is blank, Create is unavailable ([Unavailable State](#unavailable-state)):
+`aria-disabled`, in `bg-accent-unavailable`, its focus ring at full strength. A refused name has
+`border-error`, with the reason under it.
 
 ```tsx
 <div className="fixed inset-0 z-40">
@@ -1649,6 +1674,30 @@ Use the predefined focus classes:
 .focus-interactive
 ```
 
+#### When the control with the keyboard leaves
+
+A control removed while it has the keyboard leaves the keyboard on the document: a keyboard user starts again from the top, and a screen reader says nothing. So whatever removes it hands the keyboard on. A dialog or sheet that closes gives the keyboard back to what had it when it opened, if that is still there (the `aria-modal` dialogs and sheets through `useModalFocus`, the editor through `App`); the places below are for a control that has left for good. The Library filter's pill, the empty Library's main action, the first card's Copy, a Section's tab and Try again take the keyboard in a `useLayoutEffect`, in the commit that shows them ready to take it (the three in the Library once no read of the Prompts runs: while one runs, the Library filter is disabled and neither the cards nor the empty state show), and a deleted Category's neighbour in the handler of the deletion, once `flushSync` has closed the sheet. The keyboard is on the document for a time in the known cases below, besides the Welcome's Start empty, whose editor opens 250 ms after the step has left (in the table):
+
+- The editor's way back. `App` gives the keyboard back to what opened the editor, or asks the Library filter or Analytics for it, in a passive `useEffect` once the sheet has left, and Analytics' Most used rows take it in another, so the keyboard is on the document until those effects have run: up to about 350 ms after the press, the sheet's exit included (My-Prompt-Manager-dfai).
+- Review in Analytics' Tidy up. It reads the Prompts again, and the Library filter is disabled while they are read, so its pill takes the keyboard only once the read has ended; until then, unless the user moves it, the keyboard is on the document. When that read fails before the user has moved the keyboard, it stays there over Error Loading Data, and Try again does not take it: no control has it as the screen changes (My-Prompt-Manager-xhtx).
+- Undo, in the Notification of a deleted Category. Pressed, it leaves with its Notification, and nothing hands the keyboard on: it stays on the document as the Category comes back, and over Error Loading Data when the read that follows fails (My-Prompt-Manager-zqfe).
+- The first Category of the user. Created, it replaces the empty Categories, and with them "Create a category" or the starter that was tapped; "Add category" takes the keyboard in a passive `useEffect` once no Category sheet is open, so the keyboard can be on the document until that effect has run.
+- The x that clears a review filter. It leaves with the review filter's pill, and All takes the keyboard in a passive `useEffect`, so the keyboard is on the document for one commit; React runs that effect before the screen is painted, so the user sees nothing of it.
+
+A place asked ahead of time (the first card's Copy after the Welcome, a Notification's action) takes the keyboard only when it is on no element, so a control the user has already reached keeps it.
+
+| The control that leaves | The keyboard goes to |
+|---|---|
+| What opened the editor, gone once its sheet has left: a card whose Prompt was deleted or edited out of the active Library filter, a Most used row whose Prompt was deleted | In the Library, the active Library filter's pill, or with no Prompt left "Write your first prompt", the main action of the empty Library. In Analytics, the first Most used row left, or the Section's content |
+| Review in Analytics' Tidy up, "Go to the library" of the empty Analytics, "Show all prompts" of an emptied review filter | The active Library filter's pill: after Review, the review filter, once its read has worked; after "Show all prompts", All; after "Go to the library", whichever filter is active, a Category or Pinned among them, as the Library filter lasts across Sections |
+| A Category's row, the Category deleted from its sheet | The next Category's row, else the one before; with no Category of the user's left, "Create a category", the main action of the empty Categories |
+| "Create a category" or a starter, gone with the empty Categories once the first Category of the user is created | "Add category", once no Category sheet is open |
+| The Welcome's last step | With Packs, the first card's Copy, as the cards show; with Start empty, the title field of the editor on a new Prompt, as it opens 250 ms later, the keyboard on the document until then (see [Welcome exit](#welcome-exit)) |
+| The screen Error Loading Data replaces, when a control of it has the keyboard as Error Loading Data takes its place (My-Prompt-Manager-648m), as after the Welcome's exit from its button, with Packs whose read fails or Start empty over an opening whose read failed; after a Category deleted or renamed, or a Section left from Settings by its tab, whose read fails; after Cmd+K from Settings, its read failing once the search field has the keyboard; after a review the side panel takes while a control the review leaves in place has the keyboard, the search field or a tab. Not after Review in Analytics' Tidy up, unless the user has moved the keyboard onto a control before its read fails: Review leaves it on the document (above) | Try again, in the commit that shows the screen, its ring drawn as for any keyboard focus |
+| Try again, its read done | The Section that comes back: in the Library, its active Library filter (All at an opening), or with no Prompt "Write your first prompt", or after the Welcome's exit with Packs the first card's Copy, or after Start empty the title field of the editor on a new Prompt, which waited behind the screen and opens over the empty Library; in another Section, its tab |
+
+At a plain opening no control has the keyboard, and Error Loading Data leaves it on no element, where a normal opening leaves it: the first Tab reaches Try again. While Try again reads, and when its read fails again, it keeps the keyboard (see [Loading State](#loading-state)). It takes the keyboard while the Enter that brought the screen can still be down, so, as the Copy after the Welcome, it ignores a repeated Enter (`event.repeat`): the held Enter that brought the screen does not press it.
+
 ### ARIA Labels
 
 All interactive elements MUST have appropriate ARIA labels:
@@ -1710,6 +1759,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - Text on fills and tints (`text-on-accent` on `bg-accent` and `bg-danger`, each state text on its `-subtle` background, `text-on-inverse` on `bg-inverse`): 4.5:1
 - Controls (`border-input`, the focus ring, `text-pin`, the Notification rounds, the scrollbar thumb): 3:1
 - `text-faint` is under 3:1: decorative and disabled content only
+- `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`
 
 ### Screen Reader Support
 
@@ -1764,6 +1814,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - **Don't forget hover states** on interactive elements
 - **Don't use multiple transition durations** - stick to 200ms
 - **Don't create custom focus styles** - use the predefined classes
+- **Don't dim a control that keeps the keyboard with `opacity`**: its focus ring dims with it (see [Unavailable State](#unavailable-state))
 - **Don't forget ARIA labels** on icon-only buttons
 - **Don't use box-shadow directly** - use Tailwind shadow utilities
 - **Don't skip the loading state** for async operations
