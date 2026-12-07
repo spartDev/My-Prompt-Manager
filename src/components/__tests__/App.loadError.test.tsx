@@ -15,6 +15,8 @@
  *   a raw TypeError shown as a name refusal, and the entries stay in storage as they are.
  * - My-Prompt-Manager-7v5k: a Try again's read that ends after a later press has read again changes
  *   nothing, the newer outcome standing; Error Loading Data back with no press empties the role=status.
+ * - My-Prompt-Manager-648m: Error Loading Data brought by a Category deleted from the keyboard gives Try
+ *   again the keyboard, in the commit that shows it; at a plain opening the keyboard stays on no element.
  */
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -182,6 +184,74 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
       await waitFor(() => { expect(screen.getByRole('tab', { name: 'Categories' })).toHaveFocus(); });
       expect(screen.getByRole('tab', { name: 'Categories' })).toHaveAttribute('aria-selected', 'true');
       expectNeverOnTheDocument(keyboard);
+    });
+  });
+
+  // My-Prompt-Manager-648m: Error Loading Data that the user's own action brings takes the place of a
+  // screen whose control had the keyboard; that control leaves, and Try again takes the keyboard
+  describe('the keyboard as Error Loading Data shows (My-Prompt-Manager-648m)', () => {
+    it('AC1: a Category deleted from the keyboard, the read of the Prompts after it refused: Try again takes the keyboard in the commit that shows the screen, never on the document from the press of Delete', async () => {
+      await seed();
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<App />));
+      await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+      await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+      // The deletion itself goes through; the read of the Prompts after it fails
+      const storageManager = getMockStorageManager();
+      vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce({ category: work, index: 1, movedPrompts: [] });
+      storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      const del = within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' });
+      act(() => { del.focus(); });
+      keyboard.start();
+
+      await user.keyboard('{Enter}');
+
+      expect(await screen.findByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      expectNeverOnTheDocument(keyboard);
+    });
+
+    // A repeat of Enter as the first keydown Try again gets, here Tabbed to at a plain opening: what a held
+    // Enter sends once Try again has taken the keyboard from a Category's Delete or from "Add 9 prompts"
+    it('the repeats of a held Enter that reach Try again press nothing; a fresh Enter reads the Library again', async () => {
+      await seed();
+      getMockStorageManager().getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      const user = userEvent.setup();
+      render(<App />);
+      const tryAgain = await tabToTryAgain(user);
+      const getPrompts = getMockStorageManager().getPrompts;
+      const reads = getPrompts.mock.calls.length;
+
+      const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+      act(() => { tryAgain.dispatchEvent(repeat); });
+
+      // The unit proof is defaultPrevented: happy-dom makes no click of an Enter keydown, so the count
+      // below would hold without the guard. The real proof is the e2e held-Enter test of
+      // tests/e2e/library/load-error-focus.spec.ts, in Chrome
+      expect(repeat.defaultPrevented).toBe(true);
+      expect(getPrompts.mock.calls.length).toBe(reads);
+      expect(tryAgain).toHaveAccessibleName('Try again');
+
+      await user.keyboard('{Enter}');
+
+      expect(await screen.findAllByTestId('prompt-card')).toHaveLength(LIBRARY.length);
+      expect(getPrompts.mock.calls.length).toBe(reads + 1);
+    });
+
+    it('AC2: a plain opening whose read fails: the keyboard stays on no element, as a normal opening leaves it, and the first Tab reaches Try again', async () => {
+      await seed();
+      getMockStorageManager().getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      const user = userEvent.setup();
+      render(<App />);
+
+      const tryAgain = await screen.findByRole('button', { name: 'Try again' });
+      // Whatever the commit's effects would do with the keyboard has run
+      await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+
+      expect(document.activeElement).toBe(document.body);
+      await user.tab();
+      expect(tryAgain).toHaveFocus();
     });
   });
 
