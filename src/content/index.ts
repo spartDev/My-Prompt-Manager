@@ -18,26 +18,6 @@ import { getElementPicker } from './modules/element-picker';
 import { debug, error, info, warn } from './utils/logger';
 import { ThemeManager } from './utils/theme-manager';
 
-interface PromptLibraryDebugApi {
-  getInstance: () => PromptLibraryInjector | null;
-  isInitialized: () => boolean;
-  reinitialize: () => void;
-  cleanup: () => void;
-  getLogger: () => {
-    error: typeof error;
-    warn: typeof warn;
-    info: typeof info;
-    debug: typeof debug;
-  };
-}
-
-declare global {
-  interface Window {
-    __promptLibraryInjected?: boolean;
-    __promptLibraryDebug?: PromptLibraryDebugApi;
-  }
-}
-
 // Global instance management with proper typing
 let promptLibraryInstance: PromptLibraryInjector | null = null;
 let isInitialized = false;
