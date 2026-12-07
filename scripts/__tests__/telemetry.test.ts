@@ -97,7 +97,7 @@ const SCRIPT = path.resolve(__dirname, '..', 'telemetry.ts');
 
 /** What a run writes when no event came */
 const NOTHING_CAME =
-  '\nNo API request recorded.\nEvents received: none. If the command is Claude Code, a collector named in its user or managed settings gets them instead.\n';
+  '\nNo API request recorded.\nEvents received: none. If the command is Claude Code, either it sent none or a collector named in its user or managed settings got them.\n';
 
 const SESSION: ApiRequest[] = [
   request('main', '', OPUS, 'xhigh', [1200, 800, 250000, 30000, 1.5]),

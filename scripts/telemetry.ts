@@ -508,8 +508,8 @@ const toStderr = (text: string): void => {
 /** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
 export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
 
-/** What the report says came when nothing did, with the one cause this script cannot see */
-const NONE = 'none. If the command is Claude Code, a collector named in its user or managed settings gets them instead';
+/** What the report says came when nothing did, with the two causes this script cannot tell apart */
+const NONE = 'none. If the command is Claude Code, either it sent none or a collector named in its user or managed settings got them';
 
 /** What a session file holds, none when it cannot be read: after a write that failed, the report is of what was kept */
 function savedRequests(file: string): ApiRequest[] {
