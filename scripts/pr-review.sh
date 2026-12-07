@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# The review threads a bot (Codex, CodeRabbit, CodeQL) started on a pull request: the threads that
-# block the merge, since main requires every conversation resolved.
+# The review threads still open on a pull request: each one blocks the merge, since main requires
+# every conversation resolved, a person's as well as a bot's.
 #
 #   scripts/pr-review.sh <PR number>
-#     Lists the unresolved bot threads, one line per thread, tab-separated: comment id, thread id,
-#     bot, path:line, priority, title. The priority is Codex's badge (P1) or CodeRabbit's severity
-#     (Major), "-" when the bot gives none. A thread whose code has since moved shows its original
-#     line, marked "(outdated)". Prints nothing when every bot thread is resolved.
+#     Lists the unresolved threads a bot (Codex, CodeRabbit, CodeQL) started, one line per thread,
+#     tab-separated: comment id, thread id, bot, path:line, priority, title. The priority is Codex's
+#     badge (P1) or CodeRabbit's severity (Major), "-" when the bot gives none. A thread whose code
+#     has since moved shows its original line, marked "(outdated)". Prints nothing when every bot
+#     thread is resolved.
+#   scripts/pr-review.sh --all <PR number>
+#     Lists every unresolved thread, the ones a person started included, in the same columns: the
+#     third is the login of whoever started the thread. A thread a person started has "-" as
+#     priority, even when its first line reads like a bot's badge or severity, and that line as
+#     title, markup removed. Prints nothing when no thread holds the merge.
 #   scripts/pr-review.sh reply <comment id> <body>
 #     Replies in the thread of that comment and prints the reply's link. A body of "-" is read from
 #     stdin, for a reply that holds quotes or spans lines.
@@ -18,6 +24,7 @@ set -euo pipefail
 
 usage() {
   echo "Usage: $0 <PR number>" >&2
+  echo "       $0 --all <PR number>" >&2
   echo "       $0 reply <comment id> <body, or - to read it from stdin>" >&2
   echo "       $0 resolve <thread id>" >&2
   exit 2
@@ -52,6 +59,7 @@ resolve() {
   echo "$link"
 }
 
+# list <PR number> <bots|all>
 list() {
   # --paginate follows pageInfo through $endCursor; --slurp gathers the pages into one array.
   gh api graphql --paginate --slurp -F owner='{owner}' -F name='{repo}' -F number="$1" -f query='
@@ -67,7 +75,7 @@ list() {
           }
         }
       }
-    }' | jq -r '
+    }' | jq -r --arg threads "$2" '
     # The lines a reader sees: no blank line, no HTML comment on a line of its own, nothing folded
     # in a <details> block (CodeRabbit folds its analysis and its prompt for agents there). As on
     # GitHub, a block opens with a tag at the start of a line; a tag named in backticks is text.
@@ -86,10 +94,14 @@ list() {
     .[].data.repository.pullRequest.reviewThreads.nodes[]
     | select(.isResolved | not)
     | .comments.nodes[0] as $first
-    | select($first.author.__typename == "Bot")
+    | ($first.author.__typename == "Bot") as $bot
+    | select($threads == "all" or $bot)
     | ($first.body | visible) as $lines
     | ($lines[0] // "") as $head
-    | (if $head | test("\\*\\* · \\*\\*") then
+    | (if $bot | not then
+        # A person: no priority, and the first line as title, whatever bot format it looks like.
+        ["-", ($head | plain)]
+      elif $head | test("\\*\\* · \\*\\*") then
         # CodeRabbit: "**<icon> Minor** · **<category>** · **<effort>**", then the title, the last
         # bold line before the text: a security finding puts its category and metadata ahead of it.
         $lines[1:] as $rest
@@ -119,8 +131,12 @@ case "${1:-}" in
     { [ "$#" -eq 2 ] && [[ $2 =~ ^PRRT_ ]]; } || usage
     resolve "$2"
     ;;
+  --all)
+    { [ "$#" -eq 2 ] && [[ $2 =~ ^[0-9]+$ ]]; } || usage
+    list "$2" all
+    ;;
   *)
     { [ "$#" -eq 1 ] && [[ $1 =~ ^[0-9]+$ ]]; } || usage
-    list "$1"
+    list "$1" bots
     ;;
 esac
