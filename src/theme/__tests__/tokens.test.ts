@@ -141,11 +141,15 @@ const CONTROL_MARKS: Array<[mark: string, background: string]> = [
   ['--scrollbar-color-thumb', 'card'],
   ['--scrollbar-color-thumb', 'subtle'],
   ['--scrollbar-color-thumb', 'raised'],
-  ['--scrollbar-color-thumb', 'muted']
+  ['--scrollbar-color-thumb', 'muted'],
+  // The list of skipped items of the import report scrolls in its banner: bg-warning-subtle, or bg-danger-subtle once
+  // the import stopped (DataStorageSection) (My-Prompt-Manager-b24a)
+  ['--scrollbar-color-thumb', 'warning-subtle'],
+  ['--scrollbar-color-thumb', 'danger-subtle']
 ];
 
 describe('Color tokens', () => {
-  it('primary, secondary and tertiary text are readable (4.5:1) on every surface, in light and dark', async () => {
+  it('primary, secondary and tertiary text are readable (4.5:1) on bg-app, bg-card and bg-subtle, in light and dark', async () => {
     const tokens = await readTokens();
 
     for (const mode of [tokens.light, tokens.dark]) {
@@ -730,29 +734,53 @@ const CHECKED_PAIRS: Pair[] = [
   ...[...WHATS_NEW_PAIRS, ...WELCOME_STEPS_PAIRS, ...WELCOME_PAIRS].map(([, foreground, background, minimum]): Pair => [foreground, background, minimum])
 ];
 
+/** The cells of a line of a table, as GitHub splits them: at each pipe not escaped, its leading and trailing ones dropped */
+const cellsOf = (line: string): string[] =>
+  line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
+
+/** A line shaped as a table's separator, at any indent (GitHub reads one at three spaces at most): a pipe, and cells of dashes */
+const isSeparator = (line: string): boolean => line.includes('|') && cellsOf(line).every(cell => /^:?-+:?$/.test(cell));
+
 /**
  * The table of the guidelines' Color Contrast section: each color of a row's first column on each surface of its second,
- * at the N:1 of its third. A row is a line of a table after its separator; its header and its last column, which says
- * what the pair draws, can say anything. A row whose first two columns are not names in backticks, separated by commas,
- * or whose third is not N:1, is returned as unread rather than skipped
+ * at the N:1 of its third. A table is its header, a separator of as many cells under it, then rows: every line to the
+ * next blank line, as GitHub draws a line with no leading pipe, with up to three leading spaces, or shaped as a separator
+ * as a row. The header's cells and a row's last one, which says what the pair draws, can say anything. Each line of a
+ * table that does not start with a pipe, a header whose cells do not match its separator's, a separator with no header,
+ * and a row whose first two cells are not names in backticks, separated by commas, or whose third is not N:1, is returned
+ * as unread, quoted with why, rather than skipped; the rows after it are still read
  */
-const readContrastTable = (): { pairs: Pair[]; unread: string[] } => {
-  const section = /^### Color Contrast\n([\s\S]*?)^#{1,3} /m.exec(readFileSync(GUIDELINES, 'utf8'))?.[1] ?? '';
+const readContrastTable = (guidelines: string): { pairs: Pair[]; unread: string[] } => {
+  const lines = (/^### Color Contrast\n([\s\S]*?)^#{1,3} /m.exec(guidelines)?.[1] ?? '').split('\n');
   const isNameList = (cell: string): boolean => /^`[^`]+`(?:, `[^`]+`)*$/.test(cell);
   const names = (cell: string): string[] => [...cell.matchAll(/`([^`]+)`/g)].map(([, name]) => name);
   const pairs: Pair[] = [];
   const unread: string[] = [];
-  let pastSeparator = false;
-  for (const line of section.split('\n')) {
-    if (!line.startsWith('|')) {
-      pastSeparator = false;
-    } else if (/^\|[\s|:-]+\|$/.test(line)) {
-      pastSeparator = true;
-    } else if (pastSeparator) {
-      const [colors = '', surfaces = '', contrast = ''] = line.split('|').slice(1).map(cell => cell.trim());
+  const cannotRead = (line: string, why: string): void => { unread.push(`${line} (${why})`); };
+  let inTable = false;
+  for (const [index, line] of lines.entries()) {
+    if (line.trim() === '') {
+      inTable = false;
+    } else if (!inTable && isSeparator(line)) {
+      inTable = true;
+      const header = lines[index - 1] ?? '';
+      if (header.trim() === '') {
+        cannotRead(line, 'a separator with no header above it: GitHub draws no table');
+      } else if (cellsOf(header).length !== cellsOf(line).length) {
+        cannotRead(header, `${cellsOf(header).length} cells over a separator of ${cellsOf(line).length}: GitHub draws no table`);
+      } else if (!header.startsWith('|')) {
+        cannotRead(header, 'no leading |');
+      }
+      if (!line.startsWith('|')) {
+        cannotRead(line, 'no leading |');
+      }
+    } else if (inTable) {
+      const [colors = '', surfaces = '', contrast = ''] = cellsOf(line);
       const minimum = /^(\d+(?:\.\d+)?):1$/.exec(contrast)?.[1];
-      if (minimum === undefined || !isNameList(colors) || !isNameList(surfaces)) {
-        unread.push(line);
+      if (!line.startsWith('|')) {
+        cannotRead(line, 'no leading |');
+      } else if (minimum === undefined || !isNameList(colors) || !isNameList(surfaces)) {
+        cannotRead(line, 'not names in backticks, then N:1');
       } else {
         pairs.push(...names(colors).flatMap(color => names(surfaces).map((surface): Pair => [color, surface, Number(minimum)])));
       }
@@ -775,16 +803,60 @@ const strictest = (pairs: Pair[]): string[] => {
 };
 
 describe('The Color Contrast table of DESIGN_GUIDELINES', () => {
-  it('names every pair of two tokens this file holds to a contrast, at the contrast it is held to, and no other', () => {
-    const { pairs, unread } = readContrastTable();
+  it('names every pair of two tokens of CHECKED_PAIRS, at the contrast it is held to, and no other', () => {
+    const { pairs, unread } = readContrastTable(readFileSync(GUIDELINES, 'utf8'));
     const documented = strictest(pairs);
     const checked = strictest(CHECKED_PAIRS);
 
     // Soft, so a pair whose contrast differs shows on both sides, and an unread row beside what it leaves out
-    expect.soft(unread, 'rows of the Color Contrast table that name no pair: names in backticks, then N:1').toEqual([]);
+    expect.soft(unread, 'lines of the Color Contrast table it cannot read, and why').toEqual([]);
     expect.soft(documented.length, 'pairs read from the Color Contrast table').toBeGreaterThan(0);
     expect.soft(checked.filter(pair => !documented.includes(pair)), 'checked here, missing from the Color Contrast table').toEqual([]);
     expect.soft(documented.filter(pair => !checked.includes(pair)), 'named in the Color Contrast table, checked nowhere here').toEqual([]);
+  });
+
+  /** A Color Contrast section that holds these lines, then a blank line and the next section */
+  const contrastSection = (...lines: string[]): string => ['### Color Contrast', '', ...lines, '', '### Screen Reader Support'].join('\n');
+  const HEADER = '| Color | On | At least | What it draws |';
+  const SEPARATOR = '|---|---|---|---|';
+  const ROW_A = '| `text-primary` | `bg-app` | 4.5:1 | row A |';
+  const ROW_B = '| `text-secondary` | `bg-card` | 4.5:1 | row B |';
+
+  it('reads each line from the separator to a blank line as a row, and quotes one it cannot read without losing the rows after it', () => {
+    // GitHub draws the first two as rows (gh api markdown, gfm); the indented one ends its table there
+    const noLeadingPipe = '`text-faint` | `bg-app` | 3:1 | checked nowhere |';
+    const leadingSpace = ' | `text-faint` | `bg-card` | 3:1 | checked nowhere |';
+    const indented = '    | `text-faint` | `bg-subtle` | 3:1 | checked nowhere |';
+
+    const { pairs, unread } = readContrastTable(contrastSection(
+      HEADER, SEPARATOR, ROW_A, noLeadingPipe, leadingSpace, indented, ROW_B,
+      '',
+      'A paragraph under the table: not a row',
+      '- a bullet under it'
+    ));
+
+    expect(unread).toEqual([`${noLeadingPipe} (no leading |)`, `${leadingSpace} (no leading |)`, `${indented} (no leading |)`]);
+    expect(strictest(pairs)).toEqual(['text-primary on bg-app: 4.5:1', 'text-secondary on bg-card: 4.5:1']);
+  });
+
+  // What GitHub draws of each (gh api markdown, gfm): a table for the first two separators and the header with no
+  // leading pipe; none for the indented separator, the header of three cells or the separator with no header; a row
+  // for the separator-like row and the empty one
+  it.each([
+    ['a separator with no leading pipe', [HEADER, '---|---|---|---|', ROW_A, ROW_B], ['---|---|---|---| (no leading |)']],
+    ['a separator after a leading space', [HEADER, ' |---|---|---|---|', ROW_A, ROW_B], [' |---|---|---|---| (no leading |)']],
+    ['a separator indented four spaces', [HEADER, '    |---|---|---|---|', ROW_A, ROW_B], ['    |---|---|---|---| (no leading |)']],
+    ['a header with no leading pipe', ['Color | On | At least | What it draws |', SEPARATOR, ROW_A, ROW_B], ['Color | On | At least | What it draws | (no leading |)']],
+    ['a header of three cells over a separator of four', ['| Color | On | At least |', SEPARATOR, ROW_A, ROW_B], ['| Color | On | At least | (3 cells over a separator of 4: GitHub draws no table)']],
+    ['a separator with no header', [SEPARATOR, ROW_A, ROW_B], ['|---|---|---|---| (a separator with no header above it: GitHub draws no table)']],
+    ['a separator-like row', [HEADER, SEPARATOR, ROW_A, '| - | - | - | - |', ROW_B], ['| - | - | - | - | (not names in backticks, then N:1)']],
+    ['an empty row', [HEADER, SEPARATOR, ROW_A, '| | | | |', ROW_B], ['| | | | | (not names in backticks, then N:1)']],
+    ['a separator with no trailing pipe, which it reads', [HEADER, '|---|---|---|---', ROW_A, ROW_B], []]
+  ])('a table with %s: quotes each line it cannot read, and still reads the rows', (_case, lines, quoted) => {
+    const { pairs, unread } = readContrastTable(contrastSection(...lines));
+
+    expect(unread).toEqual(quoted);
+    expect(strictest(pairs)).toEqual(['text-primary on bg-app: 4.5:1', 'text-secondary on bg-card: 4.5:1']);
   });
 });
 // --- end The Color Contrast table of DESIGN_GUIDELINES ---
