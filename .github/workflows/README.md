@@ -7,7 +7,7 @@ This directory contains comprehensive CI/CD workflows for the Chrome Extension p
 The pull request checks (`pr-checks.yml`) run:
 - ✅ **TypeScript strict type checking** (`npm run typecheck`)
 - ✅ **Zero tolerance** for linting errors (`npm run lint`)
-- ✅ **All tests must pass** (`npm test`, on each Node version of the job graph below)
+- ✅ **All tests must pass** (on each Node version of the job graph below: `npm run test:coverage` on 22.x, `npm test` on the others, so Vitest runs once per version)
 - ✅ **Coverage threshold** (`npm run test:coverage`, on the one Node version the job graph below gives it)
 - ✅ **Build verification** for Chrome extension (`npm run build`, `npm run package`)
 - ✅ **Playwright end-to-end suite** must pass (`npm run test:e2e`)
@@ -28,14 +28,16 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
 📦 Dependencies & Setup (setup)
 ├── 📘 TypeScript Type Checking (type-check)          npm run typecheck
 │   ├── 🧹 Code Quality & Linting (lint)              npm run lint
-│   └── 🧪 Test Suite & Coverage (test)               npm test, Node 22.x and 24.x
-│       │                                             (coverage on 22.x)
+│   └── 🧪 Test Suite & Coverage (test)               Node 22.x: npm run test:coverage
+│       │                                             Node 24.x: npm test
 │       └── after type-check, lint and test:
-│           ├── 🏗️ Build Verification (build)         npm run build, npm run package
-│           └── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard) npm run test:e2e -- --shard=i/3, side by
-│               │                                     side (~10 min each), each uploads its
-│               │                                     blob report
-│               └── 🎯 End-to-End Tests (e2e)         merges the 3 blob reports into one HTML
+│           └── 🏗️ Build Verification (build)         npm run build, npm run package
+├── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard)            npm run test:e2e -- --shard=i/3, side by
+│   │                                                 side (~10 min each), each uploads its
+│   │                                                 blob report; needs only Setup, so they
+│   │                                                 run beside type check, lint and the
+│   │                                                 unit tests
+│   └── 🎯 End-to-End Tests (e2e)                     merges the 3 blob reports into one HTML
 │                                                     report (playwright-report artifact), fails
 │                                                     unless every shard passed
 └── 🔒 Security & Dependencies (security)             node scripts/audit.mjs (npm audit,

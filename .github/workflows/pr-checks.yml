@@ -193,7 +193,10 @@ jobs:
         if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
+      # Vitest runs once per Node version: on 22.x the coverage run is the test run (a failing test
+      # fails it, as does a missed threshold), so the suite does not run twice there.
       - name: 🧪 Run Test Suite (MANDATORY - ALL MUST PASS)
+        if: matrix.node-version != '22.x'
         run: |
           echo "🚨 MANDATORY: Running full test suite"
           echo "❌ Any test failures will fail this check - NO EXCEPTIONS"
@@ -202,9 +205,15 @@ jobs:
           NODE_ENV: test
           CI: true
 
-      - name: 📊 Generate Coverage Report
+      - name: 🧪 Run Test Suite with Coverage (MANDATORY - ALL MUST PASS)
         if: matrix.node-version == '22.x'
-        run: npm run test:coverage
+        run: |
+          echo "🚨 MANDATORY: Running full test suite with coverage"
+          echo "❌ Any test failure or a missed coverage threshold fails this check - NO EXCEPTIONS"
+          npm run test:coverage
+        env:
+          NODE_ENV: test
+          CI: true
 
       - name: 📈 Upload Coverage Reports
         if: matrix.node-version == '22.x'
@@ -320,11 +329,12 @@ jobs:
   # test count since the config is fullyParallel) and uploads its blob report; the
   # e2e job below merges them into one HTML report and is the result the Quality
   # Gate reads. fail-fast is off so one red shard still lets the others finish and
-  # report every failure of the run.
+  # report every failure of the run. The shards need only Setup, so they start as soon
+  # as the dependencies are cached, beside type check, lint and the unit tests.
   e2e-shard:
     name: 🎯 E2E Shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
-    needs: [setup, type-check, lint, test]
+    needs: setup
     if: github.event.pull_request.draft == false
     strategy:
       fail-fast: false

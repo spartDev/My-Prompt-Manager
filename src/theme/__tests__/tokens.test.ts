@@ -133,6 +133,19 @@ describe('Color tokens', () => {
       // the dark subtle drops it under. Welcome checks the same pair for its frame; this one stays whatever surface
       // that frame takes (My-Prompt-Manager-36wn)
       ['--outline-color-accent', 'subtle'],
+      // A ring inside a warning banner lies on its bg-warning-subtle: Place the icon in a Platform's row whose Toolbar was
+      // not found (focus-secondary), the Dismiss of the import report (My-Prompt-Manager-t4c9)
+      ['--outline-color-accent', 'warning-subtle'],
+      // The other surfaces an accent outline lies on: bg-app (the Section headers' buttons, Full Dashboard, the empty
+      // states, Try again of Error Loading Data), bg-callout (Tidy up's Review, the Lookalike callout's Keep both) and
+      // bg-danger-subtle (the Dismiss of an import report that stopped) (My-Prompt-Manager-t4c9)
+      ['--outline-color-accent', 'app'],
+      ['--outline-color-accent', 'callout'],
+      ['--outline-color-accent', 'danger-subtle'],
+      // focus-danger: Delete in the Category sheet and the editor, the confirmations' destructive buttons on bg-card;
+      // Clear history on Analytics' bg-app. None sits on bg-subtle (My-Prompt-Manager-343i)
+      ['--outline-color-danger', 'card'],
+      ['--outline-color-danger', 'app'],
       ['--text-color-pin', 'card'],
       ['--background-color-warning', 'card'],
       // The Notification's round, a confirmation's and a failure's
