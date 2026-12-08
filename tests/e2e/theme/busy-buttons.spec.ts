@@ -38,7 +38,11 @@ import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.BUSY_BUTTONS_SCREENSHOTS ?? 'test-results/busy-buttons';
 
-/** What a focus indicator needs against the colors beside it (WCAG 1.4.11) */
+/**
+ * What a focus ring needs against the surface beside it, on every control that draws one (DESIGN_GUIDELINES,
+ * Color Contrast): WCAG 1.4.11's rule on an active control, the project's own on a busy one, which 1.4.11
+ * exempts as inactive
+ */
 const FOCUS_CONTRAST = 3;
 
 /** focus-secondary (Import) and focus-interactive (a starter, a radio): a 2px outline, 1px off the control */

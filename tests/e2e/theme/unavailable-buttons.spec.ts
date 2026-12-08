@@ -26,7 +26,11 @@ import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.UNAVAILABLE_BUTTONS_SCREENSHOTS ?? 'test-results/unavailable-buttons';
 
-/** What a focus indicator needs against the colors beside it (WCAG 1.4.11) */
+/**
+ * What a focus ring needs against the surface beside it, on every control that draws one (DESIGN_GUIDELINES,
+ * Color Contrast): WCAG 1.4.11's rule on an active control, the project's own on an unavailable one, which
+ * 1.4.11 exempts as inactive
+ */
 const FOCUS_CONTRAST = 3;
 
 /** focus-primary: a 2px outline, 2px off the button */
