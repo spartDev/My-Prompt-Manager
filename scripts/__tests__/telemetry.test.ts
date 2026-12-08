@@ -264,6 +264,11 @@ describe('commandsIn', () => {
     expect(commandsIn('cd repo\n# a comment\n\nnpm run lint')).toBe(2);
   });
 
+  it('reads the quotes from left to right, so an apostrophe inside double quotes hides no separator', () => {
+    expect(commandsIn('echo "don\'t" && git status && echo "it\'s done"')).toBe(3);
+    expect(commandsIn('echo "a \\" ; b" && echo \\; && echo \'x"y\' | wc')).toBe(4);
+  });
+
   it('leaves out the body of a heredoc and a line continued with a backslash', () => {
     expect(commandsIn("scripts/pr-review.sh reply 12 - <<'EOF'\nFixed; see a && b\nEOF\ngit push")).toBe(2);
     expect(commandsIn('gh pr view 1 \\\n  --json headRefOid')).toBe(1);

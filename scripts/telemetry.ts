@@ -206,11 +206,35 @@ function shellSkeleton(command: string): string {
       ends.push(match[2] ?? '');
     }
   }
-  return kept
-    .join('\n')
-    .replace(/'[^']*'/g, "''")
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    .replace(/\\\n/g, ' ');
+  return outsideQuotes(kept.join('\n'));
+}
+
+/**
+ * `text` with the inside of each quoted string left out, read from left to right as the shell
+ * does: an apostrophe inside double quotes opens nothing, a backslash outside single quotes
+ * escapes the next character, and a backslash before a new line continues the line.
+ */
+function outsideQuotes(text: string): string {
+  const out: string[] = [];
+  let quote: "'" | '"' | undefined;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at] ?? '';
+    if (quote === undefined && char === '\\') {
+      out.push(text[at + 1] === '\n' ? ' ' : '_');
+      at += 1;
+    } else if (quote === '"' && char === '\\') {
+      at += 1;
+    } else if (quote === undefined && (char === "'" || char === '"')) {
+      quote = char;
+      out.push(char);
+    } else if (char === quote) {
+      quote = undefined;
+      out.push(char);
+    } else if (quote === undefined) {
+      out.push(char);
+    }
+  }
+  return out.join('');
 }
 
 /**
