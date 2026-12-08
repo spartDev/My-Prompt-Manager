@@ -29,7 +29,7 @@ Versions are not listed here: read them from `package.json` (dependencies and de
 - **Strategy Pattern**: Platform-specific implementations
 - **Factory Pattern**: UI element creation
 - **Observer Pattern**: Event management and DOM mutations
-- **Singleton Pattern**: Storage and prompt management
+- **Singleton Pattern**: `StorageManager` and `PromptManager`, which the content script never loads
 - **Module Pattern**: TypeScript module organization
 
 ## Build System
