@@ -383,6 +383,16 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       // Nor does the Kelvin sign (U+212A), which folds to a k, make a <blockquote>, or the sharp s, which folds to ss, an <address>
       { block: 'nothing: <bloc\u212Aquote> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<bloc\u212Aquote>', '`</details>` is code here.', '', '</details>'] },
       { block: 'nothing: <addreß> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<addreß>', '`</details>` is code here.', '', '</details>'] },
+      // GitHub reads only ASCII whitespace around a tag and in a blank line, though the \s of jq matches a Unicode space too:
+      // U+00A0 (no-break space), U+2003 (em space) or U+3000 (ideographic space). A line of one alone ends no block. Each
+      // rendered through POST /markdown
+      { block: 'a lone <picture>, then a U+3000 line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '\u3000', '`</details><!-- ` -->'] },
+      { block: 'nothing: a U+00A0 before <div>', lines: ['<details>', '<summary>Log</summary>', '', '\u00a0<div> x', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+3000 after <div', lines: ['<details>', '<summary>Log</summary>', '', '<div\u3000> x', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+00A0 before <picture>', lines: ['<details>', '<summary>Log</summary>', '', '\u00a0<picture>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+00A0 after <picture', lines: ['<details>', '<summary>Log</summary>', '', '<picture\u00a0x>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+2003 after </picture', lines: ['<details>', '<summary>Log</summary>', '', '</picture\u2003>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+3000 after <picture>', lines: ['<details>', '<summary>Log</summary>', '', '<picture>\u3000', '`</details>` is code here.', '', '</details>'] },
     ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
       fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
 
@@ -406,6 +416,32 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       // GitHub reads a tag's name in ASCII letters of any case
       { fold: 'a folded block opened by <DETAILS> and closed by </Details>', body: '<DETAILS>\n<summary>Log</summary>\n\nThe failing run.\n\n</Details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
     ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // GitHub reads only ASCII whitespace in a tag, before a comment, around a fence and in a blank line, though the \s of jq
+    // matches a Unicode space too: U+00A0 (no-break space), U+2003 (em space) or U+3000 (ideographic space). Each body
+    // rendered through POST /markdown; of a fence, GitHub gives the whole info string as the language, "suggestion" and
+    // its space
+    it.each([
+      // The </details> closes no fold, and the <details> opens none
+      { where: 'before the > of a </details>', body: '<details>\n<summary>Log</summary>\n\nHidden. </details\u00a0> Not closed.\n\n</details>\n\nRename this.', title: 'Rename this.' },
+      { where: 'after <details', body: '<details\u00a0>\n\nHidden or not.\n\n</details>\n\nAfter.', title: 'Hidden or not.' },
+      // The <details> stays folded
+      { where: 'before the open of a <details>', body: '<details x\u00a0open>\n<summary>Log</summary>\n\nShown or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      { where: 'after the open of a <details>', body: '<details open\u3000>\n<summary>Log</summary>\n\nShown or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      // The <!-- opens in a paragraph, which a line of a Unicode space alone does not end
+      { where: 'before a <!-- that opens a line', body: '\u00a0<!-- a draft\n\nnot sent\n-->\nRename this.', title: '<!-- a draft' },
+      { where: 'alone on a line in a paragraph', body: 'Rename this. <!-- a note\n\u3000\nto myself --> Now.\n\nMore.', title: 'Rename this.' },
+      // The fence opens no code block, closes none, and makes no suggestion
+      { where: 'before a fence', body: '\u00a0``` is text here.\n\nRename this.', title: '``` is text here.' },
+      { where: 'before a closing fence', body: '```\nconst a = 1;\n\u00a0```\n\nRename this.', title: '(code)' },
+      { where: 'after a closing fence', body: '```\nconst a = 1;\n```\u2003\n\nRename this.', title: '(code)' },
+      { where: 'between a fence and suggestion', body: '```\u00a0suggestion\nconst a = 1;\n```', title: '(code)' },
+      { where: 'after the suggestion of a fence', body: '```suggestion\u00a0\nconst a = 1;\n```', title: '(code)' },
+    ])('with --all, reads a Unicode space $where as GitHub does, as text', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
       expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
@@ -603,10 +639,10 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       // sides, weighs; a time in their square makes 100. On macOS, 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s,
       // and 0.10 to 0.28 s, mostly that start). CI runs Ubuntu 26.04, bash 5.3.9 and jq 1.8.1, where that start weighs
       // little: in an ubuntu:26.04 container (arm64, 2 CPUs) the fastest of 5 took 50 to 52 ms for 1,000 lines and 407
-      // to 427 ms for 10,000. So the ratio sits near 10, and noise takes it past: the lowest of each run was 6.8 to 18.7
-      // over 20 runs at host loads of 25 to 100, and 4.7 to 23.5 over 10 runs with two busy loops on those CPUs. One
-      // first attempt reached 26.5; its second gave 17.3. On main before My-Prompt-Manager-kfni, past 25 at each
-      // attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
+      // to 427 ms for 10,000. So the ratio is 8 to 9, under the bound of 10, and noise takes it past that bound: the
+      // lowest of each run was 6.7 to 18.7 over 30 runs at host loads of 36 to 98, and 4.7 to 23.5 over 10 runs with two
+      // busy loops on those CPUs. One first attempt reached 26.5; its second gave 17.3. On main before
+      // My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
       await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
     }, TIME_TEST_LIMIT_MS);
   });
