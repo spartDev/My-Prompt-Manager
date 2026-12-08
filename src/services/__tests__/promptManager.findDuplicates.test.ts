@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { getMockStorageManager, type StorageManagerMock } from '../../test/mocks';
+import { expectCostRatioUnder } from '../../test/utils/costRatio';
 import type { Prompt } from '../../types';
 import { PromptManager } from '../promptManager';
 
@@ -64,6 +65,18 @@ describe('PromptManager - findDuplicatePrompts safeguards', () => {
       updatedAt: Date.now()
     };
     return [original, duplicate];
+  };
+
+  /**
+   * The clock findDuplicatePrompts reads: 0 when it starts, then `elapsed` each time it reads it again, before
+   * each Prompt. Its time limit is tested on this clock: on the machine's, a busy machine would decide the outcome.
+   */
+  const clockAfterStart = (elapsed: number): void => {
+    let reads = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (reads++ === 0 ? 0 : elapsed));
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
   };
 
   beforeEach(() => {
@@ -149,22 +162,21 @@ describe('PromptManager - findDuplicatePrompts safeguards', () => {
       expect(Array.isArray(result)).toBe(true);
     });
 
-    it('should still enforce timeout even with allowLargeDatasets', async () => {
-      // Use unique prompts to test that timeout is enforced even when allowLargeDatasets is true
+    it('still gives up past timeoutMs with allowLargeDatasets', async () => {
       const prompts = createUniquePrompts(100);
       storageManagerMock.getPrompts.mockResolvedValue(prompts);
+      clockAfterStart(10_001);
 
-      // The timeout check happens at the start of each outer loop iteration.
-      // Since modern JS is fast, we test that the timeout option is respected
-      // by verifying the method completes within a reasonable timeout.
-      const result = await promptManager.findDuplicatePrompts({
-        maxPrompts: 10,
-        allowLargeDatasets: true,
-        timeoutMs: 10000 // 10 second timeout should be enough for 100 prompts
+      await expect(
+        promptManager.findDuplicatePrompts({
+          maxPrompts: 10,
+          allowLargeDatasets: true,
+          timeoutMs: 10_000
+        })
+      ).rejects.toMatchObject({
+        type: 'VALIDATION_ERROR',
+        message: expect.stringContaining('timed out after 10000ms')
       });
-
-      // Should complete without timeout
-      expect(Array.isArray(result)).toBe(true);
     });
 
     it('should use default maxPrompts (1000) when not specified', async () => {
@@ -182,62 +194,72 @@ describe('PromptManager - findDuplicatePrompts safeguards', () => {
   });
 
   describe('Timeout behavior', () => {
-    it('should accept timeoutMs option and complete within specified time', async () => {
-      // The timeout check happens at the start of each outer loop iteration.
-      // With modern fast CPUs, the algorithm often completes before timeout triggers.
-      // This test verifies the option is accepted and processing completes.
-      const prompts = createUniquePrompts(50);
-      storageManagerMock.getPrompts.mockResolvedValue(prompts);
+    it('goes on to the end while no more than timeoutMs has passed', async () => {
+      const [original, duplicate] = createDuplicatePair('timed', 'Content found within the time allowed', 'Timed');
+      storageManagerMock.getPrompts.mockResolvedValue([...createUniquePrompts(10), original, duplicate]);
+      clockAfterStart(5000);
 
-      const startTime = performance.now();
-      const result = await promptManager.findDuplicatePrompts({
-        maxPrompts: 100,
-        timeoutMs: 5000, // 5 second timeout
-        allowLargeDatasets: true
+      const result = await promptManager.findDuplicatePrompts({ timeoutMs: 5000 });
+
+      expect(result).toEqual([{ original, duplicates: [duplicate] }]);
+    });
+
+    it('gives up once more than timeoutMs has passed, saying how far it got', async () => {
+      storageManagerMock.getPrompts.mockResolvedValue(createUniquePrompts(10));
+      clockAfterStart(5001);
+
+      await expect(promptManager.findDuplicatePrompts({ timeoutMs: 5000 })).rejects.toMatchObject({
+        type: 'VALIDATION_ERROR',
+        message: expect.stringContaining('timed out after 5000ms'),
+        details: { processedPrompts: 0, totalPrompts: 10, foundDuplicates: 0 }
       });
-      const elapsed = performance.now() - startTime;
-
-      // Should complete well within timeout
-      expect(elapsed).toBeLessThan(5000);
-      expect(Array.isArray(result)).toBe(true);
     });
 
-    it('should include timeout info in error message when timeout occurs', async () => {
-      // This test verifies the error message format when timeout does occur
-      // We test the error structure by examining the code path
-      const prompts = createUniquePrompts(10);
-      storageManagerMock.getPrompts.mockResolvedValue(prompts);
+    it('gives up past 10 seconds when timeoutMs is not given', async () => {
+      storageManagerMock.getPrompts.mockResolvedValue(createUniquePrompts(20));
+      clockAfterStart(10_000);
+      await expect(promptManager.findDuplicatePrompts()).resolves.toEqual([]);
 
-      // With a generous timeout, it should complete without error
-      const result = await promptManager.findDuplicatePrompts({
-        timeoutMs: 10000 // 10 seconds
+      clockAfterStart(10_001);
+      await expect(promptManager.findDuplicatePrompts()).rejects.toMatchObject({
+        message: expect.stringContaining('timed out after 10000ms')
       });
-
-      expect(Array.isArray(result)).toBe(true);
     });
+  });
 
-    it('should complete within reasonable timeout for small datasets', async () => {
-      const prompts = createUniquePrompts(10);
-      storageManagerMock.getPrompts.mockResolvedValue(prompts);
-
-      // 5 seconds should be plenty for 10 prompts
-      const result = await promptManager.findDuplicatePrompts({
-        timeoutMs: 5000
+  describe('Cost', () => {
+    it('finds the Duplicates of a Library in about the time it takes to check each pair once', async () => {
+      // 20 Prompts of one title, each 10 characters off a common text of 95, at places and with characters of
+      // its own: two of them are 10 to 20 characters apart, where a Duplicate is 9 at most. So every pair is
+      // checked through the whole rule, content compared, and none is a Duplicate.
+      const text = 'Summarize the meeting notes below in five bullet points, then list each decision and its owner.';
+      const prompts = Array.from({ length: 20 }, (_, i): Prompt => {
+        const characters = [...text];
+        for (let k = 0; k < 10; k++) {
+          characters[(i * 7 + k * 9) % text.length] = String.fromCharCode(0x100 + i);
+        }
+        return { id: `p${i}`, title: 'Weekly report', content: characters.join(''), category: 'Test', createdAt: i, updatedAt: i };
       });
-
-      expect(Array.isArray(result)).toBe(true);
-    });
-
-    it('should use default timeout when not specified', async () => {
-      // Default timeout is 10000ms (10 seconds)
-      const prompts = createUniquePrompts(20);
       storageManagerMock.getPrompts.mockResolvedValue(prompts);
+      const checkEachPairOnce = () => {
+        let pairs = 0;
+        for (let i = 0; i < prompts.length; i++) {
+          for (let j = i + 1; j < prompts.length; j++) {
+            pairs += promptManager.isDuplicatePair(prompts[i], prompts[j]) ? 1 : 0;
+          }
+        }
+        return pairs;
+      };
+      // Timed without its pauses for the page or its time limit: they are no part of its cost
+      const find = () => promptManager.findDuplicatePrompts({ timeoutMs: Infinity, yieldIntervalMs: Infinity });
+      expect(checkEachPairOnce()).toBe(0);
+      await expect(find()).resolves.toEqual([]);
 
-      // Should complete with default timeout
-      const result = await promptManager.findDuplicatePrompts();
-
-      expect(Array.isArray(result)).toBe(true);
-    });
+      // 0.996 to 1.005 at loads of 22 to 190 on 10 cores. Over 1.5 when each pair is compared both ways
+      // (1.95 to 2.03). The test takes 0.2 to 0.5 s at those loads, three times as long when it measures
+      // three times: its limit is 40 times that
+      await expectCostRatioUnder(1.5, find, checkEachPairOnce);
+    }, 60_000);
   });
 
   describe('Progress reporting', () => {
