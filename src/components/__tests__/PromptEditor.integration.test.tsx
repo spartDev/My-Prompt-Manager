@@ -58,7 +58,8 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Paste the sharing code
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode);
 
     // Wait for debounced validation
     await waitFor(() => {
@@ -100,7 +101,8 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Paste the sharing code
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode);
 
     // Wait for validation
     await waitFor(() => {
@@ -135,7 +137,8 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Paste the sharing code
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode);
 
     // Wait for validation
     await waitFor(() => {
@@ -178,7 +181,8 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Paste the sharing code
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode);
 
     // Wait for validation
     await waitFor(() => {
@@ -218,7 +222,8 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Paste the sharing code
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode);
 
     // Wait for validation
     await waitFor(() => {
@@ -284,7 +289,8 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Paste first sharing code
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode1);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode1);
 
     // Wait for validation
     await waitFor(() => {
@@ -293,7 +299,7 @@ describe('PromptEditor - Import Integration Tests', () => {
 
     // Clear and paste second sharing code
     await userEvent.clear(codeInput);
-    await userEvent.type(codeInput, sharingCode2);
+    await userEvent.paste(sharingCode2);
 
     // Wait for re-validation
     await waitFor(() => {
@@ -317,7 +323,8 @@ describe('PromptEditor - End-to-End Workflow Tests', () => {
     // Import a prompt
     const sharingCode = encode(testPrompt);
     const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
+    await userEvent.click(codeInput);
+    await userEvent.paste(sharingCode);
 
     await waitFor(() => {
       expect(screen.getByText('Share code opened')).toBeInTheDocument();
