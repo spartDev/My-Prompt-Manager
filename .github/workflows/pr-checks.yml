@@ -193,7 +193,10 @@ jobs:
         if: needs.setup.outputs.cache-hit != 'true'
         run: npm ci --prefer-offline --no-audit
 
+      # Vitest runs once per Node version: on 22.x the coverage run is the test run (a failing test
+      # fails it, as does a missed threshold), so the suite does not run twice there.
       - name: 🧪 Run Test Suite (MANDATORY - ALL MUST PASS)
+        if: matrix.node-version != '22.x'
         run: |
           echo "🚨 MANDATORY: Running full test suite"
           echo "❌ Any test failures will fail this check - NO EXCEPTIONS"
@@ -202,9 +205,15 @@ jobs:
           NODE_ENV: test
           CI: true
 
-      - name: 📊 Generate Coverage Report
+      - name: 🧪 Run Test Suite with Coverage (MANDATORY - ALL MUST PASS)
         if: matrix.node-version == '22.x'
-        run: npm run test:coverage
+        run: |
+          echo "🚨 MANDATORY: Running full test suite with coverage"
+          echo "❌ Any test failure or a missed coverage threshold fails this check - NO EXCEPTIONS"
+          npm run test:coverage
+        env:
+          NODE_ENV: test
+          CI: true
 
       - name: 📈 Upload Coverage Reports
         if: matrix.node-version == '22.x'
@@ -316,10 +325,12 @@ jobs:
           ls -lh *.zip 2>/dev/null || echo "No zip files found"
 
   # Job 6: End-to-end regression suite with Playwright
+  # Needs only Setup, so the ~25 min suite starts as soon as the dependencies are cached instead of
+  # waiting for type check, lint and the unit tests. It still gates the PR through the Quality Gate.
   e2e:
     name: 🎯 End-to-End Tests
     runs-on: ubuntu-latest
-    needs: [setup, type-check, lint, test]
+    needs: setup
     if: github.event.pull_request.draft == false
     steps:
       - name: 🛎️ Checkout Repository
