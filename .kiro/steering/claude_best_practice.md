@@ -21,7 +21,7 @@ inclusion: always
 ## Quality Gates (Run After Each Task)
 
 ```bash
-npm test           # Must pass - maintain 470+ tests
+npm test           # Must pass - every test; Vitest's summary gives the current count
 npm run lint       # Must pass - zero Biome lint errors
 npm run typecheck  # Must pass - TypeScript strict mode
 ```

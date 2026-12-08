@@ -38,7 +38,7 @@ inclusion: always
 
 ### Prompt Management
 - **Categories Required**: Every prompt must belong to a category - no orphaned prompts
-- **Search Performance**: Instant search results with fuzzy matching and highlighting
+- **Search**: a case-insensitive substring match of the query in a Prompt's title, content or Category name; no fuzzy matching. The Library searches through `src/hooks/useSearch.ts` (behind the debounce of `src/hooks/useSearchWithDebounce.ts`), and its cards mark the first match in the title and the preview (`src/components/PromptCard.tsx`); the `//` Prompt selector searches through `promptsOf` in `src/content/selector/selectorData.ts` and marks nothing
 - **User Control**: Maintain user-defined ordering within categories
 - **Storage Awareness**: Warn users at 80% storage capacity, provide cleanup guidance
 

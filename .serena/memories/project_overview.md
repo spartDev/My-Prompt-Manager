@@ -25,7 +25,7 @@ Developers, writers, researchers, and AI power users who maintain reusable promp
 - Custom sites (configurable) ✅
 
 ## Current Status
-- Version: 1.2.1
-- Tests: 470+ passing tests across 26 test files
+- Version: read it from the `"version"` field of `package.json` and of `manifest.json`
+- Tests: `npm test` runs them; Vitest's summary gives the current count of tests and test files
 - License: MIT
 - Author: Thomas Roux

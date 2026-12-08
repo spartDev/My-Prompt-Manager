@@ -3,7 +3,7 @@
 ## CRITICAL Workflow Rules
 
 **After EVERY code change, you MUST run:**
-1. `npm test` - Ensure all 470+ tests pass
+1. `npm test` - Ensure every test passes; Vitest's summary gives the current count
 2. `npm run lint` - Verify code quality
 
 **Never proceed without both passing. No exceptions for "small changes".**
