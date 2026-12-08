@@ -25,7 +25,7 @@ Every color in the popup, side panel and Analytics page comes from a **semantic 
 
 - Light values live in `@theme static`; the `.dark` class that `useTheme` puts on `<html>` overrides every one of them. A token class therefore switches theme by itself: **never pair it with a `dark:` variant**.
 - Components use token classes only, never raw palette classes (`gray-*`, `purple-*`, `indigo-*`, `red-*`, `white`...). Category colors are the one exception (see [Category Colors](#category-colors)).
-- `src/theme/__tests__/tokens.test.ts` reads the compiled CSS and fails when a token loses its dark value, a class stops existing, or a contrast drops under its threshold.
+- `src/theme/__tests__/tokens.test.ts` reads the compiled CSS and fails when a token loses its dark value, a class stops existing, a contrast drops under its threshold, or the table of [Color Contrast](#color-contrast) and the pairs it checks differ.
 
 Visual reference (both modes side by side): the palette canvas linked from beads epic `My-Prompt-Manager-el4`.
 
@@ -65,7 +65,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `text-primary` | `#1D1530` | `#F1EDF9` | Titles, main text |
 | `text-secondary` | `#5C5370` | `#BCB3D0` | Labels, body text |
 | `text-tertiary` | `#6F6787` | `#A39ABB` | Previews, metadata, placeholders (`placeholder:text-tertiary`) |
-| `text-faint` | `#B5ADC8` | `#7D7495` | Disabled and decorative only (2.15:1 in light: never for information) |
+| `text-faint` | `#B5ADC8` | `#7D7495` | Disabled and decorative only (2.15:1 at most in light: never for information) |
 | `text-on-inverse` | `#C9BFE6` | `#C9BFE6` | Message on `bg-inverse` |
 | `text-on-inverse-muted` | `#A99CC9` | `#C9BFE6` | Day labels under the Analytics bars, on `bg-inverse` (the mockup's dark `#A99CC9` is 3.8:1, so dark takes `on-inverse`) |
 | `text-callout` | `#78350F` | `#FDE68A` | Text of the Tidy up callout, on `bg-callout` |
@@ -124,7 +124,7 @@ Category colors are user data, not tokens: the chip (soft badge) rule and its co
 
 ### Adding or changing a token
 
-Declare it in both blocks of `src/theme/tokens.css` (`@theme static` and `.dark`), with the property namespace that gives the class you want (`--background-color-*`, `--text-color-*`, `--border-color-*`, `--ring-color-*`, `--outline-color-*`). A token that only reuses another one may be a `var()` reference in `@theme` alone. Add it to the class list of `tokens.test.ts`, and to a contrast pair when text or a control sits on it.
+Declare it in both blocks of `src/theme/tokens.css` (`@theme static` and `.dark`), with the property namespace that gives the class you want (`--background-color-*`, `--text-color-*`, `--border-color-*`, `--ring-color-*`, `--outline-color-*`). A token that only reuses another one may be a `var()` reference in `@theme` alone. Add it to the class list of `tokens.test.ts`, and, when text or a control sits on it, add the pair to a contrast table of that file and a row to the table of [Color Contrast](#color-contrast).
 
 ---
 
@@ -514,7 +514,7 @@ user too.
 </button>
 ```
 
-An icon that is the only content of a button takes `text-tertiary` or stronger: `text-faint` is under 3:1.
+An icon that is the only content of a button takes `text-tertiary` or stronger: `text-faint` is under 3:1 in light (2.15:1 at most).
 
 #### Focus Classes
 
@@ -1597,7 +1597,7 @@ h-6 w-6  /* 24px - Page headers, dialogs */
 /* Neutral */
 text-tertiary    /* Default icon color (3:1 and more on every surface) */
 text-secondary   /* Stronger neutral icons */
-text-faint       /* Decorative icons only: under 3:1 */
+text-faint       /* Decorative icons only: under 3:1 in light */
 
 /* Brand */
 text-accent      /* Accent icons, and icons in a bg-accent-subtle square */
@@ -1762,13 +1762,45 @@ All interactive elements MUST have appropriate ARIA labels:
 - Large text (18px+): 3:1 contrast ratio
 - Interactive elements: 3:1 contrast ratio
 
-**Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark:**
-- `text-primary`, `text-secondary` and `text-tertiary` on `bg-app`, `bg-card` and `bg-subtle`: 4.5:1
-- Text on fills and tints (`text-on-accent` on `bg-accent` and `bg-danger`, each state text on its `-subtle` background, `text-on-inverse` on `bg-inverse`): 4.5:1
-- Controls (`border-input`, `text-pin`, the Notification rounds, the scrollbar thumb): 3:1
-- Focus rings, on each surface a control that draws one sits on: `outline-accent` on `bg-app`, `bg-card`, `bg-subtle`, `bg-callout`, `bg-warning-subtle` and `bg-danger-subtle`, `ring-accent` on `bg-app` and `bg-card`, `outline-danger` on `bg-app` and `bg-card`: 3:1. A ring lies on the surface behind its control, so a control put on another surface adds that pair to `tokens.test.ts`
-- `text-faint` is under 3:1: decorative and disabled content only
-- `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`
+**Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark.** A row holds each color of its first column, on each surface of its second, to the contrast of its third. The table names every pair of two tokens the file checks, and only those: the file fails when a pair it checks is missing here, a pair named here is checked nowhere, or a row cannot be read, so a pair added to one is added to the other in the same change. The pairs a Pack draws in its own colors, which are not tokens, are named under the table.
+
+| Color | On | At least | What it draws |
+|---|---|---|---|
+| `text-primary`, `text-secondary`, `text-tertiary` | `bg-app`, `bg-card`, `bg-subtle` | 4.5:1 | Text on the three surfaces |
+| `text-primary` | `bg-highlight` | 4.5:1 | A search match, in a Prompt's title and preview |
+| `text-primary`, `text-secondary` | `bg-accent-selected` | 4.5:1 | A hovered tile of What's new: the hero sentence, a title, a description |
+| `text-tertiary` | `bg-muted`, `bg-raised` | 4.5:1 | The logo square of a Platform switched off; empty states and dashed panels |
+| `text-on-accent` | `bg-accent`, `bg-accent-hover`, `bg-danger`, `bg-danger-hover` | 4.5:1 | Primary and destructive buttons, at rest and hovered |
+| `text-on-welcome-primary` | `bg-welcome-primary` | 4.5:1 | The Welcome's primary button |
+| `text-accent` | `bg-accent-subtle`, `bg-accent-selected`, `bg-card` | 4.5:1 | Info boxes; in What's new, the "New in" pill, the hero's Variable pills (`bg-card` once the hero is hovered) and the Feature icons |
+| `text-accent-strong` | `bg-accent-selected` | 4.5:1 | The text of a chosen item; the name typed in the Welcome's blank |
+| `text-success` | `bg-success-subtle` | 4.5:1 | A success message; the Fixed pill of What's new |
+| `text-warning` | `bg-warning-subtle`, `bg-card` | 4.5:1 | A warning banner; Review, the `bg-card` pill of the Tidy up callout |
+| `text-danger` | `bg-danger-subtle` | 4.5:1 | An error banner and message |
+| `text-callout` | `bg-callout` | 4.5:1 | The text of the Tidy up callout |
+| `text-on-inverse`, `text-on-inverse-strong`, `text-on-inverse-muted` | `bg-inverse` | 4.5:1 | Text on `bg-inverse`: the Notification's message, the day labels of the Analytics hero |
+| `text-on-inverse-mark` | `bg-inverse-mark`, `bg-inverse-alert` | 4.5:1 | The glyph on the Notification's round |
+| `border-input` | `bg-app`, `bg-card`, `bg-subtle` | 3:1 | Field outlines, the off track of a switch, the unpinned star; the Welcome's Back and unselected Packs |
+| `bg-accent` | `bg-card`, `bg-subtle` | 3:1 | A primary button or a setting that is on, on a card; the Welcome's active dot |
+| `bg-welcome-primary` | `bg-subtle` | 3:1 | The Welcome's primary button, against its screen |
+| `bg-step-dot` | `bg-subtle` | 3:1 | An inactive dot of the Welcome |
+| `bg-warning` | `bg-card` | 3:1 | Warning bars and marks, graphics only |
+| `text-pin` | `bg-card` | 3:1 | The filled star of a Pinned Prompt |
+| `text-primary` | `bg-accent-subtle` | 3:1 | The Welcome's close glyph, hovered |
+| `border-blank` | `bg-card` | 3:1 | The underline of the Welcome's blank |
+| `bg-inverse-mark`, `bg-inverse-alert` | `bg-inverse` | 3:1 | The Notification's round: a confirmation's, a failure's |
+| `text-on-inverse-dim` | `bg-inverse` | 3:1 | The 0 of the empty Analytics hero, 46 px: large text only |
+| `border-inverse-blank` | `bg-inverse` | 3:1 | The dashed blank of the Welcome's ink card (decorative) |
+| `text-tile-blue`, `text-tile-pink`, `text-tile-violet` | `bg-app` | 3:1 | The tiles of the empty Categories illustration |
+| `--scrollbar-color-thumb` | `bg-app`, `bg-card`, `bg-subtle`, `bg-raised`, `bg-muted` | 3:1 | The scrollbar thumb |
+| `outline-accent` | `bg-app`, `bg-card`, `bg-subtle`, `bg-callout`, `bg-warning-subtle`, `bg-danger-subtle` | 3:1 | The focus ring of `focus-primary`, `focus-secondary` and `focus-interactive` |
+| `ring-accent` | `bg-app`, `bg-card` | 3:1 | The focus ring of `focus-input` |
+| `outline-danger` | `bg-app`, `bg-card` | 3:1 | The focus ring of `focus-danger` |
+
+- A focus ring lies on the surface behind its control, so a control that draws one on another surface adds that pair to `tokens.test.ts` and to this table.
+- Each Pack of the Welcome draws in its own colors (`src/welcome/packColors.ts`), on its tint: the Category chip's, over `bg-card`. `tokens.test.ts` checks them for every Pack, in light and dark: its name and count at 4.5:1 on its tint; its color at 3:1 as a selected Pack's border on `bg-subtle`, as its check round on its tint, and as an unselected Pack's dot on `bg-card`; and `text-on-pack-check`, the glyph of the check, at 3:1 on that round.
+- `text-faint` is under 3:1 in light, 1.86:1 to 2.15:1 on the five surfaces (3.25:1 to 4.35:1 in dark, still under the 4.5:1 of text): decorative and disabled content only.
+- `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`.
 
 ### Screen Reader Support
 
