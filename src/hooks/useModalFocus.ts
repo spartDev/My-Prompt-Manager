@@ -19,13 +19,44 @@ export interface UseModalFocusOptions {
   initialFocusRef: RefObject<HTMLElement | null>;
 }
 
+/** A dialog open now, and its control that had the keyboard last */
+interface OpenDialog {
+  container: HTMLElement;
+  initialFocusRef: RefObject<HTMLElement | null>;
+  last: HTMLElement | null;
+}
+
+/** The dialogs open now, the one opened last on top; a paused one leaves until it resumes */
+const openDialogs: OpenDialog[] = [];
+
+/**
+ * Gives the keyboard back to the dialog on top, from a control outside it that leaves: the
+ * Notification's Undo, which shows above a Category sheet and the storage warning and is reached
+ * there with the pointer (My-Prompt-Manager-zqfe). It goes to the dialog's control that had it last, else to the one the
+ * dialog opens on, else to the dialog itself; already inside the dialog, it stays. False when no
+ * dialog is open
+ */
+export function returnKeyboardToOpenDialog(): boolean {
+  const top = openDialogs.at(-1);
+  if (top === undefined) {return false;}
+  const { container, initialFocusRef, last } = top;
+  for (const candidate of [last, initialFocusRef.current, container]) {
+    if (container.contains(document.activeElement)) {break;}
+    if (candidate !== null && container.contains(candidate)) {
+      candidate.focus();
+    }
+  }
+  return true;
+}
+
 /**
  * The keyboard behavior of a modal dialog (role="dialog" aria-modal="true"): focus moves into it
  * on open, Tab and Shift+Tab wrap inside it, Escape calls onClose, and on close the focus returns
  * to the element that had it before the dialog opened. Beneath a confirmation (isOpen false while
  * the panel stays in the document) the dialog pauses: it gives nothing back and keeps its opener,
  * and when it resumes it leaves the focus where the confirmation put it, on the button that opened
- * the confirmation.
+ * the confirmation. While open, it notes its control that has the keyboard last, for
+ * returnKeyboardToOpenDialog.
  */
 export function useModalFocus({ isOpen, onClose, containerRef, initialFocusRef }: UseModalFocusOptions): void {
   const onCloseRef = useRef(onClose);
@@ -46,6 +77,20 @@ export function useModalFocus({ isOpen, onClose, containerRef, initialFocusRef }
     // Resuming beneath a closed confirmation: the focus is already inside, where the confirmation left it
     if (!containerRef.current?.contains(active)) {
       initialFocusRef.current?.focus();
+    }
+
+    const container = containerRef.current;
+    const dialog: OpenDialog | null = container === null ? null : { container, initialFocusRef, last: null };
+    const noteFocus = (event: FocusEvent): void => {
+      if (dialog !== null && event.target instanceof HTMLElement) {
+        dialog.last = event.target;
+      }
+    };
+    if (dialog !== null) {
+      const focused = document.activeElement;
+      dialog.last = focused instanceof HTMLElement && dialog.container.contains(focused) ? focused : null;
+      dialog.container.addEventListener('focusin', noteFocus);
+      openDialogs.push(dialog);
     }
 
     const handleKeyDown = (event: KeyboardEvent): void => {
@@ -75,6 +120,13 @@ export function useModalFocus({ isOpen, onClose, containerRef, initialFocusRef }
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
+      if (dialog !== null) {
+        dialog.container.removeEventListener('focusin', noteFocus);
+        const index = openDialogs.indexOf(dialog);
+        if (index !== -1) {
+          openDialogs.splice(index, 1);
+        }
+      }
       // Paused beneath a confirmation, which has the keyboard now: nothing to give back yet
       if (containerRef.current?.isConnected) {return;}
       const opener = openerRef.current?.element;

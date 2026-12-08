@@ -189,6 +189,10 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
           </span>
         )}
       </span>
+      {/* Pressed, the action leaves with its Notification, the keyboard with it. Undo's gets a place
+          from App in the commit that removes it (My-Prompt-Manager-zqfe). The Welcome's Try again leaves
+          it on the document while the add runs: the first card's Copy takes it when the add works, the
+          next Notification's Try again (focusAction) when it fails */}
       {toast.action ? (
         <button
           ref={actionRef}

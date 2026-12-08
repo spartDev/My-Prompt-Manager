@@ -1,10 +1,10 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { type FC, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { describe, expect, it, vi } from 'vitest';
 
-import { useModalFocus } from '../useModalFocus';
+import { returnKeyboardToOpenDialog, useModalFocus } from '../useModalFocus';
 
 interface ConfirmationProps {
   onClose: () => void;
@@ -131,5 +131,81 @@ describe('useModalFocus', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(button('Save')).toHaveFocus();
+  });
+});
+
+/** A sheet that opens on its name, with a control the page can take away while the keyboard is outside */
+const Sheet: FC = () => {
+  const [extra, setExtra] = useState(true);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  useModalFocus({ isOpen: true, onClose: vi.fn(), containerRef: panelRef, initialFocusRef: nameRef });
+
+  return (
+    <>
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Sheet">
+        <input ref={nameRef} aria-label="Name" />
+        {extra && <button type="button">Extra</button>}
+      </div>
+      <button type="button" onClick={() => { setExtra(false); }}>Outside</button>
+    </>
+  );
+};
+
+// My-Prompt-Manager-zqfe: the Notification's Undo, above a Category sheet, reached with the pointer
+describe('returnKeyboardToOpenDialog', () => {
+  it('with no dialog open, moves nothing and says so', () => {
+    render(<Page />);
+    act(() => { button('After').focus(); });
+
+    let returned = true;
+    act(() => { returned = returnKeyboardToOpenDialog(); });
+
+    expect(returned).toBe(false);
+    expect(button('After')).toHaveFocus();
+  });
+
+  it('gives the keyboard back from outside to the control of the dialog that had it last, and leaves it where it is inside', async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.click(button('Save'));
+    await user.tab();
+    expect(button('Clear')).toHaveFocus();
+    act(() => { button('After').focus(); });
+
+    let returned = false;
+    act(() => { returned = returnKeyboardToOpenDialog(); });
+
+    expect(returned).toBe(true);
+    expect(button('Clear')).toHaveFocus();
+    act(() => { returnKeyboardToOpenDialog(); });
+    expect(button('Clear')).toHaveFocus();
+  });
+
+  it('gives it to the control the dialog opens on when the one that had it has gone', async () => {
+    const user = userEvent.setup();
+    render(<Sheet />);
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus();
+    await user.tab();
+    expect(button('Extra')).toHaveFocus();
+
+    await user.click(button('Outside'));
+    expect(screen.queryByRole('button', { name: 'Extra' })).not.toBeInTheDocument();
+    act(() => { returnKeyboardToOpenDialog(); });
+
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus();
+  });
+
+  it('gives it to the dialog on top: a confirmation, over its paused warning', async () => {
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.click(button('Save'));
+    await user.click(button('Clear'));
+    const confirmation = screen.getByRole('dialog', { name: 'Confirmation' });
+    act(() => { button('After').focus(); });
+
+    act(() => { returnKeyboardToOpenDialog(); });
+
+    expect(within(confirmation).getByRole('button', { name: 'Cancel' })).toHaveFocus();
   });
 });

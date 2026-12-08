@@ -1,5 +1,5 @@
 import type { AnimationEvent, FC } from 'react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import { DEFAULT_CATEGORY_COLOR, getColorName, nextCategoryColor } from '../constants/colors';
@@ -7,6 +7,7 @@ import { useCategorySheet } from '../hooks/useCategorySheet';
 import { type AppError, type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import { cn, Logger, toError } from '../utils';
 import { isCategoriesEmpty } from '../utils/emptyStates';
+import { keyboardOnAnElement } from '../utils/keyboard';
 
 import CategorySheet from './CategorySheet';
 import ConfirmDialog from './ConfirmDialog';
@@ -30,6 +31,14 @@ interface CategoryManagerProps {
   confirmDelete?: boolean;
   /** Told when the sheet opens and closes, so App can put what it draws outside this view (the tab bar) out of reach */
   onSheetOpenChange?: (open: boolean) => void;
+  /**
+   * The Category an Undo brings back (My-Prompt-Manager-zqfe). Undo left with its Notification, the
+   * keyboard with it: the list of Categories takes it ("Create a category" with no Category of the
+   * user's) while the Category comes back, then the Category's row as it shows, if the keyboard is
+   * still where it waited; then onRestoreLanded
+   */
+  restoringId?: string | null;
+  onRestoreLanded?: () => void;
   context?: 'popup' | 'sidepanel';
 }
 
@@ -65,6 +74,8 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   onDeleteCategory,
   confirmDelete = false,
   onSheetOpenChange,
+  restoringId = null,
+  onRestoreLanded,
   context = 'popup'
 }) => {
   const listTitleId = useId();
@@ -223,6 +234,42 @@ const CategoryManager: FC<CategoryManagerProps> = ({
     }
   }, [empty, sheet.isOpen]);
 
+  // Undo, pressed, has left with its Notification while the Category comes back: the keyboard it had
+  // waits on the list of Categories ("Create a category" in the empty Categories), taken in the commit
+  // that removes Undo, then goes to the Category's row in the commit that shows it, unless the user has
+  // moved it meanwhile (My-Prompt-Manager-zqfe). With the keyboard on an element as Undo leaves, nothing
+  // moves. The row back from Undo pops in and the list scrolls to it (above), so its focus does not
+  // scroll; a row there as the Section shows (Error Loading Data's screen gone) scrolls into view.
+  // Read at every commit while it waits, as the rows come back with the Categories
+  const listRef = useRef<HTMLElement>(null);
+  const restoreWaitRef = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (restoringId === null) {
+      restoreWaitRef.current = null;
+      return;
+    }
+    const row = rowRefs.current.get(restoringId);
+    if (row) {
+      if (!keyboardOnAnElement() || document.activeElement === restoreWaitRef.current) {
+        row.focus({ preventScroll: appearing?.id === restoringId });
+      }
+      // The first Category of the user's back with no Category sheet open: its row has the keyboard, or
+      // the user has moved it, and "Add category" leaves it there. Behind a sheet opened meanwhile, the
+      // keyboard is in the sheet, and "Add category" takes it as the sheet closes (above)
+      if (!sheet.isOpen) {
+        focusAddRef.current = false;
+      }
+      restoreWaitRef.current = null;
+      onRestoreLanded?.();
+      return;
+    }
+    if (restoreWaitRef.current === null && !keyboardOnAnElement()) {
+      const wait = listRef.current ?? addButtonRef.current;
+      wait?.focus({ preventScroll: true });
+      restoreWaitRef.current = wait;
+    }
+  });
+
   // The starter that was tapped gets the keyboard back if a full storage warning opens: the empty
   // state, and the starter with it, is still there when a creation fails
   const handleQuickCreate = async (category: { name: string; color: string }, starter: HTMLElement): Promise<void> => {
@@ -269,8 +316,14 @@ const CategoryManager: FC<CategoryManagerProps> = ({
           />
         ) : (
           <>
-          {/* Category List: rows split by dividers */}
-          <section aria-labelledby={listTitleId} className="bg-card border border-default rounded-2xl shadow-sm overflow-hidden divide-y divide-divider">
+          {/* Category List: rows split by dividers. It holds the keyboard of an Undo while the Category
+              comes back (tabIndex -1: out of the Tab order), its ring drawn outside the card */}
+          <section
+            ref={listRef}
+            tabIndex={-1}
+            aria-labelledby={listTitleId}
+            className="bg-card border border-default rounded-2xl shadow-sm overflow-hidden divide-y divide-divider focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
             <h3 id={listTitleId} className="font-bold text-primary flex items-center space-x-2 p-5">
               <svg className="w-5 h-5 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
