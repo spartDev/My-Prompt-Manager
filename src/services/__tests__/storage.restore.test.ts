@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { buildPrompt } from '../../test/builders';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
 import { pauseWrite, settle } from '../../test/utils/storageGates';
-import { DEFAULT_CATEGORY, type Prompt } from '../../types';
+import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { QUOTA_THRESHOLDS } from '../../utils/storageQuota';
 import { PROMPT_LIMITS } from '../promptAdmission';
 import type { StorageManager } from '../storage';
@@ -349,6 +349,100 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       });
       expect(await storedPrompts()).toEqual([...library, backup[0]]);
       expect((await chrome.storage.local.get('categories')).categories).toEqual([{ id: 'default', name: DEFAULT_CATEGORY }]);
+    });
+  });
+
+  // A few dozen bytes from the threshold, a Category's 63 bytes count. A Prompt that replaces a longer
+  // one adds nothing by itself; with the Category it creates, it adds the Category and the comma before
+  // it in the list of Categories, less the bytes it frees. The quota counts the Category, without that
+  // comma (My-Prompt-Manager-0trg), less the bytes freed: not nothing, and not the bytes freed counted as added
+  describe('with Chrome storage 40 bytes under the extension\'s 98% threshold (QUOTA_THRESHOLDS.DANGER)', () => {
+    const NOW = new Date('2026-12-08T00:00:00Z').getTime();
+    /** 40 bytes under the most Chrome storage may hold without passing QUOTA_THRESHOLDS.DANGER: 5,137,982 */
+    const usage = (): number => Math.floor(QUOTA_THRESHOLDS.DANGER * chrome.storage.local.QUOTA_BYTES) - 40;
+    /** The bytes a write may add before Chrome storage passes QUOTA_THRESHOLDS.DANGER: 40.4, so 40 fit and 41 do not */
+    const room = (): number => QUOTA_THRESHOLDS.DANGER * chrome.storage.local.QUOTA_BYTES - usage();
+    /**
+     * The bytes of the Category Restored as a restore creates it, a UUID and the name, as the quota
+     * counts it. The list of Categories grows by one more, the comma before it.
+     */
+    const created = (): number => loaded.storedSize({ id: uuidv4(), name: 'Restored' });
+
+    /**
+     * A Library of one Prompt of `length` characters in the default Category, and a Backup that replaces
+     * it with Body in Restored, a Category the Library does not have. Returns them with the Prompt as the
+     * restore stores it, and the bytes it frees: those of the Prompt it replaces, less its own.
+     */
+    const shrinking = (length: number) => {
+      const library = [buildPrompt({ id: 'shrinks', title: 'Shrinks', content: 'x'.repeat(length) })];
+      const backup = [buildPrompt({ id: 'shrinks', title: 'Shrinks', content: 'Body', category: 'Restored' })];
+      // A restore stamps the Prompt it replaces with the time it is restored (admitRestored)
+      const restored = { ...backup[0], updatedAt: NOW };
+      return { library, backup, restored, freed: loaded.storedSize(library[0]) - loaded.storedSize(restored) };
+    };
+
+    beforeEach(() => {
+      // The threshold falls 0.4 byte past a whole byte at the storage fake's 5 MiB (5,138,022.4). At a
+      // quota where it falls on a whole byte, whether a write that reaches it exactly goes through would
+      // turn on the rounding of the threshold's division
+      expect(chrome.storage.local.QUOTA_BYTES, 'the storage fake\'s QUOTA_BYTES (src/test/setup.ts), at which the room is 40.4 bytes').toBe(5_242_880);
+      expect(created(), 'the Category Restored as a restore creates it, a UUID of 36 characters and the name, which the Prompt lengths below are set for').toBe(63);
+      // The Promise form of getBytesInUse: vi.mocked would type its last overload, the callback one
+      const getBytesInUse: () => Promise<number> = chrome.storage.local.getBytesInUse;
+      vi.mocked(getBytesInUse).mockResolvedValue(usage());
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    // The quota counts Restored's 63 bytes less the 22 the Prompt frees: 41, past the 40.4 of room (the
+    // write would add 42, the comma included). The estimate it reports is that count without the comma,
+    // which My-Prompt-Manager-0trg moves by one
+    it('stops a Prompt that shrinks the one it replaces but creates a Category, when the Category\'s bytes less those freed pass the room left', async () => {
+      const { library, backup, freed } = shrinking(21);
+      await chrome.storage.local.set({ prompts: library });
+      expect(freed).toBeGreaterThan(0);
+      expect(created() - freed).toBeGreaterThan(room());
+
+      const outcome = await restoreInOneBatch(context(), backup);
+
+      expect(outcome.imported).toEqual([]);
+      expect(outcome.refused).toEqual([]);
+      expect(outcome.stopped).toMatchObject({
+        type: 'STORAGE_QUOTA_EXCEEDED',
+        details: { estimatedSize: created() - freed, currentUsage: usage(), totalQuota: chrome.storage.local.QUOTA_BYTES }
+      });
+      expect(await storedPrompts()).toEqual(library);
+      expect((await chrome.storage.local.get('categories')).categories).toEqual([{ id: 'default', name: DEFAULT_CATEGORY }]);
+    });
+
+    // 24 bytes freed: the quota counts 39, and the restore writes 40, the Category's comma included, both
+    // under the 40.4 of room. Counted as added, the 24 bytes freed would take the Category's 63 past it
+    it('restores a Prompt that shrinks the one it replaces and creates a Category, when the Category\'s bytes less those freed fit the room left', async () => {
+      const { library, backup, restored, freed } = shrinking(23);
+      await chrome.storage.local.set({ prompts: library });
+      const before = (await chrome.storage.local.get('categories')).categories;
+      expect(freed).toBeGreaterThan(0);
+      expect(created() - freed).toBeGreaterThan(0);
+      expect(created() + 1 - freed).toBeLessThan(room());
+      expect(created() + freed).toBeGreaterThan(room());
+
+      const outcome = await restoreInOneBatch(context(), backup);
+
+      expect(outcome).toEqual({ imported: ['shrinks'], refused: [], stopped: undefined });
+      const prompts = await storedPrompts();
+      expect(prompts).toEqual([restored]);
+      const categories = (await chrome.storage.local.get('categories')).categories as Category[];
+      expect(categories).toEqual([{ id: 'default', name: DEFAULT_CATEGORY }, { id: expect.any(String), name: 'Restored' }]);
+      // The Category the restore wrote takes the 63 bytes the quota counts for it, and the list of
+      // Categories grows by those and the comma before it: Chrome storage ends under the threshold
+      expect(loaded.storedSize(categories[1])).toBe(created());
+      expect(loaded.storedSize(categories) - loaded.storedSize(before)).toBe(created() + 1);
+      const grown = loaded.storedSize(categories) - loaded.storedSize(before) + loaded.storedSize(prompts) - loaded.storedSize(library);
+      expect(grown).toBeLessThan(room());
     });
   });
 
