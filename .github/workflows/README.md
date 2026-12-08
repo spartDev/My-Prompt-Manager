@@ -7,8 +7,8 @@ This directory contains comprehensive CI/CD workflows for the Chrome Extension p
 The pull request checks (`pr-checks.yml`) run:
 - ✅ **TypeScript strict type checking** (`npm run typecheck`)
 - ✅ **Zero tolerance** for linting errors (`npm run lint`)
-- ✅ **All tests must pass** (`npm test`, on Node 22.x and 24.x)
-- ✅ **Coverage threshold** (`npm run test:coverage`, on Node 22.x)
+- ✅ **All tests must pass** (`npm test`, on each Node version of the job graph below)
+- ✅ **Coverage threshold** (`npm run test:coverage`, on the one Node version the job graph below gives it)
 - ✅ **Build verification** for Chrome extension (`npm run build`, `npm run package`)
 - ✅ **Playwright end-to-end suite** must pass (`npm run test:e2e`)
 - ✅ **Security scanning** with `npm audit` (`node scripts/audit.mjs`), dependency review and the manifest check
@@ -89,7 +89,7 @@ Job-level permissions throughout, and no read of the Actions cache (a release ne
 
 **Triggers**: `workflow_run`, when 🔍 Pull Request Checks completes, whatever its conclusion. It runs the workflow file of the default branch, so a change to it takes effect once merged.
 
-**What it does**: downloads the `coverage-summary` artifact that the `test` job uploads (Node 22.x) into `runner.temp`, and runs `.github/scripts/generate-coverage-comment.cjs`, which keeps one coverage comment on the pull request current: the report, or a notice when the run left no summary. It posts nothing on a draft, or for a run whose commit is no longer the head of the pull request. The artifact comes from the pull request's own code, so the script validates every value before it reaches the comment. Details and the security model: `docs/PR_COVERAGE_REPORTING.md`.
+**What it does**: downloads the `coverage-summary` artifact that the `test` job uploads (from its coverage run) into `runner.temp`, and runs `.github/scripts/generate-coverage-comment.cjs`, which keeps one coverage comment on the pull request current: the report, or a notice when the run left no summary. It posts nothing on a draft, or for a run whose commit is no longer the head of the pull request. The artifact comes from the pull request's own code, so the script validates every value before it reaches the comment. Details and the security model: `docs/PR_COVERAGE_REPORTING.md`.
 
 It is not part of the Quality Gate and is not a required check.
 
@@ -97,7 +97,7 @@ It is not part of the Quality Gate and is not a required check.
 
 ### For Pull Requests
 
-1. **Create PR**: All quality gates run automatically
+1. **Create PR**: All CI checks run automatically
 2. **Review Results**: Check the automated PR comment for status
 3. **Fix Issues**: Address any failing quality gates
 4. **Merge**: Only possible when all gates pass
@@ -121,7 +121,7 @@ npm test             # All tests must pass
 npm run test:coverage # Generate coverage reports; fails under the coverage threshold
 npm run build        # Production build
 npm run package      # Chrome extension packaging
-npm run test:e2e     # Playwright end-to-end suite (~25 min in CI)
+npm run test:e2e     # Playwright end-to-end suite (its time in CI: the job graph above)
 node scripts/audit.mjs # Security check: npm audit at moderate, minus the waivers
 uvx zizmor .github/workflows # Workflow lint (zizmor, via uv)
 ```
@@ -194,8 +194,7 @@ gh api repos/spartDev/My-Prompt-Manager/branches/main/protection \
 ## 📝 Maintenance
 
 **Regular Updates**:
-- Node.js version updates in `env.NODE_VERSION` (currently 22.x LTS)
-- Matrix testing versions (currently 22.x and 24.x)
+- Node.js versions: `env.NODE_VERSION` of `pr-checks.yml`, `main-deploy.yml` and `release.yml`, and the `test` job's `matrix.node-version` in `pr-checks.yml` (the job graph above shows the versions the pull request checks use)
 - Renovate bumps each action's commit SHA (its release in the comment)
 - Security policy adjustments
 - Performance optimizations
