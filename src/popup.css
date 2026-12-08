@@ -155,7 +155,8 @@ body {
   position: relative;
 }
 
-/* Scrollbars: a violet thumb (3:1 on every surface) on a transparent track.
+/* Scrollbars: a violet thumb on a transparent track, 3:1 on every surface something scrolls on (the Color Contrast
+   table of DESIGN_GUIDELINES names them).
    Chrome uses scrollbar-color when it is set; the ::-webkit-scrollbar rules serve older engines */
 ::-webkit-scrollbar {
   width: 8px;

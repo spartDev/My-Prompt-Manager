@@ -25,7 +25,7 @@ Every color in the popup, side panel and Analytics page comes from a **semantic 
 
 - Light values live in `@theme static`; the `.dark` class that `useTheme` puts on `<html>` overrides every one of them. A token class therefore switches theme by itself: **never pair it with a `dark:` variant**.
 - Components use token classes only, never raw palette classes (`gray-*`, `purple-*`, `indigo-*`, `red-*`, `white`...). Category colors are the one exception (see [Category Colors](#category-colors)).
-- `src/theme/__tests__/tokens.test.ts` reads the compiled CSS and fails when a token loses its dark value, a class stops existing, a contrast drops under its threshold, or the table of [Color Contrast](#color-contrast) and the pairs it checks differ.
+- `src/theme/__tests__/tokens.test.ts` reads the compiled CSS and fails when a token loses its dark value, a class stops existing, a contrast drops under its threshold, or the table of [Color Contrast](#color-contrast) and the pair tables `CHECKED_PAIRS` lists differ.
 
 Visual reference (both modes side by side): the palette canvas linked from beads epic `My-Prompt-Manager-el4`.
 
@@ -52,7 +52,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `border-default` | `#ECE6F5` | `#352C4C` | Cards, unselected pills. Also the color of a bare `border` |
 | `border-divider` | `#F0EBF8` | `#2F2744` | Dividers inside a card |
 | `border-strong` | `#DCD4EA` | `#41375A` | Secondary button; the line under the header, shown only once the list scrolls |
-| `border-input` | `#8F87A5` | `#766C8E` | Field outlines, off track of a switch, unpinned star, the Welcome's Back and unselected Packs (3:1 on every surface) |
+| `border-input` | `#8F87A5` | `#766C8E` | Field outlines, off track of a switch, unpinned star, the Welcome's Back and unselected Packs: 3:1 on `bg-app`, `bg-card` and `bg-subtle`, where they sit, not on every surface (see [Color Contrast](#color-contrast)) |
 | `border-focus` | accent | accent | A focused field (`focus-input` applies it) |
 | `border-error` | danger | danger | A field in error |
 | `border-ghost` | `#CFC5E3` | `#4A4066` | Dashed outline of what is not there yet, in an [empty state](#empty-states): ghost cards and tiles on `bg-app` |
@@ -65,7 +65,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `text-primary` | `#1D1530` | `#F1EDF9` | Titles, main text |
 | `text-secondary` | `#5C5370` | `#BCB3D0` | Labels, body text |
 | `text-tertiary` | `#6F6787` | `#A39ABB` | Previews, metadata, placeholders (`placeholder:text-tertiary`) |
-| `text-faint` | `#B5ADC8` | `#7D7495` | Disabled and decorative only (2.15:1 at most in light: never for information) |
+| `text-faint` | `#B5ADC8` | `#7D7495` | Disabled and decorative only (2.15:1 at most in light on `bg-app`, `bg-card`, `bg-subtle`, `bg-raised` and `bg-muted`: never for information) |
 | `text-on-inverse` | `#C9BFE6` | `#C9BFE6` | Message on `bg-inverse` |
 | `text-on-inverse-muted` | `#A99CC9` | `#C9BFE6` | Day labels under the Analytics bars, on `bg-inverse` (the mockup's dark `#A99CC9` is 3.8:1, so dark takes `on-inverse`) |
 | `text-callout` | `#78350F` | `#FDE68A` | Text of the Tidy up callout, on `bg-callout` |
@@ -86,7 +86,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `border-accent` | `#C4B5FD` | `#6D4FC4` | Accent borders |
 | `bg-accent-unavailable` / `text-on-accent-unavailable` | `#BD9EEE` / `#FFFFFF` | `#4F318A` / `#86828F` | An unavailable primary button that keeps the keyboard ([Unavailable State](#unavailable-state)): `bg-accent` and `text-on-accent` at 45% on `bg-card`. Under 3:1 by design, never a focus ring |
 | `outline-accent`, `ring-accent` | accent | accent | Focus rings |
-| `--scrollbar-color-thumb` (variable, no class) | `#8B5CF6` | `#8B5CF6` | Scrollbar thumb, read by `popup.css` (at least 3:1 on every surface) |
+| `--scrollbar-color-thumb` (variable, no class) | `#8B5CF6` | `#8B5CF6` | Scrollbar thumb, read by `popup.css`: at least 3:1 on the surfaces something scrolls on, `bg-app`, `bg-card`, `bg-subtle`, `bg-raised`, `bg-warning-subtle` and `bg-danger-subtle`, and on `bg-muted` (under it in dark on three that do not scroll: see [Color Contrast](#color-contrast)) |
 
 The brand gradient (`bg-brand`: `#6D28D9` to `#4C1D95`, the same in both modes) is reserved for the logo. Every other surface is flat.
 
@@ -514,7 +514,7 @@ user too.
 </button>
 ```
 
-An icon that is the only content of a button takes `text-tertiary` or stronger: `text-faint` is under 3:1 in light (2.15:1 at most).
+An icon that is the only content of a button takes `text-tertiary` or stronger: `text-faint` is under 3:1 in light on `bg-app`, `bg-card`, `bg-subtle`, `bg-raised` and `bg-muted` (2.15:1 at most).
 
 #### Focus Classes
 
@@ -584,7 +584,7 @@ Busy and unavailable are two states: a busy button has been pressed and waits, a
 
 ### Input Fields
 
-A field on a card takes `bg-subtle`; a field placed directly on `bg-app` takes `bg-card`. Both take `border-input` (3:1 on every surface), `focus-input` and `placeholder:text-tertiary`. The Library search is the one exception: see Search Input below.
+A field on a card takes `bg-subtle`; a field placed directly on `bg-app` takes `bg-card`. Both take `border-input` (3:1 on `bg-subtle`, `bg-card` and `bg-app`, not on every surface: under it on `bg-muted` or in an info box, `bg-accent-subtle`, among the surfaces [Color Contrast](#color-contrast) lists), `focus-input` and `placeholder:text-tertiary`. The Library search is the one exception: see Search Input below.
 
 #### Text Input
 
@@ -966,7 +966,7 @@ A choice among two or three options (the theme, popup or side panel): `src/compo
 
 ### Toggle Switch
 
-`src/components/settings/Switch.tsx`: a 42×24px track, `bg-accent` when on and filled with the field-outline token when off (`border-input`, 3:1 on every surface; Atelier 1C's paler `#DCD4EA` is 1.4:1, so it is not used). The 18px knob is white in both modes (`text-on-accent`), with `shadow-knob`, and slides 18px with the spring. A switch is named by its row's label through `aria-labelledby`:
+`src/components/settings/Switch.tsx`: a 42×24px track, `bg-accent` when on and filled with the field-outline token when off (`border-input`, 3:1 on the `bg-card` of the Settings card every switch sits on, and on `bg-app` and `bg-subtle`, not on every surface: [Color Contrast](#color-contrast) lists where it falls under; Atelier 1C's paler `#DCD4EA` is 1.4:1, so it is not used). The 18px knob is white in both modes (`text-on-accent`), with `shadow-knob`, and slides 18px with the spring. A switch is named by its row's label through `aria-labelledby`:
 
 ```tsx
 <Switch checked={enabled} onChange={setEnabled} labelledBy={labelId} />
@@ -1597,7 +1597,7 @@ h-6 w-6  /* 24px - Page headers, dialogs */
 /* Neutral */
 text-tertiary    /* Default icon color (3:1 and more on every surface) */
 text-secondary   /* Stronger neutral icons */
-text-faint       /* Decorative icons only: under 3:1 in light */
+text-faint       /* Decorative icons only: under 3:1 in light on bg-app, bg-card, bg-subtle, bg-raised and bg-muted */
 
 /* Brand */
 text-accent      /* Accent icons, and icons in a bg-accent-subtle square */
@@ -1762,7 +1762,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - Large text (18px+): 3:1 contrast ratio
 - Interactive elements: 3:1 contrast ratio
 
-**Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark.** A row holds each color of its first column, on each surface of its second, to the contrast of its third. The table names every pair of two tokens the file checks, and only those: the file fails when a pair it checks is missing here, a pair named here is checked nowhere, or a row cannot be read, so a pair added to one is added to the other in the same change. The pairs a Pack draws in its own colors, which are not tokens, are named under the table.
+**Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark.** A row holds each color of its first column, on each surface of its second, to the contrast of its third. The table names the pairs of two tokens in the file's contrast tables, the ones its `CHECKED_PAIRS` lists, and only those: the file fails when a pair of those tables is missing here, a pair named here is in none of them, or a line of it cannot be read, so a pair added to one is added to the other in the same change. Every line of the table, from its header to the next blank line, starts with `|`; the header has as many cells as the separator under it; and each line after the separator is a row: names in backticks, then `N:1`. A contrast the file asserts outside those tables is not compared (see Guardrail tests in [TESTING.md](./TESTING.md#guardrail-tests)). The pairs a Pack draws in its own colors, which are not tokens, are named under the table.
 
 | Color | On | At least | What it draws |
 |---|---|---|---|
@@ -1792,14 +1792,16 @@ All interactive elements MUST have appropriate ARIA labels:
 | `text-on-inverse-dim` | `bg-inverse` | 3:1 | The 0 of the empty Analytics hero, 46 px: large text only |
 | `border-inverse-blank` | `bg-inverse` | 3:1 | The dashed blank of the Welcome's ink card (decorative) |
 | `text-tile-blue`, `text-tile-pink`, `text-tile-violet` | `bg-app` | 3:1 | The tiles of the empty Categories illustration |
-| `--scrollbar-color-thumb` | `bg-app`, `bg-card`, `bg-subtle`, `bg-raised`, `bg-muted` | 3:1 | The scrollbar thumb |
+| `--scrollbar-color-thumb` | `bg-app`, `bg-card`, `bg-subtle`, `bg-raised`, `bg-muted`, `bg-warning-subtle`, `bg-danger-subtle` | 3:1 | The scrollbar thumb; on the last two, the list of skipped items of an import report |
 | `outline-accent` | `bg-app`, `bg-card`, `bg-subtle`, `bg-callout`, `bg-warning-subtle`, `bg-danger-subtle` | 3:1 | The focus ring of `focus-primary`, `focus-secondary` and `focus-interactive` |
 | `ring-accent` | `bg-app`, `bg-card` | 3:1 | The focus ring of `focus-input` |
 | `outline-danger` | `bg-app`, `bg-card` | 3:1 | The focus ring of `focus-danger` |
 
 - A focus ring lies on the surface behind its control, so a control that draws one on another surface adds that pair to `tokens.test.ts` and to this table.
+- `border-input` is checked on `bg-app`, `bg-card` and `bg-subtle`, where a field, a switch, the unpinned star, the Welcome's Back and an unselected Pack sit. It is under 3:1 on `bg-muted`, the hover of a neutral element (2.95:1 in light, 2.91:1 in dark), in an info box, `bg-accent-subtle` (2.92:1 in both), on `bg-accent-selected` (2.79:1 in light, 2.54:1 in dark), on `bg-highlight` (2.73:1 in light, 1.87:1 in dark), on `bg-danger-subtle` in light (2.98:1) and on `bg-inverse` in dark (1.98:1). A control that draws it on another surface adds that pair to `tokens.test.ts` and to this table.
+- The scrollbar thumb is checked on every surface something scrolls on, and on `bg-muted`. In dark it is under 3:1 on `bg-inverse` (2.28:1), `bg-highlight` (2.16:1) and `bg-accent-selected` (2.93:1), where nothing scrolls; an area that scrolls on another surface adds that pair to `tokens.test.ts` and to this table.
 - Each Pack of the Welcome draws in its own colors (`src/welcome/packColors.ts`), on its tint: the Category chip's, over `bg-card`. `tokens.test.ts` checks them for every Pack, in light and dark: its name and count at 4.5:1 on its tint; its color at 3:1 as a selected Pack's border on `bg-subtle`, as its check round on its tint, and as an unselected Pack's dot on `bg-card`; and `text-on-pack-check`, the glyph of the check, at 3:1 on that round.
-- `text-faint` is under 3:1 in light, 1.86:1 to 2.15:1 on the five surfaces (3.25:1 to 4.35:1 in dark, still under the 4.5:1 of text): decorative and disabled content only.
+- `text-faint` is under 3:1 in light, 1.86:1 to 2.15:1 on `bg-app`, `bg-card`, `bg-subtle`, `bg-raised` and `bg-muted` (3.25:1 to 4.35:1 in dark, still under the 4.5:1 of text): decorative and disabled content only.
 - `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`.
 
 ### Screen Reader Support
