@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { buildPrompt } from '../../test/builders';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
-import { settle } from '../../test/utils/storageGates';
+import { pauseWrite, settle } from '../../test/utils/storageGates';
 import { DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { PROMPT_LIMITS } from '../promptAdmission';
 import type { StorageManager } from '../storage';
@@ -16,16 +16,14 @@ vi.mock('../../utils/storageQuota', async (importOriginal) => {
 /**
  * StorageManager over the counted storedSize. src/test/setup.ts loaded StorageManager before this
  * file's mock, bound to the storedSize it does not count: a module graph loaded afresh binds the
- * counted one. AdmissionRefusedError comes from the same graph, so a refusal is one of its instances.
- * One import after another: imported together, StorageManager can load the original module instead
- * of the mock, and the storedSize returned here counts none of its measures.
+ * counted one. One import after another: imported together, StorageManager can load the original
+ * module instead of the mock, and the storedSize returned here counts none of its measures.
  */
 const loadStorage = async () => {
   vi.resetModules();
   const { StorageManager } = await import('../storage');
-  const { AdmissionRefusedError } = await import('../promptAdmission');
   const { storedSize } = await import('../../utils/storageQuota');
-  return { StorageManager, AdmissionRefusedError, storedSize: vi.mocked(storedSize) };
+  return { StorageManager, storedSize: vi.mocked(storedSize) };
 };
 
 type Loaded = Awaited<ReturnType<typeof loadStorage>>;
@@ -39,7 +37,8 @@ const chinese = (length: number): string => '中'.repeat(length);
 /**
  * Restoring a Backup's Prompts in one batch, importPrompts (My-Prompt-Manager-2vxm): the Library is
  * measured once, and each Prompt is admitted, checked against the cap and the quota, and written as
- * importPrompt does it, so the same Backup is restored or refused as before, with the same message.
+ * a restore of that Prompt alone, which measures the whole Library, does it, so the same Backup is
+ * restored or refused as one Prompt at a time, with the same message.
  */
 describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
   let loaded: Loaded;
@@ -70,20 +69,19 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
   };
 
   /**
-   * Restores `backup` one Prompt at a time through importPrompt, as Settings restored a Backup before
-   * importPrompts: each Prompt measures the whole Library for the cap, as every restore did before
+   * Restores `backup` one Prompt at a time, each a Backup of its own through importPrompts, as
+   * Settings restored a Backup before 2vxm: each restore reads and measures the whole Library for
+   * the cap, as every restore did before. The first error that is not a refusal stops it.
    */
   const restoreOneAtATime = async (manager: StorageManager, backup: readonly Prompt[]): Promise<Outcome> => {
     const outcome: Outcome = { imported: [], refused: [], stopped: undefined };
     for (const prompt of backup) {
-      try {
-        outcome.imported.push((await manager.importPrompt(prompt)).id);
-      } catch (error) {
-        if (!(error instanceof loaded.AdmissionRefusedError)) {
-          outcome.stopped = error;
-          return outcome;
-        }
-        outcome.refused.push(prompt.id);
+      const alone = await restoreInOneBatch(manager, [prompt]);
+      outcome.imported.push(...alone.imported);
+      outcome.refused.push(...alone.refused);
+      if (alone.stopped !== undefined) {
+        outcome.stopped = alone.stopped;
+        return outcome;
       }
     }
     return outcome;
@@ -185,8 +183,8 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
     // 150-Prompt restore of storage.test.ts ran up to 21 times slower than at a load of 22
     // (My-Prompt-Manager-lb0v).
     describe.each([
-      ['in one batch (importPrompts)', restoreInOneBatch],
-      ['one Prompt at a time (importPrompt), each measuring the whole Library as before', restoreOneAtATime]
+      ['in one batch', restoreInOneBatch],
+      ['one Prompt at a time, each a Backup of its own that measures the whole Library as before', restoreOneAtATime]
     ])('restored %s', (_route, restore) => {
       it('restores a Backup that takes the Library to the cap exactly, skipping the Prompt Admission refuses', { timeout: 30_000 }, async () => {
         const { backup, restored } = backupTo(CAP);
@@ -252,33 +250,12 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       uninstall();
     });
 
-    /** Holds the `nth` write of the Prompts before it writes, until `resume`; `reached` resolves when it is held */
-    const pauseWrite = (nth: number): { reached: Promise<void>; resume: () => void } => {
-      const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
-      let resume!: () => void;
-      let held!: () => void;
-      const gate = new Promise<void>((resolve) => { resume = resolve; });
-      const reached = new Promise<void>((resolve) => { held = resolve; });
-      let writes = 0;
-      vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
-        if ('prompts' in items) {
-          writes += 1;
-          if (writes === nth) {
-            held();
-            await gate;
-          }
-        }
-        return write(items);
-      });
-      return { reached, resume };
-    };
-
     it('lands a Prompt the service worker saves during a restore after the whole batch, never between two of its Prompts', async () => {
       const popup = context();
       const worker = context();
       const backup = ['b1', 'b2', 'b3'].map((id) => buildPrompt({ id, title: id }));
       const order: string[] = [];
-      const gate = pauseWrite(2); // the batch has written b1, and holds b2's write
+      const gate = pauseWrite('prompts', 2); // the batch has written b1, and holds b2's write
 
       const restoring = popup.importPrompts(backup, { imported: (prompt) => { order.push(prompt.id); }, refused: () => undefined });
       await gate.reached;
@@ -303,7 +280,7 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       const worker = context();
       const backup = [buildPrompt({ id: 'b1', title: 'b1' })];
       const order: string[] = [];
-      const gate = pauseWrite(1); // the worker's save holds its write, under the Prompts' lock
+      const gate = pauseWrite('prompts'); // the worker's save holds its write, under the Prompts' lock
 
       const saving = worker.savePrompt({ title: 'Saved as the restore starts', content: 'Body', category: DEFAULT_CATEGORY }).then((saved) => {
         order.push('saved');
@@ -321,40 +298,26 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       expect(await storedPrompts()).toEqual([saved, ...backup]);
     });
 
-    // Its Categories twin: read before the locks, the batch would hold the Categories as they were
-    // before the side panel's write, and write them back without Research when it creates Play
-    // (My-Prompt-Manager-rqtx)
-    it('keeps a Category the side panel is writing as a restore that creates one starts, as the batch reads the Categories only once it holds the locks', async () => {
+    // Its Categories twin: read before the Categories' lock, the batch would hold the Categories as
+    // they were before the side panel's write, and write them back without Research when it creates
+    // Play (My-Prompt-Manager-rqtx)
+    it('keeps a Category the side panel is writing as a restore that creates one starts, as the batch reads the Categories only once it holds the Categories\' lock', async () => {
       const popup = context();
       const panel = context();
       const backup = [buildPrompt({ id: 'b1', title: 'b1', category: 'Play' })];
       const order: string[] = [];
-      // Holds the first write of the Categories, the side panel's, under the Categories' lock
-      const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
-      let resume!: () => void;
-      let held!: () => void;
-      const gate = new Promise<void>((resolve) => { resume = resolve; });
-      const reached = new Promise<void>((resolve) => { held = resolve; });
-      let holding = true;
-      vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
-        if (holding && 'categories' in items) {
-          holding = false;
-          held();
-          await gate;
-        }
-        return write(items);
-      });
+      const gate = pauseWrite('categories'); // the side panel's save holds its write, under the Categories' lock
 
       const saving = panel.saveCategory({ name: 'Research' }).then((saved) => {
         order.push('saved');
         return saved;
       });
-      await reached;
+      await gate.reached;
       const restoring = popup.importPrompts(backup, { imported: (prompt) => { order.push(prompt.id); }, refused: () => undefined });
       await settle();
       expect(order).toEqual([]);
 
-      resume();
+      gate.resume();
       const [saved] = await Promise.all([saving, restoring]);
 
       expect(order).toEqual(['saved', 'b1']);
@@ -370,7 +333,7 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       const panel = context();
       const backup = [buildPrompt({ id: 'b1', title: 'b1' }), buildPrompt({ id: 'b2', title: 'b2', category: 'Play' })];
       const order: string[] = [];
-      const gate = pauseWrite(1); // the batch holds b1's write, before b2 creates Play
+      const gate = pauseWrite('prompts'); // the batch holds b1's write, before b2 creates Play
 
       const restoring = popup.importPrompts(backup, { imported: (prompt) => { order.push(prompt.id); }, refused: () => undefined });
       await gate.reached;

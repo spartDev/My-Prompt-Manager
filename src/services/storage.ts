@@ -379,22 +379,11 @@ export class StorageManager {
 
   // Import operations for backup/restore functionality
 
-  /** Restores one Prompt of a Backup, as importPrompts restores each: a refusal rejects. */
-  importPrompt(prompt: Prompt): Promise<Prompt> {
-    // CATEGORIES before PROMPTS (lock order): the Prompt may name a Category that has to be created
-    return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
-      try {
-        return await this.restorePrompt(await this.readRestoringLibrary(), prompt);
-      } catch (error) {
-        throw this.handleStorageError(error);
-      }
-    }));
-  }
-
   /**
    * Restores a Backup's Prompts, in its order, under one hold of the CATEGORIES and PROMPTS locks,
    * so the Library is measured once for the cap rather than at every Prompt (My-Prompt-Manager-2vxm).
-   * Each Prompt is admitted, checked and written as importPrompt does it, and `report` hears of it:
+   * CATEGORIES before PROMPTS (lock order): a Prompt may name a Category that has to be created.
+   * Each Prompt is admitted, checked and written in turn (restorePrompt), and `report` hears of it:
    * a Prompt Admission refuses is skipped and the restore goes on. Any other error (the Library
    * cap, the quota, a Prompt with no id, title or content, a failed write) stops it and rejects:
    * the Prompts restored before it stay stored.
@@ -559,7 +548,7 @@ export class StorageManager {
           if (byName) {
             // First wins: the stored Category keeps its id and its name (names are unique ignoring
             // case, and the Library's Prompts name the stored spelling), and takes the other fields
-            // (colour) from the Backup. importPrompt snaps the Backup's Prompts to the stored spelling.
+            // (colour) from the Backup. importPrompts snaps the Backup's Prompts to the stored spelling.
             const { index, category: existing } = byName;
             const updatedCategory: Category = { ...category, id: existing.id, name: existing.name };
             await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, replacedAt(storedCategories, index, updatedCategory));
@@ -602,7 +591,7 @@ export class StorageManager {
    * The stored entries under the categories key, writing the default Category first when it is
    * absent. Caller holds CATEGORIES. They are returned and written as they are, in their order, with
    * the default Category before them: an entry that is not a Category is kept, as the upgrade pass,
-   * addPacks and importPrompt keep one; a stored value that is not a list holds none, and is written
+   * addPacks and importPrompts keep one; a stored value that is not a list holds none, and is written
    * over. The writers find and compare among them only the Categories (categoryWithId,
    * categoryNamed) and write the other entries back as they are, in their place.
    */
@@ -787,7 +776,7 @@ export class StorageManager {
   addPacks(packs: readonly PromptPack[]): Promise<AddPacksResult> {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
-        // Raw, as importPrompt reads them: an entry that is not a Category is written back as it is
+        // Raw, as importPrompts reads them: an entry that is not a Category is written back as it is
         const storedCategories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
         const existingPrompts = await this.getPrompts();
         const plan = this.planPacks(packs, Array.isArray(storedCategories) ? storedCategories : [], existingPrompts);
