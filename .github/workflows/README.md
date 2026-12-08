@@ -33,7 +33,7 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
 │       └── after type-check, lint and test:
 │           └── 🏗️ Build Verification (build)         npm run build, npm run package
 ├── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard)            npm run test:e2e -- --shard=i/3, side by
-│   │                                                 side (~10 min each), each uploads its
+│   │                                                 side (~5 min each), each uploads its
 │   │                                                 blob report; needs only Setup, so they
 │   │                                                 run beside type check, lint and the
 │   │                                                 unit tests
