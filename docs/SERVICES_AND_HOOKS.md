@@ -90,7 +90,7 @@ What `promptAdmission.ts` exports, by job (the doc comment above each export giv
 | Job | Exports |
 |-----|---------|
 | Check text without saving (the form's dry check and live counter) | `admit` |
-| The routes that produce a Prompt to store | `admitNew` (create, and each Prompt of a Pack), `admitEdit` (edit: only the fields in the patch are checked, so a legacy over-limit Prompt stays editable), `admitRestored` (Backup restore: keeps id, usage and timestamps) |
+| The routes that produce a Prompt to store | `admitNew` (create, and each Prompt of a Pack), `admitEdit` (edit: only the fields in the patch are checked, so a legacy over-limit Prompt stays editable), `admitRestored` (Backup restore: keeps id, usage and timestamps, but stamps `updatedAt` with `now` when the Prompt replaces a stored one) |
 | Non-text changes that keep the `StoredPrompt` type | `recordUse`, `togglePin`, `repointPrompt` |
 | Read stored Prompts | `readPrompt`, `readPrompts` |
 | Upgrade pass over raw stored data | `scrubStored`, `scrubStoredCategories`, `scrubStoredSettings`, `planCategoryMerge` |
