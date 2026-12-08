@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   type ApiRequest,
@@ -699,6 +699,49 @@ describe('with a directory', () => {
     /** How many listeners this process has for the signals a run passes on: a run that has ended leaves none of its own */
     const stopListeners = () => ({ SIGINT: process.listenerCount('SIGINT'), SIGTERM: process.listenerCount('SIGTERM') });
 
+    /** How many listeners this process has for an error of its stdout and of its stderr: only the command line gives them one, see the closed pipe tests */
+    const errorListeners = () => ({ stdout: process.stdout.listenerCount('error'), stderr: process.stderr.listenerCount('error') });
+
+    /**
+     * The launcher on the command line with `args`, its stdout a pipe or the file descriptor `stdout`, and its `closed` stream, if any, a
+     * pipe whose reader is gone: the test closes its end right after spawn(), before the launcher has loaded its script, so that each
+     * write the launcher makes there fails, with an EPIPE that comes after the write has returned, not a throw. Resolves, once the
+     * launcher has ended and the stream the test reads is all read (stderr, or stdout when stderr is closed), with its exit code, the
+     * signal that ended it, and what it wrote to that stream.
+     */
+    const onCommandLine = async (args: string[], { stdout = 'pipe', closed }: { stdout?: 'pipe' | number; closed?: 'stdout' | 'stderr' } = {}) => {
+      const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, ...args], {
+        cwd: path.dirname(path.dirname(SCRIPT)),
+        env: { ...process.env, TELEMETRY_DIR: dir },
+        stdio: ['ignore', stdout, 'pipe']
+      });
+      onTestFinished(() => {
+        launcher.kill('SIGKILL');
+      });
+      const [shut, read] = closed === 'stderr' ? [launcher.stderr, launcher.stdout] : [closed === 'stdout' ? launcher.stdout : null, launcher.stderr];
+      shut?.destroy();
+      const chunks: Buffer[] = [];
+      read?.on('data', (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+
+      const [code, signal] = (await once(launcher, 'close')) as [number | null, NodeJS.Signals | null];
+
+      return { code, signal, written: Buffer.concat(chunks).toString('utf8') };
+    };
+
+    const withClosed = (closed: 'stdout' | 'stderr', args: string[]) => onCommandLine(args, { closed });
+
+    /** The launcher on the command line with `args`, its stdout the file `file` opened with `flags`, as `onCommandLine` resolves */
+    const withStdoutTo = async (file: string, flags: 'r' | 'w', args: string[]) => {
+      const fd = openSync(file, flags);
+      try {
+        return await onCommandLine(args, { stdout: fd });
+      } finally {
+        closeSync(fd);
+      }
+    };
+
     it('measures the command it runs, reports it, and passes its exit code on', async () => {
       process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest(), apiRequest({ 'agent.name': 'reviewer', agent_id: 'a1f2', effort: 'max' })));
       process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = 'http://127.0.0.1:9/v1/logs';
@@ -850,27 +893,48 @@ describe('with a directory', () => {
       expect(output.text()).toBe(NOTHING_CAME);
     });
 
-    it('says that nothing came from a command that sent nothing, and listens for no signal once it has ended, nor for an error of stderr', async () => {
-      const [output, listeners, stderrListeners] = [written(), stopListeners(), process.stderr.listenerCount('error')];
+    it('says that nothing came from a command that sent nothing, and listens for no signal once it has ended, nor for an error of stdout or stderr', async () => {
+      const [output, listeners, streamListeners] = [written(), stopListeners(), errorListeners()];
 
       const code = await run([process.execPath, '-e', ''], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(0);
       expect(output.text()).toBe(NOTHING_CAME);
       expect(stopListeners()).toEqual(listeners);
-      /* Only the command line listens for it: see the closed pipe test below */
-      expect(process.stderr.listenerCount('error')).toBe(stderrListeners);
+      /* Only the command line listens for them: see the closed pipe tests below */
+      expect(errorListeners()).toEqual(streamListeners);
     });
 
-    it('is what `run -- <command>` on the command line does, but for the listener it gives stderr', async () => {
+    it('is what `run -- <command>` on the command line does, but for the listeners it gives stdout and stderr', async () => {
       process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest()));
-      const [output, stderrListeners] = [written(), process.stderr.listenerCount('error')];
+      const [output, streamListeners] = [written(), errorListeners()];
 
       const code = await main(['run', '--', process.execPath, '-e', POSTS], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(3);
       expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
-      expect(process.stderr.listenerCount('error')).toBe(stderrListeners);
+      expect(errorListeners()).toEqual(streamListeners);
+    });
+
+    it('gives stdout and stderr no listener when it is imported, nor when it writes to them: only the command line does', async () => {
+      const streamListeners = errorListeners();
+      const [stdout, stderr] = [vi.spyOn(process.stdout, 'write').mockReturnValue(true), vi.spyOn(process.stderr, 'write').mockReturnValue(true)];
+      onTestFinished(() => {
+        stdout.mockRestore();
+        stderr.mockRestore();
+      });
+      writeFileSync(path.join(dir, 'a.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+
+      /* A module imported anew runs its top level again: a listener given there would be one more for each importer, this test's worker included */
+      vi.resetModules();
+      const fresh = await import('../telemetry');
+      /* Written through process.stdout and process.stderr themselves, as the command line writes, not through a test's write and warn */
+      const codes = [await fresh.main(['report', path.join(dir, 'a.jsonl')], { dir }), await fresh.main([], { dir })];
+
+      expect(codes).toEqual([0, 2]);
+      expect(stdout.mock.calls.map(([text]) => String(text)).join('')).toContain('1 API request, 282,000 tokens, $1.50');
+      expect(stderr.mock.calls.map(([text]) => String(text)).join('')).toContain('Usage: telemetry.ts run -- <command>');
+      expect(errorListeners()).toEqual(streamListeners);
     });
 
     describe('stopped by a signal', () => {
@@ -962,10 +1026,11 @@ describe('with a directory', () => {
 
       /**
        * The launcher as its own process, running `command`, in a session of its own: no terminal sends it a Ctrl-C, wherever the tests run.
-       * `preload` is imported in the launcher only. When the test ends, passed, failed or timed out, the launcher's process group is killed:
-       * the command is in it, and stays in it when the launcher is gone.
+       * `preload` is imported in the launcher only. With `stderr` 'closed', the launcher's stderr is a pipe whose reader is gone before it
+       * writes there: see `withClosed`. When the test ends, passed, failed or timed out, the launcher's process group is killed: the command
+       * is in it, and stays in it when the launcher is gone.
        */
-      const launched = (command: string, preload?: string) => {
+      const launched = (command: string, preload?: string, stderr: 'read' | 'closed' = 'read') => {
         const [pidFile, countFile, sentFile, heldFile, refusedFile] = [
           path.join(dir, 'pid'),
           path.join(dir, 'interrupts'),
@@ -1001,9 +1066,13 @@ describe('with a directory', () => {
         launcher.stdout.on('data', (chunk: Buffer) => {
           output.push(chunk);
         });
-        launcher.stderr.on('data', (chunk: Buffer) => {
-          warnings.push(chunk);
-        });
+        if (stderr === 'closed') {
+          launcher.stderr.destroy();
+        } else {
+          launcher.stderr.on('data', (chunk: Buffer) => {
+            warnings.push(chunk);
+          });
+        }
         /* Listened for from the start: the launcher's output closes after it ends, once every process that shares it has ended too, the command included */
         const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
           launcher.once('exit', (code, signal) => {
@@ -1034,10 +1103,19 @@ describe('with a directory', () => {
             await closed;
             return code;
           },
+          /** How the launcher ended, as soon as it has: its output can stay open after it, held by a command it left running */
+          exited: async (): Promise<{ code: number | null; signal: NodeJS.Signals | null }> => {
+            const [code, signal] = await ended;
+            return { code, signal };
+          },
+          /** Resolves once the launcher's output is all read */
+          outputRead: (): Promise<void> => closed,
           commandRuns: (): boolean => runs(pidFile),
           output: () => Buffer.concat(output).toString('utf8'),
           warnings: () => Buffer.concat(warnings).toString('utf8'),
           interrupts: () => readFileSync(countFile, 'utf8'),
+          /** How many times MAY_NOT_SIGNAL has refused the launcher a signal: '0' until the first */
+          refusals: (): string => (existsSync(refusedFile) ? readFileSync(refusedFile, 'utf8') : '0'),
           /** Whether the test's signal came while the launcher was held right after it started the command that wrote the pid file: see HELD_AFTER_SPAWN */
           signalledWhileHeld: (): boolean => existsSync(heldFile) && Number(readFileSync(heldFile, 'utf8')) === pidOf()
         };
@@ -1088,6 +1166,22 @@ describe('with a directory', () => {
         expect(session.warnings()).toBe(`${refused}${refused}`);
         expect(session.output()).toBe(NOTHING_CAME);
       }, 30000);
+
+      it('goes on waiting for a command it may not pass a signal on to when its stderr is a closed pipe, each warning lost, and exits with its code', async () => {
+        const session = launched(ENDS_AT_SECOND_REFUSAL, MAY_NOT_SIGNAL, 'closed');
+
+        await session.send('SIGTERM');
+        /* Each refusal's warning fails with an EPIPE of its own: the second signal is sent once the first has been refused, as two sent at once can reach the launcher as one. The wait is the pid file's: a loaded system can hold the launcher that long */
+        await expect.poll(session.refusals, { timeout: PID_FILE_WAIT_MS, message: 'the launcher was not refused the first SIGTERM' }).toBe('1');
+        await session.send('SIGTERM');
+
+        /* Read as soon as the launcher ends: one that an EPIPE ended early leaves its output open, held by the command */
+        expect(await session.exited()).toEqual({ code: 5, signal: null });
+        await session.outputRead();
+        expect(session.refusals()).toBe('2');
+        expect(session.commandRuns()).toBe(false);
+        expect(session.output()).toBe(NOTHING_CAME);
+      }, 30000);
     });
 
     it('exits 127 when the command cannot start, and listens for no signal then', async () => {
@@ -1118,26 +1212,80 @@ describe('with a directory', () => {
       expect(output.text()).toBe(NOTHING_CAME);
     });
 
-    it('exits 127 with its report on the command line when the command cannot start and its stderr is a closed pipe', async () => {
-      /* Its stderr closed before it runs: its warning fails as it is written, an EPIPE that comes after the write has returned, not a throw */
-      const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', path.join(dir, 'no-such-program')], {
-        cwd: path.dirname(path.dirname(SCRIPT)),
-        env: { ...process.env, TELEMETRY_DIR: dir },
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-      onTestFinished(() => {
-        launcher.kill('SIGKILL');
-      });
-      launcher.stderr.destroy();
-      const output: Buffer[] = [];
-      launcher.stdout.on('data', (chunk: Buffer) => {
-        output.push(chunk);
-      });
+    describe('on the command line, its stderr a closed pipe', () => {
+      it('exits 127 with its report when the command cannot start', async () => {
+        expect(await withClosed('stderr', ['run', '--', path.join(dir, 'no-such-program')])).toEqual({ code: 127, signal: null, written: NOTHING_CAME });
+      }, 30000);
 
-      const [code, signal] = (await once(launcher, 'close')) as [number | null, NodeJS.Signals | null];
+      it("exits 2 after main()'s error message, which is not one of the run's warnings, as after the usage text", async () => {
+        /* main() rejects: the file named cannot be read. The command line writes its message to stderr itself */
+        const [failed, usage] = await Promise.all([withClosed('stderr', ['report', path.join(dir, 'missing.jsonl')]), withClosed('stderr', [])]);
 
-      expect({ code, signal }).toEqual({ code: 127, signal: null });
-      expect(Buffer.concat(output).toString('utf8')).toBe(NOTHING_CAME);
-    }, 30000);
+        expect(failed).toEqual({ code: 2, signal: null, written: '' });
+        expect(usage).toEqual({ code: 2, signal: null, written: '' });
+      }, 30000);
+    });
+
+    describe('on the command line, its stdout a closed pipe: its report is lost', () => {
+      it("exits with the command's code, and prints nothing on stderr", async () => {
+        expect(await withClosed('stdout', ['run', '--', process.execPath, '-e', 'process.exit(3)'])).toEqual({ code: 3, signal: null, written: '' });
+      }, 30000);
+
+      it('exits 127 when the command cannot start, and prints only its warning on stderr', async () => {
+        const ended = await withClosed('stdout', ['run', '--', path.join(dir, 'no-such-program')]);
+
+        expect({ code: ended.code, signal: ended.signal }).toEqual({ code: 127, signal: null });
+        expect(ended.written).toMatch(/^Could not start [^\n]*no-such-program: [^\n]*ENOENT\n$/);
+      }, 30000);
+
+      it('exits 0 after the report of a file, and prints nothing on stderr', async () => {
+        writeFileSync(path.join(dir, 'a.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+
+        expect(await withClosed('stdout', ['report', path.join(dir, 'a.jsonl')])).toEqual({ code: 0, signal: null, written: '' });
+      }, 30000);
+    });
+
+    describe('on the command line, its stdout failing with an error other than a closed pipe: its report is lost, and it says so', () => {
+      /** A file the launcher gets as its stdout for reading only: each write to it fails with EBADF, on macOS as on Linux */
+      const readOnly = (): string => {
+        const file = path.join(dir, 'read-only');
+        writeFileSync(file, '');
+        return file;
+      };
+
+      const EBADF = 'Could not write the report: EBADF: bad file descriptor, write\n';
+
+      it('exits 1 in place of the 0 of a report', async () => {
+        writeFileSync(path.join(dir, 'a.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+
+        expect(await withStdoutTo(readOnly(), 'r', ['report', path.join(dir, 'a.jsonl')])).toEqual({ code: 1, signal: null, written: EBADF });
+      }, 30000);
+
+      it("exits 1 in place of a command's 0, and keeps its other codes", async () => {
+        const file = readOnly();
+
+        const [zero, three] = await Promise.all([
+          withStdoutTo(file, 'r', ['run', '--', process.execPath, '-e', '']),
+          withStdoutTo(file, 'r', ['run', '--', process.execPath, '-e', 'process.exit(3)'])
+        ]);
+
+        expect(zero).toEqual({ code: 1, signal: null, written: EBADF });
+        expect(three).toEqual({ code: 3, signal: null, written: EBADF });
+      }, 30000);
+
+      /* Only where the system has /dev/full, a device every write to which fails with ENOSPC: Linux, CI included */
+      it.skipIf(!existsSync('/dev/full'))('says that the disk is full, and exits as it does for any such error', async () => {
+        writeFileSync(path.join(dir, 'a.jsonl'), `${JSON.stringify(SESSION[0])}\n`);
+        const ENOSPC = 'Could not write the report: ENOSPC: no space left on device, write\n';
+
+        const [report, three] = await Promise.all([
+          withStdoutTo('/dev/full', 'w', ['report', path.join(dir, 'a.jsonl')]),
+          withStdoutTo('/dev/full', 'w', ['run', '--', process.execPath, '-e', 'process.exit(3)'])
+        ]);
+
+        expect(report).toEqual({ code: 1, signal: null, written: ENOSPC });
+        expect(three).toEqual({ code: 3, signal: null, written: ENOSPC });
+      }, 30000);
+    });
   });
 });
