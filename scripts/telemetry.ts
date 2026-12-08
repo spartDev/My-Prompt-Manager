@@ -477,19 +477,22 @@ function started(program: string, args: string[], env: NodeJS.ProcessEnv): Child
  * that asks this process to stop is passed on to the command when `passesOn` says so, and this
  * process still waits for the command to end: stopping the wrapper stops the session, and the
  * report comes all the same.
+ *
+ * It listens for those signals before it starts the command. The command can show that it runs
+ * before this process has run the line after spawn(), a loaded system holding this process
+ * meanwhile, and a signal that came then would stop this process at once: no report, and the
+ * command left running. A signal caught that early is handled once this function has returned,
+ * the command known by then. In a terminal, a Ctrl-C that comes before the command exists does
+ * nothing: this process catches it and does not pass it on, and the terminal sent it to the
+ * foreground before the command was there to get it.
  */
 function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: string) => void): Promise<number> {
   const [program = '', ...args] = command;
   return new Promise<number>((resolve) => {
-    const child = started(program, args, env);
-    if (child instanceof Error) {
-      warn(`Could not start ${program}: ${child.message}\n`);
-      resolve(127);
-      return;
-    }
+    const running: { child?: ChildProcess } = {};
     const forward = (signal: NodeJS.Signals): void => {
-      if (passesOn(signal, signal === 'SIGINT' && inTerminal())) {
-        child.kill(signal);
+      if (running.child !== undefined && passesOn(signal, signal === 'SIGINT' && inTerminal())) {
+        running.child.kill(signal);
       }
     };
     const settle = (code: number): void => {
@@ -501,6 +504,13 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
     for (const signal of STOP_SIGNALS) {
       process.on(signal, forward);
     }
+    const child = started(program, args, env);
+    if (child instanceof Error) {
+      warn(`Could not start ${program}: ${child.message}\n`);
+      settle(127);
+      return;
+    }
+    running.child = child;
     child.once('error', (error) => {
       warn(`Could not start ${program}: ${error.message}\n`);
       settle(127);

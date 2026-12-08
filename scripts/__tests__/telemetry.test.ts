@@ -7,7 +7,7 @@ import { type AddressInfo, connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import {
   type ApiRequest,
@@ -696,6 +696,9 @@ describe('with a directory', () => {
       }
     });
 
+    /** How many listeners this process has for the signals a run passes on: a run that has ended leaves none of its own */
+    const stopListeners = () => ({ SIGINT: process.listenerCount('SIGINT'), SIGTERM: process.listenerCount('SIGTERM') });
+
     it('measures the command it runs, reports it, and passes its exit code on', async () => {
       process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest(), apiRequest({ 'agent.name': 'reviewer', agent_id: 'a1f2', effort: 'max' })));
       process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = 'http://127.0.0.1:9/v1/logs';
@@ -804,23 +807,25 @@ describe('with a directory', () => {
       expect(report.text()).toBe('No API request recorded.\n');
     });
 
-    it('exits 127 for a command name that cannot be one, the receiver closed', async () => {
-      const [output, warnings] = [written(), written()];
+    it('exits 127 for a command name that cannot be one, the receiver closed and no signal listened for', async () => {
+      const [output, warnings, listeners] = [written(), written(), stopListeners()];
 
       const code = await run([''], { ...ANSWERED, dir, now: NOW, write: output.write, warn: warnings.write });
 
       expect(code).toBe(127);
       expect(warnings.text()).toMatch(/^Could not start : /);
       expect(output.text()).toBe(NOTHING_CAME);
+      expect(stopListeners()).toEqual(listeners);
     });
 
-    it('says that nothing came from a command that sent nothing', async () => {
-      const output = written();
+    it('says that nothing came from a command that sent nothing, and listens for no signal once it has ended', async () => {
+      const [output, listeners] = [written(), stopListeners()];
 
       const code = await run([process.execPath, '-e', ''], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(0);
       expect(output.text()).toBe(NOTHING_CAME);
+      expect(stopListeners()).toEqual(listeners);
     });
 
     it('is what `run -- <command>` on the command line does', async () => {
@@ -840,27 +845,85 @@ describe('with a directory', () => {
       /** The same, counting its interrupts first: it ends a moment after the first, so that a second one would be counted. */
       const COUNTS = `let seen = 0; process.on('SIGINT', () => { seen += 1; require('node:fs').writeFileSync(process.env.TELEMETRY_TEST_COUNT_FILE, String(seen)); setTimeout(() => process.exit(0), 500); }); ${WAITS}`;
 
-      /** The launcher as its own process, running `command`, in a session of its own: no terminal sends it a Ctrl-C, wherever the tests run */
-      const launched = (command: string) => {
-        const [pidFile, countFile] = [path.join(dir, 'pid'), path.join(dir, 'interrupts')];
-        const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', command], {
+      /**
+       * Imported in the launcher before its script: once spawn() has started the command, the launcher writes the command's pid in its held
+       * file, then is held still, as a loaded system can hold it, until the test has sent its signal, about 10 s at most. The command writes
+       * its pid file meanwhile, so the signal comes before the launcher has run the line after spawn(). The hold sleeps: it uses no CPU. Only
+       * spawn() is replaced: the held file says that the launcher started its command through it, so that the window was forced.
+       */
+      const HELD_AFTER_SPAWN = `data:text/javascript,${encodeURIComponent(`
+        import childProcess from 'node:child_process';
+        import { existsSync, writeFileSync } from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const spawn = childProcess.spawn;
+        childProcess.spawn = (...args) => {
+          const child = spawn(...args);
+          writeFileSync(process.env.TELEMETRY_TEST_HELD_FILE, String(child.pid));
+          const sleep = new Int32Array(new SharedArrayBuffer(4));
+          for (let held = 0; held < 10000 && !existsSync(process.env.TELEMETRY_TEST_SENT_FILE); held += 10) {
+            Atomics.wait(sleep, 0, 0, 10);
+          }
+          return child;
+        };
+        syncBuiltinESMExports();
+      `)}`;
+
+      /**
+       * The launcher as its own process, running `command`, in a session of its own: no terminal sends it a Ctrl-C, wherever the tests run.
+       * `preload` is imported in the launcher only. When the test ends, passed, failed or timed out, the launcher's process group is killed:
+       * the command is in it, and stays in it when the launcher is gone.
+       */
+      const launched = (command: string, preload?: string) => {
+        const [pidFile, countFile, sentFile, heldFile] = [path.join(dir, 'pid'), path.join(dir, 'interrupts'), path.join(dir, 'sent'), path.join(dir, 'held')];
+        const preloads = preload === undefined ? [] : ['--import', preload];
+        const launcher = spawn(process.execPath, [...preloads, '--import', 'tsx', SCRIPT, 'run', '--', process.execPath, '-e', command], {
           cwd: path.dirname(path.dirname(SCRIPT)),
-          env: { ...process.env, TELEMETRY_DIR: dir, TELEMETRY_TEST_PID_FILE: pidFile, TELEMETRY_TEST_COUNT_FILE: countFile },
+          env: {
+            ...process.env,
+            TELEMETRY_DIR: dir,
+            TELEMETRY_TEST_PID_FILE: pidFile,
+            TELEMETRY_TEST_COUNT_FILE: countFile,
+            TELEMETRY_TEST_SENT_FILE: sentFile,
+            TELEMETRY_TEST_HELD_FILE: heldFile
+          },
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true
+        });
+        onTestFinished(() => {
+          if (launcher.pid !== undefined) {
+            try {
+              process.kill(-launcher.pid, 'SIGKILL');
+            } catch {
+              /* both already gone, which is what the tests expect */
+            }
+          }
         });
         const output: Buffer[] = [];
         launcher.stdout.on('data', (chunk: Buffer) => {
           output.push(chunk);
         });
         launcher.stderr.resume();
+        /* Listened for from the start: the launcher's output closes after it ends, once every process that shares it has ended too, the command included */
+        const ended = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
+          launcher.once('exit', (code, signal) => {
+            resolve([code, signal]);
+          });
+        });
+        const closed = new Promise<void>((resolve) => {
+          launcher.once('close', () => {
+            resolve();
+          });
+        });
         const pidOf = (): number => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
         return {
-          /** Sends `signal` to the launcher once the command runs, and resolves with the launcher's exit code */
+          /** Sends `signal` to the launcher once the command runs, says so in a file, and resolves with the launcher's exit code once its output is all read. Fails at once when the signal stopped the launcher itself. */
           stoppedBy: async (signal: NodeJS.Signals): Promise<number | null> => {
             await expect.poll(pidOf, { timeout: 20000 }).toBeGreaterThan(0);
             launcher.kill(signal);
-            const [code] = (await once(launcher, 'close')) as [number | null];
+            writeFileSync(sentFile, signal);
+            const [code, killedBy] = await ended;
+            expect(killedBy, `${signal} stopped the launcher itself: it was not listening yet, so it wrote no report and left its command running`).toBeNull();
+            await closed;
             return code;
           },
           commandRuns: (): boolean => {
@@ -872,52 +935,45 @@ describe('with a directory', () => {
           },
           output: () => Buffer.concat(output).toString('utf8'),
           interrupts: () => readFileSync(countFile, 'utf8'),
-          /** A failure must leave neither process behind */
-          cleanUp: () => {
-            launcher.kill('SIGKILL');
-            if (pidOf() > 0) {
-              try {
-                process.kill(pidOf(), 'SIGKILL');
-              } catch {
-                /* already gone, which is what the tests expect */
-              }
-            }
-          }
+          /** Whether the launcher was held right after it started the command that wrote the pid file: see HELD_AFTER_SPAWN */
+          heldAfterStarting: (): boolean => existsSync(heldFile) && Number(readFileSync(heldFile, 'utf8')) === pidOf()
         };
       };
 
       it('passes SIGTERM on to the command, and still reports', async () => {
         const session = launched(WAITS);
 
-        try {
-          expect(await session.stoppedBy('SIGTERM')).toBe(143);
-          expect(session.commandRuns()).toBe(false);
-          expect(session.output()).toBe(NOTHING_CAME);
-        } finally {
-          session.cleanUp();
-        }
+        expect(await session.stoppedBy('SIGTERM')).toBe(143);
+        expect(session.commandRuns()).toBe(false);
+        expect(session.output()).toBe(NOTHING_CAME);
       }, 30000);
 
       it('passes SIGINT on once when it has no terminal, and still reports', async () => {
         const session = launched(COUNTS);
 
-        try {
-          expect(await session.stoppedBy('SIGINT')).toBe(0);
-          expect(session.interrupts()).toBe('1');
-          expect(session.output()).toBe(NOTHING_CAME);
-        } finally {
-          session.cleanUp();
-        }
+        expect(await session.stoppedBy('SIGINT')).toBe(0);
+        expect(session.interrupts()).toBe('1');
+        expect(session.output()).toBe(NOTHING_CAME);
+      }, 30000);
+
+      it('passes on a signal that comes before it has run the line after starting the command, and still reports', async () => {
+        const session = launched(COUNTS, HELD_AFTER_SPAWN);
+
+        expect(await session.stoppedBy('SIGINT')).toBe(0);
+        expect(session.heldAfterStarting(), 'the launcher was not held after it started its command, so the signal did not come early').toBe(true);
+        expect(session.interrupts()).toBe('1');
+        expect(session.output()).toBe(NOTHING_CAME);
       }, 30000);
     });
 
-    it('exits 127 when the command cannot start', async () => {
-      const [output, warnings] = [written(), written()];
+    it('exits 127 when the command cannot start, and listens for no signal then', async () => {
+      const [output, warnings, listeners] = [written(), written(), stopListeners()];
 
       const code = await run([path.join(dir, 'no-such-program')], { ...ANSWERED, dir, now: NOW, write: output.write, warn: warnings.write });
 
       expect(code).toBe(127);
       expect(warnings.text()).toMatch(/^Could not start .*no-such-program: /);
+      expect(stopListeners()).toEqual(listeners);
     });
   });
 });
