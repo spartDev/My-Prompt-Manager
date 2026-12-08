@@ -112,15 +112,13 @@ For platforms that need custom insertion logic or special handling, you'll need 
 
 #### Icon Method Reference
 
-The Prompts button looks the same on every Platform (a pill with the extension's badge and the label "Prompts"), with no wrapper; where it goes is the `iconPlacement` chain's business. Set the `iconMethod` field to one of the UI factory helpers:
+The Prompts button looks the same on every Platform (a pill with the extension's badge and the label "Prompts"), with no wrapper; where it goes is the `iconPlacement` chain's business.
 
-- `createFloatingIcon` – default floating action button (no additional config required)
-- `createAbsoluteIcon` / `createRelativeIcon` – positioning-specific variants
-- `createChatGPTIcon`
-- `createPerplexityIcon`
-- `createMistralIcon`
-- `createCopilotIcon`
-- `createGeminiIcon`
+**A new Platform** gets its button from its strategy's `createIcon()` alone, and sets no `iconMethod`: `createIcon()` returns the Platform's own method of `UIElementFactory`, which returns `this.createPill('prompt-library-integrated-icon')` (Step 2a, and the add-platform skill's Step 3). That class is what the e2e tests and `npm run live:check` find the button by.
+
+**`iconMethod`** is what the Mistral (`createMistralIcon`), Gemini (`createGeminiIcon`), Copilot and M365 Copilot (`createCopilotIcon`) entries set. `PlatformManager.createIcon()` reads it before it asks any strategy, so it takes precedence over the strategy's `createIcon()`. A name used there must be in the `PlatformIconMethod` union of `src/config/platforms.ts`, or the entry does not compile.
+
+**The floating helpers** `createFloatingIcon`, `createAbsoluteIcon` and `createRelativeIcon` are in that union too, but they draw the badge laid over the page that `DefaultStrategy` and Custom sites use, without the `prompt-library-integrated-icon` class: not for a built-in Platform. As an `iconMethod` they would even replace the strategy's pill.
 
 If `iconMethod` is omitted, the manager asks each strategy's `createIcon()`, highest priority first, and falls back to `createFloatingIcon` when none returns an icon.
 
@@ -257,11 +255,13 @@ export class YourPlatformStrategy extends PlatformStrategy {
   }
 
   /**
-   * Creates platform-specific icon (optional - can use generic)
+   * The Prompts button: the shared pill, from the method you add to UIElementFactory
+   * (`return this.createPill('prompt-library-integrated-icon');`, the add-platform skill's
+   * Step 3). Not createFloatingIcon(): that badge, laid over the page, is DefaultStrategy's
+   * and Custom sites', without the class the e2e tests and live:check find the button by
    */
   createIcon(uiFactory: UIElementFactory): HTMLElement | null {
-    return uiFactory.createFloatingIcon(); // Use generic icon
-    // OR create custom: uiFactory.createYourPlatformIcon();
+    return uiFactory.createYourPlatformIcon();
   }
 }
 ```
@@ -341,10 +341,11 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
   }
 
   /**
-   * Creates platform-specific icon (optional)
+   * The Prompts button: the shared pill, from the method you add to UIElementFactory, as in
+   * Step 2a (not createFloatingIcon(), the badge of DefaultStrategy and Custom sites)
    */
   createIcon(uiFactory: UIElementFactory): HTMLElement | null {
-    return uiFactory.createFloatingIcon();
+    return uiFactory.createYourPlatformIcon();
     // createCopilotIcon() alone returns { element, cleanup }: CopilotStrategy stores the cleanup
     // on the element as __cleanup
   }
@@ -443,8 +444,8 @@ async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   if (element.isContentEditable || element.getAttribute('contenteditable') === 'true') {
     // At the caret, through execCommand('insertText') as typing would; when the editor
     // does not take it, the base strategy writes the text directly, the text around
-    // the caret included. The method in the result is 'your-platform-execCommand'
-    // or 'your-platform-dom'
+    // the caret included, if it could read that text first (else the Insertion fails).
+    // The method in the result is 'your-platform-execCommand' or 'your-platform-dom'
     return this.insertEditableText(element, content, 'your-platform');
   }
   return { success: false };
@@ -548,23 +549,14 @@ selectors: [
 
 ### 2. Event Triggering
 
-The base helpers already dispatch the events typing would send (`input` and `change` for a textarea, `input` for a contenteditable). When a Platform expects more, trigger them after the helper returned:
+The base helpers already dispatch the events typing would send (`input` and `change` for a textarea, `input` for a contenteditable). When a Platform expects more, trigger them after the helper returned, with no content: never another `input` event carrying the Prompt. On Perplexity such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`).
 
 ```typescript
-private _triggerEvents(element: HTMLElement, content: string): void {
-  // Primary input event
-  element.dispatchEvent(new InputEvent('input', {
-    bubbles: true,
-    cancelable: true,
-    inputType: 'insertText',
-    data: content
-  }));
-  
-  // Additional events frameworks might expect
-  const events = ['change', 'keyup', 'compositionend'];
-  events.forEach(eventType => {
-    element.dispatchEvent(new Event(eventType, { bubbles: true }));
-  });
+private _notifyPlatform(element: HTMLElement): void {
+  // No `input` event here: the helper sent it, and one carrying the Prompt can insert it twice
+  for (const type of ['change', 'keyup', 'compositionend']) {
+    element.dispatchEvent(new Event(type, { bubbles: true }));
+  }
 }
 ```
 
@@ -710,16 +702,18 @@ async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   }
 
   // A contenteditable: execCommand('insertText') first, then a direct write of the
-  // field's text when the editor did not take it. result.method says which one ran
+  // field's text when the editor did not take it and the text around the caret could
+  // be read. result.method says which one ran
   return this.insertEditableText(element, content, 'your-platform');
 }
 
-// Trigger comprehensive events:
-private _triggerEvents(element: HTMLElement): void {
-  const events = ['input', 'change', 'keyup', 'compositionend', 'blur', 'focus'];
-  events.forEach(eventType => {
-    element.dispatchEvent(new Event(eventType, { bubbles: true }));
-  });
+// Events the Platform expects beyond the helper's, with no content: the helper sent
+// `input`, and another one carrying the Prompt can insert it twice (Event Triggering,
+// under Best Practices). No blur or focus: the field keeps the caret, after the Prompt
+private _notifyPlatform(element: HTMLElement): void {
+  for (const type of ['change', 'keyup', 'compositionend']) {
+    element.dispatchEvent(new Event(type, { bubbles: true }));
+  }
 }
 ```
 
