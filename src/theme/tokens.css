@@ -408,7 +408,9 @@
     --background-color-success-subtle: #0f2d22;
     --text-color-success: #6ee7b7;
     --background-color-warning: #fbbf24;
-    --background-color-warning-subtle: #33270f;
+    /* Dark enough for the accent focus ring of a control in a warning banner, 3:1 (#33270f held it to 2.97:1,
+       My-Prompt-Manager-t4c9): the same hue, one step darker */
+    --background-color-warning-subtle: #30250e;
     --border-color-warning: #5a4515;
     --text-color-warning: #fcd34d;
     --background-color-danger: #dc2626;
