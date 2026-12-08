@@ -13,7 +13,7 @@ Every pull request gets one comment with its test coverage, and that one comment
 
 ## How it runs
 
-1. **PR checks.** On Node 22.x, `npm run test:coverage` writes `coverage/coverage-summary.json` (the `json-summary` reporter of `vitest.config.ts`). The job uploads it as the `coverage-summary` artifact, also when the coverage step failed on a missed threshold: Vitest writes the summary before it checks the thresholds. A failing `npm test` skips the coverage step, so that run has no artifact.
+1. **PR checks.** On Node 22.x, `npm run test:coverage` is the unit test run of the job (Vitest runs once there, not `npm test` then the coverage) and writes `coverage/coverage-summary.json` (the `json-summary` reporter of `vitest.config.ts`). The job uploads it as the `coverage-summary` artifact, also when the coverage step failed on a missed threshold: Vitest writes the summary before it checks the thresholds. A failing test writes no coverage (Vitest reports it only when every test passed), so that run has no artifact.
 2. **Coverage comment.** `pr-coverage-comment.yml` starts on `workflow_run` when "🔍 Pull Request Checks" completes, whatever its conclusion. It checks out `.github/scripts` of the default branch, downloads the artifact into `runner.temp`, and calls the script.
 3. **Script.** It looks for the open pull request whose head is the commit the run tested, by head branch (`owner:branch`) and then head SHA. `workflow_run.pull_requests` is not used: GitHub leaves it empty for a pull request from a fork. Then:
    - No such pull request: a newer commit was pushed (that run reports instead) or the pull request was closed. Nothing is posted.

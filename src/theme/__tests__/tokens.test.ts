@@ -62,18 +62,100 @@ const readTokens = async (): Promise<{ light: Record<string, string>; dark: Reco
   return { light: resolveReferences(light, {}), dark: resolveReferences(dark, light) };
 };
 
+/** The contrast text is held to, and the contrast of what identifies a control */
+const READABLE = 4.5;
+const STANDS_OUT = 3;
+
+/** A pair a screen draws: what it is, its foreground and background tokens, and the contrast it is held to */
+type ScreenPair = [what: string, foreground: string, background: string, minimum: number];
+
+/** Each level of text, on each of the three surfaces */
+const TEXT_LEVELS = ['primary', 'secondary', 'tertiary'];
+const TEXT_SURFACES = ['app', 'card', 'subtle'];
+
+/** --text-color-{text} on --background-color-{background}, held to READABLE */
+const TEXT_ON_FILLS: Array<[text: string, background: string]> = [
+  ['on-accent', 'accent'],
+  ['on-accent', 'accent-hover'],
+  ['on-accent', 'danger'],
+  ['on-accent', 'danger-hover'],
+  ['accent-strong', 'accent-selected'],
+  ['accent', 'accent-subtle'],
+  ['success', 'success-subtle'],
+  ['warning', 'warning-subtle'],
+  ['danger', 'danger-subtle'],
+  ['on-inverse', 'inverse'],
+  // A search match is marked under text-primary, in a title and in a preview
+  ['primary', 'highlight'],
+  // A Platform switched off: its logo square (My-Prompt-Manager-el4.5.3)
+  ['tertiary', 'muted'],
+  // Empty states and dashed panels
+  ['tertiary', 'raised'],
+  // The Notification pill: its message, and the glyph on its round
+  ['on-inverse-strong', 'inverse'],
+  ['on-inverse-mark', 'inverse-mark'],
+  ['on-inverse-mark', 'inverse-alert'],
+  // The Analytics hero's day labels, and the Tidy up callout
+  ['on-inverse-muted', 'inverse'],
+  ['callout', 'callout'],
+  ['warning', 'card']
+];
+
+/** What identifies a control: the token on --background-color-{background}, held to STANDS_OUT */
+const CONTROL_MARKS: Array<[mark: string, background: string]> = [
+  ['--border-color-input', 'app'],
+  ['--border-color-input', 'subtle'],
+  ['--border-color-input', 'card'],
+  ['--background-color-accent', 'card'],
+  ['--ring-color-accent', 'card'],
+  ['--ring-color-accent', 'app'],
+  ['--outline-color-accent', 'card'],
+  // A Segmented Control radio's focus ring lies on its bg-subtle track: 3.01:1 in dark, and one step of green on
+  // the dark subtle drops it under. Welcome checks the same pair for its frame; this one stays whatever surface
+  // that frame takes (My-Prompt-Manager-36wn)
+  ['--outline-color-accent', 'subtle'],
+  // A ring inside a warning banner lies on its bg-warning-subtle: Place the icon in a Platform's row whose Toolbar was
+  // not found (focus-secondary), the Dismiss of the import report (My-Prompt-Manager-t4c9)
+  ['--outline-color-accent', 'warning-subtle'],
+  // The other surfaces an accent outline lies on: bg-app (the Section headers' buttons, Full Dashboard, the empty
+  // states, Try again of Error Loading Data), bg-callout (Tidy up's Review, the Lookalike callout's Keep both) and
+  // bg-danger-subtle (the Dismiss of an import report that stopped) (My-Prompt-Manager-t4c9)
+  ['--outline-color-accent', 'app'],
+  ['--outline-color-accent', 'callout'],
+  ['--outline-color-accent', 'danger-subtle'],
+  // focus-danger: Delete in the Category sheet and the editor, the confirmations' destructive buttons on bg-card;
+  // Clear history on Analytics' bg-app. None sits on bg-subtle (My-Prompt-Manager-343i)
+  ['--outline-color-danger', 'card'],
+  ['--outline-color-danger', 'app'],
+  ['--text-color-pin', 'card'],
+  ['--background-color-warning', 'card'],
+  // The Notification's round, a confirmation's and a failure's
+  ['--background-color-inverse-mark', 'inverse'],
+  ['--background-color-inverse-alert', 'inverse'],
+  // Empty states: the hero's 0 (46px, large text) and the tiles of the Categories illustration
+  ['--text-color-on-inverse-dim', 'inverse'],
+  ['--text-color-tile-blue', 'app'],
+  ['--text-color-tile-pink', 'app'],
+  ['--text-color-tile-violet', 'app'],
+  ['--scrollbar-color-thumb', 'app'],
+  ['--scrollbar-color-thumb', 'card'],
+  ['--scrollbar-color-thumb', 'subtle'],
+  ['--scrollbar-color-thumb', 'raised'],
+  ['--scrollbar-color-thumb', 'muted']
+];
+
 describe('Color tokens', () => {
   it('primary, secondary and tertiary text are readable (4.5:1) on every surface, in light and dark', async () => {
     const tokens = await readTokens();
 
     for (const mode of [tokens.light, tokens.dark]) {
-      for (const level of ['primary', 'secondary', 'tertiary']) {
-        for (const surface of ['app', 'card', 'subtle']) {
+      for (const level of TEXT_LEVELS) {
+        for (const surface of TEXT_SURFACES) {
           const text = mode[`--text-color-${level}`];
           const background = mode[`--background-color-${surface}`];
           expect(text, `text/${level}`).toBeDefined();
           expect(background, `bg/${surface}`).toBeDefined();
-          expect(getContrastRatio(text, background), `text/${level} on bg/${surface}`).toBeGreaterThanOrEqual(4.5);
+          expect(getContrastRatio(text, background), `text/${level} on bg/${surface}`).toBeGreaterThanOrEqual(READABLE);
         }
       }
     }
@@ -81,81 +163,27 @@ describe('Color tokens', () => {
 
   it('text on colored fills and tints is readable (4.5:1), in light and dark', async () => {
     const tokens = await readTokens();
-    const pairs: Array<[text: string, background: string]> = [
-      ['on-accent', 'accent'],
-      ['on-accent', 'accent-hover'],
-      ['on-accent', 'danger'],
-      ['on-accent', 'danger-hover'],
-      ['accent-strong', 'accent-selected'],
-      ['accent', 'accent-subtle'],
-      ['success', 'success-subtle'],
-      ['warning', 'warning-subtle'],
-      ['danger', 'danger-subtle'],
-      ['on-inverse', 'inverse'],
-      // A search match is marked under text-primary, in a title and in a preview
-      ['primary', 'highlight'],
-      // A Platform switched off: its logo square (My-Prompt-Manager-el4.5.3)
-      ['tertiary', 'muted'],
-      // Empty states and dashed panels
-      ['tertiary', 'raised'],
-      // The Notification pill: its message, and the glyph on its round
-      ['on-inverse-strong', 'inverse'],
-      ['on-inverse-mark', 'inverse-mark'],
-      ['on-inverse-mark', 'inverse-alert'],
-      // The Analytics hero's day labels, and the Tidy up callout
-      ['on-inverse-muted', 'inverse'],
-      ['callout', 'callout'],
-      ['warning', 'card']
-    ];
 
     for (const mode of [tokens.light, tokens.dark]) {
-      for (const [textName, backgroundName] of pairs) {
+      for (const [textName, backgroundName] of TEXT_ON_FILLS) {
         const text = mode[`--text-color-${textName}`];
         const background = mode[`--background-color-${backgroundName}`];
         expect(text, `text-${textName}`).toBeDefined();
         expect(background, `bg-${backgroundName}`).toBeDefined();
-        expect(getContrastRatio(text, background), `text-${textName} on bg-${backgroundName}`).toBeGreaterThanOrEqual(4.5);
+        expect(getContrastRatio(text, background), `text-${textName} on bg-${backgroundName}`).toBeGreaterThanOrEqual(READABLE);
       }
     }
   });
 
   it('what identifies a control stands out (3:1) from the surface behind it, in light and dark', async () => {
     const tokens = await readTokens();
-    const pairs: Array<[mark: string, background: string]> = [
-      ['--border-color-input', 'app'],
-      ['--border-color-input', 'subtle'],
-      ['--border-color-input', 'card'],
-      ['--background-color-accent', 'card'],
-      ['--ring-color-accent', 'card'],
-      ['--ring-color-accent', 'app'],
-      ['--outline-color-accent', 'card'],
-      // A Segmented Control radio's focus ring lies on its bg-subtle track: 3.01:1 in dark, and one step of green on
-      // the dark subtle drops it under. Welcome checks the same pair for its frame; this one stays whatever surface
-      // that frame takes (My-Prompt-Manager-36wn)
-      ['--outline-color-accent', 'subtle'],
-      ['--text-color-pin', 'card'],
-      ['--background-color-warning', 'card'],
-      // The Notification's round, a confirmation's and a failure's
-      ['--background-color-inverse-mark', 'inverse'],
-      ['--background-color-inverse-alert', 'inverse'],
-      // Empty states: the hero's 0 (46px, large text) and the tiles of the Categories illustration
-      ['--text-color-on-inverse-dim', 'inverse'],
-      ['--text-color-tile-blue', 'app'],
-      ['--text-color-tile-pink', 'app'],
-      ['--text-color-tile-violet', 'app'],
-      ['--scrollbar-color-thumb', 'app'],
-      ['--scrollbar-color-thumb', 'card'],
-      ['--scrollbar-color-thumb', 'subtle'],
-      ['--scrollbar-color-thumb', 'raised'],
-      ['--scrollbar-color-thumb', 'muted']
-    ];
 
     for (const mode of [tokens.light, tokens.dark]) {
-      for (const [markName, backgroundName] of pairs) {
+      for (const [markName, backgroundName] of CONTROL_MARKS) {
         const mark = mode[markName];
         const background = mode[`--background-color-${backgroundName}`];
         expect(mark, markName).toBeDefined();
-        expect(getContrastRatio(mark, background), `${markName} on bg-${backgroundName}`).toBeGreaterThanOrEqual(3);
+        expect(getContrastRatio(mark, background), `${markName} on bg-${backgroundName}`).toBeGreaterThanOrEqual(STANDS_OUT);
       }
     }
   });
@@ -365,6 +393,23 @@ const WHATS_NEW_COLORS: Array<[token: string, light: string, dark: string]> = [
   ['--outline-color-accent', '#6d28d9', '#844bf2']
 ];
 
+/** What's new: each pair its sheet and tiles draw, held to its minimum */
+const WHATS_NEW_PAIRS: ScreenPair[] = [
+  ['pill "New in"', '--text-color-accent', '--background-color-accent-subtle', READABLE],
+  ['title', '--text-color-primary', '--background-color-card', READABLE],
+  ['hero sentence, tile title, ⌘K chip', '--text-color-primary', '--background-color-subtle', READABLE],
+  ['hovered hero sentence, tile title', '--text-color-primary', '--background-color-accent-selected', READABLE],
+  ['description', '--text-color-secondary', '--background-color-subtle', READABLE],
+  ['hovered description', '--text-color-secondary', '--background-color-accent-selected', READABLE],
+  ['Variable pill', '--text-color-accent', '--background-color-accent-selected', READABLE],
+  ['Variable pill on the hovered hero', '--text-color-accent', '--background-color-card', READABLE],
+  ['Fixed pill', '--text-color-success', '--background-color-success-subtle', READABLE],
+  ['Got it', '--text-color-on-accent', '--background-color-accent', READABLE],
+  ['hovered Got it', '--text-color-on-accent', '--background-color-accent-hover', READABLE],
+  ['Feature icon (non-text)', '--text-color-accent', '--background-color-card', STANDS_OUT],
+  ['focus outline (non-text)', '--outline-color-accent', '--background-color-card', STANDS_OUT]
+];
+
 describe("What's new in light and dark", () => {
   it('lists every color class of the What\'s new files', async () => {
     const { light } = await readDeclarations();
@@ -395,24 +440,9 @@ describe("What's new in light and dark", () => {
 
   it('its text is readable (4.5:1) and its marks stand out (3:1), in light and dark', async () => {
     const tokens = await readTokens();
-    const pairs: Array<[what: string, foreground: string, background: string, minimum: number]> = [
-      ['pill "New in"', '--text-color-accent', '--background-color-accent-subtle', 4.5],
-      ['title', '--text-color-primary', '--background-color-card', 4.5],
-      ['hero sentence, tile title, ⌘K chip', '--text-color-primary', '--background-color-subtle', 4.5],
-      ['hovered hero sentence, tile title', '--text-color-primary', '--background-color-accent-selected', 4.5],
-      ['description', '--text-color-secondary', '--background-color-subtle', 4.5],
-      ['hovered description', '--text-color-secondary', '--background-color-accent-selected', 4.5],
-      ['Variable pill', '--text-color-accent', '--background-color-accent-selected', 4.5],
-      ['Variable pill on the hovered hero', '--text-color-accent', '--background-color-card', 4.5],
-      ['Fixed pill', '--text-color-success', '--background-color-success-subtle', 4.5],
-      ['Got it', '--text-color-on-accent', '--background-color-accent', 4.5],
-      ['hovered Got it', '--text-color-on-accent', '--background-color-accent-hover', 4.5],
-      ['Feature icon (non-text)', '--text-color-accent', '--background-color-card', 3],
-      ['focus outline (non-text)', '--outline-color-accent', '--background-color-card', 3]
-    ];
 
     for (const [mode, values] of Object.entries(tokens)) {
-      for (const [what, foreground, background, minimum] of pairs) {
+      for (const [what, foreground, background, minimum] of WHATS_NEW_PAIRS) {
         expect(getContrastRatio(values[foreground], values[background]), `${what}, ${mode}`).toBeGreaterThanOrEqual(minimum);
       }
     }
@@ -457,6 +487,17 @@ describe('Welcome frame tokens', () => {
 // --- end Welcome frame ---
 
 // --- Welcome steps (My-Prompt-Manager-ojz.8) ---
+/** The Welcome's steps 2 and 3: each pair their demo and Packs draw, held to its minimum */
+const WELCOME_STEPS_PAIRS: ScreenPair[] = [
+  ['the sentence of the demo', '--text-color-primary', '--background-color-card', READABLE],
+  ['the name typed in the blank', '--text-color-accent-strong', '--background-color-accent-selected', READABLE],
+  ['the underline of the blank (non-text)', '--border-color-blank', '--background-color-card', STANDS_OUT],
+  ['a Platform pill', '--text-color-secondary', '--background-color-card', READABLE],
+  ['an unselected Pack', '--text-color-primary', '--background-color-card', READABLE],
+  ['the number of Prompts of an unselected Pack', '--text-color-secondary', '--background-color-card', READABLE],
+  ['the dashed blank of the ink card (decorative)', '--border-color-inverse-blank', '--background-color-inverse', STANDS_OUT]
+];
+
 describe('Welcome steps tokens', () => {
   it("compiles the steps' classes from their tokens", async () => {
     const classes = [
@@ -500,18 +541,9 @@ describe('Welcome steps tokens', () => {
 
   it('the text of steps 2 and 3 is readable (4.5:1) and the blanks stand out (3:1), in light and dark', async () => {
     const tokens = await readTokens();
-    const pairs: Array<[what: string, foreground: string, background: string, minimum: number]> = [
-      ['the sentence of the demo', '--text-color-primary', '--background-color-card', 4.5],
-      ['the name typed in the blank', '--text-color-accent-strong', '--background-color-accent-selected', 4.5],
-      ['the underline of the blank (non-text)', '--border-color-blank', '--background-color-card', 3],
-      ['a Platform pill', '--text-color-secondary', '--background-color-card', 4.5],
-      ['an unselected Pack', '--text-color-primary', '--background-color-card', 4.5],
-      ['the number of Prompts of an unselected Pack', '--text-color-secondary', '--background-color-card', 4.5],
-      ['the dashed blank of the ink card (decorative)', '--border-color-inverse-blank', '--background-color-inverse', 3]
-    ];
 
     for (const [mode, values] of Object.entries(tokens)) {
-      for (const [what, foreground, background, minimum] of pairs) {
+      for (const [what, foreground, background, minimum] of WELCOME_STEPS_PAIRS) {
         expect(getContrastRatio(values[foreground], values[background]), `${what}, ${mode}`).toBeGreaterThanOrEqual(minimum);
       }
     }
@@ -586,6 +618,30 @@ const over = (rgba: string, surface: string): string => {
   return `#${[r, g, b].map((channel, i) => Math.round(base[i] + (channel - base[i]) * alpha).toString(16).padStart(2, '0')).join('')}`;
 };
 
+/** The Welcome: each pair its screen and controls draw, held to its minimum */
+const WELCOME_PAIRS: ScreenPair[] = [
+  ['the name in the header, a title', '--text-color-primary', '--background-color-subtle', READABLE],
+  ['the text of a step, Skip', '--text-color-secondary', '--background-color-subtle', READABLE],
+  ['Skip hovered', '--text-color-secondary', '--background-color-card', READABLE],
+  ['Back', '--text-color-primary', '--background-color-subtle', READABLE],
+  ['Back hovered', '--text-color-primary', '--background-color-card', READABLE],
+  ['the label of the primary button', '--text-color-on-welcome-primary', '--background-color-welcome-primary', READABLE],
+  ['the sentence of the demo', '--text-color-primary', '--background-color-card', READABLE],
+  ['the name typed in the blank', '--text-color-accent-strong', '--background-color-accent-selected', READABLE],
+  ['the name of an unselected Pack', '--text-color-primary', '--background-color-card', READABLE],
+  ['the number of Prompts of an unselected Pack', '--text-color-secondary', '--background-color-card', READABLE],
+  ['a Platform pill', '--text-color-secondary', '--background-color-card', READABLE],
+  ['the close glyph (non-text)', '--text-color-secondary', '--background-color-card', STANDS_OUT],
+  ['the close glyph hovered (non-text)', '--text-color-primary', '--background-color-accent-subtle', STANDS_OUT],
+  ['an inactive dot (non-text)', '--background-color-step-dot', '--background-color-subtle', STANDS_OUT],
+  ['the active dot (non-text)', '--background-color-accent', '--background-color-subtle', STANDS_OUT],
+  ['the border of Back (non-text)', '--border-color-input', '--background-color-subtle', STANDS_OUT],
+  ['the border of an unselected Pack (non-text)', '--border-color-input', '--background-color-subtle', STANDS_OUT],
+  ['the primary button against the frame (non-text)', '--background-color-welcome-primary', '--background-color-subtle', STANDS_OUT],
+  ['a focus outline on the frame (non-text)', '--outline-color-accent', '--background-color-subtle', STANDS_OUT],
+  ['the underline of the blank (non-text)', '--border-color-blank', '--background-color-card', STANDS_OUT]
+];
+
 describe('Welcome in light and dark', () => {
   it('lists every color class of the Welcome files', async () => {
     const { light } = await readDeclarations();
@@ -616,31 +672,9 @@ describe('Welcome in light and dark', () => {
 
   it('its text is readable (4.5:1) and every control and its state stand out (3:1), in light and dark', async () => {
     const tokens = await readTokens();
-    const pairs: Array<[what: string, foreground: string, background: string, minimum: number]> = [
-      ['the name in the header, a title', '--text-color-primary', '--background-color-subtle', 4.5],
-      ['the text of a step, Skip', '--text-color-secondary', '--background-color-subtle', 4.5],
-      ['Skip hovered', '--text-color-secondary', '--background-color-card', 4.5],
-      ['Back', '--text-color-primary', '--background-color-subtle', 4.5],
-      ['Back hovered', '--text-color-primary', '--background-color-card', 4.5],
-      ['the label of the primary button', '--text-color-on-welcome-primary', '--background-color-welcome-primary', 4.5],
-      ['the sentence of the demo', '--text-color-primary', '--background-color-card', 4.5],
-      ['the name typed in the blank', '--text-color-accent-strong', '--background-color-accent-selected', 4.5],
-      ['the name of an unselected Pack', '--text-color-primary', '--background-color-card', 4.5],
-      ['the number of Prompts of an unselected Pack', '--text-color-secondary', '--background-color-card', 4.5],
-      ['a Platform pill', '--text-color-secondary', '--background-color-card', 4.5],
-      ['the close glyph (non-text)', '--text-color-secondary', '--background-color-card', 3],
-      ['the close glyph hovered (non-text)', '--text-color-primary', '--background-color-accent-subtle', 3],
-      ['an inactive dot (non-text)', '--background-color-step-dot', '--background-color-subtle', 3],
-      ['the active dot (non-text)', '--background-color-accent', '--background-color-subtle', 3],
-      ['the border of Back (non-text)', '--border-color-input', '--background-color-subtle', 3],
-      ['the border of an unselected Pack (non-text)', '--border-color-input', '--background-color-subtle', 3],
-      ['the primary button against the frame (non-text)', '--background-color-welcome-primary', '--background-color-subtle', 3],
-      ['a focus outline on the frame (non-text)', '--outline-color-accent', '--background-color-subtle', 3],
-      ['the underline of the blank (non-text)', '--border-color-blank', '--background-color-card', 3]
-    ];
 
     for (const [mode, values] of Object.entries(tokens)) {
-      for (const [what, foreground, background, minimum] of pairs) {
+      for (const [what, foreground, background, minimum] of WELCOME_PAIRS) {
         expect(getContrastRatio(values[foreground], values[background]), `${what}, ${mode}`).toBeGreaterThanOrEqual(minimum);
       }
     }
@@ -677,3 +711,80 @@ describe('Welcome in light and dark', () => {
   });
 });
 // --- end Welcome in light and dark ---
+
+// --- The Color Contrast table of DESIGN_GUIDELINES (My-Prompt-Manager-bu9p) ---
+type Pair = [foreground: string, background: string, minimum: number];
+
+const GUIDELINES = path.resolve(__dirname, '../../../docs/DESIGN_GUIDELINES.md');
+
+/**
+ * Every pair of two tokens this file holds to a contrast, read from the tables its contrast tests loop over, not from
+ * their assertions: a contrast asserted inline, or a new table left out of this list, is not seen. The two contrast tests
+ * that hold no table add none: the hero Variable pill repeats a pair of WHATS_NEW_PAIRS, and a Pack's own colors are not
+ * tokens (the guidelines name its pairs under the table)
+ */
+const CHECKED_PAIRS: Pair[] = [
+  ...TEXT_LEVELS.flatMap(level => TEXT_SURFACES.map((surface): Pair => [`--text-color-${level}`, `--background-color-${surface}`, READABLE])),
+  ...TEXT_ON_FILLS.map(([text, background]): Pair => [`--text-color-${text}`, `--background-color-${background}`, READABLE]),
+  ...CONTROL_MARKS.map(([mark, background]): Pair => [mark, `--background-color-${background}`, STANDS_OUT]),
+  ...[...WHATS_NEW_PAIRS, ...WELCOME_STEPS_PAIRS, ...WELCOME_PAIRS].map(([, foreground, background, minimum]): Pair => [foreground, background, minimum])
+];
+
+/**
+ * The table of the guidelines' Color Contrast section: each color of a row's first column on each surface of its second,
+ * at the N:1 of its third. A row is a line of a table after its separator; its header and its last column, which says
+ * what the pair draws, can say anything. A row whose first two columns are not names in backticks, separated by commas,
+ * or whose third is not N:1, is returned as unread rather than skipped
+ */
+const readContrastTable = (): { pairs: Pair[]; unread: string[] } => {
+  const section = /^### Color Contrast\n([\s\S]*?)^#{1,3} /m.exec(readFileSync(GUIDELINES, 'utf8'))?.[1] ?? '';
+  const isNameList = (cell: string): boolean => /^`[^`]+`(?:, `[^`]+`)*$/.test(cell);
+  const names = (cell: string): string[] => [...cell.matchAll(/`([^`]+)`/g)].map(([, name]) => name);
+  const pairs: Pair[] = [];
+  const unread: string[] = [];
+  let pastSeparator = false;
+  for (const line of section.split('\n')) {
+    if (!line.startsWith('|')) {
+      pastSeparator = false;
+    } else if (/^\|[\s|:-]+\|$/.test(line)) {
+      pastSeparator = true;
+    } else if (pastSeparator) {
+      const [colors = '', surfaces = '', contrast = ''] = line.split('|').slice(1).map(cell => cell.trim());
+      const minimum = /^(\d+(?:\.\d+)?):1$/.exec(contrast)?.[1];
+      if (minimum === undefined || !isNameList(colors) || !isNameList(surfaces)) {
+        unread.push(line);
+      } else {
+        pairs.push(...names(colors).flatMap(color => names(surfaces).map((surface): Pair => [color, surface, Number(minimum)])));
+      }
+    }
+  }
+  return { pairs, unread };
+};
+
+/** A token as the guidelines write it: its class (--background-color-card is bg-card), or the variable when it has none */
+const asWritten = (token: string): string => token.replace(/^--background-color-/, 'bg-').replace(/^--(text|border|ring|outline)-color-/, '$1-');
+
+/** Each pair once, as "color on surface: N:1", at the highest contrast it is held to: a pair checked at 4.5:1 also passes 3:1 */
+const strictest = (pairs: Pair[]): string[] => {
+  const minimums = new Map<string, number>();
+  for (const [foreground, background, minimum] of pairs) {
+    const pair = `${asWritten(foreground)} on ${asWritten(background)}`;
+    minimums.set(pair, Math.max(minimum, minimums.get(pair) ?? 0));
+  }
+  return [...minimums].map(([pair, minimum]) => `${pair}: ${minimum}:1`).sort();
+};
+
+describe('The Color Contrast table of DESIGN_GUIDELINES', () => {
+  it('names every pair of two tokens this file holds to a contrast, at the contrast it is held to, and no other', () => {
+    const { pairs, unread } = readContrastTable();
+    const documented = strictest(pairs);
+    const checked = strictest(CHECKED_PAIRS);
+
+    // Soft, so a pair whose contrast differs shows on both sides, and an unread row beside what it leaves out
+    expect.soft(unread, 'rows of the Color Contrast table that name no pair: names in backticks, then N:1').toEqual([]);
+    expect.soft(documented.length, 'pairs read from the Color Contrast table').toBeGreaterThan(0);
+    expect.soft(checked.filter(pair => !documented.includes(pair)), 'checked here, missing from the Color Contrast table').toEqual([]);
+    expect.soft(documented.filter(pair => !checked.includes(pair)), 'named in the Color Contrast table, checked nowhere here').toEqual([]);
+  });
+});
+// --- end The Color Contrast table of DESIGN_GUIDELINES ---
