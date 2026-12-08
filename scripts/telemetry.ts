@@ -506,8 +506,8 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
     }
     const child = started(program, args, env);
     if (child instanceof Error) {
-      warn(`Could not start ${program}: ${child.message}\n`);
       settle(127);
+      warn(`Could not start ${program}: ${child.message}\n`);
       return;
     }
     running.child = child;

@@ -818,6 +818,19 @@ describe('with a directory', () => {
       expect(stopListeners()).toEqual(listeners);
     });
 
+    it('listens for no signal after a command name that cannot be one, even when its warning throws, and still exits 127 with its report', async () => {
+      const [output, listeners] = [written(), stopListeners()];
+      const throws = () => {
+        throw new Error('stderr is closed');
+      };
+
+      const code = await run([''], { ...ANSWERED, dir, now: NOW, write: output.write, warn: throws }).catch((error: unknown) => error);
+
+      expect(stopListeners()).toEqual(listeners);
+      expect(code).toBe(127);
+      expect(output.text()).toBe(NOTHING_CAME);
+    });
+
     it('says that nothing came from a command that sent nothing, and listens for no signal once it has ended', async () => {
       const [output, listeners] = [written(), stopListeners()];
 
@@ -845,11 +858,16 @@ describe('with a directory', () => {
       /** The same, counting its interrupts first: it ends a moment after the first, so that a second one would be counted. */
       const COUNTS = `let seen = 0; process.on('SIGINT', () => { seen += 1; require('node:fs').writeFileSync(process.env.TELEMETRY_TEST_COUNT_FILE, String(seen)); setTimeout(() => process.exit(0), 500); }); ${WAITS}`;
 
+      /** How long a test waits for the command's pid file: the time a loaded system can take to start the command */
+      const PID_FILE_WAIT_MS = 20000;
+
       /**
-       * Imported in the launcher before its script: once spawn() has started the command, the launcher writes the command's pid in its held
-       * file, then is held still, as a loaded system can hold it, until the test has sent its signal, about 10 s at most. The command writes
-       * its pid file meanwhile, so the signal comes before the launcher has run the line after spawn(). The hold sleeps: it uses no CPU. Only
-       * spawn() is replaced: the held file says that the launcher started its command through it, so that the window was forced.
+       * Imported in the launcher before its script: once spawn() has started the command, the launcher is held still, as a loaded system
+       * can hold it, until the test has sent its signal, or for PID_FILE_WAIT_MS by the clock: the hold starts after the test has begun to
+       * wait for the pid file, so it lasts until the test sends its signal or gives up. The command writes its pid file meanwhile, so the
+       * signal comes before the launcher has run the line after spawn(). The hold sleeps: it uses no CPU. Only spawn() is replaced. When the
+       * test's sent file ends the hold, the launcher writes the command's pid in its held file, and only then: the file says that the
+       * launcher started its command through spawn() and that the signal came during the hold, so that the window was forced.
        */
       const HELD_AFTER_SPAWN = `data:text/javascript,${encodeURIComponent(`
         import childProcess from 'node:child_process';
@@ -858,15 +876,36 @@ describe('with a directory', () => {
         const spawn = childProcess.spawn;
         childProcess.spawn = (...args) => {
           const child = spawn(...args);
-          writeFileSync(process.env.TELEMETRY_TEST_HELD_FILE, String(child.pid));
           const sleep = new Int32Array(new SharedArrayBuffer(4));
-          for (let held = 0; held < 10000 && !existsSync(process.env.TELEMETRY_TEST_SENT_FILE); held += 10) {
+          const until = performance.now() + ${PID_FILE_WAIT_MS};
+          let sent = existsSync(process.env.TELEMETRY_TEST_SENT_FILE);
+          while (!sent && performance.now() < until) {
             Atomics.wait(sleep, 0, 0, 10);
+            sent = existsSync(process.env.TELEMETRY_TEST_SENT_FILE);
+          }
+          if (sent) {
+            writeFileSync(process.env.TELEMETRY_TEST_HELD_FILE, String(child.pid));
           }
           return child;
         };
         syncBuiltinESMExports();
       `)}`;
+
+      /** The pid that `file` holds: 0 until the command has written it */
+      const pidIn = (file: string): number => (existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0);
+
+      /** Whether the process whose pid `file` holds runs: not while the file holds none, where `process.kill(0, 0)` would ask about the test's own process group */
+      const runs = (file: string): boolean => {
+        const pid = pidIn(file);
+        if (!Number.isInteger(pid) || pid <= 0) {
+          return false;
+        }
+        try {
+          return process.kill(pid, 0);
+        } catch {
+          return false;
+        }
+      };
 
       /**
        * The launcher as its own process, running `command`, in a session of its own: no terminal sends it a Ctrl-C, wherever the tests run.
@@ -914,11 +953,11 @@ describe('with a directory', () => {
             resolve();
           });
         });
-        const pidOf = (): number => (existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : 0);
+        const pidOf = (): number => pidIn(pidFile);
         return {
-          /** Sends `signal` to the launcher once the command runs, says so in a file, and resolves with the launcher's exit code once its output is all read. Fails at once when the signal stopped the launcher itself. */
+          /** Sends `signal` to the launcher once the command runs, then says so in a file, so that a hold the file ends is one the signal came in, and resolves with the launcher's exit code once its output is all read. Fails at once when the signal stopped the launcher itself. */
           stoppedBy: async (signal: NodeJS.Signals): Promise<number | null> => {
-            await expect.poll(pidOf, { timeout: 20000 }).toBeGreaterThan(0);
+            await expect.poll(pidOf, { timeout: PID_FILE_WAIT_MS }).toBeGreaterThan(0);
             launcher.kill(signal);
             writeFileSync(sentFile, signal);
             const [code, killedBy] = await ended;
@@ -926,19 +965,23 @@ describe('with a directory', () => {
             await closed;
             return code;
           },
-          commandRuns: (): boolean => {
-            try {
-              return process.kill(pidOf(), 0);
-            } catch {
-              return false;
-            }
-          },
+          commandRuns: (): boolean => runs(pidFile),
           output: () => Buffer.concat(output).toString('utf8'),
           interrupts: () => readFileSync(countFile, 'utf8'),
-          /** Whether the launcher was held right after it started the command that wrote the pid file: see HELD_AFTER_SPAWN */
-          heldAfterStarting: (): boolean => existsSync(heldFile) && Number(readFileSync(heldFile, 'utf8')) === pidOf()
+          /** Whether the test's signal came while the launcher was held right after it started the command that wrote the pid file: see HELD_AFTER_SPAWN */
+          signalledWhileHeld: (): boolean => existsSync(heldFile) && Number(readFileSync(heldFile, 'utf8')) === pidOf()
         };
       };
+
+      it('says that the command runs only once its pid file names a process that runs', () => {
+        const pidFile = path.join(dir, 'pid');
+
+        expect(runs(pidFile)).toBe(false);
+        writeFileSync(pidFile, '');
+        expect(runs(pidFile)).toBe(false);
+        writeFileSync(pidFile, String(process.pid));
+        expect(runs(pidFile)).toBe(true);
+      });
 
       it('passes SIGTERM on to the command, and still reports', async () => {
         const session = launched(WAITS);
@@ -960,7 +1003,7 @@ describe('with a directory', () => {
         const session = launched(COUNTS, HELD_AFTER_SPAWN);
 
         expect(await session.stoppedBy('SIGINT')).toBe(0);
-        expect(session.heldAfterStarting(), 'the launcher was not held after it started its command, so the signal did not come early').toBe(true);
+        expect(session.signalledWhileHeld(), 'the signal did not come while the launcher was held right after it started its command, so it did not come early').toBe(true);
         expect(session.interrupts()).toBe('1');
         expect(session.output()).toBe(NOTHING_CAME);
       }, 30000);
