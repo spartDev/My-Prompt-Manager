@@ -10,7 +10,7 @@ inclusion: always
 
 ### ALWAYS Do
 - **Keep Prompt text Verbatim** (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`): Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission.
-- **Use `StorageManager` singleton** for ALL Chrome storage operations
+- **Write the `prompts` and `categories` keys, and the `settings` key, only through `StorageManager`** (`src/services/storage.ts`): its writers admit the text and hold those keys' locks. Every other key is written directly by the one module that owns it (table in `docs/SERVICES_AND_HOOKS.md`). The content script never loads `StorageManager` (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`, "Existing data"; `src/services/siteSettings.ts`): it reads `chrome.storage.local` directly and writes nothing, the Prompts and Categories with `getPrompts()` and `getCategories()` (`src/content/utils/storage.ts`), the theme in `src/content/utils/theme-manager.ts`, the Site settings through `src/services/siteSettings.ts`, and the icon placement repairs through `src/services/iconPlacementRepairs.ts` and `src/content/core/placement-repair.ts`.
 - **Co-locate tests** in `__tests__/` directories next to source files
 - **Extend `PlatformStrategy`** for new AI platform support
 - **Define explicit return types** for async functions
@@ -22,7 +22,7 @@ inclusion: always
 - **Components without tests** - every component needs corresponding tests
 - **Class components** - functional components with hooks only
 - **Skip useEffect cleanup** - always prevent memory leaks
-- **Direct Chrome storage calls** - use StorageManager singleton
+- **Write the `prompts`, `categories` or `settings` key directly, or load `StorageManager` in the content script** - see the storage rule under ALWAYS Do
 
 ## Architecture Patterns (Required)
 
@@ -30,7 +30,7 @@ inclusion: always
 **When**: Adding support for new AI platforms (Claude, ChatGPT, etc.)
 **Location**: `src/content/platforms/[platform]-strategy.ts`
 **Steps**:
-1. Extend the base class that `docs/PLATFORM_INTEGRATION.md` (Step 1) picks, in this order: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) for a Lexical editor, even on a React page; `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) for a textarea React manages; otherwise `PlatformStrategy` (`src/content/platforms/base-strategy.ts`)
+1. Extend the base class that `docs/PLATFORM_INTEGRATION.md` ("Step 1: Choose Your Base Class") picks, in this order: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) for a Lexical editor, even on a React page; `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) for a textarea React manages; otherwise `PlatformStrategy` (`src/content/platforms/base-strategy.ts`)
 2. Implement the abstract methods the base class leaves: `canHandle()`, `getSelectors()`, and `insert()` unless it is a `LexicalStrategy`
 3. Register it: add the class to `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`) and the Platform, with its `strategyClass`, to `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`); `PlatformManager` builds its `STRATEGY_REGISTRY` from the two
 4. Add platform-specific tests
@@ -42,7 +42,7 @@ The full steps, among them the manifest hosts and the icon's anchors in the Plat
 **When**: All data operations and business logic
 **Location**: `src/services/[serviceName].ts`
 **Rules**:
-- ALL Chrome storage operations MUST go through `StorageManager` singleton
+- Write the `prompts` and `categories` keys, and the `settings` key, only through `StorageManager`; a key of your own is written directly by your service: add it to the table of owners in `docs/SERVICES_AND_HOOKS.md`
 - Handle storage quota limits (warn at 80%)
 - Keep ALL business logic out of UI components
 - Implement comprehensive error handling

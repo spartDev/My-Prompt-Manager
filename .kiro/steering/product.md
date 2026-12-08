@@ -23,7 +23,7 @@ inclusion: always
 ## Platform Integration Strategy
 
 ### Supported AI Platforms
-- **Primary Targets**: Claude.ai, ChatGPT.com, Perplexity.ai, Mistral.ai, Gemini
+- **Built-in Platforms**: the entries of `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`)
 - **Custom Sites**: User-configurable AI platforms via visual element picker
 - **Integration Approach**: Non-intrusive icons that blend with platform design
 - **Fallback Strategy**: Default insertion behavior for unsupported platforms
