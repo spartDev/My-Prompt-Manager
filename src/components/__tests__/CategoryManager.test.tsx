@@ -546,6 +546,81 @@ describe('CategoryManager', () => {
     });
   });
 
+  // My-Prompt-Manager-zqfe: App asks it as Undo leaves with its Notification, the keyboard on the document
+  describe('the keyboard of an Undo, while the Category comes back (restoringId)', () => {
+    const withoutIdeas = [baseCategories[0], baseCategories[2]];
+
+    it('the list of Categories takes it as it is asked; the Category back, its row takes it and the landing is done', () => {
+      const onRestoreLanded = vi.fn();
+      const { rerender, props } = renderManager({ categories: withoutIdeas, restoringId: 'ideas', onRestoreLanded });
+
+      expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+      expect(onRestoreLanded).not.toHaveBeenCalled();
+
+      rerender(<CategoryManager {...props} categories={[...baseCategories]} />);
+
+      expect(screen.getByRole('button', { name: 'Edit category Ideas' })).toHaveFocus();
+      expect(onRestoreLanded).toHaveBeenCalledTimes(1);
+    });
+
+    it('with the keyboard on an element as it is asked, nothing moves, then or as the Category comes back', () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        elsewhere.focus();
+        const onRestoreLanded = vi.fn();
+        const { rerender, props } = renderManager({ categories: withoutIdeas, restoringId: 'ideas', onRestoreLanded });
+
+        expect(elsewhere).toHaveFocus();
+
+        rerender(<CategoryManager {...props} categories={[...baseCategories]} />);
+
+        expect(elsewhere).toHaveFocus();
+        expect(onRestoreLanded).toHaveBeenCalledTimes(1);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it('the first Category of the user\'s back behind a Category sheet opened meanwhile: the sheet closed, "Add category" has the keyboard', async () => {
+      const onRestoreLanded = vi.fn();
+      const { user, rerender, props } = renderManager({ categories: [baseCategories[0]], restoringId: 'ideas', onRestoreLanded });
+      expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => { expect(dialog).toContainElement(document.activeElement as HTMLElement); });
+
+      // The Category back behind the sheet: its row is out of reach, the keyboard stays in the sheet
+      rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} />);
+      expect(onRestoreLanded).toHaveBeenCalledTimes(1);
+      // App's landing done
+      rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} restoringId={null} />);
+      expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+      await user.keyboard('{Escape}');
+      await sheetGone();
+
+      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    });
+
+    it('the first Category of the user\'s back with the keyboard moved out of the empty Categories meanwhile: it stays there, "Add category" does not take it', async () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        const { rerender, props } = renderManager({ categories: [baseCategories[0]], restoringId: 'ideas' });
+        expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+        act(() => { elsewhere.focus(); });
+
+        rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} />);
+        rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} restoringId={null} />);
+
+        expect(elsewhere).toHaveFocus();
+      } finally {
+        elsewhere.remove();
+      }
+    });
+  });
+
   describe('closing', () => {
     it.each([
       ['Escape', async (user: ReturnType<typeof userEvent.setup>) => { await user.keyboard('{Escape}'); }],

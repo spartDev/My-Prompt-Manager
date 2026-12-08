@@ -17,6 +17,10 @@
  *   after the deletion failing. Error Loading Data shows with the keyboard on Try again, its ring drawn
  *   whole (My-Prompt-Manager-648m, AC1); Enter on it brings the Categories back, the keyboard on their
  *   tab, selected.
+ * - An Undo of that deletion, from the keyboard (My-Prompt-Manager-zqfe, AC2): in Categories, the read
+ *   of the Prompts after the Undo failing, Error Loading Data shows with the keyboard on Try again, its
+ *   ring drawn whole; over Error Loading Data (the read after the deletion failing), Try again takes the
+ *   keyboard as Undo leaves, and the Category's row as Categories come back with the Undo's read.
  * - The Welcome's exit with Packs (Skip, then Enter on "Add 9 prompts", the read of the Prompts after
  *   the add failing): Error Loading Data shows with the keyboard on Try again, its ring drawn whole
  *   (My-Prompt-Manager-648m, AC1); Enter on it brings the Library, the keyboard on the first card's
@@ -29,7 +33,7 @@
  *   the Library on Never used, the keyboard on its pill. The reads are armed once Review has the
  *   keyboard, so the opening's and Analytics' reads go through.
  * - In each, the document never has the keyboard from the press of Try again on, and in the ones above
- *   from the press of Delete, "Add 9 prompts" or Review on: an in-page probe (tests/e2e/utils/
+ *   from the press of Delete, "Add 9 prompts", Undo or Review on: an in-page probe (tests/e2e/utils/
  *   keyboardProbe.ts) reads document.activeElement at every animation frame and at every change of the
  *   document. The keyboard moves in the commit that shows its control (layout effects of App,
  *   LibraryFilterBar, LibraryView and TabBar). The probe sees a move put back in a passive effect only
@@ -64,8 +68,9 @@
  * (the Library after the held read was refused), try-again-after-category-deletion-<theme>.png and
  * try-again-after-welcome-exit-<theme>.png (Error Loading Data as the user's action brings it, the
  * keyboard on Try again), review-read-under-way-<theme>.png (the Library while Review's read runs, the
- * keyboard on the Never used pill) and try-again-after-review-<theme>.png (Error Loading Data after
- * Review's read was refused, the keyboard on Try again).
+ * keyboard on the Never used pill), try-again-after-review-<theme>.png (Error Loading Data after
+ * Review's read was refused, the keyboard on Try again) and try-again-after-undo-<theme>.png (Error
+ * Loading Data after an Undo's read was refused, the keyboard on Try again).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -117,24 +122,26 @@ interface ReadFailure {
 
 /**
  * The reads of the Prompts to fail: how many, and from when, the opening, a resolved write carrying
- * `afterWriteOf`, or, `armed`, once the test arms them (armTheReads); with `holdNext`, the read after
- * them waits until the test lets it go
+ * `afterWriteOf` (the `afterWrites`-th one, the first when unset), or, `armed`, once the test arms them
+ * (armTheReads); with `holdNext`, the read after them waits until the test lets it go
  */
 interface ReadsToFail {
   message: string;
   count: number;
   afterWriteOf?: 'prompts' | 'categories';
+  afterWrites?: number;
   armed?: boolean;
   holdNext?: boolean;
 }
 
 /**
  * In the page, before its own scripts: the next `count` reads of the Prompts reject, from the opening,
- * or once a set carrying `afterWriteOf` has resolved (the Packs added, a Category deleted). Every other
- * read and write goes through
+ * or once the `afterWrites`-th set carrying `afterWriteOf` has resolved (the Packs added, a Category
+ * deleted, the Undo of that deletion). Every other read and write goes through
  */
-const failThePromptsReads = ({ message, count, afterWriteOf, armed = false, holdNext = false }: ReadsToFail): void => {
+const failThePromptsReads = ({ message, count, afterWriteOf, afterWrites = 1, armed = false, holdNext = false }: ReadsToFail): void => {
   const state: ReadFailure = { failing: afterWriteOf === undefined && !armed, rejected: 0, rejectedAt: [], held: false };
+  let writes = 0;
   (window as Window & { __promptsReads?: ReadFailure }).__promptsReads = state;
   const local = chrome.storage.local;
   const get = local.get.bind(local) as (keys?: unknown) => Promise<Record<string, unknown>>;
@@ -146,7 +153,10 @@ const failThePromptsReads = ({ message, count, afterWriteOf, armed = false, hold
   patched.set = (items) => {
     const written = set(items);
     if (afterWriteOf !== undefined && Object.keys(items).includes(afterWriteOf)) {
-      written.then(() => { state.failing = true; }, () => undefined);
+      writes += 1;
+      if (writes === afterWrites) {
+        written.then(() => { state.failing = true; }, () => undefined);
+      }
     }
     return written;
   };
@@ -286,6 +296,17 @@ const tabToTryAgain = async (page: Page): Promise<Locator> => {
   }
   await expect(tryAgain).toBeFocused();
   return tryAgain;
+};
+
+/** A keyboard user's way to the Notification's Undo: Tab, from where the keyboard is, until Undo has it */
+const tabToUndo = async (page: Page): Promise<Locator> => {
+  const undo = page.getByTestId('toast').getByRole('button', { name: 'Undo', exact: true });
+  await expect(undo).toBeVisible();
+  for (let presses = 0; presses < 8 && !(await undo.evaluate((element) => element === document.activeElement)); presses++) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(undo).toBeFocused();
+  return undo;
 };
 
 /**
@@ -434,6 +455,63 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       expect(await tab.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
       expect(await rejectedReads(page)).toBe(1);
       await expectNeverOnTheDocument(page, `Try again, then the Categories tab (${theme})`);
+    });
+
+    // My-Prompt-Manager-zqfe, AC2: Undo leaves with its Notification; the keyboard it had lands on the
+    // list of Categories, then on the Category's row, which leaves with the screen when the read the
+    // Undo starts is refused. On main it was on the document from the press of Undo, and Try again did
+    // not take it
+    test(`an Undo from the keyboard, in Categories, the Prompts read after it failing (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; never on the document`, async ({ page, storage, extensionId }) => {
+      await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+      // The second write of the Categories is the Undo's, the first the deletion's
+      await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'categories', afterWrites: 2 });
+      await expect(page.getByTestId('prompt-card')).toHaveCount(PROMPTS.length);
+      await page.getByTestId('tab-categories').press('Enter');
+      await page.getByRole('button', { name: 'Edit category Work', exact: true }).press('Enter');
+      await page.getByRole('dialog', { name: 'Edit category', exact: true }).getByRole('button', { name: /delete/i }).press('Enter');
+      await expect(page.getByTestId('toast')).toContainText('Category deleted');
+      const undo = await tabToUndo(page);
+      expect(await rejectedReads(page)).toBe(0);
+      await watchTheKeyboard(page);
+
+      await undo.press('Enter');
+
+      // The Category back in storage, the read of the Prompts after it refused: Error Loading Data over
+      // Categories, Try again with the keyboard (My-Prompt-Manager-648m)
+      const tryAgain = page.getByRole('button', { name: 'Try again' });
+      await expect(page.getByRole('heading', { name: ERROR_TITLE })).toBeVisible();
+      expect(await rejectedReads(page)).toBe(1);
+      expect((await storage.getCategories()).map((category) => category.name)).toContain('Work');
+      // Shot before the assertions, so a build that leaves the keyboard on the document still shows it
+      await animationsDone(page);
+      await page.mouse.move(2, HEIGHT - 2);
+      await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `try-again-after-undo-${theme}.png`) });
+      await expectTryAgainRingWhole(page, tryAgain, theme, 'after an Undo');
+      await expectNeverOnTheDocument(page, `Try again, after an Undo whose read failed (${theme})`);
+    });
+
+    test(`an Undo from the keyboard over Error Loading Data, the Prompts read after the deletion failing (${theme}): Try again takes the keyboard as Undo leaves; the Undo's read takes the screen away, and the Category's row has the keyboard as Categories show; never on the document`, async ({ page, storage, extensionId }) => {
+      await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+      await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'categories' });
+      await expect(page.getByTestId('prompt-card')).toHaveCount(PROMPTS.length);
+      await page.getByTestId('tab-categories').press('Enter');
+      await page.getByRole('button', { name: 'Edit category Work', exact: true }).press('Enter');
+      await page.getByRole('dialog', { name: 'Edit category', exact: true }).getByRole('button', { name: /delete/i }).press('Enter');
+      const tryAgain = page.getByRole('button', { name: 'Try again' });
+      await expect(page.getByRole('heading', { name: ERROR_TITLE })).toBeVisible();
+      await expect(tryAgain).toBeFocused();
+      const undo = await tabToUndo(page);
+      await watchTheKeyboard(page);
+
+      await undo.press('Enter');
+
+      const row = page.getByRole('button', { name: 'Edit category Work', exact: true });
+      await expect(row).toBeFocused();
+      await expect(page.getByRole('heading', { name: ERROR_TITLE })).toHaveCount(0);
+      expect(await row.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+      expect(await rejectedReads(page)).toBe(1);
+      await expectNeverOnTheDocument(page, `Try again, then Work's row, after an Undo over Error Loading Data (${theme})`);
     });
 
     test(`the Welcome's exit with Packs, the Prompts read after the add failing (${theme}): Error Loading Data shows with the keyboard on Try again, its ring drawn whole; Enter on it brings the Library, the keyboard on the first card's Copy; never on the document`, async ({ page, storage, extensionId }) => {
