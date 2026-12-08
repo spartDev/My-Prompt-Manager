@@ -81,18 +81,6 @@ export interface StorageData {
   settings: Settings;
 }
 
-// Form data interfaces for components
-export interface PromptFormData {
-  title: string;
-  content: string;
-  category: string;
-}
-
-export interface CategoryFormData {
-  name: string;
-  color?: string;
-}
-
 // Custom site interface for site integration
 export interface CustomSite {
   hostname: string;
