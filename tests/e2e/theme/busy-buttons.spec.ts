@@ -1,9 +1,10 @@
 /**
  * E2E: busy buttons that keep the keyboard (My-Prompt-Manager-tg6l), on the built extension: Import in
- * Settings while a Backup is restored, and a starter Category of the empty Categories while it is
- * created. chrome.storage.local is patched from the page's first script: once the test names a key,
- * the next write of it (`prompts` for Import, `categories` for a starter) waits until the test lets it
- * go, so the busy state lasts as long as the test reads it.
+ * Settings while a Backup is restored, a starter Category of the empty Categories while it is created,
+ * and the radios of Settings' "Open in" while the mode chosen is saved (My-Prompt-Manager-njhs).
+ * chrome.storage.local is patched from the page's first script: once the test names a key, the next
+ * write of it (`prompts` for Import, `categories` for a starter, `interfaceMode` for "Open in") waits
+ * until the test lets it go, so the busy state lasts as long as the test reads it.
  *
  * While it waits, the control follows the Loading State of docs/DESIGN_GUIDELINES.md: the spinner and
  * its busy name, aria-disabled and never disabled, the keyboard on it, the busy cursor and no hover
@@ -13,8 +14,8 @@
  * page's focused element before its busy state is asserted, so a build that dims it reports its ratio.
  *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
- * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png
- * and starter-busy-<surface>-<theme>.png.
+ * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
+ * starter-busy-<surface>-<theme>.png and open-in-busy-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -39,10 +40,10 @@ const SURFACES = [
   { name: 'sidepanel-320', file: 'sidepanel', width: 320, height: 600 }
 ] as const;
 
-/** Import's fill and a starter's border, which a hover must not change while busy */
+/** Import's fill, a starter's border and the label of a radio not chosen (text-tertiary), which a hover must not change while busy */
 const COLORS = {
-  light: { card: 'rgb(255, 255, 255)', border: 'rgb(236, 230, 245)' },
-  dark: { card: 'rgb(35, 28, 52)', border: 'rgb(53, 44, 76)' }
+  light: { card: 'rgb(255, 255, 255)', border: 'rgb(236, 230, 245)', tertiary: 'rgb(111, 103, 135)' },
+  dark: { card: 'rgb(35, 28, 52)', border: 'rgb(53, 44, 76)', tertiary: 'rgb(163, 154, 187)' }
 } as const;
 
 const PROMPTS = [
@@ -84,7 +85,7 @@ const holdTheNextWrite = (): void => {
   };
 };
 
-const holdNextWriteOf = (page: Page, key: 'prompts' | 'categories'): Promise<void> =>
+const holdNextWriteOf = (page: Page, key: 'prompts' | 'categories' | 'interfaceMode'): Promise<void> =>
   page.evaluate((name) => {
     const state = (window as Window & { __heldWrite?: HeldWrite }).__heldWrite;
     if (state) {
@@ -139,9 +140,25 @@ const pressWithThePointer = async (locator: Locator): Promise<void> => {
   await locator.page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 };
 
-/** Whether `locator` is under the pointer, and its color `property` there */
-const underThePointer = (locator: Locator, property: 'background-color' | 'border-top-color') => () =>
-  locator.evaluate((element, name) => ({ hovered: element.matches(':hover'), color: getComputedStyle(element).getPropertyValue(name) }), property);
+/**
+ * Whether `locator` is under the pointer, and its color `property` there once its own transitions have
+ * ended: a hover change read mid-transition could still be near the color at rest
+ */
+const underThePointer = (locator: Locator, property: 'background-color' | 'border-top-color' | 'color') => () =>
+  locator.evaluate(async (element, name) => {
+    await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
+    return { hovered: element.matches(':hover'), color: getComputedStyle(element).getPropertyValue(name) };
+  }, property);
+
+/** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
+const opacityDown = (locator: Locator): Promise<number> =>
+  locator.evaluate((element) => {
+    let product = 1;
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      product *= Number(getComputedStyle(node).opacity);
+    }
+    return product;
+  });
 
 test.describe('Busy buttons that keep the keyboard', () => {
   test.beforeAll(async () => {
@@ -238,6 +255,67 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(page.getByTestId('category-row')).toHaveCount(2);
         await expect(page.getByRole('button', { name: 'Add category' })).toBeFocused();
         expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Uncategorized', 'Work']);
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`"Open in" while the mode chosen is saved (${surface.name}, ${theme}): the spinner, every radio aria-disabled and at full strength, the keyboard on the one moved to, its ring whole and 3:1 or more; a press or an arrow does nothing; then the mode saved, locked a while, then free`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        await page.getByTestId('tab-settings').click();
+        await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+
+        // A keyboard user on Popup, the mode chosen, ArrowRight: the keyboard and the choice move to Side panel
+        const modes = page.getByRole('radiogroup', { name: 'Open in' });
+        const popup = modes.getByRole('radio', { name: 'Popup' });
+        const sidePanel = modes.getByRole('radio', { name: 'Side panel' });
+        await expect(popup).toHaveAttribute('aria-checked', 'true');
+        await popup.focus();
+        await holdNextWriteOf(page, 'interfaceMode');
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        // Measured first, as the focused element: a dimmed build reports its ratio here
+        const label = `Side panel busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        await expect(sidePanel).toBeFocused();
+        await expect(modes).toHaveAttribute('aria-disabled', 'true');
+        await expect(page.getByTestId('interface-mode-spinner')).toBeVisible();
+        expectFullStrength(measured, label);
+        // Every radio waits, at full strength, none dimmed
+        for (const [name, radio] of [['Popup', popup], ['Side panel', sidePanel]] as const) {
+          await expect(radio, name).toHaveAttribute('aria-disabled', 'true');
+          expect(await radio.evaluate((element) => (element as HTMLButtonElement).disabled), name).toBe(false);
+          expect.soft(await opacityDown(radio), `${name} (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+          await expect.soft(radio, name).toHaveCSS('cursor', 'wait');
+        }
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `open-in-busy-${surface.name}-${theme}.png`) });
+
+        // No hover change, and an arrow or a press does nothing: no other write, the keyboard kept until the pointer takes it
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('Home');
+        await expect(sidePanel).toBeFocused();
+        await readWhileHovering(sidePanel, underThePointer(sidePanel, 'color')).toEqual({ hovered: true, color: COLORS[theme].tertiary });
+        await pressWithThePointer(sidePanel);
+        await expect(sidePanel).toBeFocused();
+        await pressWithThePointer(popup);
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+        await expect(popup).toHaveAttribute('aria-checked', 'true');
+
+        await releaseTheHeldWrite(page);
+
+        // Saved: Side panel chosen, the control still locked a while, the spinner beside it, every radio at full strength
+        await expect(sidePanel).toHaveAttribute('aria-checked', 'true');
+        expect(await modes.getAttribute('aria-disabled'), `"Open in" locked after the save (${surface.name}, ${theme})`).toBe('true');
+        for (const [name, radio] of [['Popup', popup], ['Side panel', sidePanel]] as const) {
+          expect.soft(await opacityDown(radio), `${name} locked after the save (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+        }
+        await expect(page.getByTestId('interface-mode-spinner')).toBeVisible();
+        await expect.poll(async () => (await storage.get<{ interfaceMode?: string }>('interfaceMode')).interfaceMode).toBe('sidepanel');
+
+        // Then free: the radios take the pointer cursor back
+        await expect(modes).not.toHaveAttribute('aria-disabled', { timeout: 10_000 });
+        await expect(sidePanel).not.toHaveAttribute('aria-disabled');
+        await expect(sidePanel).toHaveCSS('cursor', 'pointer');
         expect((await heldWrites(page))?.writes).toBe(1);
       });
     }
