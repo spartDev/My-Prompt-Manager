@@ -3,6 +3,7 @@ import { useActionState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 import { findPresetColor, PRESET_COLORS, swatchTextColor } from '../constants/colors';
+import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
 import { cn, formatCount, toError } from '../utils';
@@ -13,7 +14,12 @@ export interface CategorySheetProps {
   open: boolean;
   /** Another dialog is on top (the delete confirmation): the sheet is inert and lets go of the keyboard until it closes */
   paused?: boolean;
-  /** Edit mode: a deletion of the Category runs. The sheet is frozen until it ends, as during its own create or save */
+  /**
+   * Edit mode: a deletion of the Category runs, Delete reading "Deleting...". The sheet is frozen until
+   * it ends, as during its own create or save. When it worked, its end comes with the sheet closed, in
+   * the same task; when it failed, with the sheet still open. An end with the sheet still open is taken
+   * as a failure: its busy state is held, the sheet frozen, until RETRY_FAILURE_HOLD_MS after it started
+   */
   deleting?: boolean;
   name: string;
   color: string;
@@ -21,11 +27,18 @@ export interface CategorySheetProps {
   promptCount?: number;
   onNameChange: (name: string) => void;
   onColorChange: (color: string) => void;
-  /** Creates or saves the Category; rejects with the reason to show when it is refused */
+  /**
+   * Creates or saves the Category; rejects with the reason to show when it is refused. Create or Save
+   * reads "Creating..." or "Saving..." until it settles, and a rejection holds that busy state, frozen,
+   * until RETRY_FAILURE_HOLD_MS after the press: the reason then shows under the name, with the idle button
+   */
   onSubmit: () => Promise<void>;
-  /** Edit mode: deletes the Category */
+  /** Edit mode: asks for the deletion of the Category, which `deleting` then reports */
   onDelete?: () => void;
-  /** Closes without saving (Escape, the backdrop, the close button, Cancel); not called while a create or save runs */
+  /**
+   * Closes without saving (Escape, the backdrop, the close button, Cancel); not called while a create,
+   * save or deletion runs, nor while the hold of its failure lasts
+   */
   onClose: () => void;
 }
 
@@ -39,6 +52,14 @@ const CloseIcon = (
   <svg viewBox="0 0 24 24" className="size-3.5 fill-none stroke-current" strokeWidth={2.6} strokeLinecap="round" aria-hidden="true">
     <path d="M6 6l12 12M18 6 6 18" />
   </svg>
+);
+
+/** A busy button's content (Loading State): the spinner, in its label's color and not read out, then its busy name */
+const busyLabel = (label: string) => (
+  <span className="flex items-center justify-center gap-2">
+    <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+    {label}
+  </span>
 );
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -81,29 +102,58 @@ const CategorySheet: FC<CategorySheetProps> = ({
   // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen
   const selectedPreset = findPresetColor(color)?.value;
 
-  // The action reads these when it runs, which can be after a later render (actions queue up)
-  const latestRef = useRef({ name, blank, open, deleting, onSubmit });
+  // Create/Save and Delete keep the keyboard while their write runs: the Loading State of
+  // docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the start (useBusyButton)
+  const { run: runSubmit } = useBusyButton();
+  const { busy: deletionHeld, run: runDeletion } = useBusyButton();
+  // The deletion is CategoryManager's: `deleting` says when it starts and ends, and the sheet still
+  // open at its end says it failed. Only its busy state is held: its failure Notification is App's,
+  // shown at once
+  const endDeletion = useRef<((result: BusyResult) => void) | null>(null);
   useEffect(() => {
-    latestRef.current = { name, blank, open, deleting, onSubmit };
-  }, [name, blank, open, deleting, onSubmit]);
+    if (deleting) {
+      if (!endDeletion.current) {
+        void runDeletion(() => new Promise<BusyResult>((resolve) => { endDeletion.current = resolve; }));
+      }
+      return;
+    }
+    endDeletion.current?.(open ? () => undefined : undefined);
+    endDeletion.current = null;
+  }, [deleting, open, runDeletion]);
+  // Delete is busy from the deletion's start until it ends, or its failure's hold has passed
+  const deletionBusy = deleting || deletionHeld;
 
-  const [refusal, submitAction, isPending] = useActionState(
+  // The action reads these when it runs, which can be after a later render (actions queue up)
+  const latestRef = useRef({ name, blank, open, deletionBusy, onSubmit });
+  useEffect(() => {
+    latestRef.current = { name, blank, open, deletionBusy, onSubmit };
+  }, [name, blank, open, deletionBusy, onSubmit]);
+
+  const [refusal, submitAction, submitting] = useActionState(
     async (previous: Refusal | null): Promise<Refusal | null> => {
       const latest = latestRef.current;
       // An empty name does nothing, nor does a submit once the sheet is closing or its Category going
-      if (latest.blank || !latest.open || latest.deleting) {return previous;}
-      try {
-        await latest.onSubmit();
-        return null;
-      } catch (err) {
-        return { name: latest.name, message: toError(err).message || 'Failed to save category' };
-      }
+      if (latest.blank || !latest.open || latest.deletionBusy) {return previous;}
+      // The hook's own busy state, set inside the action, would wait for the action's end to show:
+      // `submitting` is the busy state shown. It lasts as long as run, a refusal's hold included, and
+      // the refusal is the action's state, so it comes with the idle button
+      let refused: Refusal | null = null;
+      await runSubmit(async (): Promise<BusyResult> => {
+        try {
+          await latest.onSubmit();
+          return undefined;
+        } catch (err) {
+          const reason = { name: latest.name, message: toError(err).message || 'Failed to save category' };
+          return () => { refused = reason; };
+        }
+      });
+      return refused;
     },
     null
   );
   const shownRefusal = refusal?.name === name ? refusal.message : null;
   // A create, save or deletion runs: it holds the draft, so the sheet is frozen until it ends
-  const busy = isPending || deleting;
+  const busy = submitting || deletionBusy;
 
   // While one runs, closing would look like cancelling it: the sheet waits for it to end
   const dismiss = () => {
@@ -231,22 +281,29 @@ const CategorySheet: FC<CategorySheetProps> = ({
             })}
           </div>
 
+          {/* Busy, Delete and Create/Save keep the keyboard at full strength, the busy cursor and no hover
+              or press change (Loading State); the one pressed shows the spinner and its busy name. At 320 px
+              the row stays within the sheet's content box: Cancel is pushed right by its margin, not a
+              spacer and its gap, and the busy button gives 4px a side of its padding to the spinner */}
           <div className="flex items-center gap-2">
             {isEdit && onDelete && (
               <button
                 type="button"
                 onClick={handleDelete}
                 aria-disabled={busy ? true : undefined}
-                className="h-10 px-2 rounded-lg text-sm font-bold text-danger hover:bg-danger-subtle transition-colors focus-danger"
+                className={cn(
+                  'h-10 rounded-lg text-sm font-bold text-danger transition-colors focus-danger',
+                  deletionBusy ? 'px-1' : 'px-2',
+                  busy ? 'cursor-wait' : 'hover:bg-danger-subtle'
+                )}
               >
-                Delete
+                {deletionBusy ? busyLabel('Deleting...') : 'Delete'}
               </button>
             )}
-            <span className="flex-1" />
             <button
               type="button"
               onClick={dismiss}
-              className="h-11 px-[18px] rounded-full border border-strong bg-card text-sm font-bold text-secondary hover:bg-muted transition-colors focus-secondary"
+              className="ms-auto h-11 px-[18px] rounded-full border border-strong bg-card text-sm font-bold text-secondary hover:bg-muted transition-colors focus-secondary"
             >
               Cancel
             </button>
@@ -255,15 +312,16 @@ const CategorySheet: FC<CategorySheetProps> = ({
               aria-disabled={blank || busy ? true : undefined}
               onClick={handlePrimaryClick}
               className={cn(
-                'h-11 px-[22px] rounded-full text-sm font-bold transition-[background-color,color,box-shadow,scale] duration-200 focus-primary',
+                'h-11 rounded-full text-sm font-bold transition-[background-color,color,box-shadow,scale] duration-200 focus-primary',
+                submitting ? 'px-[18px]' : 'px-[22px]',
                 // Unavailable while the name is blank, by its colors: an opacity would dim the focus ring it
                 // keeps (DESIGN_GUIDELINES, Unavailable State). Busy, it keeps its full colors
                 blank
                   ? 'bg-accent-unavailable text-on-accent-unavailable cursor-default'
-                  : 'bg-accent text-on-accent shadow-sm hover:bg-accent-hover active:scale-95'
+                  : cn('bg-accent text-on-accent shadow-sm', busy ? 'cursor-wait' : 'hover:bg-accent-hover active:scale-95')
               )}
             >
-              {isEdit ? 'Save' : 'Create'}
+              {submitting ? busyLabel(isEdit ? 'Saving...' : 'Creating...') : (isEdit ? 'Save' : 'Create')}
             </button>
           </div>
         </form>

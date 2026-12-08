@@ -1,28 +1,35 @@
 /**
  * E2E: busy buttons that keep the keyboard (My-Prompt-Manager-tg6l), on the built extension: Import in
  * Settings while a Backup is restored, a starter Category of the empty Categories while it is created,
- * and the radios of Settings' "Open in" while the mode chosen is saved (My-Prompt-Manager-njhs).
- * chrome.storage.local is patched from the page's first script: once the test names a key, the next
- * write of it (`prompts` for Import, `categories` for a starter, `interfaceMode` for "Open in") waits
- * until the test lets it go, so the busy state lasts as long as the test reads it.
+ * the radios of Settings' "Open in" while the mode chosen is saved (My-Prompt-Manager-njhs), and the
+ * Category sheet's Create, Save and Delete while the Category is created, saved or deleted
+ * (My-Prompt-Manager-f4r4). chrome.storage.local is patched from the page's first script: once the
+ * test names a key, the next write of it (`prompts` for Import, `categories` for a starter and the
+ * sheet, `interfaceMode` for "Open in") waits until the test lets it go, so the busy state lasts as
+ * long as the test reads it.
  *
  * While it waits, the control follows the Loading State of docs/DESIGN_GUIDELINES.md: the spinner and
  * its busy name, aria-disabled and never disabled, the keyboard on it, the busy cursor and no hover
- * change, drawn at full strength (its opacity and every ancestor's 1), its focus ring whole and at
- * least 3:1 against the surface beside it, both read back from the pixels; a press meanwhile does
- * nothing. Let go, the import or the creation ends as it does unheld. The control is measured as the
- * page's focused element before its busy state is asserted, so a build that dims it reports its ratio.
+ * change (nor, for the sheet's buttons, a press change), drawn at full strength (its opacity and every
+ * ancestor's 1), its focus ring whole and at least 3:1 against the surface beside it, both read back
+ * from the pixels; a press meanwhile does nothing. Let go, the import, the creation, the save or the
+ * deletion ends as it does unheld. The control is measured as the page's focused element before its
+ * busy state is asserted, so a build that dims it reports its ratio.
  *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
- * starter-busy-<surface>-<theme>.png and open-in-busy-<surface>-<theme>.png.
+ * starter-busy-<surface>-<theme>.png, open-in-busy-<surface>-<theme>.png, and
+ * sheet-create-busy-<surface>-<theme>.png, sheet-save-busy-<surface>-<theme>.png and
+ * sheet-delete-busy-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import type { Locator, Page } from '@playwright/test';
 
+import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
+import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -32,19 +39,34 @@ const SCREENSHOTS_DIR = process.env.BUSY_BUTTONS_SCREENSHOTS ?? 'test-results/bu
 /** What a focus indicator needs against the colors beside it (WCAG 1.4.11) */
 const FOCUS_CONTRAST = 3;
 
-/** focus-secondary (Import) and focus-interactive (a starter): a 2px outline, 1px off the control */
+/** focus-secondary (Import) and focus-interactive (a starter, a radio): a 2px outline, 1px off the control */
 const RING = { width: 2, offset: 1 };
+
+/** focus-primary (the sheet's Create and Save) and focus-danger (its Delete): a 2px outline, 2px off the button */
+const SHEET_RING = { width: 2, offset: 2 };
 
 const SURFACES = [
   { name: 'popup', file: 'popup', width: 400, height: 500 },
   { name: 'sidepanel-320', file: 'sidepanel', width: 320, height: 600 }
 ] as const;
 
-/** Import's fill, a starter's border and the label of a radio not chosen (text-tertiary), which a hover must not change while busy */
+/**
+ * Import's fill, a starter's border, the label of a radio not chosen (text-tertiary) and the fill of
+ * the sheet's Create and Save (bg-accent), which a hover or a press must not change while busy
+ */
 const COLORS = {
-  light: { card: 'rgb(255, 255, 255)', border: 'rgb(236, 230, 245)', tertiary: 'rgb(111, 103, 135)' },
-  dark: { card: 'rgb(35, 28, 52)', border: 'rgb(53, 44, 76)', tertiary: 'rgb(163, 154, 187)' }
+  light: { card: 'rgb(255, 255, 255)', border: 'rgb(236, 230, 245)', tertiary: 'rgb(111, 103, 135)', accent: 'rgb(109, 40, 217)' },
+  dark: { card: 'rgb(35, 28, 52)', border: 'rgb(53, 44, 76)', tertiary: 'rgb(163, 154, 187)', accent: 'rgb(132, 75, 242)' }
 } as const;
+
+/** The sheet's Delete has no fill of its own, under the pointer or not */
+const NO_FILL = 'rgba(0, 0, 0, 0)';
+
+/** Two Categories of the user: one is created beside them, saved or deleted in the sheet */
+const CATEGORIES: Category[] = [
+  { id: 'writing', name: 'Writing', color: '#2563EB' },
+  { id: 'research', name: 'Research', color: '#0F766E' }
+];
 
 const PROMPTS = [
   createPromptSeed({ id: 'standup', title: 'Standup notes', category: 'Uncategorized' }),
@@ -117,11 +139,11 @@ const measureFocused = async (page: Page, label: string): Promise<DrawnFocus> =>
 };
 
 /** The Loading State at full strength: opacity 1, the busy cursor, a ring whole and at least 3:1 */
-const expectFullStrength = (measured: DrawnFocus, label: string): void => {
+const expectFullStrength = (measured: DrawnFocus, label: string, drawn: { width: number; offset: number } = RING): void => {
   const { opacity, cursor, ring, sides, contrast } = measured;
   expect.soft(opacity, `${label}: its opacity times its ancestors'`).toBe(1);
   expect.soft(contrast.lowest, `${label}: its ring ${contrast.ring} against ${contrast.surface}, at its lowest of ${String(contrast.samples)} points`).toBeGreaterThanOrEqual(FOCUS_CONTRAST);
-  expect.soft({ style: ring.style, width: ring.width, reach: ring.reach }, `${label}: its ring`).toEqual({ style: 'solid', width: RING.width, reach: RING.width + RING.offset });
+  expect.soft({ style: ring.style, width: ring.width, reach: ring.reach }, `${label}: its ring`).toEqual({ style: 'solid', width: drawn.width, reach: drawn.width + drawn.offset });
   for (const side of sides) {
     expect.soft(side.worst, `${label}: its ring's ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
   }
@@ -149,6 +171,51 @@ const underThePointer = (locator: Locator, property: 'background-color' | 'borde
     await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
     return { hovered: element.matches(':hover'), color: getComputedStyle(element).getPropertyValue(name) };
   }, property);
+
+/**
+ * `locator` held down by the pointer, as drawn once its own transitions have ended: whether it is
+ * `:active`, its scale and its fill. A press change read mid-transition could still be near the rest
+ */
+const whilePressed = async (locator: Locator): Promise<{ active: boolean; scale: string; fill: string }> => {
+  const box = await locator.boundingBox();
+  if (!box) {
+    throw new Error('The control to press is not on the screen');
+  }
+  const mouse = locator.page().mouse;
+  await mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await mouse.down();
+  try {
+    return await locator.evaluate(async (element) => {
+      await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
+      const style = getComputedStyle(element);
+      return { active: element.matches(':active'), scale: style.scale, fill: style.backgroundColor };
+    });
+  } finally {
+    await mouse.up();
+  }
+};
+
+/**
+ * How far, in CSS pixels to a tenth, each of the sheet's footer buttons reaches past the sheet's
+ * content box (its border box less its padding), where the name and the swatches line up: 0 within
+ * it. A busy name must not push a button past it, at 320 px too
+ */
+const pastTheContentBox = async (view: CategoryManagerPage, buttons: Record<string, Locator>): Promise<Record<string, number>> => {
+  const content = await view.getSheet().evaluate((sheet) => {
+    const style = getComputedStyle(sheet);
+    const box = sheet.getBoundingClientRect();
+    return { left: box.left + parseFloat(style.paddingLeft), right: box.right - parseFloat(style.paddingRight) };
+  });
+  const past: Record<string, number> = {};
+  for (const [name, button] of Object.entries(buttons)) {
+    const box = await button.boundingBox();
+    if (!box) {
+      throw new Error(`${name} is not on the screen`);
+    }
+    past[name] = Math.round(Math.max(0, content.left - box.x, box.x + box.width - content.right) * 10) / 10;
+  }
+  return past;
+};
 
 /** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
 const opacityDown = (locator: Locator): Promise<number> =>
@@ -316,6 +383,156 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(modes).not.toHaveAttribute('aria-disabled', { timeout: 10_000 });
         await expect(sidePanel).not.toHaveAttribute('aria-disabled');
         await expect(sidePanel).toHaveCSS('cursor', 'pointer');
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Create in the Category sheet while the Category is created (${surface.name}, ${theme}): the spinner and "Creating...", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change; a press does nothing; then the Category`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        const view = new CategoryManagerPage(page);
+        await view.openFromLibrary();
+        await view.openCreateSheet();
+        await view.fillSheetName('Travel');
+
+        // A keyboard user on Create, Enter
+        const sheet = view.getSheet();
+        await sheet.getByRole('button', { name: 'Create', exact: true }).focus();
+        await holdNextWriteOf(page, 'categories');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        // Measured first, as the focused element: a dimmed build reports its ratio here
+        const label = `Create busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = sheet.getByRole('button', { name: 'Creating...', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        // Its busy name and Cancel stay within the sheet's content box, at 320 px too
+        await expect.poll(() => pastTheContentBox(view, { Cancel: sheet.getByRole('button', { name: 'Cancel', exact: true }), 'Creating...': busy }), `${label}: px past the sheet's content box`)
+          .toEqual({ Cancel: 0, 'Creating...': 0 });
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `sheet-create-busy-${surface.name}-${theme}.png`) });
+
+        // No hover or press change, and a press does nothing: no second write, the keyboard kept
+        await readWhileHovering(busy, underThePointer(busy, 'background-color')).toEqual({ hovered: true, color: COLORS[theme].accent });
+        expect(await whilePressed(busy), `${label}: pressed`).toEqual({ active: true, scale: 'none', fill: COLORS[theme].accent });
+        await pressWithThePointer(busy);
+        await page.keyboard.press('Enter');
+        await expect(busy).toBeFocused();
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        await releaseTheHeldWrite(page);
+
+        await view.expectSheetClosed();
+        await view.expectCategoryExists('Travel');
+        await expect(page.getByRole('button', { name: 'Add category', exact: true })).toBeFocused();
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Save in the Category sheet while the Category is saved (${surface.name}, ${theme}): the spinner and "Saving...", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change, Delete waiting with it; a press does nothing; then the Category saved`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        const view = new CategoryManagerPage(page);
+        await view.openFromLibrary();
+        await view.openEditSheet('Writing');
+        await view.fillSheetName('Writing notes');
+
+        // A keyboard user on Save, Enter
+        const sheet = view.getSheet();
+        await sheet.getByRole('button', { name: 'Save', exact: true }).focus();
+        await holdNextWriteOf(page, 'categories');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        const label = `Save busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = sheet.getByRole('button', { name: 'Saving...', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        // Delete waits with it, at full strength, with no spinner
+        const remove = sheet.getByRole('button', { name: 'Delete', exact: true });
+        await expect(remove).toHaveAttribute('aria-disabled', 'true');
+        expect.soft(await opacityDown(remove), `Delete waiting (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+        await expect.soft(remove).toHaveCSS('cursor', 'wait');
+        await expect(remove.locator('.animate-spin')).toHaveCount(0);
+        // Its busy name and the buttons beside it stay within the sheet's content box, at 320 px too
+        await expect.poll(() => pastTheContentBox(view, { Delete: remove, Cancel: sheet.getByRole('button', { name: 'Cancel', exact: true }), 'Saving...': busy }), `${label}: px past the sheet's content box`)
+          .toEqual({ Delete: 0, Cancel: 0, 'Saving...': 0 });
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `sheet-save-busy-${surface.name}-${theme}.png`) });
+
+        // No hover or press change, and a press on it or on Delete does nothing: no other write, the keyboard kept
+        await readWhileHovering(busy, underThePointer(busy, 'background-color')).toEqual({ hovered: true, color: COLORS[theme].accent });
+        expect(await whilePressed(busy), `${label}: pressed`).toEqual({ active: true, scale: 'none', fill: COLORS[theme].accent });
+        await pressWithThePointer(busy);
+        await page.keyboard.press('Enter');
+        await expect(busy).toBeFocused();
+        await pressWithThePointer(remove);
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        await releaseTheHeldWrite(page);
+
+        await view.expectSheetClosed();
+        await view.expectCategoryExists('Writing notes');
+        await expect(view.getEditButton('Writing notes')).toBeFocused();
+        expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Research', 'Uncategorized', 'Writing notes']);
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Delete in the Category sheet while the Category is deleted (${surface.name}, ${theme}): the spinner and "Deleting...", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change, Save waiting with it; a press does nothing; then the Category deleted`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        const view = new CategoryManagerPage(page);
+        await view.openFromLibrary();
+        await view.openEditSheet('Writing');
+
+        // A keyboard user on Delete, Enter: the Notifications are on, so it deletes at once
+        const sheet = view.getSheet();
+        await sheet.getByRole('button', { name: 'Delete', exact: true }).focus();
+        await holdNextWriteOf(page, 'categories');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        const label = `Delete busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = sheet.getByRole('button', { name: 'Deleting...', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        // Save waits with it, in its full colors, with no spinner
+        const save = sheet.getByRole('button', { name: 'Save', exact: true });
+        await expect(save).toHaveAttribute('aria-disabled', 'true');
+        expect.soft(await opacityDown(save), `Save waiting (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+        await expect.soft(save).toHaveCSS('cursor', 'wait');
+        await expect.soft(save).toHaveCSS('background-color', COLORS[theme].accent);
+        await expect(save.locator('.animate-spin')).toHaveCount(0);
+        // Its busy name and the buttons beside it stay within the sheet's content box, at 320 px too
+        await expect.poll(() => pastTheContentBox(view, { 'Deleting...': busy, Cancel: sheet.getByRole('button', { name: 'Cancel', exact: true }), Save: save }), `${label}: px past the sheet's content box`)
+          .toEqual({ 'Deleting...': 0, Cancel: 0, Save: 0 });
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `sheet-delete-busy-${surface.name}-${theme}.png`) });
+
+        // No hover or press change, and a press on it or on Save does nothing: no other write, the keyboard kept
+        await readWhileHovering(busy, underThePointer(busy, 'background-color')).toEqual({ hovered: true, color: NO_FILL });
+        expect(await whilePressed(busy), `${label}: pressed`).toEqual({ active: true, scale: 'none', fill: NO_FILL });
+        await pressWithThePointer(busy);
+        await page.keyboard.press('Enter');
+        await expect(busy).toBeFocused();
+        await pressWithThePointer(save);
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        await releaseTheHeldWrite(page);
+
+        await view.expectSheetClosed();
+        await view.expectNotification('Category deleted', 'Writing');
+        await view.expectCategoryNotExists('Writing');
+        await expect(view.getEditButton('Research')).toBeFocused();
+        expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Research', 'Uncategorized']);
         expect((await heldWrites(page))?.writes).toBe(1);
       });
     }

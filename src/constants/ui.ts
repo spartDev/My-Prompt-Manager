@@ -25,7 +25,8 @@ export const RETRY_READ_BOUND_MS = 10_000;
  * Categories of the empty Categories also hold a failure as long, through useBusyButton
  * (My-Prompt-Manager-tg6l). Import shows its outcome with its idle button; a starter holds only its
  * busy state, its outcome (App's failure Notification or storage warning) still shown at once until
- * My-Prompt-Manager-86lj
+ * My-Prompt-Manager-86lj. So do the Category sheet's Create or Save, whose refusal shows with its
+ * idle button, and its Delete, which holds only its busy state (My-Prompt-Manager-f4r4)
  */
 export const RETRY_FAILURE_HOLD_MS = 300;
 
