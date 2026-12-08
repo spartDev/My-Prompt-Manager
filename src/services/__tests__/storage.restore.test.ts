@@ -4,6 +4,7 @@ import { buildPrompt } from '../../test/builders';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
 import { pauseWrite, settle } from '../../test/utils/storageGates';
 import { DEFAULT_CATEGORY, type Prompt } from '../../types';
+import { QUOTA_THRESHOLDS } from '../../utils/storageQuota';
 import { PROMPT_LIMITS } from '../promptAdmission';
 import type { StorageManager } from '../storage';
 
@@ -239,13 +240,26 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
 
   // Chrome's quota, apart from the cap: what Chrome counts in use (getBytesInUse) against QUOTA_BYTES.
   // The storage fake counts 1 KB per key, so the usage is mocked.
-  describe('with Chrome storage 97.5% full, 26 KB under its 98% safety threshold', () => {
-    const usage = (): number => 0.975 * chrome.storage.local.QUOTA_BYTES;
+  describe('with Chrome storage 97.5% full, 26 KB under the extension\'s 98% threshold (QUOTA_THRESHOLDS.DANGER)', () => {
+    const NOW = new Date('2026-12-08T00:00:00Z').getTime();
+    const FULL = 0.975;
+    const usage = (): number => FULL * chrome.storage.local.QUOTA_BYTES;
+    /** The bytes a write may add before Chrome storage passes QUOTA_THRESHOLDS.DANGER: 26,214 */
+    const room = (): number => (QUOTA_THRESHOLDS.DANGER - FULL) * chrome.storage.local.QUOTA_BYTES;
 
     beforeEach(() => {
+      // The Prompt sizes below are set for the storage fake's 5 MiB: at Chrome's 10 MiB the room is
+      // 52 KB, the two cases that stop would fail as if the quota were not checked, the third at its premise
+      expect(chrome.storage.local.QUOTA_BYTES, 'the storage fake\'s QUOTA_BYTES (src/test/setup.ts), which the Prompt sizes of these tests are set for').toBe(5_242_880);
       // The Promise form of getBytesInUse: vi.mocked would type its last overload, the callback one
       const getBytesInUse: () => Promise<number> = chrome.storage.local.getBytesInUse;
       vi.mocked(getBytesInUse).mockResolvedValue(usage());
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
     });
 
     // The heavy Prompt's 10,000 Chinese characters, 3 bytes each, store 30 KB: past the 26 KB left
@@ -267,6 +281,24 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
         details: { currentUsage: usage(), totalQuota: chrome.storage.local.QUOTA_BYTES }
       });
       expect(await storedPrompts()).toEqual([...library, backup[0]]);
+    });
+
+    // A Prompt that replaces one counts against the quota by what it adds, not by all it stores:
+    // 10,000 Chinese characters for 9,700 add 900 bytes, though the Prompt stores 30 KB
+    it('restores a Prompt that replaces one almost as long, whose growth fits under the threshold though its full size does not', async () => {
+      const library = [buildPrompt({ id: 'heavy', title: 'heavy', content: chinese(9_700) })];
+      await chrome.storage.local.set({ prompts: library });
+      const backup = ['before', 'heavy', 'after'].map((id) =>
+        buildPrompt({ id, title: id, content: id === 'heavy' ? chinese(10_000) : 'Body' })
+      );
+      expect(loaded.storedSize(backup[1]) - loaded.storedSize(library[0])).toBeLessThan(room());
+      expect(loaded.storedSize(backup[1])).toBeGreaterThan(room());
+
+      const outcome = await restoreInOneBatch(context(), backup);
+
+      expect(outcome).toEqual({ imported: ['before', 'heavy', 'after'], refused: [], stopped: undefined });
+      // A restore stamps every Prompt it replaces with the time of the restore (admitRestored)
+      expect(await storedPrompts()).toEqual([{ ...backup[1], updatedAt: NOW }, backup[0], backup[2]]);
     });
   });
 
