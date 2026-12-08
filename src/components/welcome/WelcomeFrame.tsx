@@ -192,9 +192,16 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
   const [animated] = useState(() => !prefersReducedMotion());
   const closeName = context === 'sidepanel' ? 'Close side panel' : 'Close';
 
-  // The latest step and handler, for the one key listener
+  // The latest step and handler, for the one key listener: taken in the commit, as its layout effects
+  // run, so a key acts with the render on screen. A passive effect can run later: React 19.3.1 runs
+  // the passive effects of a commit off the Sync lane (an update from a promise or a timer, such as a
+  // refused add of the Packs settling, not from a click or a key), made outside act and with no layout
+  // effect setting state, in a later task of its Scheduler, once it has yielded to the browser. An
+  // ArrowLeft in between would change step with the handler of the render before, whose step change
+  // hides no Notification (that render had none), and leave the failure Notification over the step
+  // it moves to (My-Prompt-Manager-5frc)
   const latest = useRef({ step, onAction });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { step, onAction };
   });
 

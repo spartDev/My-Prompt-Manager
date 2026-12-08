@@ -298,6 +298,41 @@ describe('useWelcomeExit', () => {
       expect(showToast).toHaveBeenLastCalledWith(`${String(DEFAULT_COUNT)} prompts added`, 'success', EXIT_OPTIONS);
     });
 
+    // My-Prompt-Manager-5frc: such a press hid nothing (no Notification rendered yet) and added again,
+    // and React then rendered the failure Notification over that add
+    it('a press after the refusal, before React renders what it changes, does nothing, as during the add; from the commit of that render on, a press tries again', async () => {
+      const add = deferred<AddPacksResult>();
+      const addPacks = refused().mockImplementationOnce(() => add.promise);
+      // The press comes as the refusal asks for its failure Notification, the last thing it does:
+      // React has rendered nothing of it yet. The spies render nothing either, so the commit that
+      // ends the wait is the hook's own
+      let pressNow: (() => void) | null = null;
+      const showToast = vi.fn<ShowToast>(() => {
+        const press = pressNow;
+        pressNow = null;
+        press?.();
+      });
+      const { result, hideNotification } = renderExit({ addPacks, showToast });
+      pressNow = () => { result.current(DEFAULT_IDS); };
+
+      act(() => { result.current(DEFAULT_IDS); });
+      await flush();
+
+      expect(pressNow).toBeNull();
+      expect(showToast).toHaveBeenCalledTimes(1);
+      expect(addPacks).toHaveBeenCalledTimes(1);
+      expect(hideNotification).toHaveBeenCalledTimes(1);
+
+      // React has committed the render of the refusal: the failure Notification is on screen
+      act(() => { result.current(DEFAULT_IDS); });
+
+      expect(hideNotification).toHaveBeenCalledTimes(2);
+      expect(addPacks).toHaveBeenCalledTimes(2);
+      add.resolve({ added: DEFAULT_COUNT, skipped: 0, packNames: ['Product', 'Writing'] });
+      await flush();
+      expect(showToast).toHaveBeenLastCalledWith(`${String(DEFAULT_COUNT)} prompts added`, 'success', EXIT_OPTIONS);
+    });
+
     it('Try again does nothing once another exit is under way', async () => {
       const add = deferred<AddPacksResult>();
       const addPacks = refused().mockImplementationOnce(() => add.promise);
