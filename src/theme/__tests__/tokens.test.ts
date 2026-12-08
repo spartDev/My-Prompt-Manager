@@ -129,6 +129,10 @@ describe('Color tokens', () => {
       ['--ring-color-accent', 'card'],
       ['--ring-color-accent', 'app'],
       ['--outline-color-accent', 'card'],
+      // A Segmented Control radio's focus ring lies on its bg-subtle track: 3.01:1 in dark, and one step of green on
+      // the dark subtle drops it under. Welcome checks the same pair for its frame; this one stays whatever surface
+      // that frame takes (My-Prompt-Manager-36wn)
+      ['--outline-color-accent', 'subtle'],
       ['--text-color-pin', 'card'],
       ['--background-color-warning', 'card'],
       // The Notification's round, a confirmation's and a failure's
