@@ -162,7 +162,7 @@
       "groupName": "github actions"
     },
     {
-      "description": "Automerge GitHub Actions updates outside release.yml, majors excluded: the update types an action can have but major, and not bump either, which a major can also be (an action has no lock file, so lockFileMaintenance and lockfileUpdate are not listed). An automerge rule leaves out what must not automerge rather than count on a later automerge: false (#466)",
+      "description": "Automerge the minor, patch, pin and digest updates of GitHub Actions outside release.yml. A major, a rollback or a replacement (another action in place of this one) gets a human merge, see docs/RENOVATE_CONFIGURATION.md. bump stays out of the list: Renovate matches a major that is a bump as bump too. An automerge rule leaves out what must not automerge rather than count on a later automerge: false (#466)",
       "matchManagers": [
         "github-actions"
       ],
@@ -174,9 +174,7 @@
         "patch",
         "pin",
         "pinDigest",
-        "digest",
-        "rollback",
-        "replacement"
+        "digest"
       ],
       "automerge": true,
       "automergeType": "pr"
@@ -192,7 +190,16 @@
         "renovate"
       ],
       "automerge": false,
-      "dependencyDashboardApproval": true,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Majors come last (PR priority -1), except @types/chrome's, which keep the 5 of the chrome types rule. Each priority rule leaves out what another gives another priority, so their order does not decide it",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "!@types/chrome"
+      ],
       "prPriority": -1
     },
     {
@@ -214,7 +221,7 @@
       "automerge": false
     },
     {
-      "description": "Handle Chrome extension types carefully. The devDependency patch automerge rule leaves them out; automerge: false is a backstop",
+      "description": "Handle Chrome extension types carefully. The devDependency patch automerge rule leaves them out; automerge: false is a backstop. Their majors keep priority 5 too: the priority rule of majors leaves @types/chrome out",
       "matchPackageNames": [
         "@types/chrome"
       ],
