@@ -1,11 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const SCRIPT = path.resolve(__dirname, '..', 'pr-review.sh');
+// /bin/bash is bash 3.2 on macOS, the oldest bash the script must run under
+const BASH = existsSync('/bin/bash') ? '/bin/bash' : 'bash';
+
+/** CodeRabbit comment 4529158771 on PR #547, its body as `gh api` returns it: a Minor finding with its static analysis folded ahead of the title. */
+const REAL_CODERABBIT = readFileSync(path.resolve(__dirname, '..', '..', 'tests', 'fixtures', 'pr-review', 'coderabbit-4529158771.md'), 'utf8');
+const REAL_CODERABBIT_TITLE = 'Compare against the normalized post-deletion text.';
 
 const CODEX = { __typename: 'Bot', login: 'chatgpt-codex-connector' };
 const CODERABBIT = { __typename: 'Bot', login: 'coderabbitai' };
@@ -18,11 +24,11 @@ const codexBody = (priority: string, title: string) =>
 const CODERABBIT_ICON =
   '<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="16" height="16" align="absmiddle" alt=""></picture>';
 
-/** A CodeRabbit finding as it posts one: the badge line, `before` (what some findings put ahead of the title), the title, the text, then the folded prompt for agents. */
+/** A CodeRabbit finding as it posts one: the badge line, `before` (what some findings put ahead of the title), the title, `after`, the text, then the folded prompt for agents. */
 const coderabbitBody = (
   severity: string,
   title: string,
-  { badges = `**${CODERABBIT_ICON} ${severity}** · **Functional Correctness** · **Quick win**`, before = [] as string[] } = {}
+  { badges = `**${CODERABBIT_ICON} ${severity}** · **Functional Correctness** · **Quick win**`, before = [] as string[], after = [] as string[] } = {}
 ) =>
   [
     '<!-- coderabbit-ai-generated:v1 -->',
@@ -32,6 +38,7 @@ const coderabbitBody = (
     ...before,
     `**${title}**`,
     '',
+    ...after,
     'If the field is empty, the check passes. Reject it.',
     '',
     '<!-- ai-agent-prompt:start -->',
@@ -56,8 +63,10 @@ interface Thread {
   path: string;
   line: number | null;
   originalLine: number;
-  /** The thread's first comment: the finding. */
-  first: { databaseId: number; author: { __typename: string; login: string }; body: string };
+  /** LINE for a comment on lines of the diff, FILE for one on the whole file. */
+  subjectType: 'LINE' | 'FILE';
+  /** The thread's first comment: the finding. null for a thread GitHub returns with no comment. */
+  first: { databaseId: number; author: { __typename: string; login: string }; body: string } | null;
 }
 
 /** One GraphQL response page of `reviewThreads`, as `gh api graphql --paginate --slurp` puts it in its array. */
@@ -66,7 +75,7 @@ const page = (threads: Thread[]) => ({
     repository: {
       pullRequest: {
         reviewThreads: {
-          nodes: threads.map(({ first, ...thread }) => ({ ...thread, comments: { nodes: [first] } })),
+          nodes: threads.map(({ first, ...thread }) => ({ ...thread, comments: { nodes: first ? [first] : [] } })),
         },
       },
     },
@@ -79,9 +88,17 @@ const thread = (id: number, over: Partial<Thread> = {}): Thread => ({
   path: 'src/a.ts',
   line: 12,
   originalLine: 12,
+  subjectType: 'LINE',
   first: { databaseId: id, author: CODEX, body: codexBody('P2', `Finding ${id}`) },
   ...over,
 });
+
+/** A thread a person started, with that body. */
+const personThread = (id: number, body: string, over: Partial<Thread> = {}) => thread(id, { first: { databaseId: id, author: OWNER, body }, ...over });
+
+/** A CodeRabbit thread whose finding is titled "Fold the analysis.", with `before` ahead of the title. */
+const foldedThread = (id: number, before: string[]) =>
+  thread(id, { first: { databaseId: id, author: CODERABBIT, body: coderabbitBody('Minor', 'Fold the analysis.', { before }) } });
 
 describe('pr-review.sh', () => {
   let bin: string;
@@ -123,7 +140,7 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       .map((name) => readFileSync(path.join(bin, name), 'utf8').split('\0').slice(0, -1));
 
   const run = (args: string[], input?: string) =>
-    spawnSync('bash', [SCRIPT, ...args], {
+    spawnSync(BASH, [SCRIPT, ...args], {
       encoding: 'utf8',
       input,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
@@ -169,7 +186,7 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       );
     });
 
-    it('with --all, lists the unresolved threads a person started beside the bots\', the person as author and the first line as title', () => {
+    it('with --all, lists the unresolved threads a person started beside the bots\', the person as author and the first line of their text as title', () => {
       fakeGh({
         pages: [
           [
@@ -193,7 +210,7 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(calls()[0]).toEqual(expect.arrayContaining(['number=606']));
     });
 
-    it('with --all, gives a person\'s thread "-" as priority and its first line as title, even a line that reads like a bot\'s', () => {
+    it('with --all, gives a person\'s thread "-" as priority and its first line of text as title, even a line that reads like a bot\'s', () => {
       fakeGh({
         pages: [
           [
@@ -206,6 +223,33 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(run(['--all', '606']).stdout).toBe(
         ['4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tNit · naming', '5\tPRRT_5\tspartDev\tsrc/a.ts:12\t-\tCodex was right here.', ''].join('\n')
       );
+    });
+
+    it.each([
+      { start: 'a suggestion block', body: '```suggestion\nconst promptCount = prompts.length;\n```\n\nRename it: it reads better.', title: 'Rename it: it reads better.' },
+      { start: 'an image alone on its line', body: '![The overlap](https://example.com/overlap.png)\n\nThe button covers the field.', title: 'The button covers the field.' },
+      { start: 'a quote', body: '> The field is never empty.\n\nIt is, after a paste.', title: 'The field is never empty.' },
+      { start: 'a suggestion and holds nothing else', body: '```suggestion\nconst promptCount = prompts.length;\n```', title: '(suggestion)' },
+      { start: 'other code and holds nothing else', body: '```ts\nconst promptCount = prompts.length;\n```', title: '(code)' },
+    ])('with --all, titles a person\'s thread that starts with $start by its first line of text, or by its first code block when it has none', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it('with --all, lists a thread GitHub returns with no comment, since it still holds the merge, and the bot listing leaves it out', () => {
+      fakeGh({ pages: [[thread(1), thread(8, { first: null })]] });
+
+      const all = run(['--all', '606']);
+      const bots = run(['606']);
+
+      expect(all.status).toBe(0);
+      expect(all.stdout).toBe(['1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 1', '-\tPRRT_8\t-\tsrc/a.ts:12\t-\t-', ''].join('\n'));
+      expect(bots.status).toBe(0);
+      expect(bots.stdout).toBe('1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 1\n');
     });
 
     it('with --all, prints nothing once every thread is resolved, a person\'s included', () => {
@@ -255,7 +299,93 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(run(['571']).stdout).toBe('6\tPRRT_6\tcoderabbitai\tsrc/a.ts:12\tMajor\tRedact the URL before printing it.\n');
     });
 
-    it('reads a title that names <details> in backticks as a title, not as a folded block', () => {
+    it('reads the title of a CodeRabbit finding that a code block follows, not a bold line after the block', () => {
+      const after = ['```diff', '- if (field) {', '+ if (field.trim()) {', '```', '', '**Apply the same check to the name.**', ''];
+      fakeGh({ pages: [[thread(13, { first: { databaseId: 13, author: CODERABBIT, body: coderabbitBody('Major', 'Reject an empty field.', { after }) } })]] });
+
+      expect(run(['547']).stdout).toBe('13\tPRRT_13\tcoderabbitai\tsrc/a.ts:12\tMajor\tReject an empty field.\n');
+    });
+
+    it('reads the title of a real CodeRabbit finding past the static analysis folded ahead of it', () => {
+      fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body: REAL_CODERABBIT } })]] });
+
+      const result = run(['547']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
+    });
+
+    it('keeps the analysis folded past a </details> on a line of its fenced code', () => {
+      const script = "```bash\nsed -n '37,88p;95,112p;127,197p' src/content/selector/inputText.ts";
+      expect(REAL_CODERABBIT).toContain(script);
+      const body = REAL_CODERABBIT.replace(script, script.replace('\n', "\nrg -n '</details>' scripts/pr-review.sh\n"));
+      fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body } })]] });
+
+      expect(run(['547']).stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
+    });
+
+    it('keeps the analysis folded past a <details> opened mid-line inside it and the </details> that closes that one', () => {
+      expect(REAL_CODERABBIT).toContain('\n<br>\n');
+      expect(REAL_CODERABBIT).toContain('\n---\n');
+      const body = REAL_CODERABBIT.replace('\n<br>\n', '\n<br><details><summary>Earlier runs</summary>\n').replace('\n---\n', '\n</details>\n');
+      fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body } })]] });
+
+      expect(run(['547']).stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
+    });
+
+    it.each([
+      { text: 'a code span', lines: ['The summary sits before `</details>` here.'] },
+      { text: 'a fenced line of ~~~', lines: ['~~~', '</details>', '~~~'] },
+      { text: 'a ``` line inside a fence of four backticks', lines: ['````', '```', '</details>', '```', '````'] },
+      { text: 'a fence in a quote', lines: ['> ```', '> </details>', '> ```'] },
+      { text: 'an HTML comment', lines: ['<!-- </details> -->'] },
+      { text: 'an HTML comment over three lines', lines: ['<!--', '</details>', '-->'] },
+      { text: 'a code span of three backticks around single ones', lines: ['A ```x` </details> `y``` here.'] },
+      { text: 'a backslash before its <', lines: ['An escaped \\</details> here.'] },
+    ])('keeps a folded block folded past a </details> in $text, where it is no tag', ({ lines }) => {
+      const analysis = ['<details>', '<summary>Supported by static analysis</summary>', '', ...lines, '', 'Text inside the fold.', '', '</details>', ''];
+      fakeGh({ pages: [[foldedThread(8, analysis)]] });
+
+      expect(run(['547']).stdout).toBe('8\tPRRT_8\tcoderabbitai\tsrc/a.ts:12\tMinor\tFold the analysis.\n');
+    });
+
+    it('with --all, reads the text after a </details> that closes a fold mid-line', () => {
+      fakeGh({ pages: [[personThread(4, '<details><summary>Log</summary>\n\nThe failing run.\n\n</details> Rename this to `promptCount`.')]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
+    it.each([
+      { block: 'a block a <summary> line opens after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<summary>Why</summary>', '`</details><!-- ` -->'] },
+      { block: 'a lone <picture> line after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '`</details><!-- ` -->'] },
+      { block: 'nothing: the <picture> line continues a paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '<picture>', '`</details>` is code here.', '', '</details>'] },
+    ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
+      fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
+    it.each([
+      { comment: 'opens in a paragraph and is never closed, so GitHub shows it', body: 'Note: <!-- this is not closed\n\nReal text.', title: 'Note: <!-- this is not closed' },
+      { comment: 'opens in a paragraph and closes on its next line', body: 'Rename this. <!-- a note\nto myself --> Now.\n\nMore.', title: 'Rename this.' },
+      { comment: 'opens a line and closes past a blank line', body: '<!-- a draft\n\nnot sent\n-->\nRename this.', title: 'Rename this.' },
+    ])('with --all, reads a person\'s title around an HTML comment that $comment', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it.each([
+      { fold: 'a <details open> block, which GitHub shows expanded', body: '<details open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>', title: 'Repro' },
+      { fold: 'a folded block inside a <details open> one', body: '<details open>\n\n<details>\n<summary>Log</summary>\n\nThe failing run.\n\n</details>\n\nPaste twice, then save.\n\n</details>', title: 'Paste twice, then save.' },
+      { fold: 'a <details open> block inside a folded one', body: '<details>\n<summary>Log</summary>\n\n<details open>\n\nThe failing run.\n\n</details>\n\n</details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+    ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it('keeps the <details> a code span names in the title', () => {
       fakeGh({
         pages: [
           [
@@ -268,18 +398,18 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
 
       expect(run(['612']).stdout).toBe(
         [
-          '1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tKeep the `` disclosure open on Enter',
-          '2\tPRRT_2\tcoderabbitai\tsrc/a.ts:12\tMinor\tClose the `` block before its summary.',
+          '1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tKeep the `<details>` disclosure open on Enter',
+          '2\tPRRT_2\tcoderabbitai\tsrc/a.ts:12\tMinor\tClose the `<details >` block before its summary.',
           '3\tPRRT_3\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 3',
           '',
         ].join('\n')
       );
     });
 
-    it('reads a title that names a raw <details> tag mid-line, since a block opens only at the start of a line', () => {
+    it('reads a title up to a raw <details> tag mid-line, where GitHub folds the rest of the comment', () => {
       fakeGh({ pages: [[thread(9, { first: { databaseId: 9, author: CODEX, body: codexBody('P2', 'Close the <details> element on Escape') } })]] });
 
-      expect(run(['612']).stdout).toBe('9\tPRRT_9\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tClose the  element on Escape\n');
+      expect(run(['612']).stdout).toBe('9\tPRRT_9\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tClose the\n');
     });
 
     it('shows the lines after a folded block that closes one tag too many', () => {
@@ -287,20 +417,6 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       fakeGh({ pages: [[thread(10, { first: { databaseId: 10, author: CODERABBIT, body: coderabbitBody('Minor', 'Keep the depth at zero.', { before: analysis }) } })]] });
 
       expect(run(['547']).stdout).toBe('10\tPRRT_10\tcoderabbitai\tsrc/a.ts:12\tMinor\tKeep the depth at zero.\n');
-    });
-
-    it('keeps a folded block folded past a `</details>` named in backticks inside it', () => {
-      const analysis = [
-        '<details>',
-        '<summary>Supported by static analysis</summary>',
-        'The summary sits before `</details>` here.',
-        '**A bold line in the folded block.**',
-        '</details>',
-        '',
-      ];
-      fakeGh({ pages: [[thread(8, { first: { databaseId: 8, author: CODERABBIT, body: coderabbitBody('Minor', 'Fold the analysis.', { before: analysis }) } })]] });
-
-      expect(run(['547']).stdout).toBe('8\tPRRT_8\tcoderabbitai\tsrc/a.ts:12\tMinor\tFold the analysis.\n');
     });
 
     it('leaves out a resolved thread, even one nobody replied to', () => {
@@ -329,6 +445,15 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(run(['505']).stdout).toBe('7\tPRRT_7\tchatgpt-codex-connector\tscripts/x.mjs:55 (outdated)\tP2\tFinding 7\n');
     });
 
+    it('shows the path alone for a thread on the whole file, which GitHub places at line 1', () => {
+      fakeGh({ pages: [[thread(12, { path: 'pkg/cmd/auth/login/login.go', line: 1, originalLine: 1, subjectType: 'FILE' })]] });
+
+      const result = run(['505']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('12\tPRRT_12\tchatgpt-codex-connector\tpkg/cmd/auth/login/login.go\tP2\tFinding 12\n');
+    });
+
     it('asks gh for every page of the review threads of the current repository', () => {
       fakeGh({});
 
@@ -341,6 +466,7 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(query).toMatch(/^query=/);
       expect(query).toContain('$endCursor');
       expect(query).toContain('pageInfo');
+      expect(query).toContain('subjectType');
     });
   });
 
@@ -363,8 +489,10 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
     it('answers in the thread when given the id of a reply, since GitHub takes only the first comment', () => {
       fakeGh({ comment: { id: 901, in_reply_to_id: 4621007600, pull_request_url: 'https://api.github.com/repos/o/r/pulls/606' }, reply: { html_url: REPLY_LINK } });
 
-      run(['reply', '901', 'Done.']);
+      const result = run(['reply', '901', 'Done.']);
 
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${REPLY_LINK}\n`);
       expect(calls()[1][1]).toBe('repos/{owner}/{repo}/pulls/606/comments/4621007600/replies');
     });
 
@@ -372,8 +500,10 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       fakeGh({ comment: { id: 7, pull_request_url: 'https://api.github.com/repos/o/r/pulls/606' }, reply: { html_url: REPLY_LINK } });
       const body = "Not reproduced: `npm test` passes.\n\nThe field isn't empty there.";
 
-      run(['reply', '7', '-'], body);
+      const result = run(['reply', '7', '-'], body);
 
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${REPLY_LINK}\n`);
       expect(calls()[1]).toEqual(expect.arrayContaining([`body=${body}`]));
     });
   });
@@ -411,6 +541,7 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
     { refused: '--all with a PR that is not a number', args: ['--all', 'abc'] },
     { refused: '--all after the PR number', args: ['12', '--all'] },
     { refused: 'a reply to an id that is not a number', args: ['reply', 'abc', 'body'] },
+    { refused: 'a reply to the "-" that --all prints for a thread with no comment', args: ['reply', '-', 'body'] },
     { refused: 'a reply without a body', args: ['reply', '12'] },
     { refused: 'a reply with an empty body', args: ['reply', '12', ''] },
     { refused: 'a resolve without a thread id', args: ['resolve'] },
