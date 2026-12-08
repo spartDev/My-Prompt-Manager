@@ -1,6 +1,6 @@
 # Privacy Policy Summary - My Prompt Manager
 
-A summary of [the full privacy policy](./privacy-policy.md) for Releases 2.0.0 and 2.0.1. Where the two differ, the full policy applies.
+A summary of [the full privacy policy](./privacy-policy.md) for Releases 2.0.0 and 2.0.1. Where this summary and the full policy differ, the full policy applies.
 
 ## What the developer receives
 
