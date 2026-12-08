@@ -221,6 +221,22 @@ describe('applyLibraryFilter', () => {
       .toEqual(['Delta', 'Alpha', 'Charlie']);
   });
 
+  it('each of Dev, Development and dev lists only its own Prompts, dev and Dev a case pair from data an earlier version saved', () => {
+    const devCategories = [
+      buildCategory({ id: 'cat-dev', name: 'Dev' }),
+      buildCategory({ id: 'cat-development', name: 'Development' }),
+      buildCategory({ id: 'cat-dev-lower', name: 'dev' })
+    ];
+    const devPrompts = [
+      buildPrompt({ id: 'd1', title: 'Debug', category: 'Dev' }),
+      buildPrompt({ id: 'd2', title: 'Deploy', category: 'Development' }),
+      buildPrompt({ id: 'd3', title: 'Lower', category: 'dev' })
+    ];
+
+    expect(devCategories.map(c => titles(applyLibraryFilter(devPrompts, { kind: 'category', categoryId: c.id }, devCategories, 'title'))))
+      .toEqual([['Debug'], ['Deploy'], ['Lower']]);
+  });
+
   it('a Category follows its current name, so a renamed Category keeps its Prompts', () => {
     const renamed = { ...work, name: 'Job' };
     const moved = prompts.map(p => (p.category === 'Work' ? { ...p, category: 'Job' } : p));

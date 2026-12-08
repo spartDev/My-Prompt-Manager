@@ -32,8 +32,6 @@ export interface AppContextType {
   
   // Utility operations
   copyToClipboard: (text: string) => Promise<boolean>;
-  searchPrompts: (query: string) => Prompt[];
-  filterByCategory: (category: string | null) => Prompt[];
 }
 
 // Theme Context types (for future extension)
