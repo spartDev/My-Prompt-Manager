@@ -101,7 +101,7 @@ The Prompt selector shown on Platforms is plain CSS, not Tailwind, inside its ow
 | `bg-success` | `#10B981` | `#10B981` | Dots and badges only (2.54:1 on white: never text) |
 | `bg-success-subtle` / `text-success` | `#E7F8EF` / `#065F46` | `#0F2D22` / `#6EE7B7` | Success message |
 | `bg-warning` | `#D97706` | `#FBBF24` | Graphics only: bars and marks (3:1 on `bg-card`, never text) |
-| `bg-warning-subtle` / `border-warning` / `text-warning` | `#FEF3C7` / `#F5DFA6` / `#92400E` | `#33270F` / `#5A4515` / `#FCD34D` | Warning banner |
+| `bg-warning-subtle` / `border-warning` / `text-warning` | `#FEF3C7` / `#F5DFA6` / `#92400E` | `#30250E` / `#5A4515` / `#FCD34D` | Warning banner. A control in it keeps its focus ring 3:1 on `bg-warning-subtle` (the dark `#33270F` held it to 2.97:1, My-Prompt-Manager-t4c9) |
 | `bg-danger` / `bg-danger-hover` | `#DC2626` / `#B91C1C` | `#DC2626` / `#B91C1C` | Destructive button |
 | `bg-danger-subtle` / `border-danger` / `text-danger` | `#FDECEC` / `#F6CFCF` / `#991B1B` | `#3A1518` / `#5E2228` / `#FCA5A5` | Error banner and message |
 | `text-pin` | `#D97706` | `#FBBF24` | Filled star of a Pinned Prompt |
@@ -1765,7 +1765,8 @@ All interactive elements MUST have appropriate ARIA labels:
 **Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark:**
 - `text-primary`, `text-secondary` and `text-tertiary` on `bg-app`, `bg-card` and `bg-subtle`: 4.5:1
 - Text on fills and tints (`text-on-accent` on `bg-accent` and `bg-danger`, each state text on its `-subtle` background, `text-on-inverse` on `bg-inverse`): 4.5:1
-- Controls (`border-input`, the focus ring, `text-pin`, the Notification rounds, the scrollbar thumb): 3:1
+- Controls (`border-input`, `text-pin`, the Notification rounds, the scrollbar thumb): 3:1
+- Focus rings, on each surface a control that draws one sits on: `outline-accent` on `bg-app`, `bg-card`, `bg-subtle`, `bg-callout`, `bg-warning-subtle` and `bg-danger-subtle`, `ring-accent` on `bg-app` and `bg-card`, `outline-danger` on `bg-app` and `bg-card`: 3:1. A ring lies on the surface behind its control, so a control put on another surface adds that pair to `tokens.test.ts`
 - `text-faint` is under 3:1: decorative and disabled content only
 - `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`
 

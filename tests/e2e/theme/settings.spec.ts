@@ -31,7 +31,7 @@ const EXPECTED = {
     accentStrong: 'rgb(221, 211, 254)', accentSubtle: 'rgb(47, 35, 80)', accentText: 'rgb(196, 181, 253)',
     accent: 'rgb(132, 75, 242)', strong: 'rgb(65, 55, 90)', warning: 'rgb(251, 191, 36)',
     dangerSubtle: 'rgb(58, 21, 24)', dangerBorder: 'rgb(94, 34, 40)', dangerText: 'rgb(252, 165, 165)',
-    warningSubtle: 'rgb(51, 39, 15)', warningBorder: 'rgb(90, 69, 21)', warningText: 'rgb(252, 211, 77)',
+    warningSubtle: 'rgb(48, 37, 14)', warningBorder: 'rgb(90, 69, 21)', warningText: 'rgb(252, 211, 77)',
     inverse: 'rgb(74, 61, 107)'
   }
 } as const;
