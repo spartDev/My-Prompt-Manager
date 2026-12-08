@@ -15,7 +15,7 @@ Use this path when you want to make the integration from scratch.
 1. Click **Add a custom site**, the last row of **AI sites**.
 2. Choose **Add manually** when the options appear.
 3. Fill in the form:
-   - **Website URL** – copy the address of the page where you chat with the AI. You can paste just the main site (for example, `https://example.ai`).
+   - **Website URL** – copy the address of the page where you chat with the AI. You can paste just the main site (for example, `https://example.ai`). Keep its `http://` or `https://`: the extension asks Chrome for access to the site over that one, so a chat served over `http`, on your own computer (`http://localhost:3000`) or your network, needs its `http://` address. With no `http://` or `https://`, it asks for `https`.
    - **Display Name** – the label you’ll see in the list (for instance, “Example AI”).
    - **Prompt Icon Placement** – leave it on automatic unless you need the icon in a very specific spot.
    - **Custom Selector (optional)** – use **Pick Element** if you want to choose the exact input box on the page.
@@ -38,7 +38,7 @@ Choose this when someone shares a configuration code with you.
 2. Pick **Import configuration**.
 3. Paste the code into the text box.
 4. Select **Preview configuration** to review the details—hostname, display name, and any warnings.
-5. If everything looks good, click **Import**. The extension will request any permissions it needs.
+5. If everything looks good, click **Import**. The extension will request any permissions it needs: a code names the site but not whether it is served over `http` or `https`, so Chrome's one prompt allows both.
 6. You’ll see a confirmation once the site is imported. The new site appears in **AI sites** and is turned on automatically.
 
 > [Image placeholder: Import configuration option with pasted code and preview button]
@@ -49,7 +49,7 @@ Choose this when someone shares a configuration code with you.
 - **Permission denied** – Chrome may show a popup asking for site access. You need to allow it so My Prompt Manager can work on that site.
 
 ## Managing Your Custom Sites
-- **Turn a site on or off** with the switch on its row.
+- **Turn a site on or off** with the switch on its row. Turning a site on while one of its pages is open asks Chrome for access to that page if the extension does not have it yet; once you allow it, the page gets its Prompts button without a reload. Access is given per scheme: a site added by its `https` address has none on its `http` pages, and one added by its `http` address none on its `https` pages. A site added by its address or a configuration code with version 2.0.0 or earlier has access to its `https` pages only, unless you added it with the Element picker on one of its `http` pages. If the Prompts button is missing on a page of the site, reload that page first. If it is still missing, turn the site off and on again with that page open, and allow the access Chrome asks for.
 - Open the **⋯** menu at the end of its row to:
   - **Export configuration**, which copies a code you can share with teammates.
   - **Remove** the site if you no longer need it. You can always add it back later.

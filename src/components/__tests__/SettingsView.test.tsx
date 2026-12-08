@@ -648,6 +648,68 @@ describe('SettingsView', () => {
       expect(claude).toHaveAttribute('aria-checked', 'true');
     });
 
+    // My-Prompt-Manager-v3hk: a Custom site turned on asks Chrome for the origin of its open tabs not
+    // granted yet. Only once it is saved as on: the service worker injects into those tabs after the
+    // grant only for a site it reads as on, and a save that fails leaves the site off
+    describe('a Custom site turned on with its http page open', () => {
+      const MY_AI = { hostname: 'my-ai.example.com', displayName: 'My AI', enabled: false, dateAdded: 1 };
+
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({
+          promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [MY_AI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+        (chromeMock.tabs.query as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+          Promise.resolve(query.url === '*://my-ai.example.com/*' ? [{ id: 9, url: 'http://my-ai.example.com/chat' }] : []));
+        (chromeMock.permissions.contains as Mock).mockResolvedValue(false);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+      });
+
+      it('asks Chrome for the page\'s origin only once the change is saved', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let finishTheWrite: () => void = () => undefined;
+        (chromeMock.storage.local.set as Mock).mockImplementation(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+
+        // The write held would keep the Site settings lock from every later test: released whatever happens
+        try {
+          await renderSettings();
+          await userEvent.click(await screen.findByRole('switch', { name: 'My AI' }));
+          await waitFor(() => {
+            expect(siteSettingsWrites()).toHaveLength(1);
+          });
+          await waitPastTheDebounce();
+          expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+
+          await act(async () => { finishTheWrite(); });
+
+          await waitFor(() => {
+            expect(chromeMock.permissions.request).toHaveBeenCalledWith({ origins: ['http://my-ai.example.com/*'] });
+          });
+        } finally {
+          finishTheWrite();
+        }
+      });
+
+      it('asks Chrome for nothing when the save fails', async () => {
+        const chromeMock = getChromeMockFunctions();
+        const showToastMock = vi.fn();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('quota'));
+
+        await renderSettings(showToastMock);
+        const myAi = await screen.findByRole('switch', { name: 'My AI' });
+        await userEvent.click(myAi);
+
+        await waitFor(() => {
+          expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        });
+        await waitPastTheDebounce();
+        expect(myAi).toHaveAttribute('aria-checked', 'false');
+        expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+      });
+    });
+
     // Review round 1 (Codex): what a storage event showed is newer than a read or a change that was
     // under way when it arrived
     describe('when another surface changes the Site settings meanwhile', () => {

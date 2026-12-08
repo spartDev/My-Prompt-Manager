@@ -203,9 +203,9 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   /**
    * Makes one change to the Site settings. The module applies it to what storage holds and saves it;
    * the tabs follow storage, and Settings shows the result. A change that fails leaves the switch where storage has
-   * it and says so.
+   * it and says so. Resolves with whether the change was saved.
    */
-  const changeSettings = useCallback(async (change: SiteSettingsChange) => {
+  const changeSettings = useCallback(async (change: SiteSettingsChange): Promise<boolean> => {
     setSaving(true);
     const revision = siteSettingsRevision.current;
     try {
@@ -213,6 +213,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       // been shown, from storage: this change, or a later one from another surface, which this
       // older answer must not replace
       showSiteSettingsSince(revision, await changeSiteSettings(change));
+      return true;
     } catch (error) {
       Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
       showToast("Couldn't save the setting", 'error');
@@ -222,6 +223,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       } catch {
         // Storage cannot be read either: what is shown stays
       }
+      return false;
     } finally {
       setSaving(false);
     }
@@ -260,9 +262,10 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     void changeSettings({ type: 'setPlatformEnabled', hostname, enabled });
   }, [changeSettings]);
 
-  const handleCustomSiteToggleCallback = useCallback((hostname: string, enabled: boolean) => {
-    void changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
-  }, [changeSettings]);
+  // Resolves once saved, with whether it was: a Custom site turned on and saved then asks for its
+  // open tabs' origins (SiteIntegrationSection)
+  const handleCustomSiteToggleCallback = useCallback((hostname: string, enabled: boolean) =>
+    changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled }), [changeSettings]);
 
   const handleRemoveCustomSiteCallback = useCallback((hostname: string) => {
     void changeSettings({ type: 'removeCustomSite', hostname });
