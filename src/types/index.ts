@@ -166,21 +166,6 @@ export interface EncodedCustomSitePayloadV1 {
   c: string;
 }
 
-// View type for navigation state
-export type ViewType = 'library' | 'add' | 'edit';
-
-// UI state interfaces
-export interface AppState {
-  prompts: Prompt[];
-  categories: Category[];
-  currentView: ViewType;
-  selectedPrompt: Prompt | null;
-  searchQuery: string;
-  selectedCategory: string | null;
-  loading: boolean;
-  error: string | null;
-}
-
 // Error types (string union for better tree-shaking - erased at compile time)
 export type ErrorType =
   | 'STORAGE_QUOTA_EXCEEDED'
