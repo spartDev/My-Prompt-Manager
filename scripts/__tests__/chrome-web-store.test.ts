@@ -560,7 +560,8 @@ describe('storeStatus', () => {
   });
 
   it("fails with Google's message verbatim when the call is refused", async () => {
-    const message = 'The caller does not have permission';
+    // Google's real 403, as docs/GITHUB_ENVIRONMENTS.md quotes it, naming this file's placeholder ids.
+    const message = `Permission denied on resource 'publishers/${ENV.CWS_PUBLISHER_ID}/items/${ITEM}' (or it might not exist).`;
     const store = fakeStore({ fetchStatus: [{ status: 403, body: GOOGLE_ERROR(403, message) }] });
     const { lines, summary, out } = output();
 
