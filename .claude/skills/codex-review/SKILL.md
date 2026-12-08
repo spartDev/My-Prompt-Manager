@@ -6,7 +6,7 @@ argument-hint: "<PR number>"
 
 # Codex review
 
-Codex reviews every pull request when it opens, and a later push only when asked (step 5); CodeRabbit reviews most of them, each push included, but skips the ones a bot opened (Renovate's) and stops at its free review limit ("Review limit reached"); CodeQL flags the alerts it finds in one. `main` requires every conversation resolved, so each unanswered bot thread blocks the merge. Take each finding through five steps. Step 3 is a hand-off: the user decides what gets fixed. When Alan runs the pull request (`.claude/agents/alan.md`, step 4 of Ship), the hand-off goes to him: he sends the finding to the ticket's developer, and the fix goes through the reviewer. A developer agent handed a bot finding stops at step 3 and reports to Alan: committing, pushing, replying, resolving and asking Codex again are his.
+Codex reviews every pull request when it opens, and a later push only when asked (step 5); CodeRabbit reviews most of them, each push included, but skips the ones a bot opened (Renovate's) and stops at its free review limit ("Review limit reached"); CodeQL flags the alerts it finds in one. `main` requires every conversation resolved, so each unresolved thread blocks the merge, a person's as well as a bot's. Take each finding through five steps. Step 3 is a hand-off: the user decides what gets fixed. When Alan runs the pull request (`.claude/agents/alan.md`, step 4 of Ship), the hand-off goes to him: he sends the finding to the ticket's developer, and the fix goes through the reviewer. A developer agent handed a bot finding stops at step 3 and reports to Alan: committing, pushing, replying, resolving and asking Codex again are his.
 
 ## 1. Fetch the open findings
 
@@ -14,7 +14,7 @@ Codex reviews every pull request when it opens, and a later push only when asked
 scripts/pr-review.sh <PR>
 ```
 
-One line per unresolved thread a bot started: comment id, thread id, bot, `path:line`, priority, title. The priority is Codex's badge (`P1`) or CodeRabbit's severity (`Major`). `(outdated)` after the line means the code moved since; the line is the one the bot read. A thread a person started blocks the merge too: `scripts/pr-review.sh --all <PR>` lists it beside the bots', its author's login in the third column. Read each comment's full body:
+One line per unresolved thread a bot started: comment id, thread id, bot, `path:line` (the path alone for a comment on the whole file), priority, title. The priority is Codex's badge (`P1`) or CodeRabbit's severity (`Major`). `(outdated)` after the line means the code moved since; the line is the one the bot read. A thread a person started blocks the merge too: `scripts/pr-review.sh --all <PR>` lists it beside the bots', its author's login in the third column. A line with `-` as comment id is a thread GitHub returned with no comment: `reply` refuses it, and `resolve <thread id>` closes it. Read each comment's full body:
 
 ```bash
 gh api repos/{owner}/{repo}/pulls/comments/<comment id> --jq .body
@@ -69,14 +69,14 @@ Then for each finding again:
    EOF
    ```
 
-   A finding not reproduced or out of scope gets the reply the user approved: the evidence, or the ticket it went to. The command prints the reply's link: give it to the user.
-5. Resolve the thread, which is what unblocks the merge:
+   A finding not reproduced or out of scope gets the reply the user approved: the evidence, or the ticket it went to. The command prints the reply's link: give it to the user, and write it in the round of step 5.
+5. Once the thread may close, resolve it, which is what unblocks the merge. A Codex or CodeQL thread may close as soon as your reply is posted; a CodeRabbit thread waits for CodeRabbit's answer, and a thread a person started for that person's, as below.
 
    ```bash
    scripts/pr-review.sh resolve <thread id>
    ```
 
-   A CodeRabbit thread waits for CodeRabbit's answer to your reply. Most answers come within 15 minutes, some close to an hour later, and CodeRabbit often resolves its thread itself without a word. Read the thread's replies with the comment id the listing gave; their time tells which ones come after your last reply:
+   A CodeRabbit thread: most answers come within 15 minutes, some close to an hour later, and CodeRabbit often resolves its thread itself without a word. Read the thread's replies with the comment id the listing gave; their time tells which ones come after your last reply:
 
    ```bash
    gh api --paginate repos/{owner}/{repo}/pulls/<PR>/comments --jq '.[] | select(.in_reply_to_id == <comment id>) | "\(.user.login) \(.created_at) \(.html_url): \(.body)"'
@@ -86,7 +86,13 @@ Then for each finding again:
    - An answer that disputes yours: a new finding, back to step 2.
    - No answer an hour after your reply, and the thread still open: resolve it.
 
-   A thread a person started waits for that person, however long: resolve it once they have replied in it, from their own account, agreeing with yours. gh runs as the owner's account, so every reply `scripts/pr-review.sh reply` sends carries the owner's login, as the owner's own replies do: an agreement is a reply whose link is not one the reply command printed for you. Read its replies with the command above. Until that agreement, the thread stays open: tell the user it still holds the merge.
+   A thread a person started waits for that person, however long: resolve it once they have replied in it, from their own account, agreeing with yours. gh runs as the owner's account, so every reply `scripts/pr-review.sh reply` sends carries the owner's login, as the owner's own replies do. The agreement rule: only a reply whose link `scripts/pr-review.sh reply` never printed can be the person's agreement, so its link is none of these:
+
+   - a link the command printed in this session;
+   - a link in the review rounds of the PR body;
+   - a link in the ticket's notes (`bd show <id>`).
+
+   Read its replies with the command above. Until that agreement, the thread stays open: tell the user it still holds the merge.
 
 Done when: `scripts/pr-review.sh <PR>` prints nothing (it lists unresolved threads, so a reply whose resolve failed still shows), each thread a person started is resolved on that person's agreement or named to the user as still open, and, just before the merge, the command above run again on each CodeRabbit thread you replied to shows no answer after your last reply that disputes it. An answer that comes after its thread was resolved never reaches the listing: when one disputes your reply, reopen the thread and go back to step 2.
 
@@ -96,10 +102,10 @@ gh api graphql -f thread=<thread id> -f query='mutation($thread: ID!) { unresolv
 
 ## 5. Record
 
-Add a round to the `## Review rounds` section of the PR body (`.github/PULL_REQUEST_TEMPLATE.md`): `### <bot>, round <n> (<commit the bot reviewed>)`, where the bot is Codex, CodeRabbit or CodeQL, one bullet per finding, `what it found → the commit that answers it`. Edit with `gh pr edit <PR> --body-file`, after reading the current body with `gh pr view <PR> --json body -q .body`. Then append the same round to the ticket:
+Add a round to the `## Review rounds` section of the PR body (`.github/PULL_REQUEST_TEMPLATE.md`): `### <reviewer>, round <n> (<commit reviewed>)`, where the reviewer is Codex, CodeRabbit, CodeQL, or the login of the person who started the thread, one bullet per finding, `what it found → the commit that answers it → the link of your reply`. Those links are how a later session tells your replies, under the owner's login, from the owner's own agreement. Edit with `gh pr edit <PR> --body-file`, after reading the current body with `gh pr view <PR> --json body -q .body`. Then append the same round to the ticket:
 
 ```bash
-bd update <id> --append-notes "PR #<PR>, <bot> round <n>: …"
+bd update <id> --append-notes "PR #<PR>, <reviewer> round <n>: …"
 ```
 
 CodeRabbit reviews the new push by itself. Codex does not: it reviews a pull request when it opens, when it leaves draft, and when a comment asks. Ask it for the new head after every push to the pull request, once per push, whether the push answers a finding, fixes a red check or brings `main` in:
@@ -118,4 +124,4 @@ Codex has reviewed the head when `commit_sha` is the PR head (`gh pr view <PR> -
 
 Codex is not reviewing the pull request when the head's second ask also ends `failed`, when it answers the ask with something that is not a review (on PR #647: "To use Codex here, create a Codex account and connect to github"), or when an hour after the ask the marker does not show the head `completed`: it names another commit, still says `running`, or there is none. Its review then stops holding the merge: write `Codex: no review of <head>, <what it answered>` in the round of the PR body and tell the user (Alan: in the report). A new comment from either bot starts a new round at step 1.
 
-Done when: the PR body and the ticket's notes both carry the round, and either Codex's last review is of the PR head and `completed`, or the round says that Codex is not reviewing and why.
+Done when: the PR body and the ticket's notes both carry the round, the link of each reply you sent in it, and either Codex's last review is of the PR head and `completed`, or the round says that Codex is not reviewing and why.
