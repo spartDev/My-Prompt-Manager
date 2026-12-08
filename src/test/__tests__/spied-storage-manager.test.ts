@@ -7,13 +7,11 @@
  * The tests of this file run in order: the second writes the key the first leaves locked.
  */
 
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 import { StorageManager } from '../../services/storage';
 import { DEFAULT_CATEGORY, type Prompt } from '../../types';
-import { settledWithin } from '../utils/storageGates';
-
-type Write = (items: Record<string, unknown>) => Promise<void>;
+import { pauseWrite, settledWithin } from '../utils/storageGates';
 
 describe('StorageManager.getInstance() from one test to the next', () => {
   // The write the first test leaves pending, and what lets it through once the file is done
@@ -26,20 +24,11 @@ describe('StorageManager.getInstance() from one test to the next', () => {
   });
 
   it('lets a test leave a write of the Prompts pending, the Prompts\' lock held', async () => {
-    const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as Write;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    let held!: () => void;
-    const reached = new Promise<void>((resolve) => { held = resolve; });
-    vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
-      if ('prompts' in items) {
-        held();
-        await gate;
-      }
-      return write(items);
-    });
+    const gate = pauseWrite('prompts');
+    release = gate.resume;
 
     pending = StorageManager.getInstance().savePrompt({ title: 'Left pending', content: 'Body', category: DEFAULT_CATEGORY });
-    await reached;
+    await gate.reached;
   });
 
   // One save into the in-memory storage: 2 ms, run alone at a load of 85 on 10 cores. The bound

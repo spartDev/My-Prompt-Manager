@@ -9,6 +9,10 @@ const FIXED_TIME = new Date('2025-01-01T00:00:00Z');
 describe('StorageManager', () => {
   let storageManager: StorageManager;
 
+  /** Restores a Backup of one Prompt, as SettingsView restores a Backup (importPrompts) */
+  const restoreOne = (prompt: Prompt): Promise<void> =>
+    storageManager.importPrompts([prompt], { imported: () => undefined, refused: () => undefined });
+
   beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(FIXED_TIME);
@@ -217,7 +221,7 @@ describe('StorageManager', () => {
       const chinese = '中'.repeat(19_000);
       await chrome.storage.local.set({ prompts: library(139, chinese) });
 
-      await expect(storageManager.importPrompt(buildPrompt({ id: 'imported', content: chinese }))).rejects.toMatchObject({
+      await expect(restoreOne(buildPrompt({ id: 'imported', content: chinese }))).rejects.toMatchObject({
         type: 'STORAGE_QUOTA_EXCEEDED',
         message: 'Storage quota exceeded. Please delete old prompts to free up space.'
       });
@@ -237,7 +241,7 @@ describe('StorageManager', () => {
       });
 
       it('refuses the import that replaces it and takes the Library past the cap', async () => {
-        await expect(storageManager.importPrompt(buildPrompt({ id: 'short', content: chinese }))).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+        await expect(restoreOne(buildPrompt({ id: 'short', content: chinese }))).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
         expect((await storageManager.getPrompts()).find(p => p.id === 'short')?.content).toBe('x');
       });
 
@@ -1006,7 +1010,7 @@ describe('StorageManager', () => {
     });
 
     it('should keep the pinned flag when importing a single prompt', async () => {
-      await storageManager.importPrompt(buildPrompt({ id: 'single', pinned: true }));
+      await restoreOne(buildPrompt({ id: 'single', pinned: true }));
       const prompts = await storageManager.getPrompts();
       expect(prompts.find(p => p.id === 'single')?.pinned).toBe(true);
     });
