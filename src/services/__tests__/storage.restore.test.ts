@@ -321,6 +321,49 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       expect(await storedPrompts()).toEqual([saved, ...backup]);
     });
 
+    // Its Categories twin: read before the locks, the batch would hold the Categories as they were
+    // before the side panel's write, and write them back without Research when it creates Play
+    // (My-Prompt-Manager-rqtx)
+    it('keeps a Category the side panel is writing as a restore that creates one starts, as the batch reads the Categories only once it holds the locks', async () => {
+      const popup = context();
+      const panel = context();
+      const backup = [buildPrompt({ id: 'b1', title: 'b1', category: 'Play' })];
+      const order: string[] = [];
+      // Holds the first write of the Categories, the side panel's, under the Categories' lock
+      const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
+      let resume!: () => void;
+      let held!: () => void;
+      const gate = new Promise<void>((resolve) => { resume = resolve; });
+      const reached = new Promise<void>((resolve) => { held = resolve; });
+      let holding = true;
+      vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
+        if (holding && 'categories' in items) {
+          holding = false;
+          held();
+          await gate;
+        }
+        return write(items);
+      });
+
+      const saving = panel.saveCategory({ name: 'Research' }).then((saved) => {
+        order.push('saved');
+        return saved;
+      });
+      await reached;
+      const restoring = popup.importPrompts(backup, { imported: (prompt) => { order.push(prompt.id); }, refused: () => undefined });
+      await settle();
+      expect(order).toEqual([]);
+
+      resume();
+      const [saved] = await Promise.all([saving, restoring]);
+
+      expect(order).toEqual(['saved', 'b1']);
+      const categories = (await chrome.storage.local.get('categories')).categories as { id: string; name: string }[];
+      expect(categories.map((category) => category.name)).toEqual([DEFAULT_CATEGORY, 'Research', 'Play']);
+      expect(categories).toContainEqual(saved);
+      expect(await storedPrompts()).toEqual(backup);
+    });
+
     // The batch keeps the Categories it read too, and writes them back when it creates one
     it('keeps a Category the side panel saves during a restore that then creates one, as the batch holds the Categories\' lock', async () => {
       const popup = context();
