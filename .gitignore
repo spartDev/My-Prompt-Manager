@@ -61,6 +61,8 @@ test-results/
 test-results-linux/
 test-results.json
 playwright-report/
+blob-report/
+all-blob-reports/
 
 # Git worktrees (.claude/worktrees is where Claude Code creates them)
 .worktrees/

@@ -32,15 +32,21 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
 │       │                                             Node 24.x: npm test
 │       └── after type-check, lint and test:
 │           └── 🏗️ Build Verification (build)         npm run build, npm run package
-├── 🎯 End-to-End Tests (e2e)                         npm run test:e2e (Playwright, ~25 min);
-│                                                     needs only Setup, so it runs beside
-│                                                     type check, lint and the unit tests
+├── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard)            npm run test:e2e -- --shard=i/3, side by
+│   │                                                 side (~5 min each), each uploads its
+│   │                                                 blob report; needs only Setup, so they
+│   │                                                 run beside type check, lint and the
+│   │                                                 unit tests
+│   └── 🎯 End-to-End Tests (e2e)                     merges the 3 blob reports into one HTML
+│                                                     report (playwright-report artifact), fails
+│                                                     unless every shard passed
 └── 🔒 Security & Dependencies (security)             node scripts/audit.mjs (npm audit,
                                                       moderate, minus waivers),
                                                       dependency review, manifest check
 🌈 Workflow Lint (workflow-lint)                      zizmor over .github/workflows; needs
                                                       no Setup, fails on any finding
-✅ Quality Gate Summary (quality-gate)                needs all eight jobs, always runs,
+✅ Quality Gate Summary (quality-gate)                needs every job above but the
+                                                      shards, always runs,
                                                       comments the results on the PR
 ```
 
