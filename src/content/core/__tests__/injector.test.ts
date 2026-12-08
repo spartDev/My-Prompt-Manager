@@ -1288,6 +1288,90 @@ describe('PromptLibraryInjector', () => {
     });
   });
 
+  // My-Prompt-Manager-9ilj: each start added one more listener for the selector test and none was
+  // removed, so the page answered each test once per start, for as long as it stayed open
+  describe('the selector test listener, across starts and cleanups', () => {
+    type RuntimeListener = (message: Record<string, unknown>, sender: unknown, sendResponse: (response: unknown) => void) => unknown;
+    const LOCAL_SITE = { hostname: 'localhost', displayName: 'Local', enabled: true, dateAdded: 1 };
+    const storeSiteSettings = (customSites: unknown[]) =>
+      chrome.storage.local.set({ promptLibrarySettings: { platformChoices: {}, customSites, debugMode: false } });
+    const settle = (ms = 50) => new Promise(resolve => { setTimeout(resolve, ms); });
+    /** chrome.runtime.onMessage as Chrome keeps it: the listeners added and not removed since */
+    let listening: RuntimeListener[] = [];
+    /** The listeners that answer a selector test: as many as the answers the page sends to one */
+    const selectorTestAnswerers = () => listening.filter((listener) => {
+      const sendResponse = vi.fn();
+      listener({ action: 'testSelector', selector: '.no-such-element', placement: 'after', offset: { x: 0, y: 0 }, zIndex: 1 }, {}, sendResponse);
+      return sendResponse.mock.calls.length > 0;
+    });
+
+    beforeEach(() => {
+      listening = [];
+      vi.mocked(chrome.runtime.onMessage.addListener).mockImplementation((listener) => {
+        listening.push(listener as RuntimeListener);
+      });
+      vi.mocked(chrome.runtime.onMessage.removeListener).mockImplementation((listener) => {
+        listening = listening.filter((added) => added !== listener);
+      });
+    });
+
+    afterEach(() => {
+      vi.mocked(chrome.runtime.onMessage.addListener).mockReset();
+      vi.mocked(chrome.runtime.onMessage.removeListener).mockReset();
+    });
+
+    // What a navigation in the page does: the SPA monitoring cleans the injector up, then starts it again
+    it('start, full cleanup, start again: one listener answers the selector test', async () => {
+      await injector.initialize();
+      injector.cleanup();
+      await injector.initialize();
+
+      expect(selectorTestAnswerers()).toHaveLength(1);
+    });
+
+    it('start, site turned off, then on again: one listener answers the selector test', async () => {
+      const { getSettings, isSiteEnabled } = await import('../../utils/storage');
+      vi.mocked(getSettings).mockResolvedValueOnce({ platformChoices: {}, customSites: [LOCAL_SITE], debugMode: false });
+      vi.mocked(isSiteEnabled).mockResolvedValueOnce(true);
+      await injector.initialize();
+      await settle(150);
+
+      await storeSiteSettings([]);
+      await settle();
+      expect((injector as any).state.isSiteEnabled).toBe(false);
+      // The partial cleanup keeps it: the picker's selector test reaches a site that is off
+      expect(selectorTestAnswerers()).toHaveLength(1);
+
+      await storeSiteSettings([LOCAL_SITE]);
+      // The start on the site places the Prompts button up to half a second later
+      await settle(600);
+      expect((injector as any).state.isSiteEnabled).toBe(true);
+      expect(selectorTestAnswerers()).toHaveLength(1);
+    });
+
+    it('a full cleanup removes it', async () => {
+      await injector.initialize();
+      expect(selectorTestAnswerers()).toHaveLength(1);
+
+      injector.cleanup();
+
+      expect(selectorTestAnswerers()).toHaveLength(0);
+    });
+
+    it('the injector made after the full cleanup of the last one answers alone, as when the page comes back from the back/forward cache', async () => {
+      await injector.initialize();
+      injector.cleanup();
+      const next = new PromptLibraryInjector();
+      try {
+        await next.initialize();
+
+        expect(selectorTestAnswerers()).toHaveLength(1);
+      } finally {
+        next.cleanup();
+      }
+    });
+  });
+
   // My-Prompt-Manager-tvd: the content script follows the Site settings in storage; no surface sends it a message
   describe('following the Site settings in storage', () => {
     const LOCAL_SITE = { hostname: 'localhost', displayName: 'Local', enabled: true, dateAdded: 1 };
