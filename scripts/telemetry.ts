@@ -546,9 +546,13 @@ const toStderr = (text: string): void => {
 };
 
 /**
- * `warn`, its errors dropped: a warn that throws must not end the run. Thrown from the command's
- * 'error' event, its error would end this process, the command still running and no report
- * written; thrown in run(), it would leave the session without its report.
+ * `warn`, its errors dropped: a warning that cannot be written is lost, and the run goes on to its
+ * report and its exit code. Thrown from the command's 'error' event, its error would end this
+ * process with no report written, and leave the command running when the error was the refusal
+ * (EPERM) of the signal it tried to pass on; after a failed start there is no command. Thrown in
+ * run(), it would leave the session without its report. This catches a throw only: the command
+ * line drops the error a write to its stderr reports later, a closed pipe's EPIPE, with the
+ * 'error' listener it gives that stream.
  */
 const neverThrowing =
   (warn: (text: string) => void) =>
@@ -621,6 +625,17 @@ export async function main(argv: string[], options: RunOptions = {}): Promise<nu
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  /*
+   * What cannot be written to stderr is lost and the run goes on, as in `neverThrowing`: a warning,
+   * the usage text or main()'s error message. A closed stderr's EPIPE comes after the write has
+   * returned. With no listener it would end this process with code 1: before its report when the
+   * warning came first (a failed start; a signal it could not pass on, the command then left
+   * running), after its report when the requests could not be kept, and in place of the 2 of the
+   * usage text or of main()'s error message.
+   */
+  process.stderr.on('error', () => {
+    /* dropped: what it held is lost, the run goes on */
+  });
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;
