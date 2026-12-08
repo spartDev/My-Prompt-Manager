@@ -850,24 +850,27 @@ describe('with a directory', () => {
       expect(output.text()).toBe(NOTHING_CAME);
     });
 
-    it('says that nothing came from a command that sent nothing, and listens for no signal once it has ended', async () => {
-      const [output, listeners] = [written(), stopListeners()];
+    it('says that nothing came from a command that sent nothing, and listens for no signal once it has ended, nor for an error of stderr', async () => {
+      const [output, listeners, stderrListeners] = [written(), stopListeners(), process.stderr.listenerCount('error')];
 
       const code = await run([process.execPath, '-e', ''], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(0);
       expect(output.text()).toBe(NOTHING_CAME);
       expect(stopListeners()).toEqual(listeners);
+      /* Only the command line listens for it: see the closed pipe test below */
+      expect(process.stderr.listenerCount('error')).toBe(stderrListeners);
     });
 
-    it('is what `run -- <command>` on the command line does', async () => {
+    it('is what `run -- <command>` on the command line does, but for the listener it gives stderr', async () => {
       process.env.TELEMETRY_TEST_EXPORT = JSON.stringify(exportOf(apiRequest()));
-      const output = written();
+      const [output, stderrListeners] = [written(), process.stderr.listenerCount('error')];
 
       const code = await main(['run', '--', process.execPath, '-e', POSTS], { ...ANSWERED, dir, now: NOW, write: output.write });
 
       expect(code).toBe(3);
       expect(output.text()).toContain('1 API request, 282,000 tokens, $1.50');
+      expect(process.stderr.listenerCount('error')).toBe(stderrListeners);
     });
 
     describe('stopped by a signal', () => {
@@ -1114,5 +1117,27 @@ describe('with a directory', () => {
       expect(stopListeners()).toEqual(listeners);
       expect(output.text()).toBe(NOTHING_CAME);
     });
+
+    it('exits 127 with its report on the command line when the command cannot start and its stderr is a closed pipe', async () => {
+      /* Its stderr closed before it runs: its warning fails as it is written, an EPIPE that comes after the write has returned, not a throw */
+      const launcher = spawn(process.execPath, ['--import', 'tsx', SCRIPT, 'run', '--', path.join(dir, 'no-such-program')], {
+        cwd: path.dirname(path.dirname(SCRIPT)),
+        env: { ...process.env, TELEMETRY_DIR: dir },
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+      onTestFinished(() => {
+        launcher.kill('SIGKILL');
+      });
+      launcher.stderr.destroy();
+      const output: Buffer[] = [];
+      launcher.stdout.on('data', (chunk: Buffer) => {
+        output.push(chunk);
+      });
+
+      const [code, signal] = (await once(launcher, 'close')) as [number | null, NodeJS.Signals | null];
+
+      expect({ code, signal }).toEqual({ code: 127, signal: null });
+      expect(Buffer.concat(output).toString('utf8')).toBe(NOTHING_CAME);
+    }, 30000);
   });
 });
