@@ -53,6 +53,14 @@ const openWithWhatsNew = async () => {
 const storedLastSeen = async (): Promise<unknown> =>
   ((await chrome.storage.local.get(WHATS_NEW_KEY))[WHATS_NEW_KEY] as { lastSeenVersion?: string } | undefined)?.lastSeenVersion;
 
+/**
+ * Waits, on real timers, for the sheet to unmount, MOTION.whatsNewSheetOut (340 ms) after it closes: 328 to
+ * 368 ms at loads of 213 to 228 on 10 cores. Testing Library's default of 1 s left 660 ms for the render that
+ * follows, which the busiest loads of 2026-12-07 took up (My-Prompt-Manager-lb0v); 3 s still fails a sheet
+ * that never leaves before Vitest's 5 s for the test.
+ */
+const waitForSheetToLeave = (sheet: HTMLElement): Promise<void> => waitForElementToBeRemoved(sheet, { timeout: 3000 });
+
 /** The sheet leaves: it stays in the document, closed, for its exit, then unmounts */
 const expectLeavingThenGone = (sheet: HTMLElement): void => {
   expect(sheet).toBeInTheDocument();
@@ -90,7 +98,7 @@ describe("App: What's new", () => {
     expect(screen.getByRole('heading', { name: /my prompt manager/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Got it' }));
-    await waitForElementToBeRemoved(sheet);
+    await waitForSheetToLeave(sheet);
 
     await user.type(screen.getByRole('searchbox', { name: 'Search prompts' }), 'Draft');
     expect(screen.getByRole('searchbox', { name: 'Search prompts' })).toHaveValue('Draft');
@@ -140,7 +148,7 @@ describe("App: What's new", () => {
     const sheet = await openWithWhatsNew();
 
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
-    await waitForElementToBeRemoved(sheet);
+    await waitForSheetToLeave(sheet);
 
     expect(document.activeElement).toBe(document.body);
   });
@@ -151,7 +159,7 @@ describe("App: What's new", () => {
       vi.mocked(markReleaseSeen).mockClear();
       fireEvent.click(screen.getByRole('button', { name: title }));
       expect(markReleaseSeen).toHaveBeenCalledTimes(1);
-      await waitForElementToBeRemoved(sheet);
+      await waitForSheetToLeave(sheet);
     };
 
     it('library: the Library', async () => {
@@ -198,7 +206,7 @@ describe("App: What's new", () => {
       fireEvent.change(within(editorSheet).getByLabelText(/title/i), { target: { value: 'My draft' } });
 
       fireEvent.click(within(sheet).getByRole('button', { name: /^Fill-in variables/ }));
-      await waitForElementToBeRemoved(sheet);
+      await waitForSheetToLeave(sheet);
 
       // The same editor, its draft kept
       expect(screen.getByTestId('editor-sheet')).toBe(editorSheet);
@@ -259,7 +267,7 @@ describe("App: What's new", () => {
 
       expect(markReleaseSeen).toHaveBeenCalledTimes(1);
       expect(vi.mocked(markReleaseSeen).mock.calls[0]?.[0]).toBe('2.0.0');
-      await waitForElementToBeRemoved(sheet);
+      await waitForSheetToLeave(sheet);
       await expectDestination();
     });
 
@@ -288,7 +296,7 @@ describe("App: What's new", () => {
       await user.keyboard('{Enter}');
 
       expect(markReleaseSeen).toHaveBeenCalledTimes(1);
-      await waitForElementToBeRemoved(sheet);
+      await waitForSheetToLeave(sheet);
       expect(screen.getByTestId('editor-sheet')).toBeInTheDocument();
       await waitFor(() => { expect(screen.getByLabelText(/title/i)).toHaveFocus(); });
     });
@@ -307,7 +315,7 @@ describe("App: What's new", () => {
       expect(targets).toEqual([gotIt]);
       expect(markReleaseSeen).toHaveBeenCalledTimes(1);
       expect(vi.mocked(markReleaseSeen).mock.calls[0]?.[0]).toBe('2.0.0');
-      await waitForElementToBeRemoved(sheet);
+      await waitForSheetToLeave(sheet);
       expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument();
       expect(screen.getByRole('tab', { name: 'Library' })).toHaveAttribute('aria-selected', 'true');
       expect(document.activeElement).toBe(document.body);
@@ -372,7 +380,7 @@ describe("App: What's new", () => {
     const user = userEvent.setup();
     const sheet = await openWithWhatsNew();
     await user.click(screen.getByRole('button', { name: 'Got it' }));
-    await waitForElementToBeRemoved(sheet);
+    await waitForSheetToLeave(sheet);
     await waitFor(async () => { expect(await storedLastSeen()).toBe('2.0.0'); });
     cleanup();
 

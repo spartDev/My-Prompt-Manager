@@ -248,7 +248,12 @@ describe('StorageManager', () => {
       });
     });
 
-    it('restores a backup of 150 Prompts of 19,000 ASCII characters, 2.9 MB stored, within a 5 MB quota', async () => {
+    // Each import measures the stored size of the whole Library (checkLibraryCap, half the time) and the
+    // storage fake copies the Library at each read and write (more than a quarter). 1.6 to 2.2 s in CI;
+    // 0.9 to 1.3 s at loads of 100 to 311 on 10 cores; 5.2 to 15.9 s, median 8.5 s, in the 23 runs saved
+    // on 2026-12-07, a day of loads of 236 to 575, past Vitest's 5 s (My-Prompt-Manager-lb0v). At 30 s
+    // the test no longer guards how fast a restore is: My-Prompt-Manager-2vxm is to add a cost check.
+    it('restores a backup of 150 Prompts of 19,000 ASCII characters, 2.9 MB stored, within a 5 MB quota', { timeout: 30_000 }, async () => {
       expect(chrome.storage.local.QUOTA_BYTES).toBe(5_242_880);
 
       // One Prompt at a time, as SettingsView restores a Backup
