@@ -16,8 +16,8 @@ vi.mock('../../utils/storageQuota', async (importOriginal) => {
  * loaded StorageManager before this file's mock, bound to the storedSize it does not count: a module
  * graph loaded afresh binds the counted one, and its own StorageManager runs the real code over the
  * storage fake (React, outside the graph, stays the one Testing Library renders with). One import
- * after another: imported together, the mocked module can be made twice, and StorageManager would
- * count on a storedSize other than the one returned here.
+ * after another: imported together, StorageManager can load the original module instead of the mock,
+ * and the storedSize returned here counts none of its measures.
  */
 const loadSettings = async () => {
   vi.resetModules();

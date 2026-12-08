@@ -17,8 +17,8 @@ vi.mock('../../utils/storageQuota', async (importOriginal) => {
  * StorageManager over the counted storedSize. src/test/setup.ts loaded StorageManager before this
  * file's mock, bound to the storedSize it does not count: a module graph loaded afresh binds the
  * counted one. AdmissionRefusedError comes from the same graph, so a refusal is one of its instances.
- * One import after another: imported together, the mocked module can be made twice, and StorageManager
- * would count on a storedSize other than the one returned here.
+ * One import after another: imported together, StorageManager can load the original module instead
+ * of the mock, and the storedSize returned here counts none of its measures.
  */
 const loadStorage = async () => {
   vi.resetModules();
@@ -217,6 +217,25 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
         });
         expect(await storedPrompts()).toEqual(restored.filter((prompt) => prompt.id !== 'last'));
       });
+
+      // A Library an earlier Release let past the cap: before My-Prompt-Manager-58z it counted 2 bytes
+      // for a Chinese character Chrome stores in 3. A Prompt that shrinks takes no room, so only one
+      // that grows is checked against the cap, as an edit is (storage.test.ts)
+      it('takes a Prompt that shrinks one of a Library already past the cap, which stays past it', async () => {
+        // 141 Prompts of 19,000 Chinese characters: 8.06 MB stored, 64 KB past the cap
+        const pastTheCap = Array.from({ length: 141 }, (_, i) =>
+          buildPrompt({ id: `library-${String(i)}`, title: `Library ${String(i)}`, content: chinese(19_000) })
+        );
+        await chrome.storage.local.set({ prompts: pastTheCap });
+        const shorter = buildPrompt({ id: 'library-0', title: 'Library 0, shorter', content: chinese(18_000) });
+        const restored = [{ ...shorter, updatedAt: NOW }, ...pastTheCap.slice(1)];
+        expect(loaded.storedSize(restored)).toBeGreaterThan(CAP);
+
+        const outcome = await restore(context(), [shorter]);
+
+        expect(outcome).toEqual({ imported: ['library-0'], refused: [], stopped: undefined });
+        expect(await storedPrompts()).toEqual(restored);
+      });
     });
   });
 
@@ -275,6 +294,31 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
 
       expect(order).toEqual(['b1', 'b2', 'b3', 'saved']);
       expect(await storedPrompts()).toEqual([...backup, saved]);
+    });
+
+    // Read before the locks, the batch would hold the Library as it was before the worker's write and
+    // write it back without the Prompt saved (My-Prompt-Manager-65zd)
+    it('keeps a Prompt the service worker is writing as a restore starts, as the batch reads the Library only once it holds the locks', async () => {
+      const popup = context();
+      const worker = context();
+      const backup = [buildPrompt({ id: 'b1', title: 'b1' })];
+      const order: string[] = [];
+      const gate = pauseWrite(1); // the worker's save holds its write, under the Prompts' lock
+
+      const saving = worker.savePrompt({ title: 'Saved as the restore starts', content: 'Body', category: DEFAULT_CATEGORY }).then((saved) => {
+        order.push('saved');
+        return saved;
+      });
+      await gate.reached;
+      const restoring = popup.importPrompts(backup, { imported: (prompt) => { order.push(prompt.id); }, refused: () => undefined });
+      await settle();
+      expect(order).toEqual([]);
+
+      gate.resume();
+      const [saved] = await Promise.all([saving, restoring]);
+
+      expect(order).toEqual(['saved', 'b1']);
+      expect(await storedPrompts()).toEqual([saved, ...backup]);
     });
 
     // The batch keeps the Categories it read too, and writes them back when it creates one

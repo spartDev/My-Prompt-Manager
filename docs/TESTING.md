@@ -53,7 +53,7 @@ It runs before each test file and resets before each test:
 
 Storage starts empty in every test: seed it through `StorageManager` or `chrome.storage.local.set`.
 
-`setup.ts` loads `StorageManager`, and with it the modules it imports, before a test file runs, so a `vi.mock` in the test file does not reach what `StorageManager` imports. To count a call `StorageManager` makes into such a module, as `src/services/__tests__/storage.restore.test.ts` counts `storedSize`, mock the module, then call `vi.resetModules()` and import the code under test again, one `import()` after another: imported together, the mocked module can be made twice, and the code counts on a mock other than the one the test reads. That fresh `StorageManager` is not the spied singleton of `setup.ts`, and its `AdmissionRefusedError` is the one to test `instanceof` against.
+`setup.ts` loads `StorageManager`, and with it the modules it imports, before a test file runs, so a `vi.mock` in the test file does not reach what `StorageManager` imports. To count a call `StorageManager` makes into such a module, as `src/services/__tests__/storage.restore.test.ts` counts `storedSize`, mock the module, then call `vi.resetModules()` and import the code under test again, one `import()` after another: imported together, `StorageManager` can load the original module instead of the mock, and the test counts none of its calls. That fresh `StorageManager` is not the spied singleton of `setup.ts`, and its `AdmissionRefusedError` is the one to test `instanceof` against.
 
 What the test cleans up itself:
 
