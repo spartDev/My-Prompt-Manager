@@ -1,8 +1,8 @@
 /**
  * The StorageManager that src/test/setup.ts spies on is a new instance in each test, its locks
  * included: a write a test leaves pending holds its key's lock in that test only, never in the
- * tests after it (My-Prompt-Manager-vm73). happy-dom has no navigator.locks, so those locks are
- * the in-memory queue of the instance's AsyncMutex.
+ * tests after it (My-Prompt-Manager-vm73). Its AsyncMutex takes those locks in the navigator.locks
+ * setup.ts gives each test (locks-across-tests.cases.ts covers the other locks of the stored data).
  *
  * A test that calls vi.restoreAllMocks() puts the real getInstance() back, setup.ts's spies
  * among the spies it restores; the next test gets the spies and its own instances again

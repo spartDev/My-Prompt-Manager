@@ -12,7 +12,7 @@
 
 ## Development Process
 1. Check existing patterns in similar components/services
-2. Use singleton instances: `StorageManager.getInstance()`, `PromptManager.getInstance()`
+2. Use `StorageManager.getInstance()` and `PromptManager.getInstance()` in the popup, side panel, Analytics page and service worker, never in the content script, which reads storage directly (`src/content/utils/storage.ts`)
 3. Follow TypeScript strict mode requirements
 4. Add tests for new functionality
 5. Run quality checks before committing

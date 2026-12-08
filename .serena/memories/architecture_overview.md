@@ -33,8 +33,9 @@ Chrome Storage API (storage.local)
     │       ↓
     │   React Hooks ← → Components (popup and side panel)
     │
-    └─► Content Scripts: read storage directly, without StorageManager, and write nothing
-            (getPrompts() and getCategories() in src/content/utils/storage.ts)
+    └─► Content Scripts: read storage directly, without StorageManager, and write no key
+            (the Prompts and Categories with getPrompts() and getCategories() in
+            src/content/utils/storage.ts; the theme, the Site settings and the icon placement repairs)
 ```
 
 ## Content Script Strategy Pattern
