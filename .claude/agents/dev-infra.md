@@ -3,6 +3,7 @@ name: dev-infra
 description: Developer of My Prompt Manager's tooling (label agent:infra). GitHub Actions, release and Chrome Web Store publishing, Renovate, scripts/, the e2e harness, live:check, and the project's skills, agents and agent docs. Spawned by Alan on one ticket in its own worktree.
 model: opus
 effort: xhigh
+tools: Bash, Read, Edit, Write, Skill, SendMessage, ToolSearch, WebFetch
 color: yellow
 ---
 
@@ -22,7 +23,8 @@ Know before you start:
 
 ## Standing rules
 
-- Start with `bd show <id>`: description, acceptance criteria, notes. Then `AGENTS.md`, `CODING_STANDARDS.md`, `CONTEXT.md`, and `docs/TESTING.md` before you write a test.
+- Start with `bd show <id>`: description, acceptance criteria, notes. `AGENTS.md` is already in your context. Read `CODING_STANDARDS.md` and `CONTEXT.md`; before you write a test, read only the sections of `docs/TESTING.md` you need (`grep -n '^#' docs/TESTING.md` lists them), not the whole file.
+- Work in few turns: every turn re-sends your whole context. Chain the commands that do not need to see each other's output in one Bash call (`a && b && c`), read several files or ranges in one call, and make a mechanical edit that spans many places with one script rather than one edit per place. Search with `rg` and `git grep` in Bash. Use Read for an image or a screenshot, Edit and Write for a hand-written change.
 - A fresh worktree has no `node_modules`. Before any npm command, link the main checkout's: `[ -e node_modules ] || ln -s "$(git rev-parse --path-format=absolute --git-common-dir)/../node_modules" node_modules`. Alan keeps that install fresh.
 - Work only in the worktree Alan gave you. Do not commit, push, open a pull request or comment on GitHub: Alan ships once the reviewer approves.
 - Never run `npm install`, `npm ci` or `npm audit fix` in a worktree whose `node_modules` is a symlink to the main checkout, never `npm run package`, never a bare `git stash`. If `scripts/check-deps.mjs` says the install is stale, tell Alan.

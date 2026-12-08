@@ -2,7 +2,8 @@
  * npm run alan: runs `claude --agent alan` with Claude Code's telemetry switched on for that one
  * process, receives it on this machine and, when the session ends, prints where its tokens went:
  * by role (the main session, each developer agent, the reviewer), by model and by effort, then
- * by subagent run.
+ * by subagent run; then its tool calls by role and tool, with the commands each Bash call chains,
+ * since a harness can reach the same result in fewer turns and tokens (fewer tools, chained calls).
  *
  * Claude Code ignores the telemetry variables in a repository's .claude/settings.json, so nothing
  * checked in can switch it on: this script sets them in the environment of the process it starts.
@@ -10,8 +11,10 @@
  * name a collector of their own: a settings file wins over the environment, so the session's
  * events go to that collector, with the tool details this script asks for, and the report says
  * that no event came. It keeps one line per API request (time, session, role, subagent run, model,
- * effort, token counts, estimated cost) in .telemetry/<start time>.jsonl, which git ignores, and
- * writes nothing else of what it receives: no prompt, no tool input, no account.
+ * effort, token counts, estimated cost) and one per tool call (time, session, role, subagent run,
+ * tool name, success, how many commands a Bash call chained) in .telemetry/<start time>.jsonl,
+ * which git ignores, and writes nothing else of what it receives: no prompt, no tool input or
+ * command, no account.
  *
  *   npm run alan                                        Alan, then the report
  *   npm run alan -- --resume                            the same, with more arguments for claude
@@ -172,6 +175,82 @@ export function apiRequestOf({ name, attributes }: TelemetryEvent): ApiRequest |
   };
 }
 
+/** One tool call of a session as this script keeps it: which tool, by whom, and how many commands a Bash call chained, never its input */
+export type ToolCall = {
+  kind: 'tool';
+  at: string;
+  session: string;
+  /** The agent that called it, when the event names one: empty for a subagent the event does not name, which the report finds by its run */
+  role: string;
+  run: string;
+  tool: string;
+  success: boolean;
+  /** The commands a Bash call ran, chained with `&&`, `||`, `;`, `|` or a new line; 0 for any other tool */
+  commands: number;
+};
+
+/** The text of `command` without its heredoc bodies and quoted strings, whose separators are not the shell's */
+function shellSkeleton(command: string): string {
+  const lines = command.split('\n');
+  const kept: string[] = [];
+  const ends: string[] = [];
+  for (const line of lines) {
+    if (ends.length > 0) {
+      if (line.trim() === ends[0]) {
+        ends.shift();
+      }
+      continue;
+    }
+    kept.push(line);
+    for (const match of line.matchAll(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g)) {
+      ends.push(match[2] ?? '');
+    }
+  }
+  return kept
+    .join('\n')
+    .replace(/'[^']*'/g, "''")
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/\\\n/g, ' ');
+}
+
+/**
+ * How many commands one Bash call ran: the pieces its `&&`, `||`, `;`, `|` and new lines separate,
+ * outside quotes and heredoc bodies, empty pieces and comment lines left out. An estimate, as the
+ * shell's grammar is wider, good enough to tell a call that chains its steps from one per turn.
+ */
+export function commandsIn(command: string): number {
+  return shellSkeleton(command)
+    .split(/&&|\|\||;|\||\n/)
+    .map((piece) => piece.trim())
+    .filter((piece) => piece !== '' && !piece.startsWith('#')).length;
+}
+
+/** The `bash_command` of a Bash call's `tool_parameters`, which Claude Code sends as a JSON string */
+function bashCommandOf(parameters: Scalar | undefined): string | undefined {
+  const value = typeof parameters === 'string' ? parsed(parameters) : undefined;
+  return isRecord(value) && typeof value.bash_command === 'string' ? value.bash_command : undefined;
+}
+
+/** The tool call a `tool_result` event describes; any other event is none */
+export function toolCallOf({ name, attributes }: TelemetryEvent): ToolCall | undefined {
+  if (name !== 'tool_result') {
+    return undefined;
+  }
+  const run = textOf(attributes.agent_id);
+  const tool = textOf(attributes.tool_name);
+  const command = tool === 'Bash' ? bashCommandOf(attributes.tool_parameters) : undefined;
+  return {
+    kind: 'tool',
+    at: textOf(attributes['event.timestamp']),
+    session: textOf(attributes['session.id']),
+    role: textOf(attributes['agent.name']) || (run === '' ? 'main' : ''),
+    run,
+    tool,
+    success: textOf(attributes.success) !== 'false',
+    commands: command === undefined ? 0 : Math.max(commandsIn(command), 1)
+  };
+}
+
 const NOTHING: Totals = { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 };
 
 const plus = (totals: Totals, request: Totals): Totals => ({
@@ -228,12 +307,39 @@ function numbersOf(totals: Totals, all: Totals): string[] {
   ];
 }
 
+const perCall = (commands: number, calls: number): string => (calls === 0 ? '-' : (commands / calls).toFixed(1));
+
+/**
+ * The tool calls by role and tool, the most called first, with the commands per Bash call: the
+ * fewer turns a task takes, the fewer times the whole context is sent again. A subagent's call the
+ * event does not name takes the role of its run's requests.
+ */
+function toolSection(requests: ApiRequest[], tools: ToolCall[]): string {
+  const roleOfRun = new Map(requests.filter((request) => request.run !== '').map((request) => [request.run, request.role]));
+  const named = tools.map((call) => ({ ...call, role: call.role || roleOfRun.get(call.run) || 'subagent' }));
+  const groups = Object.values(
+    named.reduce<Record<string, { key: [string, string]; calls: number; failed: number; commands: number }>>((all, call) => {
+      const id = JSON.stringify([call.role, call.tool]);
+      const group = all[id] ?? { key: [call.role, call.tool], calls: 0, failed: 0, commands: 0 };
+      return { ...all, [id]: { ...group, calls: group.calls + 1, failed: group.failed + (call.success ? 0 : 1), commands: group.commands + call.commands } };
+    }, {})
+  ).sort((a, b) => b.calls - a.calls || a.key.join().localeCompare(b.key.join()));
+  const bash = named.filter((call) => call.tool === 'Bash');
+  const bashCommands = bash.reduce((total, call) => total + call.commands, 0);
+  const summary = `${count(named.length)} tool call${named.length === 1 ? '' : 's'} in ${count(requests.length)} API requests, ${perCall(bashCommands, bash.length)} commands per Bash call`;
+  const rows = [
+    ['role', 'tool', 'calls', 'failed', 'commands/call'],
+    ...groups.map((group) => [...group.key, count(group.calls), count(group.failed), group.key[1] === 'Bash' ? perCall(group.commands, group.calls) : '-'])
+  ];
+  return `Tool calls: ${summary}\n${table(rows, 2)}\n`;
+}
+
 /**
  * The report of a session's requests: one line of totals, the requests by role, model and effort,
- * then by subagent run when subagents ran. `share` is the share of the cost, or of the tokens when
- * Claude Code sent no cost.
+ * then by subagent run when subagents ran, then the tool calls when `tools` holds any. `share` is
+ * the share of the cost, or of the tokens when Claude Code sent no cost.
  */
-export function formatReport(requests: ApiRequest[]): string {
+export function formatReport(requests: ApiRequest[], tools: ToolCall[] = []): string {
   if (requests.length === 0) {
     return 'No API request recorded.\n';
   }
@@ -256,6 +362,7 @@ export function formatReport(requests: ApiRequest[]): string {
     `${count(all.requests)} API request${all.requests === 1 ? '' : 's'}, ${count(tokensOf(all))} tokens, ${dollars(all.costUsd)} (Claude Code's estimate at API prices)\n`,
     section('By role', ['role', 'model', 'effort'], groupBy(requests, (request) => [request.role, request.model, request.effort])),
     ...(runs.length > 0 ? [section('By subagent run', ['role', 'run'], runs)] : []),
+    ...(tools.length > 0 ? [toolSection(requests, tools)] : []),
     ...(requests.some((request) => request.role === 'custom')
       ? ['`custom` is every agent this repository defines: Claude Code names them from v2.1.273 on.\n']
       : [])
@@ -294,8 +401,8 @@ export type SinkOptions = {
 
 /**
  * Listens on 127.0.0.1, on a port the system picks, for OTLP/HTTP JSON exports, and appends to
- * `file` one line per API request. It answers every export with success, so that Claude Code never
- * retries or logs an error, and keeps nothing of the events that are not API requests. The file
+ * `file` one line per API request and one per tool call. It answers every export with success, so
+ * that Claude Code never retries or logs an error, and keeps nothing of the other events. The file
  * is there from the start, empty: a session that made no request is still the last session. A
  * write that fails is remembered, not thrown: the session it measures goes on, and the write
  * after it starts on a new line, since the failed one may have left part of a line. Each
@@ -329,7 +436,7 @@ export function startSink(file: string, options: SinkOptions = {}): Promise<Sink
         for (const event of events) {
           received.set(event.name, (received.get(event.name) ?? 0) + 1);
         }
-        const lines = events.flatMap((event) => apiRequestOf(event) ?? []).map((apiRequest) => `${JSON.stringify(apiRequest)}\n`);
+        const lines = events.flatMap((event) => apiRequestOf(event) ?? toolCallOf(event) ?? []).map((kept) => `${JSON.stringify(kept)}\n`);
         if (lines.length > 0) {
           keep(lines.join(''));
         }
@@ -416,6 +523,21 @@ export function readRequests(files: string[]): ApiRequest[] {
     .flatMap((file) => readFileSync(file, 'utf8').split('\n'))
     .map(parsed)
     .filter(isApiRequest);
+}
+
+const isToolCall = (value: unknown): value is ToolCall =>
+  isRecord(value) &&
+  value.kind === 'tool' &&
+  ['at', 'session', 'role', 'run', 'tool'].every((label) => typeof value[label] === 'string') &&
+  typeof value.success === 'boolean' &&
+  Number.isFinite(value.commands);
+
+/** The tool calls kept in session files; a line that is not one is skipped */
+export function readToolCalls(files: string[]): ToolCall[] {
+  return files
+    .flatMap((file) => readFileSync(file, 'utf8').split('\n'))
+    .map(parsed)
+    .filter(isToolCall);
 }
 
 /** The newest session file of `dir` (their names are their start times), if it holds any */
@@ -579,6 +701,15 @@ function savedRequests(file: string): ApiRequest[] {
   }
 }
 
+/** The tool calls a session file holds, none when it cannot be read */
+function savedToolCalls(file: string): ToolCall[] {
+  try {
+    return readToolCalls([file]);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Runs `command` with telemetry on, then writes the report of what it did. Resolves with the
  * command's exit code. When no API request came, the report says what did, which tells a session
@@ -601,7 +732,7 @@ export async function run(command: string[], options: RunOptions = {}): Promise<
   const events = Object.entries(sink.received())
     .map(([name, times]) => `${name} x${times}`)
     .join(', ');
-  write(`\n${formatReport(requests)}`);
+  write(`\n${formatReport(requests, savedToolCalls(file))}`);
   write(requests.length > 0 ? `\nKept in ${path.relative(process.cwd(), file)}\n` : `Events received: ${events || NONE}.\n`);
   return code;
 }
@@ -617,7 +748,7 @@ export async function main(argv: string[], options: RunOptions = {}): Promise<nu
   }
   if (action === 'report') {
     const files = rest.length > 0 ? rest : [latestFile(dir)].flatMap((file) => file ?? []);
-    write(files.length > 0 ? formatReport(readRequests(files)) : 'No session recorded yet: npm run alan records one.\n');
+    write(files.length > 0 ? formatReport(readRequests(files), readToolCalls(files)) : 'No session recorded yet: npm run alan records one.\n');
     return 0;
   }
   warn(USAGE);
