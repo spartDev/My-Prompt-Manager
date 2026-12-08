@@ -273,6 +273,13 @@ describe('commandsIn', () => {
     expect(commandsIn("scripts/pr-review.sh reply 12 - <<'EOF'\nFixed; see a && b\nEOF\ngit push")).toBe(2);
     expect(commandsIn('gh pr view 1 \\\n  --json headRefOid')).toBe(1);
   });
+
+  it('opens a heredoc or a comment only outside quotes', () => {
+    expect(commandsIn("rg '<<EOF' scripts\ngit status\ngit diff")).toBe(3);
+    expect(commandsIn('echo "# not a comment" && git status # a comment; not a command')).toBe(2);
+    expect(commandsIn("cat <<-EOF > a\n\tbody; more\n\tEOF\ncat <<\"END\"\nx && y\nEND\nls")).toBe(3);
+    expect(commandsIn('grep x <<< "$text"\ngit status')).toBe(2);
+  });
 });
 
 describe('toolCallOf', () => {

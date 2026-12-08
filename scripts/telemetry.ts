@@ -189,50 +189,52 @@ export type ToolCall = {
   commands: number;
 };
 
-/** The text of `command` without its heredoc bodies and quoted strings, whose separators are not the shell's */
+const HEREDOC = /^<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/;
+
+/**
+ * The text of `command` as the shell splits it into commands: the inside of quoted strings, the
+ * bodies of heredocs and comments left out, a line continued with a backslash joined to the next.
+ * It reads from left to right as the shell does: an apostrophe inside double quotes opens nothing,
+ * a backslash outside single quotes escapes the next character, and only a `<<` or a `#` outside
+ * quotes opens a heredoc or a comment.
+ */
 function shellSkeleton(command: string): string {
-  const lines = command.split('\n');
-  const kept: string[] = [];
+  const out: string[] = [];
   const ends: string[] = [];
-  for (const line of lines) {
-    if (ends.length > 0) {
-      if (line.trim() === ends[0]) {
+  let quote: "'" | '"' | undefined;
+  for (const line of command.split('\n')) {
+    if (quote === undefined && ends.length > 0) {
+      if (line.replace(/^\t+/, '').trimEnd() === ends[0]) {
         ends.shift();
       }
       continue;
     }
-    kept.push(line);
-    for (const match of line.matchAll(/<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g)) {
-      ends.push(match[2] ?? '');
+    let continued = false;
+    for (let at = 0; at < line.length; at += 1) {
+      const char = line[at] ?? '';
+      /* `<<<` is a here-string, whose word is on its own line already */
+      const heredoc = quote === undefined && line[at - 1] !== '<' && line[at + 2] !== '<' ? HEREDOC.exec(line.slice(at)) : null;
+      if (heredoc !== null) {
+        ends.push(heredoc[2] ?? '');
+        out.push('<<');
+        at += heredoc[0].length - 1;
+      } else if (quote === undefined && char === '#' && (at === 0 || /\s/.test(line[at - 1] ?? ''))) {
+        break;
+      } else if (quote !== "'" && char === '\\') {
+        continued = quote === undefined && at === line.length - 1;
+        out.push(quote === undefined && !continued ? '_' : '');
+        at += 1;
+      } else if (quote === undefined && (char === "'" || char === '"')) {
+        quote = char;
+        out.push(char);
+      } else if (char === quote) {
+        quote = undefined;
+        out.push(char);
+      } else if (quote === undefined) {
+        out.push(char);
+      }
     }
-  }
-  return outsideQuotes(kept.join('\n'));
-}
-
-/**
- * `text` with the inside of each quoted string left out, read from left to right as the shell
- * does: an apostrophe inside double quotes opens nothing, a backslash outside single quotes
- * escapes the next character, and a backslash before a new line continues the line.
- */
-function outsideQuotes(text: string): string {
-  const out: string[] = [];
-  let quote: "'" | '"' | undefined;
-  for (let at = 0; at < text.length; at += 1) {
-    const char = text[at] ?? '';
-    if (quote === undefined && char === '\\') {
-      out.push(text[at + 1] === '\n' ? ' ' : '_');
-      at += 1;
-    } else if (quote === '"' && char === '\\') {
-      at += 1;
-    } else if (quote === undefined && (char === "'" || char === '"')) {
-      quote = char;
-      out.push(char);
-    } else if (char === quote) {
-      quote = undefined;
-      out.push(char);
-    } else if (quote === undefined) {
-      out.push(char);
-    }
+    out.push(continued || quote !== undefined ? ' ' : '\n');
   }
   return out.join('');
 }
@@ -246,7 +248,7 @@ export function commandsIn(command: string): number {
   return shellSkeleton(command)
     .split(/&&|\|\||;|\||\n/)
     .map((piece) => piece.trim())
-    .filter((piece) => piece !== '' && !piece.startsWith('#')).length;
+    .filter((piece) => piece !== '').length;
 }
 
 /** The `bash_command` of a Bash call's `tool_parameters`, which Claude Code sends as a JSON string */
