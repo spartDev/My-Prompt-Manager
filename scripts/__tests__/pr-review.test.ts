@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -107,7 +107,7 @@ describe('pr-review.sh', () => {
    * Puts a fake `gh` first on PATH. Each call records its arguments in `call-<n>`, NUL-separated since a query
    * spans lines, then answers from the response file its endpoint names: `pages` for the review threads,
    * `resolve` for the mutation, `comment` for a review comment, `reply` for a new reply. Like gh, it applies
-   * the call's `--jq` to the response and prints strings raw.
+   * the call's `--jq` to the response, prints strings raw and a null as an empty line (gh 2.103.3).
    */
   const fakeGh = (responses: { pages?: Thread[][]; comment?: object; reply?: object; resolve?: object }) => {
     const { pages = [[]], ...others } = responses;
@@ -126,7 +126,7 @@ for arg; do case $arg in query=*mutation*) response=resolve ;; esac; done
 case $2 in */replies) response=reply ;; repos/*) response=comment ;; esac
 filter= prev=
 for arg; do [ "$prev" = --jq ] && filter=$arg; prev=$arg; done
-if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/$response.json"; fi
+if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end" "$bin/$response.json"; else cat "$bin/$response.json"; fi
 `
     );
     chmodSync(path.join(bin, 'gh'), 0o755);
@@ -238,6 +238,18 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
 
       expect(result.status).toBe(0);
       expect(result.stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it.each([
+      { alone: 'an image', body: '![The overlap](https://example.com/overlap.png)' },
+      { alone: 'a folded block', body: '<details><summary>Log</summary>\n\nThe failing run.\n\n</details>' },
+    ])('with --all, gives an empty title to a person\'s thread whose comment is $alone alone, as the header says', ({ body }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t\n');
     });
 
     it('with --all, lists a thread GitHub returns with no comment, since it still holds the merge, and the bot listing leaves it out', () => {
@@ -359,6 +371,8 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       { block: 'a block a <summary> line opens after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<summary>Why</summary>', '`</details><!-- ` -->'] },
       { block: 'a lone <picture> line after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '`</details><!-- ` -->'] },
       { block: 'nothing: the <picture> line continues a paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '<picture>', '`</details>` is code here.', '', '</details>'] },
+      // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <section>, though a Unicode case folding reads one
+      { block: 'nothing: <ſection> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<ſection>', '`</details>` is code here.', '', '</details>'] },
     ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
       fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
 
@@ -470,6 +484,94 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
     });
   });
 
+  /**
+   * A listing's time is a ratio to a baseline timed in the same run, never a time in milliseconds: a busy machine
+   * slows both sides alike (docs/TESTING.md). Each side is the fastest of 3 listings, the two taken in turns; a ratio
+   * over its limit is measured again, up to three times in all, and the lowest counts. A listing of the measured
+   * side still running at the limit times the baseline is stopped there, which ends that attempt.
+   */
+  describe('time', () => {
+    /**
+     * Each test below takes 4 to 7 s at loads of 171 to 183. Run on the script of main before My-Prompt-Manager-kfni,
+     * where they fail on their three attempts, they took 96 s and 216 s at loads of 153 to 163.
+     */
+    const TIME_TEST_LIMIT_MS = 400_000;
+
+    /** A person's comment of `count` lines, each `line`: what --all lists it as, and the comment. */
+    const lines = (line: string, count: number) => ({ title: line, body: Array.from({ length: count }, () => line).join('\n') });
+
+    /** How long --all takes to list `comment`, in ms, or Infinity when it is stopped at `limitMs`. */
+    const timeListing = ({ title, body }: ReturnType<typeof lines>, limitMs?: number) =>
+      new Promise<number>((resolve, reject) => {
+        fakeGh({ pages: [[personThread(4, body)]] });
+        const start = performance.now();
+        // In a process group of its own, killed whole: bash killed alone would leave its jq running
+        const child = spawn(BASH, [SCRIPT, '--all', '606'], {
+          detached: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        });
+        let stdout = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString();
+        });
+        const stop = () => {
+          try {
+            process.kill(-(child.pid as number), 'SIGKILL');
+          } catch {
+            // It ended meanwhile
+          }
+        };
+        const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
+        child.on('error', reject);
+        child.on('close', (status) => {
+          const elapsed = performance.now() - start;
+          clearTimeout(timer);
+          if (status === null) {
+            resolve(Infinity);
+          } else if (status === 0 && stdout === `4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`) {
+            resolve(elapsed);
+          } else {
+            reject(new Error(`--all exited ${status} and printed ${JSON.stringify(stdout)}`));
+          }
+        });
+      });
+
+    const expectListingRatioUnder = async (limit: number, measured: ReturnType<typeof lines>, baseline: ReturnType<typeof lines>) => {
+      let lowest = Infinity;
+      for (let attempt = 0; attempt < 3 && lowest >= limit; attempt++) {
+        const fastest = { measured: Infinity, baseline: Infinity };
+        for (let round = 0; round < 3; round++) {
+          fastest.baseline = Math.min(fastest.baseline, await timeListing(baseline));
+          const time = await timeListing(measured, limit * fastest.baseline);
+          fastest.measured = Math.min(fastest.measured, time);
+          if (time === Infinity) {
+            break;
+          }
+        }
+        lowest = Math.min(lowest, fastest.measured / fastest.baseline);
+      }
+      expect(lowest).toBeLessThan(limit);
+    };
+
+    // 10,000 lines of 'a<!--' are 59,999 characters, within the 65,536 GitHub allows a comment. Each <!-- opens in
+    // the paragraph and is never closed, so GitHub shows it as text and the script looks for its --> to the end.
+
+    it('lists 10,000 lines that each open an HTML comment in about the time of 10,000 lines that open none', async () => {
+      // 0.93 to 1.36 at loads of 171 to 183 (0.75 to 0.98 s, and 0.55 to 0.88 s). On main before
+      // My-Prompt-Manager-kfni, each <!-- looked for its --> to the end of the comment: the lines without one took
+      // 4.5 to 8.9 s at loads of 153 to 163, and the lines with one ran past 4 times that at each attempt
+      await expectListingRatioUnder(4, lines('a<!--', 10_000), lines('a<!-a', 10_000));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('lists 10,000 lines in under 25 times the time of 1,000: a time that grows with the lines, not with their square', async () => {
+      // 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s, and 0.10 to 0.28 s, mostly the start of bash and jq).
+      // On main before My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of
+      // 153 to 163. A time in the square of the lines makes 100 here
+      await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
+    }, TIME_TEST_LIMIT_MS);
+  });
+
   describe('reply', () => {
     const REPLY_LINK = 'https://github.com/o/r/pull/606#discussion_r900';
 
@@ -530,6 +632,26 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('PRRT_1 is still unresolved');
+    });
+
+    it('resolves a thread GitHub returns with no comment and prints its thread id, having no link to print', () => {
+      fakeGh({ resolve: { data: { resolveReviewThread: { thread: { isResolved: true, comments: { nodes: [] } } } } } });
+
+      const result = run(['resolve', 'PRRT_8']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('PRRT_8\n');
+      expect(result.stderr).toBe('');
+    });
+
+    it('fails when GitHub answers that a thread with no comment is still unresolved', () => {
+      fakeGh({ resolve: { data: { resolveReviewThread: { thread: { isResolved: false, comments: { nodes: [] } } } } } });
+
+      const result = run(['resolve', 'PRRT_8']);
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('PRRT_8 is still unresolved');
     });
   });
 

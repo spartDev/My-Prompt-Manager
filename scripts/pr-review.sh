@@ -14,14 +14,16 @@
 #     priority, even when its text reads like a bot's badge or severity. Its title is the first
 #     line of its text, outside code blocks, HTML comments and folded blocks, that keeps something
 #     once tags, images, ** and a leading # or > are removed; a comment of code alone is titled
-#     "(suggestion)" when its first block is a suggestion, "(code)" otherwise. A thread GitHub
+#     "(suggestion)" when its first block is a suggestion, "(code)" otherwise; a comment with
+#     neither, such as an image or a folded block alone, has an empty title. A thread GitHub
 #     returns without a comment has "-" as comment id, author, priority and title: reply refuses
 #     that id, and resolve takes its thread id. Prints nothing when no thread holds the merge.
 #   scripts/pr-review.sh reply <comment id> <body>
 #     Replies in the thread of that comment and prints the reply's link. A body of "-" is read from
 #     stdin, for a reply that holds quotes or spans lines.
 #   scripts/pr-review.sh resolve <thread id>
-#     Resolves the thread and prints the link of its first comment.
+#     Resolves the thread and prints the link of its first comment, or the thread id for a thread
+#     GitHub returns without a comment. Exits 1 when GitHub answers that the thread is unresolved.
 #
 # Run from a checkout of the repository: gh fills {owner}/{repo}.
 set -euo pipefail
@@ -50,15 +52,20 @@ reply() {
 
 resolve() {
   local link
+  # isResolved decides the exit. A thread GitHub returns without a comment has no link to print,
+  # and gh prints a null as an empty line, which reads as unresolved: such a thread prints its id.
   link=$(gh api graphql -f thread="$1" -f query='
     mutation($thread: ID!) {
       resolveReviewThread(input: {threadId: $thread}) {
         thread { isResolved comments(first: 1) { nodes { url } } }
       }
-    }' --jq '.data.resolveReviewThread.thread | select(.isResolved) | .comments.nodes[0].url')
+    }' --jq '.data.resolveReviewThread.thread | select(.isResolved) | .comments.nodes[0].url // "-"')
   if [ -z "$link" ]; then
     echo "Thread $1 is still unresolved." >&2
     exit 1
+  fi
+  if [ "$link" = - ]; then
+    link=$1
   fi
   echo "$link"
 }
@@ -92,29 +99,45 @@ list() {
     # - An HTML comment that opens a line, or opens inside an HTML block, hides all up to its -->,
     #   blank lines included, or to the end. One that opens inside a paragraph hides only when its
     #   --> comes before the paragraph ends; otherwise its <!-- is text.
-    # - A line that opens with a block tag (<details>, <summary>, <div>...), or that holds one tag
-    #   and nothing else outside a paragraph, starts an HTML block that runs to the next blank line:
-    #   there a backtick, a backslash or a fence is text, so a tag between backticks folds.
-    # Not modeled: indented code blocks, a code span over two lines, <pre> or <script> blocks, and a
-    # fold left open when its quote or list ends.
+    # - A line that opens with a block tag (<details>, <SUMMARY>, <div>...: a name of BLOCK_TAGS, in
+    #   ASCII letters of any case), or that holds one tag and nothing else outside a paragraph,
+    #   starts an HTML block that runs to the next blank line: there a backtick, a backslash or a
+    #   fence is text, so a tag between backticks folds.
+    # Not modeled, each checked against POST /markdown too:
+    # - indented code blocks, a code span over two lines, <pre> or <script> blocks;
+    # - a fold left open when its quote or list ends;
+    # - a fence opened on the first line of a list item ("- ```"), and a fence GitHub closes where
+    #   its quote ends;
+    # - a <details> tag split over two lines;
+    # - a paragraph that a heading or a fence ends: a --> past that end still closes a <!-- opened
+    #   in the paragraph;
+    # - an HTML block that a lone tag starts after a heading or after a line of comment alone;
+    # - a <details> opened mid-line in a heading or a table cell, which GitHub closes where that
+    #   heading or cell ends.
     def CODE_SPAN: "(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\\k<ticks>(?!`)";
     def ESCAPE: "\\\\(?<char>[!-/:-@\\[-`{-~])";
     def FENCE: "^[\\s>]*(?<run>`{3,}(?=[^`]*$)|~{3,})";
-    def HTML_BLOCK: "^[\\s>]*</?(?i:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\\s/>]|$)";
+    # The tag a line opens with, and the block tags among them: a name looked up in a list rather
+    # than matched by one pattern of every name, since jq compiles a pattern at each use and that
+    # one took more time than all the others together.
+    def OPENING_TAG: "^[\\s>]*</?(?<name>[A-Za-z][A-Za-z0-9]*)(?:[\\s/>]|$)";
+    def BLOCK_TAGS: " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param section source summary table tbody td tfoot th thead title tr track ul ";
+    def block_tag: (capture(OPENING_TAG).name // "" | ascii_downcase) as $name | $name != "" and (BLOCK_TAGS | contains(" \($name) "));
     def LONE_TAG: "^[\\s>]*(?:<(?!(?i:pre|script|style|textarea)(?:[\\s/>]|$))[A-Za-z][A-Za-z0-9-]*(?:\\s[^>]*)?/?>|</[A-Za-z][A-Za-z0-9-]*\\s*>)\\s*$";
     # A comment, closed on the line or not, or a <details> tag.
     def FOLD_OR_COMMENT: "<!--(?:.*?-->)?|<(?<close>/?)(?i:details)(?=[\\s/>])[^>]*>";
 
     # Reads $s, a line of markup or what follows the end of a comment on it ($start false): adds
-    # its text outside folded blocks and comments to .lines, and carries the open <details> blocks
+    # its text outside folded blocks and comments to .out, and carries the open <details> blocks
     # (.folds, true for a folded one) and an unclosed comment to the next line. $closes: a comment
     # that opens here in a paragraph is closed before the paragraph ends.
     def markup($s; $start; $closes):
-      . as $state
+      .html as $html
       # Code spans and escapes masked with spaces of the same length, so that the offsets of a tag
       # in $masked are its offsets in $s.
-      | ($s | if $state.html then . else gsub("(?<text>" + CODE_SPAN + "|" + ESCAPE + ")"; .text | gsub("."; " ")) end) as $masked
-      | reduce ($masked | match(FOLD_OR_COMMENT; "g")) as $tag ($state + {text: "", at: 0};
+      | ($s | if $html then . else gsub("(?<text>" + CODE_SPAN + "|" + ESCAPE + ")"; .text | gsub("."; " ")) end) as $masked
+      | .text = "" | .at = 0
+      | reduce ($masked | match(FOLD_OR_COMMENT; "g")) as $tag (.;
           ($tag.string | startswith("<!--")) as $comment
           | ($comment and ($tag.string | endswith("-->") | not)) as $unclosed
           | if .comment or ($unclosed and ((.html or $closes or ($start and ($masked[:$tag.offset] | test("^[\\s>]*$")))) | not)) then
@@ -130,17 +153,23 @@ list() {
                 end
             end)
       | (if .folds | any | not then .text += $s[.at:] else . end)
-      | (if .text | test("\\S") then .lines += [.text] else . end)
-      | del(.text, .at);
+      | (if .text | test("\\S") then .out += [.text] else . end);
 
     # The lines of text a reader sees, by the rules above. .fence holds the run of the open fence;
-    # .para says the line above continues a paragraph, which a lone tag cannot interrupt.
+    # .para says the line above continues a paragraph, which a lone tag cannot interrupt; .out, the
+    # lines this line gives. A body costs one read of each line, however long: the state keeps the
+    # same keys (jq copies an object with room for every key it ever held) and gives out its lines
+    # rather than growing a list of them (jq copies the list at each line added).
     def visible:
       split("\n") as $all
-      | reduce range(0; $all | length) as $i ({folds: [], fence: null, html: false, comment: false, para: false, lines: []};
+      # $after[$i]: whether a --> comes on the lines after line $i, before a blank line ends the
+      # paragraph. Read once, from the last line up.
+      | (reduce range(($all | length) - 1; 0; -1) as $i ([];
+          .[$i - 1] = if $all[$i] | test("^[\\s>]*$") then false else ($all[$i] | contains("-->")) or .[$i] end)) as $after
+      | [foreach range(0; $all | length) as $i ({folds: [], fence: null, html: false, comment: false, para: false, text: "", at: 0, out: []};
         $all[$i] as $line
-        # Whether a --> comes on the lines after this one, before a blank line ends the paragraph.
-        | (if $line | test("<!--") then $all[$i + 1:] | first(.[] | select(test("^[\\s>]*$") or test("-->"))) // "" | test("-->") else false end) as $closes
+        | ($after[$i] // false) as $closes
+        | .out = []
         | if .fence then
             .fence as $fence
             | if $line | test("^[\\s>]*\($fence)\($fence[:1])*\\s*$") then .fence = null else . end
@@ -150,13 +179,13 @@ list() {
             .html = false | .para = false
           elif (.html | not) and ($line | test(FENCE)) then
             .fence = ($line | capture(FENCE).run) | .para = false
-            | if .folds | any | not then .lines += [$line] else . end
+            | if .folds | any | not then .out += [$line] else . end
           else
-            .html = (.html or ($line | test(HTML_BLOCK)) or ((.para | not) and ($line | test(LONE_TAG))))
+            .html = (.html or ($line | block_tag) or ((.para | not) and ($line | test(LONE_TAG))))
             | .para = (.html | not)
             | markup($line; true; $closes)
-          end)
-      | .lines;
+          end;
+        .out[])];
     # Tags, images, ** and a leading # or > removed, but not from a code span; an escaped character
     # shown as GitHub shows it.
     def plain:
@@ -177,13 +206,15 @@ list() {
         | ($lines[0] // "") as $head
         | if $bot | not then
             # A person: no priority, whatever bot format the text looks like. A comment of code
-            # alone takes its title from its first code block.
-            [$lines[] | select(test(FENCE))] as $blocks
-            | ["-", ([$lines[] | select(test(FENCE) | not) | plain | select(. != "")] | first)
-                // (if $blocks == [] then "" elif $blocks[0] | test(FENCE + "\\s*suggestion(?:\\s|$)") then "(suggestion)" else "(code)" end)]
+            # alone takes its title from its first code block. Lines read only up to the title.
+            ["-", first($lines[] | select(test(FENCE) | not) | plain | select(. != ""))
+                // first($lines[] | select(test(FENCE)) | if test(FENCE + "\\s*suggestion(?:\\s|$)") then "(suggestion)" else "(code)" end)
+                // ""]
           elif $head | test("\\*\\* · \\*\\*") then
             # CodeRabbit: "**<icon> Minor** · **<category>** · **<effort>**", then the title, the last
             # bold line before the text: a security finding puts its category and metadata ahead of it.
+            # A <details open> block ahead of the title, which CodeRabbit does not post, would give
+            # its summary as the title.
             $lines[1:] as $rest
             | ([$rest | to_entries[] | select(.value | test("^(\\*\\*|\\[)") | not) | .key] | first) as $text
             | [($head | plain | split(" · ")[0]), (([$rest[:$text][] | select(bold_line)] | last) // $rest[0] // "" | plain)]
