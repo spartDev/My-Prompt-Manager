@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from 'uuid';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
@@ -249,7 +250,7 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
 
     beforeEach(() => {
       // The Prompt sizes below are set for the storage fake's 5 MiB: at Chrome's 10 MiB the room is
-      // 52 KB, the two cases that stop would fail as if the quota were not checked, the third at its premise
+      // 52 KB, the first two cases would fail as if the quota were not checked, the four others at their premise
       expect(chrome.storage.local.QUOTA_BYTES, 'the storage fake\'s QUOTA_BYTES (src/test/setup.ts), which the Prompt sizes of these tests are set for').toBe(5_242_880);
       // The Promise form of getBytesInUse: vi.mocked would type its last overload, the callback one
       const getBytesInUse: () => Promise<number> = chrome.storage.local.getBytesInUse;
@@ -297,8 +298,57 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
       const outcome = await restoreInOneBatch(context(), backup);
 
       expect(outcome).toEqual({ imported: ['before', 'heavy', 'after'], refused: [], stopped: undefined });
-      // A restore stamps every Prompt it replaces with the time of the restore (admitRestored)
+      // A restore stamps every Prompt it replaces with the time it is restored (admitRestored)
       expect(await storedPrompts()).toEqual([{ ...backup[1], updatedAt: NOW }, backup[0], backup[2]]);
+    });
+
+    // A Prompt that shrinks the one it replaces adds nothing, so nothing counts against the quota:
+    // Short for 10,000 Chinese characters frees 30 KB, more than the 26 KB of room
+    it('restores a Prompt that shrinks the one it replaces by more than the room left', async () => {
+      const library = [buildPrompt({ id: 'heavy', title: 'heavy', content: chinese(10_000) })];
+      await chrome.storage.local.set({ prompts: library });
+      const backup = ['before', 'heavy', 'after'].map((id) =>
+        buildPrompt({ id, title: id, content: id === 'heavy' ? 'Short' : 'Body' })
+      );
+      expect(loaded.storedSize(library[0]) - loaded.storedSize(backup[1])).toBeGreaterThan(room());
+
+      const outcome = await restoreInOneBatch(context(), backup);
+
+      expect(outcome).toEqual({ imported: ['before', 'heavy', 'after'], refused: [], stopped: undefined });
+      expect(await storedPrompts()).toEqual([{ ...backup[1], updatedAt: NOW }, backup[0], backup[2]]);
+    });
+
+    // The Category a restore creates is written with the Prompt, and counts against the quota with it.
+    // The heavy Prompt adds 26,184 bytes when new, 26,180 when it replaces Short: under the 26,214 of
+    // room, but not with the 63 bytes of its new Category, Restored
+    it.each<[string, Prompt[], number]>([
+      ['a new Prompt', [], 8_670],
+      ['a Prompt that replaces a shorter one', [buildPrompt({ id: 'heavy', title: 'Heavy', content: 'Short' })], 8_730]
+    ])('stops when %s fits under the threshold but the Category it creates does not, keeping the Prompts restored before it', async (_case, library, length) => {
+      await chrome.storage.local.set({ prompts: library });
+      const backup = ['before', 'heavy', 'after'].map((id) =>
+        id === 'heavy'
+          ? buildPrompt({ id, title: id, content: chinese(length), category: 'Restored' })
+          : buildPrompt({ id, title: id, content: 'Body' })
+      );
+      // What the Prompt adds to the Library, less the Prompt it replaces if any, and the Category as a
+      // restore creates it: a UUID and the name
+      const replaced = library.reduce((bytes, stored) => bytes + loaded.storedSize(stored), 0);
+      const added = loaded.storedSize(backup[1]) - replaced;
+      const created = loaded.storedSize({ id: uuidv4(), name: 'Restored' });
+      expect(added).toBeLessThan(room());
+      expect(added + created).toBeGreaterThan(room());
+
+      const outcome = await restoreInOneBatch(context(), backup);
+
+      expect(outcome.imported).toEqual(['before']);
+      expect(outcome.refused).toEqual([]);
+      expect(outcome.stopped).toMatchObject({
+        type: 'STORAGE_QUOTA_EXCEEDED',
+        details: { estimatedSize: added + created, currentUsage: usage(), totalQuota: chrome.storage.local.QUOTA_BYTES }
+      });
+      expect(await storedPrompts()).toEqual([...library, backup[0]]);
+      expect((await chrome.storage.local.get('categories')).categories).toEqual([{ id: 'default', name: DEFAULT_CATEGORY }]);
     });
   });
 
