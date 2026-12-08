@@ -545,6 +545,8 @@ A button that keeps the keyboard while it is busy (Error Loading Data's Try agai
 
 Import in Settings and the starter Categories of the empty Categories also follow this rule (My-Prompt-Manager-tg6l): Import reads "Importing...", its press counted from the file chosen; the starter tapped shows the spinner in place of its color dot and is named "Creating category Work...", the other starters waiting with it, `aria-disabled` too, none dimmed. Their busy state and its hold come from `useBusyButton` (`src/hooks/useBusyButton.ts`), which shows a failure in the same commit as the idle button. Import's outcome (its Notification, its report or the storage warning) comes with its idle button. A starter holds only its busy state: its outcome, the failure Notification or the storage warning, still shows at once, as App shows it, until My-Prompt-Manager-86lj.
 
+The Category sheet's Create or Save and its Delete follow it too (My-Prompt-Manager-f4r4), through `useBusyButton`: the one pressed shows the spinner before its busy name, "Creating...", "Saving..." or "Deleting...", the other waiting with it, `aria-disabled`, with no spinner; both keep their colors, the busy cursor and no hover or press change (no `active:scale-95` on Create or Save), and the whole sheet stays frozen until the hold has passed. Create or Save counts its press from the submit, and a refusal (a name taken) shows under the name with the idle button. A Create or Save that fails for another reason also shows its reason under the name with the idle button, but App's failure Notification ("Couldn't create Category", "Couldn't save Category") shows at once, while the button still reads busy, as a starter's does until My-Prompt-Manager-86lj; a Create refused by a full storage is not held: the sheet closes at once for the storage warning. Delete counts its press from the start of the deletion, the press of the confirmation's Delete when the Notifications are off, and holds only its busy state: the failure Notification is App's and shows at once, as a starter's does. At 320 px the busy footer stays within the sheet's content box, in line with the name and the swatches: Cancel is pushed right by `ms-auto` rather than a spacer and its gap, and the busy button gives 4px a side of its padding to the spinner (Create or Save `px-[18px]` for `px-[22px]`, Delete `px-1` for `px-2`).
+
 ```tsx
 <button type="button" aria-disabled={busy ? true : undefined} className="... focus-primary aria-disabled:cursor-wait aria-disabled:hover:bg-accent aria-disabled:hover:shadow-lg">
   {busy ? (
@@ -1282,9 +1284,10 @@ the shared `pop` keyframes, scale .3, 1.2, then 1, 500ms ease-spring). Under `pr
 all of them last 1ms. Only one dialog is reachable at a time, by assistive
 technology too: while the sheet is open, the screen behind and the tab bar are `inert`, and the sheet
 is `inert` while it leaves or while the delete confirmation is on top of it. While a create, save or
-delete runs, Escape, the backdrop, Close and Cancel wait for it to end, and a save and a deletion never
-run together. While a create, save or deletion runs, the name is read-only and the swatches and Save are
-`aria-disabled`. While the name is blank, Create is unavailable ([Unavailable State](#unavailable-state)):
+delete runs, and while the hold of its failure lasts ([Loading State](#loading-state)), Escape, the
+backdrop, Close and Cancel do nothing, and a save and a deletion never run together. Meanwhile the name
+is read-only, and the swatches, Delete and Create or Save are `aria-disabled`; the one pressed reads
+"Creating...", "Saving..." or "Deleting..." beside the spinner. While the name is blank, Create is unavailable ([Unavailable State](#unavailable-state)):
 `aria-disabled`, in `bg-accent-unavailable`, its focus ring at full strength. A refused name has
 `border-error`, with the reason under it.
 
