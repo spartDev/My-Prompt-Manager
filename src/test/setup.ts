@@ -240,9 +240,6 @@ const promptManagerMethodNames = Object.getOwnPropertyNames(promptManagerPrototy
 let currentStorageMock: StorageManagerMock;
 let currentPromptMock: PromptManagerMock;
 
-const storageManagerSpy = vi.spyOn(StorageManager, 'getInstance');
-const promptManagerSpy = vi.spyOn(PromptManager, 'getInstance');
-
 /**
  * A StorageManager of its own, made as the class makes one (its constructor is private): its fields
  * are new, the lock queue of its AsyncMutex among them, so a write a test leaves pending never holds
@@ -512,6 +509,12 @@ const setupDomMocks = (): void => {
   });
 };
 
+/**
+ * Gives this test its own StorageManager and PromptManager, and spies on both getInstance() to
+ * return them. vi.spyOn gives back the spy already in place, or spies again where the test before
+ * put the real getInstance() back with vi.restoreAllMocks(): the rest of that test ran on the real
+ * singletons, this one does not (My-Prompt-Manager-km3w).
+ */
 const applyManagerMocks = (): void => {
   currentStorageMock = createStorageManagerMock();
   currentPromptMock = createPromptManagerMock();
@@ -519,6 +522,9 @@ const applyManagerMocks = (): void => {
   const globalWithMocks = globalThis as GlobalWithMocks;
   globalWithMocks.__STORAGE_MANAGER_MOCK__ = currentStorageMock;
   globalWithMocks.__PROMPT_MANAGER_MOCK__ = currentPromptMock;
+
+  const storageManagerSpy = vi.spyOn(StorageManager, 'getInstance');
+  const promptManagerSpy = vi.spyOn(PromptManager, 'getInstance');
 
   storageManagerSpy.mockImplementation(() => {
     const globalMocks = globalThis as GlobalWithMocks;
