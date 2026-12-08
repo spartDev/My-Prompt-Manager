@@ -56,12 +56,12 @@ describe('Prompts of a tab', () => {
   });
 
   it('each tab of the near-miss Category names lists only its own Prompt, by exact name', () => {
-    const nearMisses = {
+    const nearMissLibrary = {
       prompts: NEAR_MISS_CATEGORY_NAMES.map((name, i) => prompt(`p-${String(i)}`, { category: name })),
       categories: NEAR_MISS_CATEGORY_NAMES.map(name => ({ name }))
     };
 
-    expect(NEAR_MISS_CATEGORY_NAMES.map(name => ids(promptsOf(nearMisses, categoryTabKey(name), ''))))
+    expect(NEAR_MISS_CATEGORY_NAMES.map(name => ids(promptsOf(nearMissLibrary, categoryTabKey(name), ''))))
       .toEqual(NEAR_MISS_CATEGORY_NAMES.map((_, i) => [`p-${String(i)}`]));
   });
 
