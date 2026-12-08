@@ -476,7 +476,9 @@ function started(program: string, args: string[], env: NodeJS.ProcessEnv): Child
  * code: 127 when it cannot start, 128 plus the signal's number when a signal ended it. A signal
  * that asks this process to stop is passed on to the command when `passesOn` says so, and this
  * process still waits for the command to end: stopping the wrapper stops the session, and the
- * report comes all the same.
+ * report comes all the same. A signal it may not pass on (EPERM: the command runs as another
+ * user, for instance) is warned of, and the wait goes on: only an error that comes while the
+ * command has no pid is a failed start. It stops listening and resolves before it warns of one.
  *
  * It listens for those signals before it starts the command. The command can show that it runs
  * before this process has run the line after spawn(), a loaded system holding this process
@@ -511,9 +513,14 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
       return;
     }
     running.child = child;
-    child.once('error', (error) => {
-      warn(`Could not start ${program}: ${error.message}\n`);
-      settle(127);
+    /* Every error, not the first only: one that comes with no listener throws, here out of `forward`, and would end this process */
+    child.on('error', (error) => {
+      if (child.pid === undefined) {
+        settle(127);
+        warn(`Could not start ${program}: ${error.message}\n`);
+        return;
+      }
+      warn(`Could not pass the signal on to ${program}, which goes on running: ${error.message}\n`);
     });
     child.once('close', (code, signal) => {
       settle(code ?? 128 + (signal === null ? 0 : constants.signals[signal]));
@@ -526,6 +533,7 @@ export type RunOptions = Pick<SinkOptions, 'append' | 'listenMs'> & {
   dir?: string;
   now?: Date;
   write?: (text: string) => void;
+  /** Where a run writes its warnings. A run drops an error this throws: see `neverThrowing` */
   warn?: (text: string) => void;
 };
 
@@ -536,6 +544,21 @@ const toStdout = (text: string): void => {
 const toStderr = (text: string): void => {
   process.stderr.write(text);
 };
+
+/**
+ * `warn`, its errors dropped: a warn that throws must not end the run. Thrown from the command's
+ * 'error' event, its error would end this process, the command still running and no report
+ * written; thrown in run(), it would leave the session without its report.
+ */
+const neverThrowing =
+  (warn: (text: string) => void) =>
+  (text: string): void => {
+    try {
+      warn(text);
+    } catch {
+      /* dropped: the warning is lost, the run goes on */
+    }
+  };
 
 /** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
 export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
@@ -558,7 +581,8 @@ function savedRequests(file: string): ApiRequest[] {
  * that made none from a Claude Code that sent nothing.
  */
 export async function run(command: string[], options: RunOptions = {}): Promise<number> {
-  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr, append, listenMs } = options;
+  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, append, listenMs } = options;
+  const warn = neverThrowing(options.warn ?? toStderr);
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, sessionFileName(now, process.pid));
   const sink = await startSink(file, { append, listenMs });
