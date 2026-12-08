@@ -20,7 +20,7 @@ One line per unresolved thread a bot started: comment id, thread id, bot, `path:
 gh api graphql -f thread=<thread id> -f query='query($thread: ID!) { node(id: $thread) { ... on PullRequestReviewThread { comments(first: 100) { nodes { databaseId author { __typename login } url body } } } } }'
 ```
 
-With no comment at all, it closes with no reply in step 4 and goes in the round of step 5. With comments the listing missed, the first comment's `databaseId` is the comment id, and its author's `__typename` tells a bot's thread (`Bot`) from a person's: take it through the steps like any other thread.
+With no comment at all, it is the user's to decide: it stays open until the user says (step 4) and goes in the round of step 5. With comments the listing missed, the first comment's `databaseId` is the comment id, and its author's `__typename` tells a bot's thread (`Bot`) from a person's: take it through the steps like any other thread.
 
 Read each comment's full body:
 
@@ -85,14 +85,14 @@ Then for each finding again:
 
    The reply id is the digits after `discussion_r` in the link. The round of step 5 records the link again, but up to an hour later: a session that stops before then leaves this note as the only record that tells the reply, under the owner's login, from the owner's agreement.
 
-   When `reply` fails or times out, the reply may be posted all the same (a 502 after the write, PR #601). Before you retry, read the thread's replies with the command in item 5 below, and record as above each one that carries the body you sent: a retry then never leaves a reply of yours that no record names.
-5. Once the thread may close, resolve it, which is what unblocks the merge. A Codex or CodeQL thread may close as soon as your reply is posted, and so may a thread another bot started: one the listing without `--all` shows under a login other than `chatgpt-codex-connector`, `coderabbitai` and `github-advanced-security` (Copilot's is `copilot-pull-request-reviewer`, and Copilot has never answered a reply in its threads). Should such a bot answer in its thread, read its answers again before the merge, as CodeRabbit's (Done when, below). A `-` thread step 1 read as empty closes with no reply. A CodeRabbit thread waits for CodeRabbit's answer, and a thread a person started for that person's, as below.
+   When `reply` fails or times out, the reply may be posted all the same: a write can land behind its error, as PR #601's merge did (`gh pr merge` got a 502, the merge landed, and the retry left an empty duplicate commit on `main`). After each failure, read the thread's replies with the command in item 5 below, now and again a minute later, and record as above each one that carries the body you sent: that reply is yours, and it is never retried. If neither read shows one, retry, twice at most. After a second retry that fails, its read, now and a minute later, is the last: record each reply that carries your body, then stop and tell the user (Alan: in the report) what that read found. A reply that keeps failing, to a deleted comment whose lookup returns 404 for one, would otherwise loop with no end.
+5. Once the thread may close, resolve it, which is what unblocks the merge. A Codex or CodeQL thread may close as soon as your reply is posted, and so may a thread another bot started: one the listing without `--all` shows under a login other than `chatgpt-codex-connector`, `coderabbitai` and `github-advanced-security` (Copilot's is `copilot-pull-request-reviewer`, and Copilot has never answered a reply in its threads). Should such a bot answer in its thread, read its answers again before the merge, as CodeRabbit's (Done when, below). A `-` thread step 1 read as empty stays open: until the user says, no agent resolves it. Name it to the user (Alan: to the owner, in the report), who decides what to do with it; none has come in 620 threads, and its cause is unknown, possibly a person's comment the owner's token cannot see yet. A CodeRabbit thread waits for CodeRabbit's answer, and a thread a person started for that person's, as below.
 
    ```bash
    scripts/pr-review.sh resolve <thread id>
    ```
 
-   Whether a `-` thread closed, `scripts/pr-review.sh --all <PR>` tells: it lists only the unresolved threads.
+   Whether a `-` thread whose comments step 1 found has closed, `scripts/pr-review.sh --all <PR>` tells: it lists only the unresolved threads.
 
    A CodeRabbit thread: most answers come within 15 minutes, some close to an hour later, and CodeRabbit often resolves its thread itself without a word. Read the thread's replies with the comment id the listing gave; their time tells which ones come after your last reply:
 
@@ -108,11 +108,11 @@ Then for each finding again:
 
    - a link the command printed in this session;
    - a link in the review rounds of the PR body;
-   - a link in the ticket: `bd show <id> --json | grep -c 'discussion_r<reply id>'` prints more than 0. Search the `--json` output for the reply id, since `bd show` alone wraps its text in a box 76 characters wide and splits every such link.
+   - a link in the ticket or in a ticket it depends on, whose full record, notes included, `bd show --json` prints too: `json=$(bd show <id> --json) && printf '%s\n' "$json" | grep -c 'discussion_r<reply id>'` prints more than 0. Take `<id>` whole from the `Beads:` line of the PR body: `bd show` also takes a unique prefix, which can name another ticket. Search the `--json` output for the reply id, since `bd show` alone wraps its text in a box 76 characters wide and splits every such link. A 0 counts only when `bd show` found the ticket: the command reads it once and counts only when that read exited 0. When bd cannot read (an id it does not know, a maintenance operation holding the workspace, no beads workspace, an ambiguous id), `bd show` exits 1, and `grep -c` on its output would still print 0; the command prints no count at all. No count is a ticket bd did not read, never the person's agreement.
 
    Read its replies with the command above. Until that agreement, the thread stays open: tell the user it still holds the merge.
 
-Done when: `scripts/pr-review.sh <PR>` prints nothing (it lists unresolved threads, so a reply whose resolve failed still shows), each thread a person started is resolved on that person's agreement or named to the user as still open, and, just before the merge, the command above run again on each CodeRabbit thread you replied to, and on each thread where another bot has answered, shows no answer after your last reply that disputes it. An answer that comes after its thread was resolved never reaches the listing: when one disputes your reply, reopen the thread and go back to step 2.
+Done when: `scripts/pr-review.sh <PR>` prints nothing (it lists unresolved threads, so a reply whose resolve failed still shows) and `scripts/pr-review.sh --all <PR>` lists no `-` thread but the ones named to the user as still open, each thread a person started is resolved on that person's agreement or named to the user as still open, and, just before the merge, the command above run again on each CodeRabbit thread you replied to, and on each thread where another bot has answered, shows no answer after your last reply that disputes it. An answer that comes after its thread was resolved never reaches the listing: when one disputes your reply, reopen the thread and go back to step 2.
 
 ```bash
 gh api graphql -f thread=<thread id> -f query='mutation($thread: ID!) { unresolveReviewThread(input: {threadId: $thread}) { thread { isResolved } } }'
@@ -120,7 +120,7 @@ gh api graphql -f thread=<thread id> -f query='mutation($thread: ID!) { unresolv
 
 ## 5. Record
 
-Add a round to the `## Review rounds` section of the PR body (`.github/PULL_REQUEST_TEMPLATE.md`): `### <reviewer>, round <n> (<commit reviewed>)`, where the reviewer is Codex, CodeRabbit, CodeQL, or the login of the other bot or the person who started the thread, one bullet per finding, `what it found → the commit that answers it → the link of your reply`. A `-` thread resolved as empty has no reviewer: it goes under `### No comment`, one bullet each, `<thread id>: no comment, resolved`. Those links are how a later session tells your replies, under the owner's login, from the owner's own agreement. Edit with `gh pr edit <PR> --body-file`, after reading the current body with `gh pr view <PR> --json body -q .body`. Then append the same round to the ticket:
+Add a round to the `## Review rounds` section of the PR body (`.github/PULL_REQUEST_TEMPLATE.md`): `### <reviewer>, round <n> (<commit reviewed>)`, where the reviewer is Codex, CodeRabbit, CodeQL, or the login of the other bot or the person who started the thread, one bullet per finding, `what it found → the commit that answers it → the link of your reply`. A `-` thread read as empty has no reviewer: it goes under `### No comment`, one bullet each, `<thread id>: no comment, open until the owner says`, then what the owner said and what was done. Those links are how a later session tells your replies, under the owner's login, from the owner's own agreement. Edit with `gh pr edit <PR> --body-file`, after reading the current body with `gh pr view <PR> --json body -q .body`. Then append the same round to the ticket:
 
 ```bash
 bd update <id> --append-notes "PR #<PR>, <reviewer> round <n>: …"
