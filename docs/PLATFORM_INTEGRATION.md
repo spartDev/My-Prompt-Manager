@@ -514,8 +514,8 @@ window.__promptLibraryDebug?.getLogger();      // error, warn, info, debug
 
 **Button doesn't appear:**
 - Check the host is in `manifest.json` (`host_permissions` and the content script's `matches`)
-- Verify the strategy's `getSelectors()` match actual DOM elements (`PlatformManager.getAllSelectors()` finds the field with them)
-- Check the strategy's `createIcon()`, or the `iconMethod` of the config, returns an icon
+- Verify the strategy's `getSelectors()` match actual DOM elements (`PlatformManager.getAllSelectors()` finds the field with them), and that the element found is a textarea or an editable element in the page's own document. On a built-in Platform, `getAllSelectors()` narrows every selector to those (`platformFieldSelector()`, `src/content/platforms/platform-field.ts`), and the injector's `document.querySelectorAll()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`) never enters a shadow root or an iframe: a selector DevTools finds on an `<input>`, or on a field in a shadow root or an iframe, still gives no button
+- `createIcon()` only chooses the icon: a strategy that returns null gets DefaultStrategy's floating one; only one that throws stops the button. To show no button on a page, use `pagesWithoutComposer`
 - Check strategy is registered in strategy-constructors.ts
 - `canHandle()` decides only which strategy inserts and undoes, not whether the button shows
 
@@ -634,14 +634,20 @@ Two anchor chains of `src/config/platforms.ts`, as examples:
 
 **Possible Causes:**
 1. The host is missing from `manifest.json`, so the content script never runs
-2. The strategy's selectors don't match actual DOM elements
+2. The strategy's selectors don't match actual DOM elements, or match one the extension does not take: on a built-in Platform the field is a textarea or an editable element in the page's own document (see [Common Issues](#common-issues))
 3. Strategy not registered in strategy-constructors.ts
 4. Content script not injected properly
 
 **Solutions:**
 ```javascript
-// In browser console, test your selectors:
+// In browser console, on the top frame, test your selectors:
 document.querySelectorAll('your-selector-here')
+
+// The elements the extension can take, with its own rule (platformFieldSelector()) inside the selector.
+// It takes the first visible one, in the order of getAllSelectors() (the strategy's selectors, then
+// DefaultStrategy's); visible is a nonzero box and not display: none (isElementVisible() in
+// src/content/core/injector.ts), so a display:none textarea this lists is skipped:
+document.querySelectorAll(':is(your-selector-here):is(textarea, [contenteditable]:not([contenteditable="false"]))')
 
 // From the extension's context of the console: is the content script running?
 window.__promptLibraryDebug?.isInitialized()
