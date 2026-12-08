@@ -294,8 +294,8 @@ const strategy = new ClaudeStrategy('claude.ai'); // No mocking needed!
 
 **Applied Throughout**:
 - `PlatformStrategy` accepts optional `hostname`
-- `StorageManager` takes no argument: its constructor is private, and it reads the global `chrome`, which `src/test/setup.ts` replaces with a fake in tests
-- `PromptManager` takes no argument: its `StorageManager` is `StorageManager.getInstance()`, which `src/test/setup.ts` spies on so a test gets an instance whose methods it can mock
+
+**Not injected**: `StorageManager` and `PromptManager` are singletons whose private constructors take no argument; `StorageManager` reads the global `chrome`, and `PromptManager` gets its `StorageManager` from `StorageManager.getInstance()`. Tests fake them instead of injecting: `src/test/setup.ts` replaces the global `chrome` with a fake whose storage is in memory and emptied before each test, and spies on both `getInstance()` so that each returns, in each test, a fresh instance whose methods are `vi.fn()` calling the real ones. A test runs the real logic on the fake storage and can still mock one method; the `PromptManager` instance reaches the faked `StorageManager` through that spy. `docs/TESTING.md` ("What `src/test/setup.ts` gives every test") has the details.
 
 ---
 
@@ -1184,8 +1184,7 @@ npm run build
       │     Tests     │  (Cross-module interactions)
       └───────────────┘
     ┌───────────────────┐
-    │    Unit Tests     │
-    │   (470+ tests)    │  (Individual modules, strategies)
+    │    Unit Tests     │  (Individual modules, strategies)
     └───────────────────┘
 ```
 

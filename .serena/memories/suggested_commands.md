@@ -9,7 +9,7 @@ npm run preview      # Preview production build
 
 ## Testing Commands  
 ```bash
-npm test             # Run all tests with Vitest (470+ tests)
+npm test             # Run all tests with Vitest; its summary gives the current count
 npm run test:ui      # Run tests with UI interface
 npm run test:coverage # Generate test coverage report
 ```

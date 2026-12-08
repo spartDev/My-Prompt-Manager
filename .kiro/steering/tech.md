@@ -100,7 +100,7 @@ inclusion: always
 - **SPA Handling**: Handle route changes with proper cleanup
 
 ### Testing Requirements
-- **Coverage**: Maintain 470+ test suite
+- **Coverage**: Keep every test passing: `npm test` runs them; Vitest's summary gives the current count
 - **Chrome APIs**: Mock properly in all tests
 - **Edge Cases**: Test error conditions and edge cases
 - **Descriptive Names**: Test names should explain scenarios
@@ -108,7 +108,7 @@ inclusion: always
 
 ### Quality Gates (Run After Each Task)
 ```bash
-npm test           # Must pass - maintain 470+ tests
+npm test           # Must pass - every test; Vitest's summary gives the current count
 npm run lint       # Must pass - no Biome lint errors
 npm run typecheck  # Must pass - TypeScript strict mode
 ```
