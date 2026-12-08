@@ -68,20 +68,23 @@ const restoreEachWith = (restore: (prompt: Prompt) => Promise<Prompt>) => {
   return restoreOne;
 };
 
+/** What storage holds when each test opens Settings: Popup is the mode */
+const STORED = {
+  promptLibrarySettings: {
+    enabledSites: ['chatgpt.com'],
+    customSites: []
+  },
+  interfaceMode: 'popup',
+  settings: DEFAULT_SETTINGS
+};
+
 describe('SettingsView', () => {
   beforeEach(() => {
     // Ensure window.alert exists for spying
     window.alert = vi.fn();
 
     const chromeMock = getChromeMockFunctions();
-    (chromeMock.storage.local.get as Mock).mockResolvedValue({
-      promptLibrarySettings: {
-        enabledSites: ['chatgpt.com'],
-        customSites: []
-      },
-      interfaceMode: 'popup',
-      settings: DEFAULT_SETTINGS
-    });
+    (chromeMock.storage.local.get as Mock).mockResolvedValue(STORED);
     (chromeMock.storage.local.set as Mock).mockResolvedValue(undefined);
     (chromeMock.storage.local.clear as Mock).mockResolvedValue(undefined);
     (chromeMock.tabs.query as Mock).mockResolvedValue([]);
@@ -1454,24 +1457,113 @@ describe('SettingsView', () => {
     vi.useRealTimers();
   });
 
-  it('handles handleInterfaceModeChange error gracefully', async () => {
-    const chromeMock = getChromeMockFunctions();
-    const storageMock = getMockStorageManager();
+  // My-Prompt-Manager-y563: "Open in" follows the Loading State of docs/DESIGN_GUIDELINES.md. A save of
+  // the mode that fails ends its busy state no sooner than RETRY_FAILURE_HOLD_MS after the press, and
+  // then the control is free, the Notification says the mode was not saved, and the choice shown is the
+  // one storage holds, all in one commit
+  describe('"Open in" when the mode chosen is not saved', () => {
+    const writesTheMode = (items: unknown) => typeof items === 'object' && items !== null && 'interfaceMode' in items;
+    const modeWrites = () =>
+      (getChromeMockFunctions().storage.local.set as Mock).mock.calls.filter(([items]) => writesTheMode(items));
 
-    await renderSettings();
-    await waitFor(() => {
-      expect(storageMock.getPrompts).toHaveBeenCalled();
+    // Chrome refuses the writes of the mode; `meanwhile` runs as one is refused. Every other write goes through
+    const refuseTheModeWrites = (meanwhile: () => void = () => undefined) => {
+      (getChromeMockFunctions().storage.local.set as Mock).mockImplementation((items: unknown) => {
+        if (!writesTheMode(items)) {
+          return Promise.resolve();
+        }
+        meanwhile();
+        return Promise.reject(new Error('Write failed'));
+      });
+    };
+
+    const NOT_SAVED = ["Couldn't save the setting", 'error', { sub: 'Open in' }] as const;
+
+    it(`frees the control and says so, with the choice storage holds, once its busy state has been held ${String(RETRY_FAILURE_HOLD_MS)} ms from the press`, async () => {
+      const chromeMock = getChromeMockFunctions();
+      const { showToastMock } = await renderSettings();
+      const modes = await screen.findByRole('radiogroup', { name: 'Open in' });
+      refuseTheModeWrites();
+      // What shows as the Notification is shown: the control still busy, its hold passed
+      const atNotification: { after: number; locked: string | null; spinner: boolean }[] = [];
+      let pressedAt = 0;
+      showToastMock.mockImplementation(() => {
+        atNotification.push({
+          after: performance.now() - pressedAt,
+          locked: modes.getAttribute('aria-disabled'),
+          spinner: screen.queryByTestId('interface-mode-spinner') !== null
+        });
+      });
+
+      pressedAt = performance.now();
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
+
+      await waitFor(() => {
+        expect(showToastMock).toHaveBeenCalledWith(...NOT_SAVED);
+      });
+      // Within a timer's 1 ms rounding of the hold, in the task that ends the busy state
+      expect(atNotification).toHaveLength(1);
+      expect(atNotification[0].after).toBeGreaterThanOrEqual(RETRY_FAILURE_HOLD_MS - 1);
+      expect(atNotification[0]).toMatchObject({ locked: 'true', spinner: true });
+      // Free: no lock on the group nor on a radio, no spinner
+      expect(modes).not.toHaveAttribute('aria-disabled');
+      for (const radio of within(modes).getAllByRole('radio')) {
+        expect(radio).not.toHaveAttribute('aria-disabled');
+      }
+      expect(screen.queryByTestId('interface-mode-spinner')).not.toBeInTheDocument();
+      // Storage holds Popup, as it did
+      expect(screen.getByRole('radio', { name: 'Popup' })).toBeChecked();
+      expect(modeWrites()).toHaveLength(1);
+
+      // The next choice is taken, and saved
+      (chromeMock.storage.local.set as Mock).mockResolvedValue(undefined);
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
+      await waitFor(() => {
+        expect(screen.getByRole('radio', { name: 'Side panel' })).toBeChecked();
+      });
+      expect(modeWrites()).toHaveLength(2);
     });
 
-    // Make storage.local.set reject for the interface mode change
-    (chromeMock.storage.local.set as Mock).mockRejectedValueOnce(new Error('Permission denied'));
+    it('shows the mode storage holds, when another surface saved one while this save failed', async () => {
+      const chromeMock = getChromeMockFunctions();
+      const { showToastMock } = await renderSettings();
+      await screen.findByRole('radiogroup', { name: 'Open in' });
+      // The side panel saves Side panel while the popup's own save of it is refused
+      refuseTheModeWrites(() => {
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({ ...STORED, interfaceMode: 'sidepanel' });
+      });
+      // What shows as the Notification is shown: the mode storage holds comes with it, not before
+      const sidePanelCheckedAtNotification: (string | null)[] = [];
+      showToastMock.mockImplementation(() => {
+        sidePanelCheckedAtNotification.push(screen.getByRole('radio', { name: 'Side panel' }).getAttribute('aria-checked'));
+      });
 
-    const sidePanelOption = screen.getByRole('radio', { name: 'Side panel' });
-    await userEvent.click(sidePanelOption);
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
 
-    // Component should not crash - settings heading still visible
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /settings/i })).toBeInTheDocument();
+      await waitFor(() => {
+        expect(showToastMock).toHaveBeenCalledWith(...NOT_SAVED);
+      });
+      expect(sidePanelCheckedAtNotification).toEqual(['false']);
+      expect(screen.getByRole('radio', { name: 'Side panel' })).toBeChecked();
+      expect(screen.getByRole('radiogroup', { name: 'Open in' })).not.toHaveAttribute('aria-disabled');
+    });
+
+    it('keeps the choice shown when storage cannot be read after the failure either', async () => {
+      const chromeMock = getChromeMockFunctions();
+      const { showToastMock } = await renderSettings();
+      const modes = await screen.findByRole('radiogroup', { name: 'Open in' });
+      refuseTheModeWrites(() => {
+        (chromeMock.storage.local.get as Mock).mockRejectedValue(new Error('storage unavailable'));
+      });
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
+
+      await waitFor(() => {
+        expect(showToastMock).toHaveBeenCalledWith(...NOT_SAVED);
+      });
+      expect(screen.getByRole('radio', { name: 'Popup' })).toBeChecked();
+      expect(modes).not.toHaveAttribute('aria-disabled');
+      expect(screen.queryByTestId('interface-mode-spinner')).not.toBeInTheDocument();
     });
   });
 });

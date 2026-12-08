@@ -14,13 +14,15 @@
  * ancestor's 1), its focus ring whole and at least 3:1 against the surface beside it, both read back
  * from the pixels; a press meanwhile does nothing. Let go, the import, the creation, the save or the
  * deletion ends as it does unheld. The control is measured as the page's focused element before its
- * busy state is asserted, so a build that dims it reports its ratio.
+ * busy state is asserted, so a build that dims it reports its ratio. Refused, as Chrome refuses a
+ * write, the save of "Open in" frees the control with its Notification and the mode storage holds
+ * (My-Prompt-Manager-y563).
  *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
- * starter-busy-<surface>-<theme>.png, open-in-busy-<surface>-<theme>.png, and
- * sheet-create-busy-<surface>-<theme>.png, sheet-save-busy-<surface>-<theme>.png and
- * sheet-delete-busy-<surface>-<theme>.png.
+ * starter-busy-<surface>-<theme>.png, open-in-busy-<surface>-<theme>.png,
+ * open-in-failed-<surface>-<theme>.png, and sheet-create-busy-<surface>-<theme>.png,
+ * sheet-save-busy-<surface>-<theme>.png and sheet-delete-busy-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -78,12 +80,16 @@ const BACKUP = {
   categories: []
 };
 
-/** What the patch of the page records: the key whose next write waits, its writes, and the way to let the held one go */
+/**
+ * What the patch of the page records: the key whose next write waits, its writes, and the ways to end
+ * the held one: let it go, or refuse it, as Chrome refuses a write, with nothing written
+ */
 interface HeldWrite {
   key: string | null;
   writes: number;
   held: boolean;
   release?: () => void;
+  refuse?: () => void;
 }
 
 /** In the page, before its own scripts: once `key` is named, its next write waits for the test; every other goes through */
@@ -103,6 +109,7 @@ const holdTheNextWrite = (): void => {
     state.held = true;
     return new Promise((resolve, reject) => {
       state.release = () => { set(items).then(resolve, reject); };
+      state.refuse = () => { reject(new Error('The write was refused')); };
     });
   };
 };
@@ -123,6 +130,9 @@ const heldWrites = (page: Page): Promise<{ writes: number; held: boolean } | und
 
 const releaseTheHeldWrite = (page: Page): Promise<void> =>
   page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.release?.(); });
+
+const refuseTheHeldWrite = (page: Page): Promise<void> =>
+  page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.refuse?.(); });
 
 const open = async (page: Page, extensionId: string, surface: (typeof SURFACES)[number], theme: 'light' | 'dark'): Promise<void> => {
   await page.addInitScript(holdTheNextWrite);
@@ -384,6 +394,62 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(sidePanel).not.toHaveAttribute('aria-disabled');
         await expect(sidePanel).toHaveCSS('cursor', 'pointer');
         expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`"Open in" when the mode chosen is not saved (${surface.name}, ${theme}): the control free again, the keyboard still in it, the Notification whole, the choice storage holds; then the next choice saved`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        await page.getByTestId('tab-settings').click();
+        await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+
+        // A keyboard user on Popup, the mode chosen, ArrowRight: Side panel is saved, and Chrome refuses the write
+        const modes = page.getByRole('radiogroup', { name: 'Open in' });
+        const popup = modes.getByRole('radio', { name: 'Popup' });
+        const sidePanel = modes.getByRole('radio', { name: 'Side panel' });
+        const spinner = page.getByTestId('interface-mode-spinner');
+        await expect(popup).toHaveAttribute('aria-checked', 'true');
+        await popup.focus();
+        await holdNextWriteOf(page, 'interfaceMode');
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+        await expect(modes).toHaveAttribute('aria-disabled', 'true');
+        await expect(spinner).toBeVisible();
+
+        await refuseTheHeldWrite(page);
+
+        // The Notification says so, its message whole, with the name of the control
+        const notification = page.getByRole('alert');
+        await expect(notification).toBeVisible();
+        await expect(notification.getByTestId('toast-message')).toHaveText("Couldn't save the setting");
+        await expect(notification.getByTestId('toast-sub')).toHaveText('Open in');
+        // Measured once its entrance has ended: the message whole; how much of the sub the room leaves, noted
+        await notification.evaluate(async (element) => {
+          await Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)));
+        });
+        const widths = (testId: string) => notification.getByTestId(testId).evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
+        const message = await widths('toast-message');
+        const sub = await widths('toast-sub');
+        test.info().annotations.push({ type: 'notification', description: JSON.stringify({ surface: surface.name, theme, message, sub }) });
+        expect.soft(message.scroll, `the message cut (${surface.name}, ${theme}): ${JSON.stringify(message)}`).toBeLessThanOrEqual(message.client);
+        // Free with it: the group and every radio, the spinner gone, the pointer cursor back
+        await expect(modes).not.toHaveAttribute('aria-disabled');
+        for (const [name, radio] of [['Popup', popup], ['Side panel', sidePanel]] as const) {
+          await expect(radio, name).not.toHaveAttribute('aria-disabled');
+          await expect(radio, name).toHaveCSS('cursor', 'pointer');
+        }
+        await expect(spinner).toBeHidden();
+        // The choice storage holds, Popup, and the keyboard still on the radio it moved to
+        await expect(popup).toHaveAttribute('aria-checked', 'true');
+        await expect(sidePanel).toHaveAttribute('aria-checked', 'false');
+        await expect(sidePanel).toBeFocused();
+        expect((await storage.get<{ interfaceMode?: string }>('interfaceMode')).interfaceMode).toBe('popup');
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `open-in-failed-${surface.name}-${theme}.png`) });
+
+        // The next choice is taken, and saved: Space on Side panel
+        await page.keyboard.press('Space');
+        await expect(sidePanel).toHaveAttribute('aria-checked', 'true');
+        await expect.poll(async () => (await storage.get<{ interfaceMode?: string }>('interfaceMode')).interfaceMode).toBe('sidepanel');
+        expect((await heldWrites(page))?.writes).toBe(2);
       });
 
       test(`Create in the Category sheet while the Category is created (${surface.name}, ${theme}): the spinner and "Creating...", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change; a press does nothing; then the Category`, async ({ page, storage, extensionId }) => {

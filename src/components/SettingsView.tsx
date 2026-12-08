@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import manifest from '../../manifest.json';
 import { NATURAL_SORT_DIRECTION } from '../constants';
-import type { BusyResult } from '../hooks/useBusyButton';
+import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
   changeSiteSettings,
@@ -54,9 +54,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Interface mode states
+  // The mode "Open in" shows. Its save is busy until it ends, or its failure's hold has passed; a save
+  // that worked keeps the control locked 3 s more (settling)
   const [interfaceMode, setInterfaceMode] = useState<'popup' | 'sidepanel'>(DEFAULT_SETTINGS.interfaceMode as 'popup' | 'sidepanel');
-  const [interfaceModeChanging, setInterfaceModeChanging] = useState(false);
+  const { busy: interfaceModeSaving, run: runInterfaceModeSave } = useBusyButton();
+  const [interfaceModeSettling, setInterfaceModeSettling] = useState(false);
 
   // What the last import skipped, or why it stopped, until the user dismisses it
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
@@ -237,24 +239,40 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     });
   }, [storageManager, showToast]);
 
-  // Handle interface mode change
-  const handleInterfaceModeChange = useCallback(async (mode: 'popup' | 'sidepanel') => {
+  // Saves the mode "Open in" shows, as the Loading State of docs/DESIGN_GUIDELINES.md says
+  // (useBusyButton): busy from the press; a save that works shows the mode at once, the control then
+  // locked 3 s more; a save that fails frees it no sooner than RETRY_FAILURE_HOLD_MS after the press,
+  // with the Notification and the mode storage holds (My-Prompt-Manager-y563)
+  const handleInterfaceModeChange = useCallback((mode: 'popup' | 'sidepanel') => runInterfaceModeSave(async (): Promise<BusyResult> => {
+    setSaving(true);
     try {
-      setSaving(true);
-      setInterfaceModeChanging(true);
-
       await chrome.storage.local.set({ interfaceMode: mode });
       setInterfaceMode(mode);
-
+      setInterfaceModeSettling(true);
       setTimeout(() => {
-        setInterfaceModeChanging(false);
+        setInterfaceModeSettling(false);
       }, 3000);
+      return undefined;
     } catch (error) {
-      Logger.error('Failed to save interface mode', toError(error));
+      Logger.error('Failed to save interface mode', toError(error), { component: 'SettingsView', operation: 'saveInterfaceMode', mode });
+      // What storage holds, as loadSettings reads it; unread, the mode shown stays
+      let stored: 'popup' | 'sidepanel' | null = null;
+      try {
+        const result = await chrome.storage.local.get('interfaceMode');
+        stored = (result.interfaceMode as 'popup' | 'sidepanel' | undefined) ?? (DEFAULT_SETTINGS.interfaceMode as 'popup' | 'sidepanel');
+      } catch {
+        // Storage cannot be read either: the mode shown stays
+      }
+      return () => {
+        if (stored) {
+          setInterfaceMode(stored);
+        }
+        showToast("Couldn't save the setting", 'error', { sub: 'Open in' });
+      };
     } finally {
       setSaving(false);
     }
-  }, []);
+  }), [runInterfaceModeSave, showToast]);
 
   const handleSiteToggle = useCallback((hostname: string, enabled: boolean) => {
     void changeSettings({ type: 'setPlatformEnabled', hostname, enabled });
@@ -445,7 +463,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
             interfaceMode={interfaceMode}
             onInterfaceModeChange={handleInterfaceModeChangeCallback}
             saving={saving}
-            interfaceModeChanging={interfaceModeChanging}
+            interfaceModeChanging={interfaceModeSaving || interfaceModeSettling}
           />
 
           <LibrarySection

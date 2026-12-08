@@ -26,7 +26,9 @@ export const RETRY_READ_BOUND_MS = 10_000;
  * (My-Prompt-Manager-tg6l). Import shows its outcome with its idle button; a starter holds only its
  * busy state, its outcome (App's failure Notification or storage warning) still shown at once until
  * My-Prompt-Manager-86lj. So do the Category sheet's Create or Save, whose refusal shows with its
- * idle button, and its Delete, which holds only its busy state (My-Prompt-Manager-f4r4)
+ * idle button, and its Delete, which holds only its busy state (My-Prompt-Manager-f4r4), and Settings'
+ * "Open in", whose save of the mode that fails shows its Notification and the mode storage holds with
+ * the free control (My-Prompt-Manager-y563)
  */
 export const RETRY_FAILURE_HOLD_MS = 300;
 
