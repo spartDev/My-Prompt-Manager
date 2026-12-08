@@ -12,12 +12,16 @@
  * The flows of the seven Platforms run here too (My-Prompt-Manager-q9j): around an Insertion with
  * the mouse, and the whole of it with the keyboard alone, from the Prompts button to Undo.
  *
+ * On a page whose input field is contenteditable="plaintext-only" (My-Prompt-Manager-etsf), the
+ * flow around an Insertion runs again, and a Prompt with markup and line breaks arrives Verbatim,
+ * with its one use counted (screenshots plaintext-only-inserted-light.png and -dark.png).
+ *
  * Also takes, light and dark, the custom-site screenshots el4.7 never took (test-results/custom-site/):
  * the selector with a keyboard-selected Prompt, the Variable form, the icon at rest, on hover and
  * with its focus ring.
  */
 
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { DEFAULT_CATEGORY } from '../../../src/types';
@@ -42,8 +46,21 @@ const PILL = {
   dark: { rest: 'rgb(47, 35, 80)', text: 'rgb(196, 181, 253)', hover: 'rgb(56, 41, 106)', accent: 'rgb(132, 75, 242)' },
 };
 
+/**
+ * The page's input field, #notes: a textarea, or an element whose contentEditable reads
+ * 'plaintext-only', not 'true' (My-Prompt-Manager-etsf), which the [role="textbox"] of the
+ * default strategy finds. It keeps its spaces and line breaks as typed, as a textarea does.
+ */
+type FieldKind = 'textarea' | 'plaintext-only';
+
+const FIELD_MARKUP: Record<FieldKind, string> = {
+  textarea: '<label for="notes">Message</label>\n      <textarea id="notes"></textarea>',
+  'plaintext-only':
+    '<span id="notes-label">Message</span>\n      <div id="notes" class="field" contenteditable="plaintext-only" role="textbox" aria-labelledby="notes-label"></div>',
+};
+
 // The dark screenshots are of a dark page, with the extension's theme set to dark
-const pageBody = (theme: 'light' | 'dark') => /* html */ `
+const pageBody = (theme: 'light' | 'dark', field: FieldKind = 'textarea') => /* html */ `
 <!DOCTYPE html>
 <html lang="en" class="${theme}">
   <head>
@@ -52,16 +69,16 @@ const pageBody = (theme: 'light' | 'dark') => /* html */ `
     <style>
       body { font-family: sans-serif; margin: 0; padding: 32px; background: #f6f7f9; color: #1f2933; }
       .dark body { background: #16181d; color: #e4e7eb; }
-      .dark textarea { background: #1f2329; color: #e4e7eb; border-color: #3e4c59; }
+      .dark textarea, .dark .field { background: #1f2329; color: #e4e7eb; border-color: #3e4c59; }
       main { max-width: 640px; }
-      textarea { display: block; width: 100%; box-sizing: border-box; min-height: 140px; padding: 12px; font: inherit; border: 1px solid #cbd2d9; border-radius: 8px; }
+      textarea, .field { display: block; width: 100%; box-sizing: border-box; min-height: 140px; padding: 12px; font: inherit; border: 1px solid #cbd2d9; border-radius: 8px; }
+      .field { background: #fff; white-space: pre-wrap; }
     </style>
   </head>
   <body>
     <main>
       <h1>Team notes</h1>
-      <label for="notes">Message</label>
-      <textarea id="notes"></textarea>
+      ${FIELD_MARKUP[field]}
     </main>${ENTER_COUNTER}
   </body>
 </html>
@@ -99,10 +116,10 @@ const customSite: CustomSite = {
   dateAdded: 1_760_000_000_000,
 };
 
-const openCustomSite = async (context: BrowserContext, theme: 'light' | 'dark' = 'light'): Promise<Page> => {
+const openCustomSite = async (context: BrowserContext, theme: 'light' | 'dark' = 'light', field: FieldKind = 'textarea'): Promise<Page> => {
   await context.route(`${CUSTOM_SITE_URL}**`, async (route) => {
     if (route.request().resourceType() === 'document') {
-      await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody(theme) });
+      await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody(theme, field) });
     } else {
       await route.abort();
     }
@@ -294,6 +311,69 @@ test.describe('Content script on a custom site', () => {
       await selector.getByRole('textbox', { name: 'language', exact: true }).fill('French');
       await selector.getByRole('textbox', { name: 'language', exact: true }).press('Enter');
       await expect(target.locator('#notes')).toHaveValue('Translate the release notes into French.');
+    });
+  }
+});
+
+// My-Prompt-Manager-etsf: such a field took no text, while the Insertion was confirmed and its use counted
+test.describe('Content script on a custom site whose input field is contenteditable="plaintext-only"', () => {
+  const usesOf = (storage: ExtensionStorage, promptId: string) => async () =>
+    (await storage.getPrompts()).find((prompt) => prompt.id === promptId)?.usageCount ?? 0;
+
+  /**
+   * The field's text, line for line, and the elements it holds. Chromium lays out the line breaks
+   * that execCommand('insertText') puts in a contenteditable, plaintext-only included, as <div>
+   * blocks, an empty line being <div><br></div> (Chromium 158): its own layout of the lines, read
+   * one line per block, as the extension reads the field.
+   */
+  const readField = (field: Locator) =>
+    field.evaluate((element) => {
+      const lines = [''];
+      for (const node of Array.from(element.childNodes)) {
+        if (node instanceof HTMLDivElement) {
+          lines.push(node.textContent ?? '');
+        } else {
+          lines[lines.length - 1] += node.textContent ?? '';
+        }
+      }
+      return { text: lines.join('\n'), tags: Array.from(element.querySelectorAll('*'), (child) => child.tagName) };
+    });
+
+  test('// opens the selector, the Insertion is confirmed and undone, a failure is said', async ({ context, storage }) => {
+    await seedWithCustomSite(storage, 'light');
+    const target = await openCustomSite(context, 'light', 'plaintext-only');
+    const notes = target.locator('#notes');
+    await expect(target.locator(ICON)).toHaveCount(1);
+    expect(await notes.evaluate((element) => (element as HTMLElement).contentEditable)).toBe('plaintext-only');
+
+    await expectInsertionFlow(target, { field: notes, prompt: summarize, usageCount: usesOf(storage, summarize.id) });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`PROOF: a Prompt chosen from the Prompts button arrives Verbatim, as text, and counts one use (${theme})`, async ({
+      context,
+      storage,
+    }) => {
+      await seedWithCustomSite(storage, theme);
+      const target = await openCustomSite(context, theme, 'plaintext-only');
+      const notes = target.locator('#notes');
+      const icon = target.locator(ICON);
+      await expect(icon).toBeVisible();
+
+      await icon.click();
+      const selector = promptSelector(target);
+      await expect(selector).toBeVisible();
+      await promptRow(target, verbatim.id).click();
+
+      await expect(selector).toBeHidden();
+      await expect.poll(async () => (await readField(notes)).text).toBe(verbatim.content);
+      // The markup in the Prompt stays text: the field holds no element but the layout of its lines
+      expect((await readField(notes)).tags.filter((tag) => tag !== 'DIV' && tag !== 'BR')).toEqual([]);
+      const pill = insertionPill(target);
+      await expect(pill).toHaveAttribute('data-kind', 'inserted');
+      await expect(pill).toContainText(`Inserted “${verbatim.title}”`);
+      await target.screenshot({ path: `${SCREENSHOT_DIR}/plaintext-only-inserted-${theme}.png`, animations: 'disabled' });
+      await expect.poll(usesOf(storage, verbatim.id)).toBe(1);
     });
   }
 });
