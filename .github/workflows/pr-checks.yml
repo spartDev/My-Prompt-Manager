@@ -315,12 +315,21 @@ jobs:
           echo "📦 Extension package size:"
           ls -lh *.zip 2>/dev/null || echo "No zip files found"
 
-  # Job 6: End-to-end regression suite with Playwright
-  e2e:
-    name: 🎯 End-to-End Tests
+  # Job 6: End-to-end regression suite with Playwright, split in three shards that
+  # run side by side. Each shard runs a third of the tests (--shard=i/3, balanced by
+  # test count since the config is fullyParallel) and uploads its blob report; the
+  # e2e job below merges them into one HTML report and is the result the Quality
+  # Gate reads. fail-fast is off so one red shard still lets the others finish and
+  # report every failure of the run.
+  e2e-shard:
+    name: 🎯 E2E Shard ${{ matrix.shard }}/3
     runs-on: ubuntu-latest
     needs: [setup, type-check, lint, test]
     if: github.event.pull_request.draft == false
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: 🛎️ Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -360,21 +369,94 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "false"
 
-      - name: 🧪 Run Playwright E2E Suite
-        run: npm run test:e2e
+      # The blob reporter writes blob-report/report-<shard>.zip, with the
+      # screenshots, videos and traces of the failed tests, for the merge below.
+      - name: 🧪 Run Playwright E2E Shard
+        run: npm run test:e2e -- --shard="${SHARD}/3" --reporter=list,blob
         env:
           CI: true
-          PLAYWRIGHT_WORKERS: "4"
+          SHARD: ${{ matrix.shard }}
 
-      - name: 📤 Upload Playwright Report (on failure)
+      - name: 📤 Upload Blob Report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: blob-report/
+          retention-days: 1
+          overwrite: true
+
+      # What the tests write themselves (the screenshots of test-results/<dir>
+      # named in docs/TESTING.md), which the blob report does not hold.
+      - name: 📤 Upload Test Results (on failure)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
-          path: |
-            playwright-report/
-            test-results/
+          name: test-results-${{ matrix.shard }}
+          path: test-results/
           retention-days: 7
+          overwrite: true
+
+  # Job 6b: one result for the three shards. Merges their blob reports into one HTML
+  # report, and fails unless every shard passed. It keeps the e2e id and name, so the
+  # Quality Gate and its PR comment read it as before. Skipped when the shards were
+  # (Setup failed, or a draft), which the Quality Gate counts as a failure.
+  e2e:
+    name: 🎯 End-to-End Tests
+    runs-on: ubuntu-latest
+    needs: [setup, e2e-shard]
+    if: ${{ !cancelled() && github.event.pull_request.draft == false && needs.e2e-shard.result != 'skipped' }}
+    steps:
+      - name: 🛎️ Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 🟢 Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ needs.setup.outputs.node-version }}
+          cache: "npm"
+
+      - name: 📦 Restore Dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.npm
+            node_modules
+          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+
+      - name: 🔧 Install Dependencies
+        if: needs.setup.outputs.cache-hit != 'true'
+        run: npm ci --prefer-offline --no-audit
+
+      - name: 📥 Download Blob Reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+
+      - name: 🔗 Merge Into One HTML Report
+        run: npx playwright merge-reports --reporter html ./all-blob-reports
+
+      - name: 📤 Upload Playwright Report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+          overwrite: true
+
+      - name: ✅ Every Shard Passed
+        run: |
+          echo "E2E shards: $SHARDS_RESULT"
+          if [[ "$SHARDS_RESULT" != "success" ]]; then
+            echo "❌ At least one shard failed: the merged report (playwright-report artifact) lists the failures"
+            exit 1
+          fi
+        env:
+          SHARDS_RESULT: ${{ needs.e2e-shard.result }}
 
   # Job 7: Security and dependency scanning
   security:
