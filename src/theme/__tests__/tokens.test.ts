@@ -734,51 +734,128 @@ const CHECKED_PAIRS: Pair[] = [
   ...[...WHATS_NEW_PAIRS, ...WELCOME_STEPS_PAIRS, ...WELCOME_PAIRS].map(([, foreground, background, minimum]): Pair => [foreground, background, minimum])
 ];
 
+/**
+ * A blank line as GitHub reads one: "A line containing no characters, or a line containing only spaces (U+0020) or tabs
+ * (U+0009)" (https://github.github.com/gfm/#blank-line). JavaScript's trim() also drops a no-break space, U+FEFF and the
+ * other white space of Unicode, which GitHub reads as text
+ */
+const isBlank = (line: string): boolean => /^[ \t]*$/.test(line);
+
+/** The spaces and tabs at both ends of a line or a cell dropped, and nothing else */
+const trimSpaces = (text: string): string => text.replace(/^[ \t]+|[ \t]+$/g, '');
+
 /** The cells of a line of a table, as GitHub splits them: at each pipe not escaped, its leading and trailing ones dropped */
 const cellsOf = (line: string): string[] =>
-  line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
+  trimSpaces(line).replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(trimSpaces);
 
 /** A line shaped as a table's separator, at any indent (GitHub reads one at three spaces at most): a pipe, and cells of dashes */
 const isSeparator = (line: string): boolean => line.includes('|') && cellsOf(line).every(cell => /^:?-+:?$/.test(cell));
 
+/** The 62 tag names of start condition 6 of an HTML block in GFM 0.29 (https://github.github.com/gfm/#html-blocks) */
+const HTML_BLOCK_TAGS = [
+  'address', 'article', 'aside', 'base', 'basefont', 'blockquote', 'body', 'caption', 'center', 'col', 'colgroup', 'dd',
+  'details', 'dialog', 'dir', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'frame', 'frameset',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hr', 'html', 'iframe', 'legend', 'li', 'link', 'main', 'menu',
+  'menuitem', 'nav', 'noframes', 'ol', 'optgroup', 'option', 'p', 'param', 'section', 'source', 'summary', 'table', 'tbody',
+  'td', 'tfoot', 'th', 'thead', 'title', 'tr', 'track', 'ul'
+];
+
+/**
+ * The blocks whose first line ends GitHub's table: "The table is broken at the first empty line, or beginning of another
+ * block-level structure" (https://github.github.com/gfm/#tables-extension-). A code block is a line indented four columns
+ * or more, a tab taking it to the next four; the others start three spaces in at most. A backtick fence holds no backtick
+ * after its own. An HTML block starts as the seven conditions of GFM 0.29 say: `<script`, `<pre` or `<style`, and
+ * `<textarea`, which GitHub adds to the spec's first condition, in any case, then a space, a tab, `>` or the end of the
+ * line; `<!--`; `<?`; `<!` then a capital letter;
+ * `<![CDATA[`; `<` or `</` then a name of HTML_BLOCK_TAGS, in any case, then a space, a tab, `>`, `/>` or the end of the
+ * line; a tag alone on its line, which stands in for the seventh, a complete tag. GitHub draws `<kbd>Tab</kbd> moves the
+ * ring`, `<!doctype html>` and `<search>x` as rows, lines of text. Each start was checked against GitHub's rendering (gh
+ * api markdown, gfm)
+ */
+const BLOCK_STARTS: Array<[block: string, start: RegExp]> = [
+  ['a code block', /^(?: {0,3}\t| {4})/],
+  ['a rule', /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/],
+  ['a list', /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$)/],
+  ['a quote', /^ {0,3}>/],
+  ['a heading', /^ {0,3}#{1,6}(?:[ \t]|$)/],
+  ['a code fence', /^ {0,3}(?:`{3,}[^`]*$|~{3})/],
+  ['an HTML block', new RegExp(`^ {0,3}(?:<(?:script|pre|style|textarea)(?:[ \\t>]|$)|</?(?:${HTML_BLOCK_TAGS.join('|')})(?:[ \\t>]|/>|$))`, 'i')],
+  ['an HTML block', /^ {0,3}(?:<!--|<\?|<![A-Z]|<!\[CDATA\[|<\/?[A-Za-z][A-Za-z0-9-]*(?:[ \t][^>]*)?\/?>[ \t]*$)/],
+  ['a footnote', /^ {0,3}\[\^[^\]\s]+\]:/]
+];
+
+/** The white space other than spaces and tabs (a no-break space, U+FEFF…), which GitHub reads as text */
+const NOT_SPACES = /[^\S \t]/gu;
+
+/** Each white space of a line other than spaces and tabs, as U+XXXX, since a quote does not show it */
+const notSpacesIn = (line: string): string[] =>
+  [...new Set(line.match(NOT_SPACES))].map(char => `U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`);
+
 /**
  * The table of the guidelines' Color Contrast section: each color of a row's first column on each surface of its second,
- * at the N:1 of its third. A table is its header, a separator of as many cells under it, then rows: every line to the
- * next blank line, as GitHub draws a line with no leading pipe, with up to three leading spaces, or shaped as a separator
- * as a row. The header's cells and a row's last one, which says what the pair draws, can say anything. Each line of a
- * table that does not start with a pipe, a header whose cells do not match its separator's, a separator with no header,
- * and a row whose first two cells are not names in backticks, separated by commas, or whose third is not N:1, is returned
- * as unread, quoted with why, rather than skipped; the rows after it are still read
+ * at the N:1 of its third. A line ends at a newline, a carriage return or both, as GitHub's lines do: "A line ending is
+ * a newline (U+000A), a carriage return (U+000D) not followed by a newline, or a carriage return and a following newline"
+ * (https://github.github.com/gfm/#line-ending). A table is its header, a separator of as many cells under it, then rows:
+ * every line to the next blank line, as GitHub draws as a row each line under the separator but one that starts a block
+ * of BLOCK_STARTS, which ends its table: a line of text with no leading pipe or with up to three leading spaces, one
+ * shaped as a separator, and one of only a no-break space or U+FEFF, which is not blank. The header's cells and a row's
+ * last one, which says what the pair draws, can say anything. Each line of a table that does not start with a pipe (one
+ * that starts a block, as needing a blank line after the table when no row follows it, else as leaving the rows below it
+ * out of the table), a header whose cells do not match its separator's, a separator with no header or with white space
+ * other than spaces and tabs, and a row whose first two cells are not names in backticks, separated by commas, or whose
+ * third is not N:1, is returned as unread, quoted with why and with the white space it holds other than spaces and tabs,
+ * rather than skipped; the rows after it are still read
  */
 const readContrastTable = (guidelines: string): { pairs: Pair[]; unread: string[] } => {
-  const lines = (/^### Color Contrast\n([\s\S]*?)^#{1,3} /m.exec(guidelines)?.[1] ?? '').split('\n');
+  const lines = (/^### Color Contrast\n([\s\S]*?)^#{1,3} /m.exec(guidelines.replace(/\r\n?/g, '\n'))?.[1] ?? '').split('\n');
   const isNameList = (cell: string): boolean => /^`[^`]+`(?:, `[^`]+`)*$/.test(cell);
   const names = (cell: string): string[] => [...cell.matchAll(/`([^`]+)`/g)].map(([, name]) => name);
   const pairs: Pair[] = [];
   const unread: string[] = [];
-  const cannotRead = (line: string, why: string): void => { unread.push(`${line} (${why})`); };
+  const cannotRead = (line: string, why: string): void => {
+    const notSpaces = notSpacesIn(line);
+    unread.push(`${line} (${why}${notSpaces.length > 0 ? `; it holds ${notSpaces.join(', ')}` : ''})`);
+  };
+  /** Whether a line below this one, before the next blank line, starts as a row: with a pipe, three spaces in at most */
+  const rowFollows = (index: number): boolean => {
+    const below = lines.slice(index + 1);
+    const blank = below.findIndex(isBlank);
+    return below.slice(0, blank === -1 ? undefined : blank).some(next => /^ {0,3}\|/.test(next));
+  };
+  const noLeadingPipe = (line: string, index: number): string => {
+    const block = BLOCK_STARTS.find(([, start]) => start.test(line))?.[0];
+    if (block !== undefined) {
+      return rowFollows(index)
+        ? `starts ${block}, which ends GitHub's table: the rows below it are not in it, so remove or unindent it`
+        : `starts ${block}, which ends GitHub's table: needs a blank line after the table`;
+    }
+    return line.trim() === '' ? 'not blank: GitHub draws it as a row' : 'no leading |';
+  };
   let inTable = false;
   for (const [index, line] of lines.entries()) {
-    if (line.trim() === '') {
+    if (isBlank(line)) {
       inTable = false;
-    } else if (!inTable && isSeparator(line)) {
+    } else if (!inTable && isSeparator(line.replace(NOT_SPACES, ''))) {
       inTable = true;
+      const separator = line.replace(NOT_SPACES, '');
       const header = lines[index - 1] ?? '';
-      if (header.trim() === '') {
+      if (isBlank(header)) {
         cannotRead(line, 'a separator with no header above it: GitHub draws no table');
-      } else if (cellsOf(header).length !== cellsOf(line).length) {
-        cannotRead(header, `${cellsOf(header).length} cells over a separator of ${cellsOf(line).length}: GitHub draws no table`);
+      } else if (cellsOf(header).length !== cellsOf(separator).length) {
+        cannotRead(header, `${cellsOf(header).length} cells over a separator of ${cellsOf(separator).length}: GitHub draws no table`);
       } else if (!header.startsWith('|')) {
         cannotRead(header, 'no leading |');
       }
-      if (!line.startsWith('|')) {
+      if (separator !== line) {
+        cannotRead(line, 'not a separator to GitHub, which draws no table');
+      } else if (!line.startsWith('|')) {
         cannotRead(line, 'no leading |');
       }
     } else if (inTable) {
       const [colors = '', surfaces = '', contrast = ''] = cellsOf(line);
       const minimum = /^(\d+(?:\.\d+)?):1$/.exec(contrast)?.[1];
       if (!line.startsWith('|')) {
-        cannotRead(line, 'no leading |');
+        cannotRead(line, noLeadingPipe(line, index));
       } else if (minimum === undefined || !isNameList(colors) || !isNameList(surfaces)) {
         cannotRead(line, 'not names in backticks, then N:1');
       } else {
@@ -835,7 +912,11 @@ describe('The Color Contrast table of DESIGN_GUIDELINES', () => {
       '- a bullet under it'
     ));
 
-    expect(unread).toEqual([`${noLeadingPipe} (no leading |)`, `${leadingSpace} (no leading |)`, `${indented} (no leading |)`]);
+    expect(unread).toEqual([
+      `${noLeadingPipe} (no leading |)`,
+      `${leadingSpace} (no leading |)`,
+      `${indented} (starts a code block, which ends GitHub's table: the rows below it are not in it, so remove or unindent it)`
+    ]);
     expect(strictest(pairs)).toEqual(['text-primary on bg-app: 4.5:1', 'text-secondary on bg-card: 4.5:1']);
   });
 
@@ -857,6 +938,123 @@ describe('The Color Contrast table of DESIGN_GUIDELINES', () => {
 
     expect(unread).toEqual(quoted);
     expect(strictest(pairs)).toEqual(['text-primary on bg-app: 4.5:1', 'text-secondary on bg-card: 4.5:1']);
+  });
+
+  // What GitHub draws of each (gh api markdown, gfm): a line of only a no-break space or U+FEFF as a row, so the rows under
+  // it stay in the table; either beside the header's outer pipes as a fifth cell, and either after the separator's last
+  // pipe, so it draws no table. JavaScript's trim() drops both, which hid the line, the rows under it, the fifth cell or
+  // the broken separator (My-Prompt-Manager-eb2s)
+  const ROW_X = '| `text-faint` | `bg-raised` | 3:1 | row X |';
+  const ROWS_A_B = ['text-primary on bg-app: 4.5:1', 'text-secondary on bg-card: 4.5:1'];
+  const TEXT_TO_GITHUB: Array<[name: string, char: string, codePoint: string]> = [['a no-break space', '\u00a0', 'U+00A0'], ['U+FEFF', '\ufeff', 'U+FEFF']];
+  it.each(TEXT_TO_GITHUB.flatMap(([name, char, codePoint]): Array<[string, string[], string[], string[]]> => [
+    [`a line of only ${name} under the last row, then a row`, [HEADER, SEPARATOR, ROW_A, ROW_B, char, ROW_X],
+      [`${char} (not blank: GitHub draws it as a row; it holds ${codePoint})`], ['text-faint on bg-raised: 3:1', ...ROWS_A_B]],
+    [`a line of only ${name} between two rows`, [HEADER, SEPARATOR, ROW_A, char, ROW_B],
+      [`${char} (not blank: GitHub draws it as a row; it holds ${codePoint})`], ROWS_A_B],
+    [`${name} after the header's last pipe`, [`${HEADER}${char}`, SEPARATOR, ROW_A, ROW_B],
+      [`${HEADER}${char} (5 cells over a separator of 4: GitHub draws no table; it holds ${codePoint})`], ROWS_A_B],
+    [`${name} before the header's first pipe`, [`${char}${HEADER}`, SEPARATOR, ROW_A, ROW_B],
+      [`${char}${HEADER} (5 cells over a separator of 4: GitHub draws no table; it holds ${codePoint})`], ROWS_A_B],
+    [`${name} after the separator's last pipe`, [HEADER, `${SEPARATOR}${char}`, ROW_A, ROW_B],
+      [`${SEPARATOR}${char} (not a separator to GitHub, which draws no table; it holds ${codePoint})`], ROWS_A_B]
+  ]))('%s: GitHub reads it as text, not as a space, so the guard quotes the line and reads the rows', (_case, lines, quoted, read) => {
+    const { pairs, unread } = readContrastTable(contrastSection(...lines));
+
+    expect(unread).toEqual(quoted);
+    expect(strictest(pairs)).toEqual(read);
+  });
+
+  // What GitHub draws of each line glued under the last row (gh api markdown, gfm): the table, then the block the line
+  // starts, for the first twenty-nine; a row of the table for the last nine, lines of text
+  const ENDS_THE_TABLE = 'which ends GitHub\'s table: needs a blank line after the table';
+  it.each([
+    ['- A focus ring lies on the surface behind its control.', `starts a list, ${ENDS_THE_TABLE}`],
+    ['2. A step', `starts a list, ${ENDS_THE_TABLE}`],
+    ['> A note', `starts a quote, ${ENDS_THE_TABLE}`],
+    ['#### Focus rings', `starts a heading, ${ENDS_THE_TABLE}`],
+    ['```css', `starts a code fence, ${ENDS_THE_TABLE}`],
+    ['~~~ a`b', `starts a code fence, ${ENDS_THE_TABLE}`],
+    ['***', `starts a rule, ${ENDS_THE_TABLE}`],
+    ['[^1]: A note', `starts a footnote, ${ENDS_THE_TABLE}`],
+    ['    const ring = 3;', `starts a code block, ${ENDS_THE_TABLE}`],
+    ['\tconst ring = 3;', `starts a code block, ${ENDS_THE_TABLE}`],
+    ['<!-- a note -->', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<details><summary>Why these pairs</summary>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<p>Note: these pairs hold in both themes.</p>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<DIV class="note">text', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<div', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<source>x', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<pre>code', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<textarea>x', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<![CDATA[x]]>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<!DOCTYPE html>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<?php echo 1; ?>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<script>x', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<style>x', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['</div>x', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<div/>x', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<div\tx', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<img src="x.png" alt="y">', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<br>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['<kbd>', `starts an HTML block, ${ENDS_THE_TABLE}`],
+    ['These pairs hold in light and dark.', 'no leading |'],
+    ['####### seven hashes', 'no leading |'],
+    ['-no space after the dash', 'no leading |'],
+    ['``` a`b', 'no leading |'],
+    ['<kbd>Tab</kbd> moves the ring', 'no leading |'],
+    ['<search>x', 'no leading |'],
+    ['<!doctype html>', 'no leading |'],
+    ['<https://github.github.com/gfm/>', 'no leading |'],
+    ['[^a note]: a label with a space', 'no leading |']
+  ])('a table with "%s" glued under its last row: quotes it, %s', (line, why) => {
+    const { pairs, unread } = readContrastTable(contrastSection(HEADER, SEPARATOR, ROW_A, ROW_B, line));
+
+    expect(unread).toEqual([`${line} (${why})`]);
+    expect(strictest(pairs)).toEqual(ROWS_A_B);
+  });
+
+  // GitHub ends the table at row A and draws row B outside it, under the block (gh api markdown, gfm): a blank line above
+  // the block line would leave row B out all the same
+  const LEAVES_ROWS_OUT = 'which ends GitHub\'s table: the rows below it are not in it, so remove or unindent it';
+  it.each([
+    ['    | `text-faint` | `bg-raised` | 3:1 | row X |', `starts a code block, ${LEAVES_ROWS_OUT}`],
+    ['- A focus ring lies on the surface behind its control.', `starts a list, ${LEAVES_ROWS_OUT}`],
+    ['<details><summary>Why these pairs</summary>', `starts an HTML block, ${LEAVES_ROWS_OUT}`]
+  ])('a table with "%s" between two rows: quotes it, %s', (line, why) => {
+    const { pairs, unread } = readContrastTable(contrastSection(HEADER, SEPARATOR, ROW_A, line, ROW_B));
+
+    expect(unread).toEqual([`${line} (${why})`]);
+    expect(strictest(pairs)).toEqual(ROWS_A_B);
+  });
+
+  // What GitHub draws of each (gh api markdown, gfm): a table of rows A and B, the list, then row X outside any table, after
+  // the blank line; a table of row A, then the list, which holds row B, indented three spaces
+  it.each([
+    ['a blank line between it and the row below', [HEADER, SEPARATOR, ROW_A, ROW_B, '- a note', '', ROW_X],
+      [`- a note (starts a list, ${ENDS_THE_TABLE})`], ROWS_A_B],
+    ['a row below it, indented three spaces', [HEADER, SEPARATOR, ROW_A, '- a note', `   ${ROW_B}`],
+      [`- a note (starts a list, ${LEAVES_ROWS_OUT})`, `   ${ROW_B} (no leading |)`], ['text-primary on bg-app: 4.5:1']]
+  ])('a table with a block line glued under it and %s: says whether rows fall out of the table', (_case, lines, quoted, read) => {
+    const { pairs, unread } = readContrastTable(contrastSection(...lines));
+
+    expect(unread).toEqual(quoted);
+    expect(strictest(pairs)).toEqual(read);
+  });
+
+  // GitHub's lines end at a newline, a carriage return or both: for each, it draws rows A and B in a table, and row X, where
+  // there is one, after it (gh api markdown, gfm)
+  const CRLF_TABLE = [HEADER, SEPARATOR, ROW_A, ROW_B].map(line => `${line}\r`);
+  it.each([
+    ['its lines ending in CRLF', contrastSection(...CRLF_TABLE)],
+    ['an empty CRLF line under the last row, then a row', contrastSection(...CRLF_TABLE, '\r', ROW_X)],
+    ['a document saved in CRLF', contrastSection(HEADER, SEPARATOR, ROW_A, ROW_B, '', ROW_X).replace(/\n/g, '\r\n')],
+    ['a document saved with CR line endings', contrastSection(HEADER, SEPARATOR, ROW_A, ROW_B, '', ROW_X).replace(/\n/g, '\r')]
+  ])('a table with %s: reads it as GitHub does, its two rows and nothing else', (_case, guidelines) => {
+    const { pairs, unread } = readContrastTable(guidelines);
+
+    expect(unread).toEqual([]);
+    expect(strictest(pairs)).toEqual(ROWS_A_B);
   });
 });
 // --- end The Color Contrast table of DESIGN_GUIDELINES ---
