@@ -547,6 +547,8 @@ Import in Settings and the starter Categories of the empty Categories also follo
 
 The Category sheet's Create or Save and its Delete follow it too (My-Prompt-Manager-f4r4), through `useBusyButton`: the one pressed shows the spinner before its busy name, "Creating...", "Saving..." or "Deleting...", the other waiting with it, `aria-disabled`, with no spinner; both keep their colors, the busy cursor and no hover or press change (no `active:scale-95` on Create or Save), and the whole sheet stays frozen until the hold has passed. Create or Save counts its press from the submit, and a refusal (a name taken) shows under the name with the idle button. A Create or Save that fails for another reason also shows its reason under the name with the idle button, but App's failure Notification ("Couldn't create Category", "Couldn't save Category") shows at once, while the button still reads busy, as a starter's does until My-Prompt-Manager-86lj; a Create refused by a full storage is not held: the sheet closes at once for the storage warning. Delete counts its press from the start of the deletion, the press of the confirmation's Delete when the Notifications are off, and holds only its busy state: the failure Notification is App's and shows at once, as a starter's does. At 320 px the busy footer stays within the sheet's content box, in line with the name and the swatches: Cancel is pushed right by `ms-auto` rather than a spacer and its gap, and the busy button gives 4px a side of its padding to the spinner (Create or Save `px-[18px]` for `px-[22px]`, Delete `px-1` for `px-2`).
 
+Settings' "Open in" follows it too when the mode chosen is not saved (My-Prompt-Manager-y563), through `useBusyButton`: its radios stay busy, `aria-disabled` at full strength with the spinner beside them, until the save has failed and no sooner than 300 ms after the press; then the control is free, the keyboard still on the radio it moved to, and the failure Notification ("Couldn't save the setting", its sub "Open in") and the mode storage holds come with it. If storage cannot be read either, the mode shown stays. The 3 s it stays locked after a save that works are My-Prompt-Manager-p40z's to keep or end.
+
 ```tsx
 <button type="button" aria-disabled={busy ? true : undefined} className="... focus-primary aria-disabled:cursor-wait aria-disabled:hover:bg-accent aria-disabled:hover:shadow-lg">
   {busy ? (
@@ -1007,7 +1009,8 @@ That room costs text in a 320px side panel. The pill's text has 170px there, 124
 and 176px with the side panel less 32px). A longer message is cut with an ellipsis: "Couldn't save the
 sort order", "Couldn't export configuration" and "Couldn't import configuration". A sub left less room
 than its first letter and the ellipsis shows that letter clipped, with no ellipsis, or nothing:
-"Category deleted" leaves 8px to the Category's name ("Work" shows "W"); "Couldn't delete Prompt" and
+"Category deleted" leaves 8px to the Category's name ("Work" shows "W"), and "Couldn't save the setting"
+of "Open in" 9px to its sub (a clipped "O"); "Couldn't delete Prompt" and
 the failures to create, save, restore or delete a Category keep under 20px of their sub; "Clipboard
 access blocked" and the failed export and import of a configuration keep none, so their reason is
 gone. From 360px every message is whole and every sub keeps 20px or more. My-Prompt-Manager-2dqm lists
