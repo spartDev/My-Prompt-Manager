@@ -16,11 +16,14 @@
  *   invisible character Admission keeps, so they are different names (CONTEXT.md, Hidden
  *   character).
  * - `Dev: notes` holds a colon, the separator of a selector tab key (`category:<name>`), and
- *   differs from `Dev notes` only by that punctuation.
+ *   differs from `Dev notes` only by that colon.
+ * - `Dev-notes` differs from `Dev notes` only by a hyphen in place of the space, and from
+ *   `Devnotes` only by that hyphen.
  *
- * The lookalikes are written as escapes, so no editor or diff can show two of them as one line.
+ * The names that look the same are written as escapes, so no editor or diff can show two of them
+ * as one line.
  */
-export const LOOKALIKE_CATEGORY_NAMES: readonly string[] = [
+export const NEAR_MISS_CATEGORY_NAMES: readonly string[] = [
   'Dev',
   'Development',
   'dev',
@@ -34,5 +37,7 @@ export const LOOKALIKE_CATEGORY_NAMES: readonly string[] = [
   'Persian\u200Cword',
   'Persianword',
   'Dev: notes',
-  'Dev notes'
+  'Dev notes',
+  'Dev-notes',
+  'Devnotes'
 ];

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
-import { LOOKALIKE_CATEGORY_NAMES } from '../../../test/helpers/category-names';
+import { NEAR_MISS_CATEGORY_NAMES } from '../../../test/helpers/category-names';
 import { categoryTabKey, promptsOf, tabsOf, variableCount } from '../selectorData';
 
 import { ids, library, prompt } from './selector.fixtures';
@@ -55,14 +55,14 @@ describe('Prompts of a tab', () => {
     expect(promptsOf(library, 'category:Empty', '')).toEqual([]);
   });
 
-  it('each tab of the lookalike Category names lists only its own Prompt, by exact name', () => {
-    const lookalikes = {
-      prompts: LOOKALIKE_CATEGORY_NAMES.map((name, i) => prompt(`p-${String(i)}`, { category: name })),
-      categories: LOOKALIKE_CATEGORY_NAMES.map(name => ({ name }))
+  it('each tab of the near-miss Category names lists only its own Prompt, by exact name', () => {
+    const nearMisses = {
+      prompts: NEAR_MISS_CATEGORY_NAMES.map((name, i) => prompt(`p-${String(i)}`, { category: name })),
+      categories: NEAR_MISS_CATEGORY_NAMES.map(name => ({ name }))
     };
 
-    expect(LOOKALIKE_CATEGORY_NAMES.map(name => ids(promptsOf(lookalikes, categoryTabKey(name), ''))))
-      .toEqual(LOOKALIKE_CATEGORY_NAMES.map((_, i) => [`p-${String(i)}`]));
+    expect(NEAR_MISS_CATEGORY_NAMES.map(name => ids(promptsOf(nearMisses, categoryTabKey(name), ''))))
+      .toEqual(NEAR_MISS_CATEGORY_NAMES.map((_, i) => [`p-${String(i)}`]));
   });
 
   it('a search looks in the whole Library, whatever the tab, in title, content and Category', () => {
