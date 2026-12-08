@@ -4,13 +4,19 @@
  * tests after it (My-Prompt-Manager-vm73). happy-dom has no navigator.locks, so those locks are
  * the in-memory queue of the instance's AsyncMutex.
  *
- * The tests of this file run in order: the second writes the key the first leaves locked.
+ * A test that calls vi.restoreAllMocks() puts the real getInstance() back, setup.ts's spies
+ * among the spies it restores; the next test gets the spies and its own instances again
+ * (My-Prompt-Manager-km3w).
+ *
+ * The tests of each describe run in order: one leaves a state the next one meets.
  */
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
+import { PromptManager } from '../../services/promptManager';
 import { StorageManager } from '../../services/storage';
 import { DEFAULT_CATEGORY, type Prompt } from '../../types';
+import { getMockPromptManager, getMockStorageManager } from '../mocks';
 import { pauseWrite, settledWithin } from '../utils/storageGates';
 
 describe('StorageManager.getInstance() from one test to the next', () => {
@@ -40,5 +46,26 @@ describe('StorageManager.getInstance() from one test to the next', () => {
     );
 
     expect((await chrome.storage.local.get('prompts')).prompts).toEqual([saved]);
+  });
+});
+
+describe('StorageManager.getInstance() in the test after one that calls vi.restoreAllMocks()', () => {
+  it('lets a test restore every spy, the getInstance() spies of setup.ts among them', () => {
+    vi.restoreAllMocks();
+
+    expect(vi.isMockFunction(StorageManager.getInstance)).toBe(false);
+    expect(vi.isMockFunction(PromptManager.getInstance)).toBe(false);
+  });
+
+  it('returns the spied StorageManager and PromptManager of this test again', () => {
+    const storageManager = StorageManager.getInstance();
+    const promptManager = PromptManager.getInstance();
+
+    expect(vi.isMockFunction(StorageManager.getInstance)).toBe(true);
+    expect(storageManager).toBe(getMockStorageManager());
+    expect(vi.isMockFunction(storageManager.savePrompt)).toBe(true);
+    expect(vi.isMockFunction(PromptManager.getInstance)).toBe(true);
+    expect(promptManager).toBe(getMockPromptManager());
+    expect(vi.isMockFunction(promptManager.createPrompt)).toBe(true);
   });
 });
