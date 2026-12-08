@@ -133,7 +133,7 @@ npm run typecheck      # Must pass - TypeScript strict mode
 1. Create service in `src/services/[serviceName].ts` (camelCase)
 2. Create hook in `src/hooks/use[ServiceName].ts`
 3. Add comprehensive tests in `__tests__/` directories
-4. Use singleton pattern for stateful services
+4. Write a module of functions, not a class. When the service owns a `chrome.storage` key, guard each read-then-write with a module-level `AsyncMutex` (`src/utils/asyncMutex.ts`) given a `scope`, so the popup, the side panel and the service worker share its lock, as `src/services/siteSettings.ts`, `src/services/iconPlacementRepairs.ts`, `src/whatsNew/storage.ts` and `src/welcome/storage.ts` do, and, for a `chrome.storage.local` key, give that lock its place in the order Clear All Data takes them (`docs/SERVICES_AND_HOOKS.md`, "StorageManager: locks"). `StorageManager`, `PromptManager` and `UsageTracker` are older singletons, not the pattern to copy
 
 ### Error Handling Standards
 - Provide clear, actionable error messages
