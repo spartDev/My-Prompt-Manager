@@ -10,7 +10,7 @@ inclusion: always
 
 ### ALWAYS Do
 - **Keep Prompt text Verbatim** (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`): Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission.
-- **Write the `prompts` and `categories` keys, and the `settings` key, only through `StorageManager`** (`src/services/storage.ts`): its writers admit the text and hold those keys' locks. Every other key is written directly by the one module that owns it (table in `docs/SERVICES_AND_HOOKS.md`). The content script never loads `StorageManager` (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`, "Existing data"; `src/services/siteSettings.ts`): it reads `chrome.storage.local` directly and writes nothing, the Prompts and Categories with `getPrompts()` and `getCategories()` (`src/content/utils/storage.ts`), the theme in `src/content/utils/theme-manager.ts`, the Site settings through `src/services/siteSettings.ts`, and the icon placement repairs through `src/services/iconPlacementRepairs.ts` and `src/content/core/placement-repair.ts`.
+- **Write the `prompts` and `categories` keys, and the `settings` key, only through `StorageManager`** (`src/services/storage.ts`): its writers admit the text and hold those keys' locks. Every other key is written directly by the one module that owns it (table in `docs/SERVICES_AND_HOOKS.md`). The content script never loads `StorageManager` (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`, "Existing data"; `src/services/siteSettings.ts`). It reads `chrome.storage.local` directly: the Prompts and Categories with `getPrompts()` and `getCategories()` (`src/content/utils/storage.ts`), the theme in `src/content/utils/theme-manager.ts`, the Site settings through `src/services/siteSettings.ts`, and the icon placement repairs through `src/services/iconPlacementRepairs.ts` and `src/content/core/placement-repair.ts`. It writes no `chrome.storage` key: the use of a Prompt, an icon placement report and an Element picker pick go to the service worker as messages (`src/content/core/injector.ts`, `src/content/core/placement-repair.ts`, `src/content/modules/element-picker.ts`), and the service worker writes them, but hands a Custom site's pick to Settings.
 - **Co-locate tests** in `__tests__/` directories next to source files
 - **Extend `PlatformStrategy`** for new AI platform support
 - **Define explicit return types** for async functions
@@ -126,7 +126,7 @@ npm run typecheck      # Must pass - TypeScript strict mode
 ### Adding New Components
 1. Create `src/components/[ComponentName].tsx` (PascalCase)
 2. Add test in `src/components/__tests__/[ComponentName].test.tsx`
-3. Export from appropriate index file
+3. Import it from its own file: `src/components/` has no index file to export it from
 4. Use functional components with hooks only
 
 ### Adding Business Logic

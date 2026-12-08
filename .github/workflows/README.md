@@ -32,7 +32,7 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
 │       │                                             (coverage on 22.x)
 │       └── after type-check, lint and test:
 │           ├── 🏗️ Build Verification (build)         npm run build, npm run package
-│           └── 🎯 End-to-End Tests (e2e)             npm run test:e2e (Playwright, ~25 min)
+│           └── 🎯 End-to-End Tests (e2e)             npm run test:e2e (Playwright, ~28 min)
 └── 🔒 Security & Dependencies (security)             node scripts/audit.mjs (npm audit,
                                                       moderate, minus waivers),
                                                       dependency review, manifest check
