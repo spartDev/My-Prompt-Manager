@@ -1,6 +1,6 @@
 {
   "name": "prompt-library-extension",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Chrome extension for managing personal prompt library",
   "license": "MIT",
   "type": "module",

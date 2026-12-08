@@ -1,6 +1,6 @@
 # My Prompt Manager - Chrome Extension
 
-[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/spartDev/My-Prompt-Manager)
+[![Version](https://img.shields.io/badge/version-2.0.1-blue.svg)](https://github.com/spartDev/My-Prompt-Manager)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Chrome](https://img.shields.io/badge/Chrome-116%2B-yellow.svg)](https://www.google.com/chrome/)
 
@@ -48,8 +48,8 @@ Transform your AI interactions with a powerful personal prompt library that inte
 | Google Gemini | ✅ Fully Supported | gemini.google.com | 85 |
 | Mistral LeChat | ✅ Fully Supported | chat.mistral.ai | 85 |
 | Perplexity | ✅ Fully Supported | www.perplexity.ai | 80 |
-| Microsoft Copilot | ❌ Not supported in 2.0.0: Microsoft now redirects copilot.microsoft.com to copilot.com | copilot.microsoft.com | 80 |
-| Microsoft 365 Copilot | ❌ Not supported in 2.0.0: Microsoft redirects a work account to copilot.cloud.microsoft | m365.cloud.microsoft | 80 |
+| Microsoft Copilot | ❌ Not supported in 2.0.1: Microsoft now redirects copilot.microsoft.com to copilot.com | copilot.microsoft.com | 80 |
+| Microsoft 365 Copilot | ❌ Not supported in 2.0.1: Microsoft redirects a work account to copilot.cloud.microsoft | m365.cloud.microsoft | 80 |
 | Custom Sites | ✅ Configurable | User-defined | Variable |
 
 See our [Platform Integration Guide](docs/PLATFORM_INTEGRATION.md) to add your own platforms.
@@ -306,7 +306,7 @@ npm test -- src/content/platforms/__tests__/claude-strategy.test.ts
    ```bash
    npm run package
    ```
-   This creates `prompt-library-extension-v2.0.0.zip`
+   This creates `prompt-library-extension-v2.0.1.zip`
 
 4. **Submit to the Chrome Web Store:**
    - A release tag does it: `.github/workflows/release.yml` builds and attests the zip, attaches it to the GitHub Release, then uploads it and submits it for Store review through the Chrome Web Store API V2 once the owner approves the run ([docs/RELEASE_WORKFLOW.md](docs/RELEASE_WORKFLOW.md))
@@ -456,7 +456,7 @@ For more complex integrations, see our comprehensive [Platform Integration Guide
 
 Turn on **Settings → Advanced → Debug mode**: detailed logging on the Platforms, and each time you open the popup or side panel the Welcome shows from its first step; once you finish it, What's new follows, with the installed Release's notes (else the newest Release that has notes). Debug mode records nothing about either: not the step reached, not the Welcome finished, not the Last seen Release, so turning Debug mode off gives back what you saw before. The Packs you add at the Welcome's end do go into your Library, as in normal use, and adding them again adds no duplicate. To reach Settings again and turn it off, finish the Welcome and close What's new. [docs/TESTING.md](docs/TESTING.md#the-welcome-by-hand) walks through a replay step by step, and through each of the Welcome's twelve scenarios by hand.
 
-In 2.0.0 and earlier, the release build also turns on Debug mode's logging on the Platforms, with the boxes it draws in the page for warnings and errors, at `localhost` and on a page whose own localStorage holds the flag below. From the version after 2.0.0, a release build (`npm run build`, what the Chrome Web Store gets) turns Debug mode on only with this switch, kept in the extension's own storage, which no site can write; only a development build (`npm run dev`) still turns on that logging and those boxes at `localhost` and with the flag. The flag never shows the Welcome or What's new, which read the switch alone.
+Up to 2.0.0, the release build also turns on Debug mode's logging on the Platforms, with the boxes it draws in the page for warnings and errors, at `localhost` and on a page whose own localStorage holds the flag below. From 2.0.1, a release build (`npm run build`, what the Chrome Web Store gets) turns Debug mode on only with this switch, kept in the extension's own storage, which no site can write; only a development build (`npm run dev`) also turns on that logging, and the boxes it draws in the page for warnings and errors, at `localhost` and with the flag below. The flag never shows the Welcome or What's new, which read the switch alone.
 ```javascript
 // In the browser console, on a development build only
 localStorage.setItem('prompt-library-debug', 'true');
