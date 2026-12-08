@@ -103,6 +103,9 @@ list() {
     #   ASCII letters of any case), or that holds one tag and nothing else outside a paragraph,
     #   starts an HTML block that runs to the next blank line: there a backtick, a backslash or a
     #   fence is text, so a tag between backticks folds.
+    # - A Unicode space (U+00A0, U+3000...), which the \s of jq matches, is no whitespace to GitHub:
+    #   it is text before a fence, a tag or a comment, inside a tag, after a fence, and alone on a
+    #   line, which it does not make blank. The whitespace read here is ASCII whitespace (SPACE).
     # Not modeled, each checked against POST /markdown too:
     # - indented code blocks, a code span over two lines, <pre> or <script> blocks;
     # - a fold left open when its quote or list ends;
@@ -114,21 +117,29 @@ list() {
     # - an HTML block that a lone tag starts after a heading or after a line of comment alone;
     # - a <details> opened mid-line in a heading or a table cell, which GitHub closes where that
     #   heading or cell ends;
-    # - a Unicode space (U+00A0, U+3000...): the \s of jq matches it, GitHub only ASCII whitespace.
+    # - a <details> opened mid-line with attributes GitHub does not read, such as <details 1> or one
+    #   with a Unicode space between two attributes: GitHub shows it as text;
+    # - a form feed or a vertical tab, read here as a space wherever a space counts: GitHub reads a
+    #   form feed as one only in or after a tag, and shows a vertical tab as U+FFFD.
+    # The whitespace of the Markdown and of its tags, as the members of a bracket class: the ASCII
+    # whitespace that \s matches, without its Unicode spaces, which GitHub reads as text. \x0B is the
+    # vertical tab: jq reads \v as a v. The text of a line and of a title is still read with \s,
+    # since a Unicode space looks as blank to a reader as an ASCII one.
+    def SPACE: "\\t\\n\\x0B\\f\\r ";
     def CODE_SPAN: "(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\\k<ticks>(?!`)";
     def ESCAPE: "\\\\(?<char>[!-/:-@\\[-`{-~])";
-    def FENCE: "^[\\s>]*(?<run>`{3,}(?=[^`]*$)|~{3,})";
+    def FENCE: "^[\(SPACE)>]*(?<run>`{3,}(?=[^`]*$)|~{3,})";
     # The tag a line opens with, and the block tags among them: a name looked up in a list rather
     # than matched by one pattern of every name, since jq compiles a pattern at each use and that
     # one took more time than all the others together.
-    def OPENING_TAG: "^[\\s>]*</?(?<name>[A-Za-z][A-Za-z0-9]*)(?:[\\s/>]|$)";
+    def OPENING_TAG: "^[\(SPACE)>]*</?(?<name>[A-Za-z][A-Za-z0-9]*)(?:[\(SPACE)/>]|$)";
     def BLOCK_TAGS: " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param section source summary table tbody td tfoot th thead title tr track ul ";
     def block_tag: (capture(OPENING_TAG).name // "" | ascii_downcase) as $name | $name != "" and (BLOCK_TAGS | contains(" \($name) "));
-    def LONE_TAG: "^[\\s>]*(?:<(?!(?i:pre|script|style|textarea)(?:[\\s/>]|$))[A-Za-z][A-Za-z0-9-]*(?:\\s[^>]*)?/?>|</[A-Za-z][A-Za-z0-9-]*\\s*>)\\s*$";
-    # A comment, closed on the line or not, or a <details> tag: its name in ASCII letters of either
-    # case, not matched with (?i:), whose Unicode case folding reads <detailſ>, with the long s
-    # (U+017F), as a <details> that GitHub shows as text.
-    def FOLD_OR_COMMENT: "<!--(?:.*?-->)?|<(?<close>/?)[Dd][Ee][Tt][Aa][Ii][Ll][Ss](?=[\\s/>])[^>]*>";
+    def LONE_TAG: "^[\(SPACE)>]*(?:<(?!(?i:pre|script|style|textarea)(?:[\(SPACE)/>]|$))[A-Za-z][A-Za-z0-9-]*(?:[\(SPACE)][^>]*)?/?>|</[A-Za-z][A-Za-z0-9-]*[\(SPACE)]*>)[\(SPACE)]*$";
+    # A comment, closed on the line or not, or a <details> tag: its name in ASCII letters of any
+    # case, not matched with (?i:), whose Unicode case folding reads <detailſ> (U+017F), which GitHub
+    # shows as text, as a <details>.
+    def FOLD_OR_COMMENT: "<!--(?:.*?-->)?|<(?<close>/?)[Dd][Ee][Tt][Aa][Ii][Ll][Ss](?=[\(SPACE)/>])[^>]*>";
 
     # Reads $s, a line of markup or what follows the end of a comment on it ($start false): adds
     # its text outside folded blocks and comments to .out, and carries the open <details> blocks
@@ -143,7 +154,7 @@ list() {
       | reduce ($masked | match(FOLD_OR_COMMENT; "g")) as $tag (.;
           ($tag.string | startswith("<!--")) as $comment
           | ($comment and ($tag.string | endswith("-->") | not)) as $unclosed
-          | if .comment or ($unclosed and ((.html or $closes or ($start and ($masked[:$tag.offset] | test("^[\\s>]*$")))) | not)) then
+          | if .comment or ($unclosed and ((.html or $closes or ($start and ($masked[:$tag.offset] | test("^[\(SPACE)>]*$")))) | not)) then
               # Already in a comment, or a <!-- that GitHub shows as text.
               .
             else
@@ -152,7 +163,7 @@ list() {
               | if $unclosed then .comment = true | .at = ($s | length)
                 elif $comment then .
                 elif $tag.captures[0].string == "/" then .folds |= .[:-1]
-                else .folds += [$tag.string | test("\\sopen(?:[\\s=/>]|$)"; "i") | not]
+                else .folds += [$tag.string | test("[\(SPACE)]open(?:[\(SPACE)=/>]|$)"; "i") | not]
                 end
             end)
       | (if .folds | any | not then .text += $s[.at:] else . end)
@@ -168,17 +179,17 @@ list() {
       # $after[$i]: whether a --> comes on the lines after line $i, before a blank line ends the
       # paragraph. Read once, from the last line up.
       | (reduce range(($all | length) - 1; 0; -1) as $i ([];
-          .[$i - 1] = if $all[$i] | test("^[\\s>]*$") then false else ($all[$i] | contains("-->")) or .[$i] end)) as $after
+          .[$i - 1] = if $all[$i] | test("^[\(SPACE)>]*$") then false else ($all[$i] | contains("-->")) or .[$i] end)) as $after
       | [foreach range(0; $all | length) as $i ({folds: [], fence: null, html: false, comment: false, para: false, text: "", at: 0, out: []};
         $all[$i] as $line
         | ($after[$i] // false) as $closes
         | .out = []
         | if .fence then
             .fence as $fence
-            | if $line | test("^[\\s>]*\($fence)\($fence[:1])*\\s*$") then .fence = null else . end
+            | if $line | test("^[\(SPACE)>]*\($fence)\($fence[:1])*[\(SPACE)]*$") then .fence = null else . end
           elif .comment then
             if $line | test("-->") then .comment = false | markup($line | sub("^.*?-->"; ""); false; $closes) else . end
-          elif $line | test("^[\\s>]*$") then
+          elif $line | test("^[\(SPACE)>]*$") then
             .html = false | .para = false
           elif (.html | not) and ($line | test(FENCE)) then
             .fence = ($line | capture(FENCE).run) | .para = false
@@ -211,7 +222,7 @@ list() {
             # A person: no priority, whatever bot format the text looks like. A comment of code
             # alone takes its title from its first code block. Lines read only up to the title.
             ["-", first($lines[] | select(test(FENCE) | not) | plain | select(. != ""))
-                // first($lines[] | select(test(FENCE)) | if test(FENCE + "\\s*suggestion(?:\\s|$)") then "(suggestion)" else "(code)" end)
+                // first($lines[] | select(test(FENCE)) | if test(FENCE + "[\(SPACE)]*suggestion(?:[\(SPACE)]|$)") then "(suggestion)" else "(code)" end)
                 // ""]
           elif $head | test("\\*\\* · \\*\\*") then
             # CodeRabbit: "**<icon> Minor** · **<category>** · **<effort>**", then the title, the last
