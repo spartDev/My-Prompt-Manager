@@ -24,6 +24,7 @@ if (!globalForSetup.chrome) {
       onStartup: noEvent()
     },
     permissions: {
+      onAdded: noEvent(),
       onRemoved: noEvent()
     },
     action: {
@@ -353,7 +354,16 @@ const mockChrome = {
   permissions: {
     request: vi.fn().mockResolvedValue(false),
     contains: vi.fn().mockResolvedValue(false),
-    remove: vi.fn().mockResolvedValue(undefined)
+    remove: vi.fn().mockResolvedValue(undefined),
+    // Chrome calls these listeners when a permission is granted or removed: a test calls the one it registered
+    onAdded: {
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    },
+    onRemoved: {
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    }
   },
   tabs: {
     query: vi.fn().mockImplementation((_queryInfo, callback?: (tabs: chrome.tabs.Tab[]) => void) => {

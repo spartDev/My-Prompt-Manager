@@ -1,7 +1,7 @@
 # Privacy Policy for My Prompt Manager
 
 **Effective Date:** 24/08/2025  
-**Last Updated:** 26/11/2026
+**Last Updated:** 08/12/2026
 
 This policy describes My Prompt Manager 2.0.0: what the extension stores, where, for how long, and what can leave your device. Every statement in it can be checked in the source code (see [Check it yourself](#check-it-yourself)).
 
@@ -58,7 +58,7 @@ The description is stored in `chrome.storage.local`: with the Custom site in the
 
 ## What the extension reads on a site
 
-The extension has access to the seven Platforms listed under [Permissions](#permissions), and works on five of them: Microsoft Copilot is not supported in this version (see the host permissions there). It also works on the sites you add and allow. On any page that opens at Copilot's two addresses, its script still loads and looks for a chat box, as on the other Platforms. On each of these sites, while the site is turned on in Settings:
+The extension has access to the seven Platforms listed under [Permissions](#permissions). Microsoft now sends copilot.microsoft.com to copilot.com, and a work account from m365.cloud.microsoft to copilot.cloud.microsoft, two addresses where 2.0.0 does not run: from the release after 2.0.0, the extension works at each of those two once you allow it in Settings, under AI sites (see [Permissions](#permissions)). It also works on the sites you add and allow. On any page that opens at copilot.microsoft.com or m365.cloud.microsoft, its script loads and looks for a chat box, as on the other Platforms. On each of these sites, while the site is turned on in Settings:
 
 - it reads the page's structure to find the chat box and its toolbar, and places the Prompts button there;
 - of what you write, it reads only the chat box: the text just before your cursor, to notice `//`, and the text in the box around an Insertion, to check that the Prompt went in and to put the earlier text back if you click Undo. It keeps this in memory, never stores it, and never sends it;
@@ -115,11 +115,11 @@ The extension asks for these permissions in its `manifest.json`, and uses each f
 | --- | --- |
 | `storage` | Keeps what [What the extension stores on your device](#what-the-extension-stores-on-your-device) lists, in `chrome.storage.local`, and short-lived state in `chrome.storage.session`. The extension sends nothing it stores anywhere. |
 | `activeTab` | When you click the extension's icon in Chrome's toolbar, Chrome lets the extension act on the tab you are on until you leave it. With the extension set to open in the side panel, that click adds the Prompts button to the tab if it is missing there, and only on a site the extension already has access to through its host permissions (the Platforms below and the sites you allowed). On any other site, the click leaves the page untouched. |
-| `tabs` | Lets the extension read the address of your open tabs, to know which show a Platform or a site you added: each time a tab loads a page, to add the extension's script if the page is on one of them, to add the Prompts button to the tabs already open when the extension is installed or updated or when you add a site, to send them a theme change, to bring the right tab forward when you use the Element picker, and to remember where the button was placed in each tab until the tab leaves the site or closes. It also reads the address and title of the tab you are on, to offer that site when you add one in Settings. Tab addresses and titles are never sent anywhere. |
+| `tabs` | Lets the extension read the address of your open tabs, to know which show a Platform or a site you added: each time a tab loads a page, to add the extension's script if the page is on one of them, to add the Prompts button to the tabs already open when the extension is installed or updated or when you add a site, to send them a theme change, to bring the right tab forward when you use the Element picker, and to remember where the button was placed in each tab until the tab leaves the site or closes. From the version after 2.0.0, also to add the extension's script to the tabs already open at copilot.com or copilot.cloud.microsoft when you allow that site in Settings, and to stop it in their tabs when you take that access back. It also reads the address and title of the tab you are on, to offer that site when you add one in Settings. Tab addresses and titles are never sent anywhere. |
 | `sidePanel` | Opens the extension in Chrome's side panel, so your Library stays open beside the chat (Settings can switch it to a popup), and lets the Review buttons of the full-page Analytics view open the side panel on the Prompts to review. |
-| `scripting` | Adds the extension's own script, the one that shows the Prompts button and opens the Prompt selector on `//`, to a tab: to the tabs already open when the extension is installed or updated or when you add a site, to the tab where you start the Element picker, to each page you open on a Custom site (which the manifest cannot list), and to the current tab when you click the toolbar icon in side panel mode. Only on the Platforms and the sites you allowed. The script is part of the extension's package: no code is downloaded. |
+| `scripting` | Adds the extension's own script, the one that shows the Prompts button and opens the Prompt selector on `//`, to a tab: to the tabs already open when the extension is installed or updated or when you add a site, to the tab where you start the Element picker, to each page you open on a Custom site (which the manifest cannot list), and to the current tab when you click the toolbar icon in side panel mode. From the version after 2.0.0, also to the tabs already open at copilot.com or copilot.cloud.microsoft when you allow that site in Settings, and to each page you open there (the manifest does not list them either). Only on the Platforms and the sites you allowed. The script is part of the extension's package: no code is downloaded. |
 
-Host permissions: each is there so that the extension can show the Prompts button in that Platform's chat box, open the Prompt selector on `//`, and insert the Prompt you pick. Microsoft Copilot is not supported in this version: Microsoft now redirects `copilot.microsoft.com` to copilot.com, and a work account from either Copilot to copilot.cloud.microsoft, two addresses this version does not run on.
+Host permissions: each is there so that the extension can show the Prompts button in that Platform's chat box, open the Prompt selector on `//`, and insert the Prompt you pick. Microsoft now redirects `copilot.microsoft.com` to copilot.com, and a work account from either Copilot to copilot.cloud.microsoft, two addresses the manifest does not list: 2.0.0 does not run there, and from the release after it the extension asks Chrome for each only when you allow it in Settings (see the optional host permissions below).
 
 | Host permission | Platform | In this version |
 | --- | --- | --- |
@@ -128,14 +128,14 @@ Host permissions: each is there so that the extension can show the Prompts butto
 | `https://gemini.google.com/*` | Google Gemini | Works |
 | `https://www.perplexity.ai/*` | Perplexity | Works |
 | `https://chat.mistral.ai/*` | Mistral LeChat | Works |
-| `https://copilot.microsoft.com/*` | Microsoft Copilot | Not supported: Microsoft now redirects this address to copilot.com, which this version does not run on. |
-| `https://m365.cloud.microsoft/*` | Microsoft 365 Copilot | Not supported: Microsoft redirects a work account from here to copilot.cloud.microsoft, which this version does not run on. |
+| `https://copilot.microsoft.com/*` | Microsoft Copilot | Redirected: Microsoft now sends this address to copilot.com, where 2.0.0 does not run. From the release after it, the extension runs there once you allow copilot.com in Settings. |
+| `https://m365.cloud.microsoft/*` | Microsoft 365 Copilot | Redirected: Microsoft sends a work account from here to copilot.cloud.microsoft, where 2.0.0 does not run. From the release after it, the extension runs there once you allow copilot.cloud.microsoft in Settings. |
 
 Optional host permissions: never granted at install, and asked for one site at a time. Chrome asks you first, and the extension works on that site only if you accept.
 
 | Optional host permission | When the extension asks for it |
 | --- | --- |
-| `https://*/*` | When you add a site in Settings, by hand or from a configuration code, or start the Element picker on a site that is not a Platform. |
+| `https://*/*` | When you add a site in Settings, by hand or from a configuration code, or start the Element picker on a site that is not a Platform. From the release after 2.0.0, also when you turn on copilot.com or copilot.cloud.microsoft under Microsoft Copilot in Settings: for that one address. |
 | `http://*/*` | When you start the Element picker on a site served over `http` rather than `https`. |
 
 The extension does not ask for access to all sites: beyond the addresses of the seven Platforms, its host permissions cover only the sites you allow one by one.
@@ -144,7 +144,7 @@ The extension does not ask for access to all sites: beyond the addresses of the 
 
 - **Delete:** delete any Prompt or Category at any time, clear the usage history with **Clear history** in Analytics (offered while the last 30 days have entries), or use **Clear All Data** in Settings, which removes everything the extension keeps in `chrome.storage.local` except the What's new and Welcome records (so that What's new and the Welcome do not show again).
 - **Export:** save a Backup file of your Prompts and Categories whenever you like, in JSON, and restore it from Settings.
-- **Site access:** removing a Custom site, or Clear All Data, leaves the extension idle on that site but does not take back the access Chrome gave it there. To take it back, use the extension's Site access in Chrome's extension details (`chrome://extensions`).
+- **Site access:** removing a Custom site, or Clear All Data, leaves the extension idle on that site but does not take back the access Chrome gave it there. To take it back, use the extension's Site access in Chrome's extension details (`chrome://extensions`). From the release after 2.0.0, turning off copilot.com or copilot.cloud.microsoft under Microsoft Copilot in Settings takes Chrome's access to that address back.
 - **Uninstall:** uninstalling the extension makes Chrome delete its local and session storage, and with them everything listed above, but for the Element picker's log in a page's own session storage, which goes when that tab closes. Backup files and codes you made stay wherever you put them.
 
 ## Children's Privacy

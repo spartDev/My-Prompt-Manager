@@ -390,7 +390,9 @@ describe('Welcome steps', () => {
   });
 
   describe('step 3: the Platforms the extension works on', () => {
-    it('lists them as pills, by their short names, linked Platforms once', () => {
+    // Not Copilot: its users land at copilot.com or copilot.cloud.microsoft, where it works only once
+    // allowed in Settings (decision of 2026-12-07, ticket My-Prompt-Manager-1c88)
+    it('lists them as pills, by their short names, the five that work from the install', () => {
       renderWelcome({ step: 2 });
 
       const list = screen.getByRole('list', { name: CAPTION });
@@ -399,8 +401,7 @@ describe('Welcome steps', () => {
         'ChatGPT',
         'Mistral',
         'Gemini',
-        'Perplexity',
-        'Copilot'
+        'Perplexity'
       ]);
     });
 

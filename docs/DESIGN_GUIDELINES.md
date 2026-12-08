@@ -968,6 +968,24 @@ A choice among two or three options (the theme, popup or side panel): `src/compo
 <Switch checked={enabled} onChange={setEnabled} labelledBy={labelId} />
 ```
 
+**A host to grant** (`src/components/settings/HostGrantSwitches.tsx`, My-Prompt-Manager-1c88 and
+My-Prompt-Manager-j74b). Under the Microsoft Copilot row, after a `border-divider` line and the heading
+"Allow in Chrome" (`text-[11.5px] font-semibold text-tertiary`, which names the list), one line per host
+the manifest does not list (copilot.com, copilot.cloud.microsoft), indented with the row's label
+(`ml-[42px]`): the host (`text-[12.5px] font-semibold text-primary`, breaking anywhere rather than
+overflowing a 320px side panel), the account it serves under it (`text-[11.5px] text-tertiary`), and a
+Switch at the right, under the row's. The switch is named by its host (`labelledBy`) and described by
+the account and what follows (`describedBy`). It shows the grant Chrome holds, never what was asked: on
+asks Chrome in the click itself, off gives the grant back, and it follows a grant changed in
+chrome://extensions or Chrome's site access menu. It is never `disabled` while Chrome's prompt is open,
+so the keyboard stays on it; a press meanwhile asks nothing more. What the user's change came to, when it
+is not what they asked, is said in the line's `role="status"`, in the document from the start: a
+refusal in `text-secondary` ("You didn't allow it in Chrome. Turn it on to ask again."), a request
+Chrome refused or a grant Chrome kept in `text-danger`; it goes once Chrome holds something else for the
+host. A Custom site the user kept at the host adds one info line, the accent family's
+(`bg-accent-subtle border-accent text-accent-strong`, with the info glyph): "A Custom site you added
+decides here". The lines show once Chrome has been read, so a granted switch never slides on as Settings opens.
+
 ### Notification
 
 A Notification (Atelier 1C) is a 40px pill at the top of the popup or side panel, centered (in the
@@ -1373,8 +1391,12 @@ color is user data. Its color is the mark as is in light, lifted toward white in
 text is, and the check glyph is `text-on-pack-check`. The Packs' grid pads its scroll box by 6px
 (`p-1.5`), room for a focused Pack's outline (3px past it) with some to spare, and takes it back with
 `-m-1.5`, so the Packs line up with the title and the pills while that outline stays whole.
-The Platform pills are `bg-card text-secondary`. Every pair is checked at its threshold, in light and
-dark, by "Welcome in light and dark" in `src/theme/__tests__/tokens.test.ts`.
+The Platform pills are `bg-card text-secondary`: the Platforms that work from the install
+(`welcomePlatformNames` of `src/welcome/platforms.ts`), five today. A Platform whose users land at a host
+to grant is not named (Copilot, at copilot.com and copilot.cloud.microsoft, granted in Settings): a line
+saying so would cost the 400 x 500 popup the room that keeps its Packs from scrolling (decision of
+2026-12-07, My-Prompt-Manager-1c88). Every pair is checked at its threshold, in light and dark, by
+"Welcome in light and dark" in `src/theme/__tests__/tokens.test.ts`.
 
 Where the Packs do not fit (a side panel under about 600px high), their grid scrolls within itself,
 and while Packs remain beyond its top or bottom, that edge fades out over 16px and a line in

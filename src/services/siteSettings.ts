@@ -19,10 +19,15 @@
  * saves a whole copy of the Site settings it read earlier, so a copy that is stale, or that a
  * failed read replaced with the defaults, can never be written over what is stored.
  *
+ * A host to grant of a Platform (copilot.com, copilot.cloud.microsoft: `hostsToGrant` of
+ * src/config/platforms.ts) also needs the user's grant before the extension works there. Chrome
+ * holds the grant, not the Site settings: src/services/hostGrants.ts reads it, and the service worker
+ * checks both before it injects the content script.
+ *
  * The module imports neither `StorageManager` nor React, so the content script can load it.
  */
 
-import { getLinkedPlatformHostnames, getPlatformByHostname, getPlatformsByPriority, platformHostnames } from '../config/platforms';
+import { getLinkedPlatformHostnames, getPlatformByHostname, getPlatformsByPriority, isHostToGrant, platformHostnames } from '../config/platforms';
 import type { CustomSite } from '../types';
 import { AsyncMutex } from '../utils/asyncMutex';
 
@@ -93,10 +98,10 @@ function choicesOfEnabledList(enabledSites: readonly string[], mayPredateM365: b
 }
 
 /**
- * Whether a hostname is one of the other hosts of a Platform (`otherHostnames`: none in 2.0.0,
- * copilot.cloud.microsoft for M365 Copilot once ticket My-Prompt-Manager-j74b brings it back). Such
- * a host holds no Platform choice of its own: it is on or off as its Platform is, whatever a store
- * or the list of an earlier release says of it.
+ * Whether a hostname is one of the other hosts of a Platform (`otherHostnames`: copilot.com for
+ * Copilot, copilot.cloud.microsoft for M365 Copilot). Such a host holds no Platform choice of its
+ * own: it is on or off as its Platform is, whatever a store or the list of an earlier release says
+ * of it.
  */
 function followsItsPlatform(hostname: string): boolean {
   const platform = getPlatformByHostname(hostname);
@@ -122,6 +127,15 @@ function parsePlatformChoices(stored: Record<string, unknown>): Record<string, b
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Whether a Custom site at this hostname gives way to the Platform whose manifest content script runs
+ * there: one the user added before a later release made the host a Platform's. Its Platform's switch
+ * decides there. A Custom site at a host to grant does not: see `keptCustomSite`.
+ */
+function givesWayToItsPlatform(hostname: string): boolean {
+  return getPlatformByHostname(hostname) !== undefined && !isHostToGrant(hostname);
 }
 
 /** A Custom site entry is kept when it has a hostname, a display name, its switch and its date */
@@ -200,11 +214,10 @@ export function parseSiteSettings(stored: unknown): SiteSettings {
 
   return {
     platformChoices: withoutOtherHosts(platformChoices),
-    // A Custom site at a host a later release made a Platform's (copilot.cloud.microsoft once ticket
-    // My-Prompt-Manager-j74b does, added by hand while the extension did nothing there) gives way to
-    // the Platform: its switch decides
+    // A Custom site at a host where a Platform's manifest content script runs gives way to the
+    // Platform; one at a host to grant stays, with its choices (keptCustomSite)
     customSites: Array.isArray(stored.customSites)
-      ? stored.customSites.filter(isCustomSite).filter((site) => getPlatformByHostname(site.hostname) === undefined)
+      ? stored.customSites.filter(isCustomSite).filter((site) => !givesWayToItsPlatform(site.hostname))
       : defaults.customSites,
     debugMode: typeof stored.debugMode === 'boolean' ? stored.debugMode : defaults.debugMode
   };
@@ -213,6 +226,20 @@ export function parseSiteSettings(stored: unknown): SiteSettings {
 /** The Custom site of a hostname, when the user has it turned on */
 export function enabledCustomSite(settings: SiteSettings, hostname: string): CustomSite | null {
   return settings.customSites.find((site) => site.hostname === hostname && site.enabled) ?? null;
+}
+
+/**
+ * The Custom site the user added at a host to grant (copilot.com, copilot.cloud.microsoft) before
+ * the host was its Platform's, on or off: a release up to 2.0.0 ran nothing there, so a user could
+ * add it, and so has already granted it. It is kept with every choice the user made (its name, its
+ * switch, the element picked for the Prompts button) until the user removes it, and while it is
+ * there its switch alone decides whether the extension works at its host, as before the update,
+ * whatever the Platform's switch says. Its pick places the Prompts button when the Platform's Toolbar
+ * is not found. Owner rule of 2026-12-07: none of the user's sites disappears silently (ticket
+ * My-Prompt-Manager-j74b). The Add form and the import of a configuration refuse a new one there.
+ */
+export function keptCustomSite(settings: SiteSettings, hostname: string): CustomSite | null {
+  return isHostToGrant(hostname) ? settings.customSites.find((site) => site.hostname === hostname) ?? null : null;
 }
 
 /** The choice of the user for a hostname, own entries only: `constructor` must not read what every object inherits */
@@ -252,17 +279,30 @@ export function enabledPlatforms(settings: SiteSettings): string[] {
   return [...platforms, ...others].filter((hostname) => isPlatformEnabled(settings, hostname));
 }
 
-/** Whether the extension works on a hostname: a Platform that is on, or a Custom site that is on */
+/**
+ * Whether the extension works on a hostname, as far as the Site settings say: a Platform that is on,
+ * or a Custom site that is on; at a host to grant where the user kept a Custom site, that Custom
+ * site's switch alone (keptCustomSite). A host to grant needs its grant too, which Chrome holds.
+ */
 export function isHostnameEnabled(settings: SiteSettings, hostname: string): boolean {
+  const kept = keptCustomSite(settings, hostname);
+  if (kept) {
+    return kept.enabled;
+  }
   return isPlatformEnabled(settings, hostname) || enabledCustomSite(settings, hostname) !== null;
 }
 
-/** Every hostname the extension works on: the Platforms that are on, then the Custom sites that are on */
+/**
+ * Every hostname the extension works on (isHostnameEnabled), each once: the Platforms that are on,
+ * then the Custom sites that are on
+ */
 export function enabledHostnames(settings: SiteSettings): string[] {
-  return [
-    ...enabledPlatforms(settings),
-    ...settings.customSites.filter((site) => site.enabled).map((site) => site.hostname)
+  const hostnames = [
+    ...getPlatformsByPriority().flatMap(platformHostnames),
+    ...Object.keys(settings.platformChoices),
+    ...settings.customSites.map((site) => site.hostname)
   ];
+  return [...new Set(hostnames)].filter((hostname) => isHostnameEnabled(settings, hostname));
 }
 
 /**

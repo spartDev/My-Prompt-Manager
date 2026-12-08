@@ -21,6 +21,8 @@ interface SiteRowProps {
   onExport?: (hostname: string) => Promise<void> | void;
   exporting?: boolean;
   saving?: boolean;
+  /** Shown under the row, before the placement notice: the switches of a Platform's hosts to grant */
+  children?: ReactNode;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
   placement?: {
     status: RepairStatus;
@@ -70,6 +72,7 @@ const SiteRow: FC<SiteRowProps> = ({
   onExport,
   exporting = false,
   saving = false,
+  children,
   placement
 }) => {
   const labelId = useId();
@@ -145,6 +148,7 @@ const SiteRow: FC<SiteRowProps> = ({
         </div>
       }
     >
+      {children}
       {isEnabled && placement && <PlacementNotice name={name} {...placement} />}
     </SettingsRow>
   );

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { buildCustomSiteExtension } from './fixtures/custom-site-build';
+import { buildHostsToGrantExtension } from './fixtures/hosts-to-grant-build';
 import { buildReleaseWithoutNotesExtension, buildWhatsNewUpdateExtension } from './fixtures/whats-new-build';
 
 function globalSetup(): void {
@@ -14,6 +15,7 @@ function globalSetup(): void {
   }
 
   buildCustomSiteExtension(distPath);
+  buildHostsToGrantExtension(distPath);
   buildWhatsNewUpdateExtension(distPath);
   buildReleaseWithoutNotesExtension(distPath);
 }
