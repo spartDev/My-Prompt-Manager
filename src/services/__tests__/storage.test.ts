@@ -248,19 +248,21 @@ describe('StorageManager', () => {
       });
     });
 
-    // Each import measures the stored size of the whole Library (checkLibraryCap, half the time) and the
-    // storage fake copies the Library at each read and write (more than a quarter). 1.6 to 2.2 s in CI;
-    // 0.9 to 1.3 s at loads of 100 to 311 on 10 cores; 5.2 to 15.9 s, median 8.5 s, in the 23 runs saved
-    // on 2026-12-07, a day of loads of 236 to 575, past Vitest's 5 s (My-Prompt-Manager-lb0v). At 30 s
-    // the test no longer guards how fast a restore is: My-Prompt-Manager-2vxm is to add a cost check.
+    // The restore measures the Library once (My-Prompt-Manager-2vxm: src/services/__tests__/storage.restore.test.ts
+    // counts it, so this test guards no cost); each Prompt still writes the whole Library, which the
+    // storage fake copies at each read and write: 0.24 to 0.32 s at a load of 22 on 10 cores, against
+    // 0.76 to 0.79 s at the same load when each Prompt measured the Library too. Then it took 0.9 to
+    // 1.3 s at loads of 100 to 311, and 5.2 to 15.9 s, median 8.5 s, in the 23 runs saved on
+    // 2026-12-07, a day of loads of 236 to 575, past Vitest's 5 s (My-Prompt-Manager-lb0v).
     it('restores a backup of 150 Prompts of 19,000 ASCII characters, 2.9 MB stored, within a 5 MB quota', { timeout: 30_000 }, async () => {
       expect(chrome.storage.local.QUOTA_BYTES).toBe(5_242_880);
+      const backup = library(150, 'x'.repeat(19_000));
+      const imported: Prompt[] = [];
 
-      // One Prompt at a time, as SettingsView restores a Backup
-      for (const prompt of library(150, 'x'.repeat(19_000))) {
-        await storageManager.importPrompt(prompt);
-      }
+      // In one batch, as SettingsView restores a Backup
+      await storageManager.importPrompts(backup, { imported: (prompt) => { imported.push(prompt); }, refused: () => undefined });
 
+      expect(imported).toEqual(backup);
       expect(await storageManager.getPrompts()).toHaveLength(150);
     });
 

@@ -53,6 +53,8 @@ It runs before each test file and resets before each test:
 
 Storage starts empty in every test: seed it through `StorageManager` or `chrome.storage.local.set`.
 
+`setup.ts` loads `StorageManager`, and with it the modules it imports, before a test file runs, so a `vi.mock` in the test file does not reach what `StorageManager` imports. To count a call `StorageManager` makes into such a module, as `src/services/__tests__/storage.restore.test.ts` counts `storedSize`, mock the module, then call `vi.resetModules()` and import the code under test again, one `import()` after another: imported together, the mocked module can be made twice, and the code counts on a mock other than the one the test reads. That fresh `StorageManager` is not the spied singleton of `setup.ts`, and its `AdmissionRefusedError` is the one to test `instanceof` against.
+
 What the test cleans up itself:
 
 - **Its own spies**: restore each with its `mockRestore()`; call history is already cleared before each test. `vi.restoreAllMocks()` restores the spies of `setup.ts` as well, so from the next test of the file on, `StorageManager.getInstance()` and `PromptManager.getInstance()` return the real singletons, whose methods are no longer `vi.fn()`.
@@ -75,7 +77,7 @@ What the test cleans up itself:
 
 `npm test` often runs beside other sessions' end-to-end runs. On 2026-12-07, at loads of 236 to 575 on a 10-core machine, limits in wall-clock time failed with nothing wrong (My-Prompt-Manager-lb0v): 100 comparisons of 1,000-character texts, 0.4 s in a run of their file alone at a load of 45, took 2 to 13 s in that day's suite runs, and the `launch-claims` script took up to 277 s. So:
 
-- A test of a cost asserts a ratio to a baseline timed in the same run, never milliseconds: a busy machine slows both sides alike. The `Cost` tests of `src/services/__tests__/SimilarityAlgorithms.test.ts` show how (the fastest of 20 runs of each side, taken in turns, measured again up to three times while over the limit); prove such a test red with a mutation of the code it measures.
+- A test of a cost asserts a ratio to a baseline timed in the same run, never milliseconds: a busy machine slows both sides alike. The `Cost` tests of `src/services/__tests__/SimilarityAlgorithms.test.ts` show how (the fastest of 20 runs of each side, taken in turns, measured again up to three times while over the limit); prove such a test red with a mutation of the code it measures. Better still where the cost is in a call that can be counted: count it, which load cannot change. `src/services/__tests__/storage.restore.test.ts` counts how many times a restore measures the whole Library (My-Prompt-Manager-2vxm).
 - Long text a user pastes, such as a whole Share code or an encoded configuration, is pasted with `userEvent.paste`, not typed: `userEvent.type` renders the component once per character. A stand-in of a few characters, such as the `code` that `src/components/__tests__/PromptEditor.test.tsx` types into a mocked decoder, can be typed.
 - A limit raised for a test that is slow by nature (a script that starts processes, a Library of 150 Prompts) or for a wait on a real timer says, beside it, what takes the time and the times measured, with the load: `scripts/__tests__/launch-claims.test.ts`, `src/services/__tests__/storage.test.ts`, `waitForSheetToLeave` in `src/components/__tests__/App.whatsNew.test.tsx`.
 
