@@ -62,9 +62,10 @@ const LOCKED_WRITES: LockedWrite[] = [
   }
 ];
 
-// One write, one Clear All Data or one Reset Data into the in-memory storage: 7 ms at most, the three
-// files run alone at a load of 186 on 10 cores. The bound names an operation that waits on the lock the test
-// before holds, before the test's own 5 s timeout would
+// One write, one Clear All Data or one Reset Data into the in-memory storage, with no timer to wait for:
+// each test that runs one takes milliseconds (a median of 0.6 ms over 20 runs of the three files at a
+// load of 27 to 33 on 10 cores), more on a busier machine (My-Prompt-Manager-lgzb). The bound names an
+// operation that waits on the lock the test before holds, before the test's own 5 s timeout would
 const BOUND_MS = 3000;
 
 export function describeLocksAcrossTests(): void {
