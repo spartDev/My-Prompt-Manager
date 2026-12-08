@@ -37,6 +37,7 @@ if (!globalForSetup.chrome) {
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
+import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager';
 import { InMemoryStorage } from './utils/InMemoryStorage';
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
@@ -242,8 +243,9 @@ let currentPromptMock: PromptManagerMock;
 
 /**
  * A StorageManager of its own, made as the class makes one (its constructor is private): its fields
- * are new, the lock queue of its AsyncMutex among them, so a write a test leaves pending never holds
- * a key's lock for the tests after it. Its methods are vi.fn() wrapping the real ones.
+ * are new. Its methods are vi.fn() wrapping the real ones. Its locks are taken in the test's own
+ * `navigator.locks` (giveTestItsOwnLocks), so a write a test leaves pending never holds a key's lock
+ * for the tests after it.
  */
 const createStorageManagerMock = (): StorageManagerMock => {
   const storageMock = Reflect.construct(StorageManager, []) as StorageManagerMock;
@@ -581,9 +583,25 @@ const resetChromeMocks = (): void => {
   (mockChrome.scripting.executeScript as any).mockResolvedValue([{ result: true }]);
 };
 
+/**
+ * Gives this test a `navigator.locks` of its own, as the browser gives the extension one. Every
+ * cross-context lock is an AsyncMutex with a scope, which takes its locks there: those a module makes
+ * once when it loads (Welcome, What's new, the usage history, the Site settings, the icon placement
+ * repairs) and those of every StorageManager, the real one included. A write a test leaves pending
+ * under one of them holds its lock in that test only, in every test environment
+ * (My-Prompt-Manager-sab3). A test that installs its own `FakeLockManager` replaces this one; its
+ * uninstall leaves what the environment has (none, or Node's own) until the next test gets a new one.
+ */
+const giveTestItsOwnLocks = (): void => {
+  if (typeof navigator !== 'undefined') {
+    installNavigatorLocks(new FakeLockManager());
+  }
+};
+
 setupDomMocks();
 applyManagerMocks();
 resetChromeMocks();
+giveTestItsOwnLocks();
 
 const globalWithMocks = globalThis as GlobalWithMocks;
 globalWithMocks.__CHROME_STORAGE_CHANGE_LISTENERS__ = storageChangeListeners;
@@ -598,6 +616,7 @@ beforeEach(async () => {
   setupDomMocks();
   applyManagerMocks();
   resetChromeMocks();
+  giveTestItsOwnLocks();
   await ensureInjectorPatched();
 });
 
