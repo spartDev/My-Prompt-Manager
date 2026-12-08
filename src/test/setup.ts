@@ -243,10 +243,13 @@ let currentPromptMock: PromptManagerMock;
 const storageManagerSpy = vi.spyOn(StorageManager, 'getInstance');
 const promptManagerSpy = vi.spyOn(PromptManager, 'getInstance');
 
+/**
+ * A StorageManager of its own, made as the class makes one (its constructor is private): its fields
+ * are new, the lock queue of its AsyncMutex among them, so a write a test leaves pending never holds
+ * a key's lock for the tests after it. Its methods are vi.fn() wrapping the real ones.
+ */
 const createStorageManagerMock = (): StorageManagerMock => {
-  const storageMock = Object.create(storageManagerPrototype) as StorageManagerMock;
-  Object.assign<StorageManagerMock, StorageManagerInstance>(storageMock, baseStorageManager);
-  (storageMock as any).operationLocks = new Map<string, Promise<unknown>>();
+  const storageMock = Reflect.construct(StorageManager, []) as StorageManagerMock;
 
   for (const name of storageManagerMethodNames) {
     const descriptor = Object.getOwnPropertyDescriptor(storageManagerPrototype, name);
