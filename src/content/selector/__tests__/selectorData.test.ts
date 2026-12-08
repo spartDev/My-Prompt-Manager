@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
-import { promptsOf, tabsOf, variableCount } from '../selectorData';
+import { categoryTabKey, promptsOf, tabsOf, variableCount } from '../selectorData';
 
 import { ids, library, prompt } from './selector.fixtures';
 
@@ -52,6 +52,15 @@ describe('Prompts of a tab', () => {
   it('a Category lists its Prompts, Pinned first', () => {
     expect(ids(promptsOf(library, 'category:Home', ''))).toEqual(['p2', 'p4']);
     expect(promptsOf(library, 'category:Empty', '')).toEqual([]);
+  });
+
+  it('each tab of Dev, Development and dev lists only its own Prompts, dev and Dev a case pair from data an earlier version saved', () => {
+    const devLibrary = {
+      prompts: [prompt('a', { category: 'Dev' }), prompt('b', { category: 'Development' }), prompt('c', { category: 'dev' })],
+      categories: [{ name: 'Dev' }, { name: 'Development' }, { name: 'dev' }]
+    };
+
+    expect(['Dev', 'Development', 'dev'].map(name => ids(promptsOf(devLibrary, categoryTabKey(name), '')))).toEqual([['a'], ['b'], ['c']]);
   });
 
   it('a search looks in the whole Library, whatever the tab, in title, content and Category', () => {
