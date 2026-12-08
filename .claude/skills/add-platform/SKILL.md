@@ -112,7 +112,7 @@ Add the platform's row to the AI sites group of Settings, so users can turn the 
 2. Add the platform to `siteConfigs` with its name and icon. `src/components/settings/SupportedSitesList.tsx` renders one `SiteRow` (`src/components/settings/SiteRow.tsx`) per entry, with the domain under the name, its linked Platforms' included.
 3. The row's logo takes `getBrandColors(hostname)`; adjust `brandColors` if the logo does not read on it.
 
-**Tip:** The label for the platform name comes from `displayName` in `SUPPORTED_PLATFORMS`. Keep them in sync.
+**Tip:** The row's label is the entry's `name` in `siteConfigs` (`SupportedSitesList` passes `config.name`), not `displayName` in `SUPPORTED_PLATFORMS`. Give both the same name.
 
 ### Step 3: Create the Platform Strategy
 
@@ -185,12 +185,19 @@ export class YourPlatformStrategy extends PlatformStrategy {
   }
 
   /**
-   * Creates platform-specific icon using the UI factory
+   * The Prompts button: the shared pill, placed by the Platform's iconPlacement (Step 9)
    */
   createIcon(uiFactory: UIElementFactory): HTMLElement | null {
-    return uiFactory.createFloatingIcon(); // Use generic icon
-    // OR: return uiFactory.createYourPlatformIcon(); // Custom icon
+    return uiFactory.createYourPlatformIcon();
   }
+}
+```
+
+**Action:** Add the method `createIcon()` returns to `UIElementFactory` (`src/content/ui/element-factory.ts`), beside `createClaudeIcon()`. It returns the shared pill, with the class the e2e tests and `npm run live:check` find the button by; never `createFloatingIcon()`, the badge laid over the page that `DefaultStrategy` and Custom sites use (Step 9):
+
+```typescript
+createYourPlatformIcon(): HTMLElement {
+  return this.createPill('prompt-library-integrated-icon');
 }
 ```
 
@@ -370,8 +377,8 @@ Before moving on, `npm test && npm run lint && npm run lint:changed && npm run t
 
 The button that opens the Prompt selector is the same on every Platform: a pill with the extension's badge and the label "Prompts", built by the private `createPill()` of `src/content/ui/element-factory.ts` and styled by `src/content/utils/styles.ts`. It follows the extension's theme, not the Platform's. A Platform chooses where the button goes, never how it looks or what wraps it: do not copy the Platform's native button classes onto it, and add no icon or label of your own.
 
-- **In the Platform's Toolbar (recommended for a built-in Platform).** Give the Platform an `iconPlacement` in `platforms.ts`: a `composer` selector, found with `editor.closest()`, and `anchors` tried in order inside it, each with a `relation` (`before`, `after`, `inside-start`, `inside-end`). The first anchor found wins; the icon gets `data-mpm-placement="toolbar"` and `data-mpm-anchor="<index>"`. Name anchors by what the elements are for (`data-testid`, custom elements, ARIA labels, `button[type="submit"]`, semantic class names such as `.input-buttons-wrapper-bottom` or Fluent's `.fai-ChatInput__actions`), never by Tailwind utility chains, hashed CSS-in-JS classes or SVG path data: the guard "Icon placement selectors" in `src/config/__tests__/platforms.test.ts` fails on those. Prefer anchors that do not depend on the language (test ids, custom elements) over ARIA labels, which follow the user's locale. If the Platform needs its own icon method in `UIElementFactory`, it returns `this.createPill('prompt-library-integrated-icon')` (see `createChatGPTIcon()`), with no wrapper. Keep the class `prompt-library-integrated-icon`: the injector and the e2e tests find the button by it.
-- **Laid over the page.** `uiFactory.createFloatingIcon()` needs nothing else. Laid over the page, the button is its badge alone, 32px wide, because the place it takes was chosen for a 32px button.
+- **In the Platform's Toolbar (recommended for a built-in Platform).** Give the Platform an `iconPlacement` in `platforms.ts`: a `composer` selector, found with `editor.closest()`, and `anchors` tried in order inside it, each with a `relation` (`before`, `after`, `inside-start`, `inside-end`). The first anchor found wins; the icon gets `data-mpm-placement="toolbar"` and `data-mpm-anchor="<index>"`. Name anchors by what the elements are for (`data-testid`, custom elements, ARIA labels, `button[type="submit"]`, semantic class names such as `.input-buttons-wrapper-bottom` or Fluent's `.fai-ChatInput__actions`), never by Tailwind utility chains, hashed CSS-in-JS classes or SVG path data: the guard "Icon placement selectors" in `src/config/__tests__/platforms.test.ts` fails on those. Prefer anchors that do not depend on the language (test ids, custom elements) over ARIA labels, which follow the user's locale. The button itself is the Platform's own icon method in `UIElementFactory`, `createYourPlatformIcon()` of Step 3, which returns `this.createPill('prompt-library-integrated-icon')` (see `createChatGPTIcon()`), with no wrapper; the strategy's `createIcon()` returns it, and the entry sets no `iconMethod`. The Mistral, Gemini, Copilot and M365 Copilot entries set `iconMethod`, which `PlatformManager.createIcon()` reads before any strategy and which takes only the names of the `PlatformIconMethod` union in `platforms.ts`; its floating helpers (`createFloatingIcon`, `createAbsoluteIcon`, `createRelativeIcon`) are the badge of `DefaultStrategy` and Custom sites, not for a built-in Platform. Keep the class `prompt-library-integrated-icon`: the e2e tests and `npm run live:check` find the button by it.
+- **Laid over the page.** `uiFactory.createFloatingIcon()` needs nothing else: it is what `DefaultStrategy` and Custom sites use. Laid over the page, the button is its badge alone, 32px wide, because the place it takes was chosen for a 32px button, and it has no `prompt-library-integrated-icon` class, so the e2e tests and `npm run live:check` do not find it: not for a built-in Platform.
 
 When a Platform's bar has no room for the label, `fitPromptsPill()` shrinks the button to its badge on its own.
 
@@ -468,8 +475,8 @@ iconPlacement: {
 
 **Solutions:**
 1. Verify correct element type (textarea vs contenteditable)
-2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
-3. Add comprehensive event triggering
+2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
+3. The helpers already tell the page of the change, as typing would; when the Platform still does not see the text, see Pitfall 4, which adds events that carry no content
 4. Wait for platform initialization (50-100ms delay)
 
 ### Pitfall 4: Platform Doesn't Recognize Content
@@ -477,27 +484,18 @@ iconPlacement: {
 **Symptoms:** Text appears but submit button stays disabled
 
 **Solutions:**
-1. Add platform-specific events (input, change, keyup)
-2. Trigger composition events (compositionstart, compositionend)
-3. Set focus properly before insertion
-4. Check if platform uses React/Vue (may need special handling)
+1. Check what the helper already sent: `insertIntoTextControl()` sends `input` and `change`; `insertEditableText()` runs the editing command, which sends its own `input`, and sends one more `input` when it writes the text itself (`docs/ARCHITECTURE.md`, step 3a)
+2. Add the events the Platform listens to that the helper did not send (`keyup`, `compositionend`, and `change` for a contenteditable), with no content: never another `input` event carrying the Prompt. On Perplexity such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`); `writeEditableText()` in `base-strategy.ts` puts the inserted text alone in the one `input` event it sends, so that such an editor does not take the whole draft in again
+3. Send no `blur` or `focus`: the field keeps the focus and the caret, right after the Prompt (CONTEXT.md, Insertion)
+4. A textarea that React controls: Pattern 1 (React-Based Platforms)
 
-**Comprehensive Event Triggering:**
+**Events that carry no content**, sent after the helper returned:
 ```typescript
-private _triggerEvents(element: HTMLElement, content: string): void {
-  // Primary input event
-  element.dispatchEvent(new InputEvent('input', {
-    bubbles: true,
-    cancelable: true,
-    inputType: 'insertText',
-    data: content
-  }));
-
-  // Secondary events
-  const events = ['change', 'keyup', 'compositionend', 'blur', 'focus'];
-  events.forEach(eventType => {
-    element.dispatchEvent(new Event(eventType, { bubbles: true }));
-  });
+private _notifyPlatform(element: HTMLElement): void {
+  // No `input` event here: the helper sent it, and one carrying the Prompt can insert it twice
+  for (const type of ['change', 'keyup', 'compositionend']) {
+    element.dispatchEvent(new Event(type, { bubbles: true }));
+  }
 }
 ```
 

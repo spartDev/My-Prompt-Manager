@@ -99,6 +99,10 @@ const watchForFlash = (texts: readonly string[]): (() => string[]) => {
 /** The failure Notification of a refused add, the only alert over the Welcome */
 const ALERT = '[role="alert"]';
 
+/** The flag React reads to warn about an update outside `act`, which Testing Library's asyncWrapper turns off while it waits */
+const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+const isActEnvironment = (): boolean | undefined => actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+
 /** Why a press meant to come before a commit's passive effects fails its test: it came after them */
 const PASSIVE_EFFECTS_FIRST =
   'React ran the passive effects of the commit that put the element in the document before the press: this test no longer presses in the window it guards';
@@ -129,10 +133,19 @@ const PASSIVE_EFFECTS_FIRST =
  * React does not warn about them, until its promise settles. It resolves once `run` has returned and
  * the wrapper has let a task go by. A test that ends before the press (it failed before the element
  * came) ends the wait too: the observer goes and the promise rejects, and the test is finished only
- * once the wrapper has put IS_REACT_ACT_ENVIRONMENT back, so the tests after it still hear React's
- * act warnings and have nothing left to press.
+ * once the press is settled, so the tests after it have nothing left to press.
+ *
+ * A wait pending at the same time (a waitFor, a findBy) goes through that wrapper too, and each wrapper
+ * puts back the value it read when it began: a wait begun during the press reads the false the press
+ * set, and a press begun during a wait reads the false the wait set. Whichever ends last can leave
+ * IS_REACT_ACT_ENVIRONMENT off (My-Prompt-Manager-npvb). So `press` returns a thenable, not the
+ * wrapper's promise: each await of it turns IS_REACT_ACT_ENVIRONMENT on, as Testing Library's beforeAll
+ * sets it for the whole file, once the press has settled; and the test's end turns it on once more,
+ * after the press, so the tests after it hear React's act warnings whatever the order of its awaits.
+ * Await a wait that ends after the press before awaiting the press: awaited after it, the wait turns
+ * IS_REACT_ACT_ENVIRONMENT off again, and React's act warnings stay off for the rest of that test.
  */
-const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => ReactElement; press: (run: () => void) => Promise<void> } => {
+const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => ReactElement; press: (run: () => void) => PromiseLike<void> } => {
   let passiveEffectsRan = false;
   // A variable, not a literal in the call: ProfilerProps has no onPostCommit
   const profiler = {
@@ -179,7 +192,10 @@ const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => 
         reject(new Error(`The test ended before anything matching ${selector} came into the document`));
       });
     });
-  const press = (run: () => void): Promise<void> => {
+  const press = (run: () => void): PromiseLike<void> => {
+    // On, as Testing Library's beforeAll sets it for the whole file: not the value read here, which a
+    // wait pending at the press has turned off
+    const putBack = (): void => { actEnvironment.IS_REACT_ACT_ENVIRONMENT = true; };
     let end = (): void => undefined;
     const pressed = getConfig().asyncWrapper(() => pressWhenShown(run, (ends) => { end = ends; })) as Promise<void>;
     // One callback, so the wait it settles is the one it awaits: the wrapper's `finally` has run once
@@ -187,8 +203,10 @@ const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => 
     onTestFinished(async () => {
       end();
       await pressed.then(() => undefined, () => undefined);
+      putBack();
     });
-    return pressed;
+    // Each await puts it back once the press has settled: after the waits the test awaited before it
+    return { then: (onFulfilled, onRejected) => pressed.finally(putBack).then(onFulfilled, onRejected) };
   };
   return { wrap, press };
 };
@@ -1282,5 +1300,84 @@ describe("beforePassiveEffects, which the tests of the window before a commit's 
 
     await expect(pressed).rejects.toThrow(`Nothing matching ${ALERT} came into the document within ${String(getConfig().asyncUtilTimeout)}ms`);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-npvb: a wait begun while a press is pending reads the false the press set, and
+  // puts it back when it ends after the press: React's act environment stayed off for the rest of the
+  // test and for the tests after it. A press begun while a wait is pending read the false that wait set
+  describe('a wait that ends after the press', () => {
+    const LATER = '[data-press-later]';
+
+    /** Puts an element with `attribute` in the document, taken away when the test ends */
+    const appendForTheTest = (attribute: string, value: string): void => {
+      const element = document.createElement('div');
+      element.setAttribute(attribute, value);
+      onTestFinished(() => { element.remove(); });
+      document.body.append(element);
+    };
+
+    it("begun while the press is pending, awaited before the press: React's act environment is back once the press is awaited", async () => {
+      const early = beforePassiveEffects(ALERT);
+      const run = vi.fn();
+      const pressed = early.press(run);
+      const waited = waitFor(() => { expect(document.querySelector(LATER)).not.toBeNull(); });
+
+      appendForTheTest('role', 'alert');
+      // The press settles: its wrapper lets a task go by, then puts React's act environment back
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(isActEnvironment()).toBe(true);
+      appendForTheTest('data-press-later', '');
+      await waited;
+      // The wait put back the false it read while the press was pending
+      expect(isActEnvironment()).toBe(false);
+
+      await pressed;
+
+      expect(isActEnvironment()).toBe(true);
+    });
+
+    it("begun before the press, awaited before the press: React's act environment is back once the press is awaited", async () => {
+      const waited = waitFor(() => { expect(document.querySelector(LATER)).not.toBeNull(); });
+      const early = beforePassiveEffects(ALERT);
+      const run = vi.fn();
+      const pressed = early.press(run);
+
+      appendForTheTest('role', 'alert');
+      // The press settles: its wrapper puts back the false the wait had set when the press began
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(isActEnvironment()).toBe(false);
+      appendForTheTest('data-press-later', '');
+      await waited;
+      expect(isActEnvironment()).toBe(true);
+
+      await pressed;
+
+      expect(isActEnvironment()).toBe(true);
+    });
+
+    it("begun while the press is pending, awaited after the press: the test ends with React's act environment off", async () => {
+      const early = beforePassiveEffects(ALERT);
+      const run = vi.fn();
+      const pressed = early.press(run);
+      const waited = waitFor(() => { expect(document.querySelector(LATER)).not.toBeNull(); });
+
+      appendForTheTest('role', 'alert');
+      await pressed;
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(isActEnvironment()).toBe(true);
+      appendForTheTest('data-press-later', '');
+      await waited;
+
+      // The wait put back the false it read while the press was pending; the test ends with it
+      expect(isActEnvironment()).toBe(false);
+    });
+
+    // Vitest runs a file's tests in order (vitest.config.ts shuffles nothing): this one runs right
+    // after the one above, so it sees the act environment that test left
+    it("the test after it starts with React's act environment on", () => {
+      expect(isActEnvironment()).toBe(true);
+    });
   });
 });

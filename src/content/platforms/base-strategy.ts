@@ -190,7 +190,9 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
    * The text goes in through the browser's editing command, as typing would, so the Platform's
    * editor (ProseMirror, Quill, Lexical) builds its own paragraphs from the line breaks. When
    * there is no editing command, or the field does not read as expected afterwards, the whole
-   * text of the field is written directly, one <br> between two lines.
+   * text of the field is written directly, one <br> between two lines: only when the text
+   * around the caret could be read first. When it could not, nothing is written over it, and
+   * a refused editing command is a failure.
    * @param element - The contenteditable input field
    * @param text - The text to insert, exactly as given
    * @param via - Prefix of the method named in the result ('default', 'chatgpt'...)

@@ -9,22 +9,41 @@
  *   and all stay inside the card's padding;
  * - the Variables chip and the use count are whole at every size: the footer wraps them onto a line of
  *   their own rather than cut them (My-Prompt-Manager-y33a);
- * - only the Category may be cut, and with an ellipsis that shows: the box that cuts it is a block
- *   container with `text-overflow: ellipsis` (a flex container never draws one), wide enough for its
- *   first letter and the ellipsis;
+ * - only the Category may be cut, and with an ellipsis that shows. Chrome draws it only in the block
+ *   container that holds the text's line, the nearest box around the text that is not inline (an
+ *   `inline list-item` too), `display: contents` or a ruby; only when that box clips on either axis
+ *   (`overflow-y-clip` alone does) with `text-overflow: ellipsis`; and only at the end of the line, on
+ *   the right, so a text cut on the left has none there. Never in a flex, grid, table or `-webkit-box`
+ *   box, whose text sits in a box of its own that clips nothing. A box further out that cuts the text
+ *   ends none of it with an ellipsis: it cuts it mid-letter, so a badge `truncate` around a `block`
+ *   span holding its name shows it cut (My-Prompt-Manager-hpcz), or hides whole an inline-block that
+ *   holds it, its ellipsis before it. The box that draws it is wide enough for the first letter and
+ *   the ellipsis;
  * - no text is cut above or below, where no ellipsis ever shows: a text that boxes clip (`truncate`)
  *   lies within each one's clip, 1px over at most; a chip shorter than its line (`truncate h-2`) has
  *   its glyphs cut, and the failure names each side cut and the box that cuts it
  *   (My-Prompt-Manager-1mjf). Every box that clips it, from the text up to its piece, cuts it in
  *   turn, so a chip `truncate h-2` around a `block truncate` span holding the text cuts it as much
- *   (My-Prompt-Manager-74vb). A box clips at its padding box, or, with `overflow: clip` on both axes,
- *   where `overflow-clip-margin` puts it;
- * - across, a box further out than the one that ends the text with its ellipsis cuts it with none;
- * - the rule is per axis: on an axis no box clips, a text is whole only if it is drawn within its own
+ *   (My-Prompt-Manager-74vb);
+ * - on each axis, what shows of a text once every box that clips it has cut it lies within its own
  *   piece: across, inside its content box; above and below, inside its border box, 1px over at most
- *   (My-Prompt-Manager-fh06). One that runs past it (`whitespace-nowrap` with no `truncate`, or a chip
- *   too short for its line) is drawn over what lies beside it, and that is said apart from how the
- *   other axis fits it. Every text of today's footer has `truncate`: this guards a piece that loses it;
+ *   (My-Prompt-Manager-fh06). A text no box clips that runs past it (`whitespace-nowrap` with no
+ *   `truncate`, or a chip too short for its line) is drawn past it, and so is a text that a box inside
+ *   the piece clips further out than the piece: a chip `overflow-x-clip h-2` around a `block truncate`
+ *   span holding it draws it whole over the line below (My-Prompt-Manager-hpcz). That is said apart
+ *   from how the text is cut, but for a side the piece's own clip cuts within its border box, which
+ *   that cut says once. Every text of today's footer has `truncate`: this guards a piece that loses it;
+ * - a box clips nothing when it is inline (an `inline list-item` too), `display: contents`, a ruby or
+ *   its text, or a table's row or row group, whatever its `overflow` or `contain`. Any other box clips an axis whose `overflow` is not
+ *   `visible`, and both axes under paint containment (`contain: paint`, `strict` or `content`, or
+ *   `content-visibility: auto`). It cuts where `overflow-clip-margin` puts it when its `overflow` is
+ *   `clip` on both axes or paint contains it, and is hidden, auto or scroll on neither; at its padding
+ *   box otherwise. So Chromium 158 paints them (My-Prompt-Manager-hpcz);
+ * - not modeled: a text, or a box around it inside its piece, positioned `absolute` or `fixed` escapes
+ *   the boxes between it and its containing block, which this spec still counts as cutting it. Such a
+ *   box is never the one that holds the line, and every cut it makes past the slack is a failure, so
+ *   the error can only fail a text that shows whole, not pass one that is cut. No footer piece
+ *   positions its text;
  * - at 480px, where every Category has 6rem and more beside the rest, every footer stays on one line.
  * Screenshots of the side panel at 320 x 600, light and dark, in CARD_CHIPS_SCREENSHOTS
  * (test-results/card-footer-chips when unset), named for scripts/pr-assets.sh: the first card (the
@@ -106,19 +125,18 @@ interface FooterPiece {
   bottom: number;
   /** The text the piece shows, when it shows one */
   text: string | null;
-  /**
-   * How the text fits across, and across only: whole, cut with an ellipsis that shows, cut without
-   * one, or drawn past its piece where no box clips it across
-   */
-  fit: 'whole' | 'ellipsis' | 'cut' | 'overflows' | null;
-  /** Why a text cut across has no ellipsis that shows, or how far it runs past its piece across */
+  /** How the text fits across, and across only: whole, cut with an ellipsis that shows, or cut without one */
+  fit: 'whole' | 'ellipsis' | 'cut' | null;
+  /** Why a text cut across has no ellipsis that shows: each box that cuts it, where, and why it draws none */
   why: string | null;
   /**
    * Where the boxes that clip the text cut it above or below, which no ellipsis ever shows, whatever
    * its fit across: each side cut, how far and by which box, or null when it is cut on neither
    */
   cutAboveOrBelow: string | null;
-  /** How far a text no box clips above or below runs past its piece there, or null when it does not */
+  /** How far what shows of the text runs past its piece's content box across, or null when it does not */
+  runsAcross: string | null;
+  /** How far what shows of the text runs past its piece's border box above or below, or null when it does not */
   runsAboveOrBelow: string | null;
 }
 
@@ -164,38 +182,85 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
     };
 
     /**
-     * Where a box that clips cuts what overflows it on one axis: its padding box, or, on a box with
-     * `overflow: clip` on both axes, the box `overflow-clip-margin` names, pushed out by its length.
-     * Chrome draws that margin only with `overflow: clip` on both axes, or under paint containment
-     * (`contain: paint`), which this spec does not model. No footer piece sets either today
+     * Boxes that clip nothing, whatever their `overflow` or `contain`: an inline box (`inline list-item`
+     * too), a box `display: contents` (it has none), a ruby or its text, a table's row or row group. So
+     * Chromium 158 paints them (My-Prompt-Manager-hpcz)
      */
-    const clipEdgesOf = (element: Element, axis: Axis): Edges => {
-      const style = getComputedStyle(element);
-      if (style.overflowX !== 'clip' || style.overflowY !== 'clip') {
-        return edgesOf(element, 'padding-box', axis);
-      }
-      const visualBox = /\b(?:border|padding|content)-box\b/.exec(style.overflowClipMargin)?.[0] as VisualBox | undefined;
-      const margin = Number.parseFloat(/[\d.]+px/.exec(style.overflowClipMargin)?.[0] ?? '0');
-      const edges = edgesOf(element, visualBox ?? 'padding-box', axis);
-      return { start: edges.start - margin, end: edges.end + margin };
+    const CLIPS_NOTHING =
+      /^(?:inline|inline list-item|contents|ruby|ruby-text|table-row|table-(?:row|header|footer)-group)$/;
+    /** Boxes whose text lies on a line of the block container around them. A ruby's text has a line of its own */
+    const ON_A_LINE_AROUND = /^(?:inline|inline list-item|contents|ruby)$/;
+    /** Boxes that hold their text in a box of their own that clips nothing, so never end it with an ellipsis */
+    const NO_ELLIPSIS = /flex|grid|table(?!-cell|-caption)|-webkit-(?:inline-)?box/;
+
+    /** Paint containment clips a box on both axes, its `overflow` visible or not */
+    const paintContained = (style: CSSStyleDeclaration) =>
+      /\b(?:paint|strict|content)\b/.test(style.contain) || style.contentVisibility === 'auto';
+
+    /** Whether a box clips what overflows it on one axis */
+    const clips = (box: Element, axis: Axis): boolean => {
+      const style = getComputedStyle(box);
+      return (
+        !CLIPS_NOTHING.test(style.display) &&
+        (style[axis === 'across' ? 'overflowX' : 'overflowY'] !== 'visible' || paintContained(style))
+      );
     };
 
     /**
-     * How a text node fits. Across, the nearest box that clips it draws the ellipsis or not, and a box
-     * further out that cuts what that one shows cuts it with none. Above and below, every box from the
-     * text up to its piece that clips it cuts its glyphs, so what shows is where all their cuts
-     * overlap, and no ellipsis ever shows that cut (My-Prompt-Manager-74vb). On an axis no box clips,
-     * the text is drawn whole wherever it runs, so on that axis it must lie within its own piece.
-     * `truncate` clips both axes; only `overflow-x-clip` or `overflow-y-clip` clips one
+     * Where a box that clips cuts what overflows it on one axis: the box `overflow-clip-margin` names,
+     * pushed out by its length, when its `overflow` is `clip` on both axes or paint contains it, and is
+     * hidden, auto or scroll on neither; its padding box otherwise (`truncate`, `overflow-x-clip` alone)
      */
-    const fitOf = (piece: Element): Pick<FooterPiece, 'text' | 'fit' | 'why' | 'cutAboveOrBelow' | 'runsAboveOrBelow'> => {
+    const clipEdgesOf = (box: Element, axis: Axis): Edges => {
+      const style = getComputedStyle(box);
+      const scrolls = [style.overflowX, style.overflowY].some((overflow) => overflow !== 'visible' && overflow !== 'clip');
+      if (scrolls || !(paintContained(style) || (style.overflowX === 'clip' && style.overflowY === 'clip'))) {
+        return edgesOf(box, 'padding-box', axis);
+      }
+      const visualBox = /\b(?:border|padding|content)-box\b/.exec(style.overflowClipMargin)?.[0] as VisualBox | undefined;
+      const margin = Number.parseFloat(/[\d.]+px/.exec(style.overflowClipMargin)?.[0] ?? '0');
+      const edges = edgesOf(box, visualBox ?? 'padding-box', axis);
+      return { start: edges.start - margin, end: edges.end + margin };
+    };
+
+    /** What shows of `shown` within a cut */
+    const within = (shown: Edges, cut: Edges): Edges => ({
+      start: Math.max(shown.start, cut.start),
+      end: Math.min(shown.end, cut.end),
+    });
+
+    /** Each side where `shown` runs past `bound` by more than `slack`, as "3.0px below", joined by "and" */
+    const sidesPast = (shown: Edges, bound: Edges, names: readonly [string, string], slack: number): string =>
+      (
+        [
+          [names[0], bound.start - shown.start],
+          [names[1], shown.end - bound.end],
+        ] as const
+      )
+        .filter(([, past]) => past > slack)
+        .map(([side, past]) => `${past.toFixed(1)}px ${side}`)
+        .join(' and ');
+
+    const span = ({ start, end }: Edges) => `${start.toFixed(1)} to ${end.toFixed(1)}`;
+
+    /**
+     * How a text node fits. Across, only the block container that holds the text's line ends it with an
+     * ellipsis, at the end of the line, when it clips on either axis; a box further out that cuts it ends
+     * none of it with one (My-Prompt-Manager-hpcz). Above and below, every box from the text up to its
+     * piece that clips it cuts its glyphs, and no ellipsis ever shows that cut (My-Prompt-Manager-74vb). On each axis, what shows once every box has cut it must
+     * lie within its piece, a box clipping it there or not (My-Prompt-Manager-hpcz). `truncate` clips
+     * both axes; only `overflow-x-clip` or `overflow-y-clip` clips one
+     */
+    const fitOf = (
+      piece: Element
+    ): Pick<FooterPiece, 'text' | 'fit' | 'why' | 'cutAboveOrBelow' | 'runsAcross' | 'runsAboveOrBelow'> => {
       const walker = document.createTreeWalker(piece, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode();
       while (node !== null && (node.textContent ?? '').trim() === '') {
         node = walker.nextNode();
       }
       if (node === null) {
-        return { text: null, fit: null, why: null, cutAboveOrBelow: null, runsAboveOrBelow: null };
+        return { text: null, fit: null, why: null, cutAboveOrBelow: null, runsAcross: null, runsAboveOrBelow: null };
       }
       const text = node.textContent ?? '';
       const range = document.createRange();
@@ -203,19 +268,12 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
       const laidOut = range.getBoundingClientRect();
       const across: Edges = { start: laidOut.left, end: laidOut.right };
       const down: Edges = { start: laidOut.top, end: laidOut.bottom };
-      const parent = node.parentElement;
 
-      /** Every box from the text up to its piece that clips it on one axis, nearest first. An inline box clips nothing, whatever its `overflow` */
-      const clippersOn = (axis: Axis): Element[] => {
-        const clippers: Element[] = [];
-        for (let box = parent; box !== null && box !== piece.parentElement; box = box.parentElement) {
-          const style = getComputedStyle(box);
-          if (style[axis === 'across' ? 'overflowX' : 'overflowY'] !== 'visible' && !/^(?:inline|contents)$/.test(style.display)) {
-            clippers.push(box);
-          }
-        }
-        return clippers;
-      };
+      /** Every box from the text up to its piece, nearest first */
+      const boxes: Element[] = [];
+      for (let box = node.parentElement; box !== null && box !== piece.parentElement; box = box.parentElement) {
+        boxes.push(box);
+      }
       const nameOf = (box: Element) => {
         if (box === piece) {
           return 'the piece';
@@ -223,38 +281,47 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
         const classes = box.getAttribute('class');
         return `the <${box.tagName.toLowerCase()}${classes === null ? '' : ` class="${classes}"`}> inside it`;
       };
-      const span = ({ start, end }: Edges) => `${start.toFixed(1)} to ${end.toFixed(1)}`;
+      /** The boxes that clip it on an axis, and what they let show of it there */
+      const letShow = (clippers: Element[], axis: string, shown: Edges) =>
+        clippers.length === 1
+          ? `the box that clips it ${axis}, ${nameOf(clippers[0])}, lets it show ${span(shown)}`
+          : `the boxes that clip it ${axis}, ${clippers.map(nameOf).join(' and ')}, let it show ${span(shown)}`;
 
-      /** Drawn past its piece across where no box clips it, over what lies beside it */
-      const runs: string[] = [];
-      /** Why the boxes that clip it across cut it with no ellipsis that shows */
+      // Across. The box that holds the text's line is the nearest one that does not lay its text on a
+      // line of the box around it. A flex item is never inline, so the piece holds it at the latest
+      const line = boxes.find((box) => !ON_A_LINE_AROUND.test(getComputedStyle(box).display)) ?? piece;
+      const acrossClippers = boxes.filter((box) => clips(box, 'across'));
+      /** It ends the text with an ellipsis when it clips on either axis: `overflow-y-clip` alone does */
+      const lineClips = clips(line, 'across') || clips(line, 'down');
+      /** Each box that cuts it across with no ellipsis that shows, where, and why */
       const noEllipsis: string[] = [];
-
-      // Across, a text no box clips keeps to its piece's content box. Every text of today's footer
-      // has `truncate`, so this guards a piece that loses it
-      const [nearest, ...further] = clippersOn('across');
+      let shownAcross = across;
       let ellipsis = false;
-      if (nearest === undefined) {
-        const own = edgesOf(piece, 'content-box', 'across');
-        const past = Math.max(own.start - across.start, across.end - own.end);
-        if (past > 0.5) {
-          runs.push(
-            `no box clips it across, and it runs ${past.toFixed(1)}px past its piece's content box [${own.start.toFixed(1)}, ${own.end.toFixed(1)}]`
-          );
+      /** The box whose cut ends what shows on each side, if one does */
+      const cutBy: { start: Element | null; end: Element | null } = { start: null, end: null };
+      const cutAt = (box: Element, cut: Edges) => {
+        if (cut.start > shownAcross.start + 0.5) {
+          cutBy.start = box;
         }
-      } else {
-        const room = edgesOf(nearest, 'content-box', 'across');
-        /** What the nearest box lets show: up to its ellipsis, or to where it cuts */
-        let shown = across;
-        if (across.start < room.start - 0.5 || across.end > room.end + 0.5) {
-          const style = getComputedStyle(nearest);
-          const firstLetterAndEllipsis = widthOf(`${Array.from(text)[0] ?? ''}…`, nearest);
-          const reasons: string[] = [];
+        if (cut.end < shownAcross.end - 0.5) {
+          cutBy.end = box;
+        }
+        shownAcross = within(shownAcross, cut);
+      };
+      if (lineClips) {
+        const style = getComputedStyle(line);
+        const room = edgesOf(line, 'content-box', 'across');
+        // The ellipsis ends the line, on the right (on the left in rtl); text past its other side is cut
+        // there with none (My-Prompt-Manager-hpcz)
+        const rtl = style.direction === 'rtl';
+        const reasons: string[] = [];
+        if ((rtl ? room.start - shownAcross.start : shownAcross.end - room.end) > 0.5) {
+          const firstLetterAndEllipsis = widthOf(`${Array.from(text)[0] ?? ''}…`, line);
           if (style.textOverflow !== 'ellipsis') {
             reasons.push(`text-overflow is ${style.textOverflow}`);
           }
-          if (/flex|grid/.test(style.display)) {
-            reasons.push(`its box is ${style.display}, which draws no ellipsis`);
+          if (NO_ELLIPSIS.test(style.display)) {
+            reasons.push(`its box is ${style.display}, which holds its text in a box of its own that clips nothing`);
           }
           if (style.whiteSpace !== 'nowrap') {
             reasons.push(`white-space is ${style.whiteSpace}`);
@@ -264,56 +331,75 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
               `${(room.end - room.start).toFixed(1)}px of room, under the ${firstLetterAndEllipsis.toFixed(1)}px of a letter and the ellipsis`
             );
           }
-          noEllipsis.push(...reasons);
-          ellipsis = reasons.length === 0;
-          const cut = ellipsis ? room : clipEdgesOf(nearest, 'across');
-          shown = { start: Math.max(across.start, cut.start), end: Math.min(across.end, cut.end) };
+          if (reasons.length === 0) {
+            ellipsis = true;
+            shownAcross = rtl ? { start: room.start, end: shownAcross.end } : { start: shownAcross.start, end: room.end };
+          }
         }
-        // A box further out that cuts what the nearest one shows draws no ellipsis there
-        for (const box of further) {
-          const cut = clipEdgesOf(box, 'across');
-          const sides = (
-            [
-              ['on the left', cut.start - shown.start],
-              ['on the right', shown.end - cut.end],
-            ] as const
-          )
-            .filter(([, past]) => past > 0.5)
-            .map(([side, past]) => `${past.toFixed(1)}px ${side}`)
-            .join(' and ');
+        if (clips(line, 'across')) {
+          const cut = clipEdgesOf(line, 'across');
+          const sides = sidesPast(shownAcross, cut, ['on the left', 'on the right'], 0.5);
           if (sides !== '') {
-            noEllipsis.push(`${nameOf(box)} cuts it again ${sides}, at ${span(cut)}, the text shown ${span(shown)}`);
-            ellipsis = false;
+            const why = [
+              ...((rtl ? cut.start - shownAcross.start : shownAcross.end - cut.end) > 0.5 ? reasons : []),
+              ...((rtl ? shownAcross.end - cut.end : cut.start - shownAcross.start) > 0.5
+                ? [`an ellipsis ends only the end of the line, on the ${rtl ? 'left' : 'right'}`]
+                : []),
+            ];
+            noEllipsis.push(
+              `${nameOf(line)} holds its line and cuts it ${sides}, at ${span(cut)}, the text ${span(shownAcross)}, with no ellipsis: ${why.join(', ')}`
+            );
+            cutAt(line, cut);
           }
         }
       }
-
-      // Above and below, every box that clips the text cuts its glyphs, the cut nearest the text on each
-      // side showing; a text no box clips keeps to its piece's border box, the pill drawn behind it.
-      // Either way 1px over at most (My-Prompt-Manager-fh06): a text's box is its font's ascent and
-      // descent, which may pass a line-height set tighter. Headless, as CI runs, the footer's 12px text
-      // has a 15px box, and the closest fit, the use count (a 16px line with no padding), holds it flush
-      // with its top edge and 1px inside its bottom one: its top has only the slack. Headed, the box is
-      // 14.5px, 0.5px inside the top. Each side the text passes is named (My-Prompt-Manager-1mjf), with
-      // the box that cuts it there (My-Prompt-Manager-74vb)
-      const downClippers = clippersOn('down');
-      let cutAboveOrBelow: string | null = null;
-      let runsAboveOrBelow: string | null = null;
-      if (downClippers.length === 0) {
-        const own = edgesOf(piece, 'border-box', 'down');
-        const sides = (
-          [
-            ['above', own.start - down.start],
-            ['below', down.end - own.end],
-          ] as const
-        )
-          .filter(([, past]) => past > 1)
-          .map(([side, past]) => `${past.toFixed(1)}px ${side}`)
-          .join(' and ');
+      // A box further out than the one that holds the line ends none of the text with an ellipsis: it
+      // cuts it mid-letter, or hides whole an inline-block that holds it, its ellipsis before it
+      for (const box of acrossClippers.filter((clipper) => clipper !== line)) {
+        const cut = clipEdgesOf(box, 'across');
+        const sides = sidesPast(shownAcross, cut, ['on the left', 'on the right'], 0.5);
         if (sides !== '') {
-          runsAboveOrBelow = `no box clips it above or below, and it runs ${sides} its piece's border box, ${span(own)}, the text ${span(down)}`;
+          const again = ellipsis || cutBy.start !== null || cutBy.end !== null;
+          noEllipsis.push(
+            `${nameOf(box)} cuts it${again ? ' again' : ''} ${sides}, at ${span(cut)}, the text shown ${span(shownAcross)}, and ends none of it with an ellipsis: only the box that holds its line, ${nameOf(line)}, can${lineClips ? '' : ', and it clips on neither axis'}`
+          );
+          ellipsis = false;
+          cutAt(box, cut);
         }
-      } else {
+      }
+      // What shows keeps to its piece's content box. A side the piece's own clip ends within its border
+      // box is said once, by that cut. Every text of today's footer has `truncate`, so with no box that
+      // clips it this guards a piece that loses it
+      const ownAcross = edgesOf(piece, 'content-box', 'across');
+      const pill = edgesOf(piece, 'border-box', 'across');
+      const unsaid: Edges = {
+        start:
+          cutBy.start === piece && shownAcross.start >= pill.start
+            ? Math.max(shownAcross.start, ownAcross.start)
+            : shownAcross.start,
+        end: cutBy.end === piece && shownAcross.end <= pill.end ? Math.min(shownAcross.end, ownAcross.end) : shownAcross.end,
+      };
+      const pastAcross = sidesPast(unsaid, ownAcross, ['left of', 'right of'], 0.5);
+      let runsAcross: string | null = null;
+      if (pastAcross !== '') {
+        runsAcross =
+          acrossClippers.length === 0
+            ? `no box clips it across, and what shows of it, ${span(shownAcross)}, runs ${pastAcross} its piece's content box, ${span(ownAcross)}`
+            : `${letShow(acrossClippers, 'across', shownAcross)}, which runs ${pastAcross} its piece's content box, ${span(ownAcross)}`;
+      }
+
+      // Above and below, every box that clips the text cuts its glyphs, the innermost cut on each side
+      // showing; what shows keeps to its piece's border box, the pill drawn behind it. Either way 1px
+      // over at most (My-Prompt-Manager-fh06): a text's box is its font's ascent and descent, which may
+      // pass a line-height set tighter. Headless, as CI runs, the footer's 12px text has a 15px box, and
+      // the closest fit, the use count (a 16px line with no padding), holds it flush with its top edge
+      // and 1px inside its bottom one: its top has only the slack. Headed, the box is 14.5px, 0.5px
+      // inside the top. Each side the text passes is named (My-Prompt-Manager-1mjf), with the box that
+      // cuts it there (My-Prompt-Manager-74vb)
+      const downClippers = boxes.filter((box) => clips(box, 'down'));
+      let shownDown = down;
+      let cutAboveOrBelow: string | null = null;
+      if (downClippers.length > 0) {
         const cuts = downClippers.map((box) => ({ box, ...clipEdgesOf(box, 'down') }));
         const top = cuts.reduce((tightest, cut) => (cut.start > tightest.start ? cut : tightest));
         const bottom = cuts.reduce((tightest, cut) => (cut.end < tightest.end ? cut : tightest));
@@ -332,16 +418,32 @@ const readFooters = (page: Page): Promise<CardFooter[]> =>
         if (sides !== '') {
           cutAboveOrBelow = `it runs ${sides}; the text ${span(down)}`;
         }
+        shownDown = within(down, { start: top.start, end: bottom.end });
+      }
+      const ownDown = edgesOf(piece, 'border-box', 'down');
+      const pastDown = sidesPast(shownDown, ownDown, ['above', 'below'], 1);
+      let runsAboveOrBelow: string | null = null;
+      if (pastDown !== '') {
+        runsAboveOrBelow =
+          downClippers.length === 0
+            ? `no box clips it above or below, and it runs ${pastDown} its piece's border box, ${span(ownDown)}, the text ${span(shownDown)}`
+            : `${letShow(downClippers, 'above or below', shownDown)}, which runs ${pastDown} its piece's border box, ${span(ownDown)}`;
       }
 
-      const aboveOrBelow = { cutAboveOrBelow, runsAboveOrBelow };
-      if (runs.length > 0) {
-        return { text, fit: 'overflows', why: runs.join('; '), ...aboveOrBelow };
-      }
+      let fit: FooterPiece['fit'] = 'whole';
       if (noEllipsis.length > 0) {
-        return { text, fit: 'cut', why: noEllipsis.join('; '), ...aboveOrBelow };
+        fit = 'cut';
+      } else if (ellipsis) {
+        fit = 'ellipsis';
       }
-      return { text, fit: ellipsis ? 'ellipsis' : 'whole', why: null, ...aboveOrBelow };
+      return {
+        text,
+        fit,
+        why: noEllipsis.length > 0 ? noEllipsis.join('; ') : null,
+        cutAboveOrBelow,
+        runsAcross,
+        runsAboveOrBelow,
+      };
     };
 
     return cards.map((card) => {
@@ -392,11 +494,11 @@ const problemsOf = (footers: CardFooter[]): string[] =>
       if (piece.cutAboveOrBelow !== null) {
         problems.push(`${subject} is cut above or below (${piece.cutAboveOrBelow})`);
       }
-      if (piece.fit === 'overflows') {
-        problems.push(`${subject} is drawn over what lies beside it across (${piece.why ?? ''})`);
+      if (piece.runsAcross !== null) {
+        problems.push(`${subject} is drawn past its piece across (${piece.runsAcross})`);
       }
       if (piece.runsAboveOrBelow !== null) {
-        problems.push(`${subject} is drawn over what lies above or below it (${piece.runsAboveOrBelow})`);
+        problems.push(`${subject} is drawn past its piece above or below (${piece.runsAboveOrBelow})`);
       }
       if (piece.fit === 'ellipsis' && piece.name !== 'Category') {
         problems.push(`${subject} is cut with an ellipsis: only the Category may be cut, the footer wraps the rest`);

@@ -9,6 +9,15 @@ const SCRIPT = path.resolve(__dirname, '..', 'pr-review.sh');
 // /bin/bash is bash 3.2 on macOS, the oldest bash the script must run under
 const BASH = existsSync('/bin/bash') ? '/bin/bash' : 'bash';
 
+/**
+ * A run of the script starts bash, jq and the fake gh, itself bash, find and jq: a test took 0.4 to 0.5 s (median)
+ * and 1.3 s at most at loads of 51 to 190 on 10 cores. Three ran past Vitest's 5 s in two suite runs of the night of
+ * 2026-12-07, a day of loads of 236 to 575 (My-Prompt-Manager-locq). A run past SCRIPT_LIMIT_MS, 12 times that, is
+ * taken for hung: spawnSync holds the worker, so Vitest cannot stop the script, the run's own limit does. A test runs
+ * the script twice at most; Vitest's limit comes after both.
+ */
+const SCRIPT_LIMIT_MS = 60_000;
+
 /** CodeRabbit comment 4529158771 on PR #547, its body as `gh api` returns it: a Minor finding with its static analysis folded ahead of the title. */
 const REAL_CODERABBIT = readFileSync(path.resolve(__dirname, '..', '..', 'tests', 'fixtures', 'pr-review', 'coderabbit-4529158771.md'), 'utf8');
 const REAL_CODERABBIT_TITLE = 'Compare against the normalized post-deletion text.';
@@ -100,7 +109,7 @@ const personThread = (id: number, body: string, over: Partial<Thread> = {}) => t
 const foldedThread = (id: number, before: string[]) =>
   thread(id, { first: { databaseId: id, author: CODERABBIT, body: coderabbitBody('Minor', 'Fold the analysis.', { before }) } });
 
-describe('pr-review.sh', () => {
+describe('pr-review.sh', { timeout: 2 * SCRIPT_LIMIT_MS + 10_000 }, () => {
   let bin: string;
 
   /**
@@ -139,12 +148,23 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))
       .map((name) => readFileSync(path.join(bin, name), 'utf8').split('\0').slice(0, -1));
 
-  const run = (args: string[], input?: string) =>
-    spawnSync(BASH, [SCRIPT, ...args], {
+  const run = (args: string[], input?: string) => {
+    const result = spawnSync(BASH, [SCRIPT, ...args], {
       encoding: 'utf8',
       input,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      timeout: SCRIPT_LIMIT_MS,
     });
+    // The error of a script that could not start or overflowed its buffer, or one that says it ran past its limit
+    const error: NodeJS.ErrnoException | undefined = result.error;
+    if (error?.code === 'ETIMEDOUT') {
+      throw new Error(`pr-review.sh ${args.join(' ')} did not run to its end within ${SCRIPT_LIMIT_MS / 1000} s`, { cause: error });
+    }
+    if (error) {
+      throw error;
+    }
+    return result;
+  };
 
   beforeEach(() => {
     bin = mkdtempSync(path.join(tmpdir(), 'pr-review-'));

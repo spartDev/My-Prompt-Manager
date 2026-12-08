@@ -138,7 +138,7 @@ export declare abstract class PlatformStrategy {
 }
 ```
 
-An Insertion goes where the caret is (see `CONTEXT.md`, Insertion). The focus is in the Prompt selector while the user chooses, so `PromptSelectorController` reads the caret of the field when the selector opens (`insertionPointOf()` in `src/content/selector/inputText.ts`) and selects it again right before it calls the strategy (`selectInsertionPoint()`). A strategy therefore inserts at the field's current selection, and never sets the whole value of the field: `insertIntoTextControl()` does it for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, through the browser's editing command. An Insertion keeps the plain text around the caret, not always the field's markup: when the editing command is refused, or the field does not read as expected afterwards, `insertEditableText()` writes the whole text of the field again as plain lines (the text before the caret, the content, the text after it). `restore()` always replaces everything the field holds.
+An Insertion goes where the caret is (see `CONTEXT.md`, Insertion). The focus is in the Prompt selector while the user chooses, so `PromptSelectorController` reads the caret of the field when the selector opens (`insertionPointOf()` in `src/content/selector/inputText.ts`) and selects it again right before it calls the strategy (`selectInsertionPoint()`). A strategy therefore inserts at the field's current selection, and never sets the whole value of the field: `insertIntoTextControl()` does it for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, through the browser's editing command. An Insertion keeps the plain text around the caret, not always the field's markup: `insertEditableText()` reads the text before and after the caret first (`textAround()`), and when the editing command is refused, or the field does not read as expected afterwards, it writes the whole text of the field again as plain lines (the text before the caret, the content, the text after it). When that text cannot be read, nothing is written over it: the editing command is trusted, and a refused one is a failed Insertion (`{ success: false }`). `restore()` always replaces everything the field holds.
 
 Where the icon goes is not a strategy's business: `PlatformManager.getIconPlacement()` returns the active Platform's `iconPlacement` chain from `src/config/platforms.ts`, and the injector resolves it with `resolveIconPlacement()` and `placeAtAnchor()` of `src/content/core/icon-placement.ts`.
 
@@ -189,7 +189,7 @@ A subclass gives only its constructor (name, priority, selectors), `canHandle()`
 
 **Purpose**: Data-driven strategy instantiation without conditional logic
 
-**Implementation**: a strategy is registered in two places. `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`) maps each `strategyClass` name to its class, and each entry of `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`) names its `strategyClass`. `PlatformManager` builds its registry from the two, once, when the module loads:
+**Implementation**: a strategy is registered in two places. `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`) maps each `strategyClass` name to its class, and each entry of `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`) names its `strategyClass`. `PlatformManager` builds its registry from the two, once, when the module loads. The block is an excerpt of the two files, cut to the registry: their imports are left out, so are the debug logs and the `try`/`catch` around each `new`, and `_initializeStrategies()`, the private method that calls `_createStrategyForHostname()` with the page's hostname:
 
 ```typescript
 // strategy-constructors.ts
@@ -238,7 +238,7 @@ export class PlatformManager {
 
 `STRATEGY_CONSTRUCTORS` is its own module, with no import of the manager's, so `npm run composers:capture` reads the strategies' editor selectors from it under Node. `src/content/platforms/index.ts` re-exports the strategies, but nothing in `src/` registers them through it.
 
-**Configuration-Driven Architecture**:
+**Configuration-Driven Architecture**: Gemini's entry, without its `brandColors` and `iconMethod` (the real `SUPPORTED_PLATFORMS` is a frozen `Record<string, PlatformDefinition>`):
 
 ```typescript
 // config/platforms.ts
@@ -249,7 +249,12 @@ export const SUPPORTED_PLATFORMS = {
     displayName: 'Google Gemini',
     priority: 85,
     defaultEnabled: true,
-    selectors: ['div.ql-editor[contenteditable="true"]', ...],
+    selectors: [
+      'div.ql-editor[contenteditable="true"][role="textbox"]',
+      'rich-textarea .ql-editor',
+      '[data-placeholder*="Gemini"]',
+      'div[contenteditable="true"]'
+    ],
     iconPlacement: {
       composer: 'fieldset, input-area-v2', // Found with editor.closest()
       anchors: [                           // Tried in order inside it; the first found wins
@@ -278,29 +283,45 @@ export const SUPPORTED_PLATFORMS = {
 
 **Purpose**: Decouple components from global state for testability
 
-**Examples**:
+**Examples**: `PlatformStrategy`'s constructor takes an optional `hostname` and keeps it in `this.hostname`, `window.location.hostname` when none is given (`base-strategy.ts`). A strategy passes it on to `super()` and reads `this.hostname`; it neither reads `window.location` nor sets `this.hostname` itself. The two class blocks below are excerpts: their constructors alone, without the imports and without `canHandle()`, `insert()` and `getSelectors()`, which every strategy implements.
 
 **Before (hard dependency on window.location)**:
 ```typescript
 export class ClaudeStrategy extends PlatformStrategy {
   constructor() {
-    super('Claude', 100);
+    super('claude', 100);
     this.hostname = window.location.hostname; // ❌ Hard to test
   }
 }
 ```
 
-**After (dependency injection)**:
+**After (dependency injection)**, as in `claude-strategy.ts`:
 ```typescript
 export class ClaudeStrategy extends PlatformStrategy {
   constructor(hostname?: string) {
-    super('Claude', 100, config, hostname); // ✅ Injectable
-    this.hostname = hostname ?? window.location.hostname;
+    super('claude', 100, {
+      selectors: [
+        'div[contenteditable="true"][role="textbox"].ProseMirror'
+      ],
+      priority: 100
+    }, hostname); // ✅ Injectable: the base constructor keeps it
   }
 }
+```
 
-// Test usage
-const strategy = new ClaudeStrategy('claude.ai'); // No mocking needed!
+**Test usage**, in `src/content/platforms/__tests__/`:
+```typescript
+import { describe, expect, it } from 'vitest';
+
+import { ClaudeStrategy } from '../claude-strategy';
+
+describe('ClaudeStrategy', () => {
+  it('takes the hostname it is given, with no mocking of window.location', () => {
+    const field = document.createElement('div');
+    expect(new ClaudeStrategy('claude.ai').canHandle(field)).toBe(true);
+    expect(new ClaudeStrategy('example.com').canHandle(field)).toBe(false);
+  });
+});
 ```
 
 **Applied Throughout**:
@@ -387,55 +408,55 @@ onSiteSettingsChanged((settings) => {
 
 ```
 src/content/
-├── index.ts                    # Entry point
-├── types/                      # TypeScript definitions
-│   ├── index.ts               # Core types
-│   ├── platform.ts            # Platform-specific types
-│   └── ui.ts                  # UI types
-├── utils/                      # Utilities
-│   ├── logger.ts              # Centralized logging
-│   ├── dom.ts                 # DOM manipulation
-│   ├── storage.ts             # Storage access
-│   ├── styles.ts              # CSS of the Prompts button, injected in the page
-│   └── theme-manager.ts       # Theme sync
-├── ui/                         # UI components
-│   ├── element-factory.ts     # The Prompts button of each Platform
-│   └── event-manager.ts       # Event listener cleanup
-├── selector/                   # Prompt selector, in a shadow root (ADR-002)
-│   ├── controller.ts          # Shadow host, open/close, placement, insertion hand-off, confirmation and Undo
-│   ├── inputText.ts           # Plain text of the input field, the // trigger, where an Insertion goes (the caret), pure DOM
-│   ├── InsertionFeedback.tsx  # Pill ('Inserted "title"' + Undo, or "Couldn't insert") and sweep over the field
-│   ├── selectorMachine.ts     # State machine (closed, list, variables, closing), pure
-│   ├── selectorKeys.ts        # Keyboard rules: (state, key) -> state, pure
-│   ├── selectorData.ts        # Tabs and the Prompts of each, search, pure
-│   ├── position.ts            # Above or below the input field, pure
-│   ├── selectorStyles.ts      # Stylesheet of the shadow root, on the color tokens
-│   ├── motion.ts, font.ts     # Durations and curves; Schibsted Grotesk from the package
-│   ├── render.tsx             # React root, imported on first opening
-│   └── Picker*.tsx            # PickerPopover, PickerTabs, PickerList, PickerFill
-├── platforms/                  # Strategy implementations
-│   ├── base-strategy.ts       # Abstract base
+├── index.ts                       # Entry point
+├── types/                         # TypeScript definitions
+│   ├── index.ts                   # Core types
+│   ├── platform.ts                # Platform-specific types
+│   └── ui.ts                      # UI types
+├── utils/                         # Utilities
+│   ├── logger.ts                  # Centralized logging
+│   ├── dom.ts                     # DOM manipulation
+│   ├── storage.ts                 # Storage access
+│   ├── styles.ts                  # CSS of the Prompts button, injected in the page
+│   └── theme-manager.ts           # Theme sync
+├── ui/                            # UI components
+│   ├── element-factory.ts         # The Prompts button of each Platform
+│   └── event-manager.ts           # Event listener cleanup
+├── selector/                      # Prompt selector, in a shadow root (ADR-002)
+│   ├── controller.ts              # Shadow host, open/close, placement, insertion hand-off, confirmation and Undo
+│   ├── inputText.ts               # Plain text of the input field, the // trigger, where an Insertion goes (the caret), pure DOM
+│   ├── InsertionFeedback.tsx      # Pill ('Inserted "title"' + Undo, or "Couldn't insert") and sweep over the field
+│   ├── selectorMachine.ts         # State machine (closed, list, variables, closing), pure
+│   ├── selectorKeys.ts            # Keyboard rules: (state, key) -> state, pure
+│   ├── selectorData.ts            # Tabs and the Prompts of each, search, pure
+│   ├── position.ts                # Above or below the input field, pure
+│   ├── selectorStyles.ts          # Stylesheet of the shadow root, on the color tokens
+│   ├── motion.ts, font.ts         # Durations and curves; Schibsted Grotesk from the package
+│   ├── render.tsx                 # React root, imported on first opening
+│   └── Picker*.tsx                # PickerPopover, PickerTabs, PickerList, PickerFill
+├── platforms/                     # Strategy implementations
+│   ├── base-strategy.ts           # Abstract base
 │   ├── react-platform-strategy.ts # Abstract base of a React textarea
-│   ├── claude-strategy.ts     # Claude.ai
-│   ├── chatgpt-strategy.ts    # ChatGPT
-│   ├── gemini-strategy.ts     # Google Gemini
-│   ├── mistral-strategy.ts    # Mistral.ai
-│   ├── lexical-strategy.ts    # Lexical editors, as a paste
-│   ├── perplexity-strategy.ts # Perplexity
-│   ├── copilot-strategy.ts    # Microsoft Copilot
-│   ├── m365copilot-strategy.ts # Microsoft 365 Copilot
-│   ├── default-strategy.ts    # Fallback
-│   ├── platform-field.ts      # A built-in Platform's input field: a textarea or an editable element
-│   ├── strategy-constructors.ts # STRATEGY_CONSTRUCTORS: strategyClass names to strategy classes
-│   ├── index.ts               # Re-exports the strategies
-│   └── platform-manager.ts    # Orchestration
+│   ├── claude-strategy.ts         # Claude.ai
+│   ├── chatgpt-strategy.ts        # ChatGPT
+│   ├── gemini-strategy.ts         # Google Gemini
+│   ├── mistral-strategy.ts        # Mistral.ai
+│   ├── lexical-strategy.ts        # Lexical editors, as a paste
+│   ├── perplexity-strategy.ts     # Perplexity
+│   ├── copilot-strategy.ts        # Microsoft Copilot
+│   ├── m365copilot-strategy.ts    # Microsoft 365 Copilot
+│   ├── default-strategy.ts        # Fallback
+│   ├── platform-field.ts          # A built-in Platform's input field: a textarea or an editable element
+│   ├── strategy-constructors.ts   # STRATEGY_CONSTRUCTORS: strategyClass names to strategy classes
+│   ├── index.ts                   # Re-exports the strategies
+│   └── platform-manager.ts        # Orchestration
 ├── modules/
-│   └── element-picker.ts      # Security-focused element picker
+│   └── element-picker.ts          # Security-focused element picker
 └── core/
-    ├── injector.ts            # Main orchestrator
-    ├── insertion-manager.ts   # Platform insertion coordinator
-    ├── icon-placement.ts      # Resolves a Platform's anchor chain; watches the placed icon, places it again after a re-render or once a toolbar rendered after the editor shows (5 s grace, then a look a second for an icon on the overlay)
-    └── anchored-overlay.ts    # Icon anchored on an element: CSS Anchor, then Floating UI
+    ├── injector.ts                # Main orchestrator
+    ├── insertion-manager.ts       # Platform insertion coordinator
+    ├── icon-placement.ts          # Resolves a Platform's anchor chain; watches the placed icon, places it again after a re-render or once a toolbar rendered after the editor shows (5 s grace, then a look a second for an icon on the overlay)
+    └── anchored-overlay.ts        # Icon anchored on an element: CSS Anchor, then Floating UI
 ```
 
 ### Component Responsibilities
@@ -500,7 +521,8 @@ strategy.insert(element, content)
     │   │
     │   ├─► Tier 2: execCommand('insertText') at the caret, or the value of a textarea
     │   │       Success → Dispatch events → Return
-    │   │       Failure → ▼
+    │   │       Failure, text around the caret read (textAround()) → ▼
+    │   │       Failure, text around the caret unreadable → Return error (nothing written)
     │   │
     │   └─► Tier 3: the field's text written directly, the text around the caret included
     │           Success → Dispatch events → Return
@@ -639,14 +661,14 @@ For a field that is neither a Lexical editor nor a React textarea, extend `Platf
 - It implements `canHandle()`, `insert()` and `getSelectors()`, the three abstract methods of `PlatformStrategy` (see Key Interfaces under [Strategy Pattern](#1-strategy-pattern)), and may give `createIcon(uiFactory)`.
 - Content is Verbatim: insert it exactly as given. Do not sanitize, trim or shorten it here; it was admitted once, when the Prompt was saved.
 - It goes where the caret of the field is, in place of the text selected there: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor. Never set the whole value of the field or clear it, or the user loses the text around the caret. An editor with an API of its own can take the text first, at its own selection, as `GeminiStrategy` does with Quill (Pattern 3 of [PLATFORM_INTEGRATION.md](./PLATFORM_INTEGRATION.md)).
-- Both helpers tell the page of the change, as typing would. `insertIntoTextControl()` sends `input` and `change`. `insertEditableText()` runs the editing command, which sends its own `input` event; when the command is refused, or the field does not read as expected after it, `insertEditableText()` goes on to write the whole text itself (`writeEditableText()`) and sends one more `input` event, carrying the inserted text alone. The two paths are not exclusive: a field whose command ran but read differently hears both events.
+- Both helpers tell the page of the change, as typing would. `insertIntoTextControl()` sends `input` and `change`. `insertEditableText()` runs the editing command, which sends its own `input` event; when the command is refused, or the field does not read as expected after it, `insertEditableText()` goes on to write the whole text itself (`writeEditableText()`) and sends one more `input` event, carrying the inserted text alone. The two paths are not exclusive: a field whose command ran but read differently hears both events. That second path needs the text around the caret, which `insertEditableText()` reads before the command (`textAround()`): when it cannot be read, the command's own result stands, and a refused command returns `{ success: false }` with nothing written and no event sent.
 - Dispatch no other `input` event carrying the content: on Perplexity, such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`). `GeminiStrategy` and `ClaudeStrategy` still send one after their Insertion (`_dispatchAngularEvents()` in `gemini-strategy.ts`, and after the editing command in `claude-strategy.ts`); their editors, Quill and ProseMirror, do not take its `data` as text.
 
 ---
 
 #### 3b. Create Strategy Class (React Platform)
 
-**File**: `src/content/platforms/newreactplatform-strategy.ts`
+**File**: `src/content/platforms/newplatform-strategy.ts`
 
 For a textarea that React controls, extend `ReactPlatformStrategy`. Start from the `add-platform` skill's Pattern 1 (React-Based Platforms), with the constructor, `getSelectors()` and `createIcon()` of its Step 3 template. Its `canHandle()` takes a textarea alone, so a contenteditable falls to `DefaultStrategy` rather than to an `insert()` that refuses it. `src/content/platforms/copilot-strategy.ts` is the real one.
 
@@ -689,81 +711,35 @@ export const STRATEGY_CONSTRUCTORS: Record<string, new (hostname?: string) => Pl
 
 ---
 
-#### 5. Create Platform-Specific Icon (Optional)
+#### 5. Place the Prompts button
 
-**File**: `src/content/ui/element-factory.ts`
+The button that opens the Prompt selector is the same on every Platform: the pill built by the private `createPill()` of `src/content/ui/element-factory.ts`, with the extension's badge and the label "Prompts", styled by `src/content/utils/styles.ts`. It follows the extension's theme, not the Platform's. A Platform chooses where the button goes, never how it looks: follow the `add-platform` skill's Step 9 (Place the Prompts button), and build no icon, label or markup of your own.
 
-```typescript
-export class UIElementFactory {
-  // ... existing methods
+- **Where**: the `iconPlacement` chain of the Platform's entry (step 1). `PlatformManager.getIconPlacement()` hands it to the injector, which places the button at the first anchor it finds (see [Strategy Pattern](#1-strategy-pattern)).
+- **Which button**: a method of the Platform's own in `UIElementFactory`, `createNewPlatformIcon()`, that returns `this.createPill('prompt-library-integrated-icon')`, as `createClaudeIcon()` and `createChatGPTIcon()` do: the pill, static, with its label. The strategy's `createIcon(uiFactory)` returns it, as Claude's, ChatGPT's and Perplexity's do; set no `iconMethod` for a new Platform. The Mistral, Gemini, Copilot and M365 Copilot entries name theirs in `iconMethod` instead, which `PlatformManager.createIcon()` reads before any strategy, and whose names must be in the `PlatformIconMethod` union of `platforms.ts`. Keep the class `prompt-library-integrated-icon`: the e2e tests and `npm run live:check` find the button by it. `uiFactory.createFloatingIcon()` is not that button: it is the badge alone, laid over the page, without that class, which `DefaultStrategy` and Custom sites use.
 
-  createNewPlatformIcon(): HTMLElement {
-    const icon = document.createElement('button');
-    icon.className = 'prompt-library-integrated-icon newplatform-icon';
-    icon.setAttribute('aria-label', 'Open prompt library');
-
-    // Add platform-specific styles
-    icon.innerHTML = `
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20">
-        <!-- Platform-specific SVG path -->
-        <path d="M12 2L2 7v10c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-10-5z"
-              fill="currentColor"/>
-      </svg>
-    `;
-
-    return icon;
-  }
-}
-```
-
-**File**: `src/components/icons/SiteIcons.tsx` (React component for settings UI)
-
-```typescript
-import type { FC } from 'react';
-
-interface NewPlatformIconProps {
-  className?: string;
-  disabled?: boolean;
-}
-
-export const NewPlatformIcon: FC<NewPlatformIconProps> = ({
-  className = '',
-  disabled = false
-}) => {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      className={`w-6 h-6 ${className}`}
-      fill={disabled ? '#9ca3af' : 'currentColor'}
-    >
-      <path d="M12 2L2 7v10c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V7l-10-5z"/>
-    </svg>
-  );
-};
-```
+The Platform's logo in Settings is a React component: step 6.
 
 ---
 
-#### 6. Update Settings UI
+#### 6. Add the Platform's Row in Settings
 
-**File**: `src/components/SettingsView.tsx`
+**Files**: `src/components/icons/SiteIcons.tsx`, `src/components/SettingsView.tsx`
 
-```typescript
+Follow the `add-platform` skill's Step 2.1 (Add the Platform's row in Settings): the Platform's logo as a React component in `SiteIcons.tsx` (the skill's "The Platform's icon in Settings", under its Step 9), then its entry in `siteConfigs`. `SupportedSitesList` renders one `SiteRow` per entry, in the order of `siteConfigs`. The block is an excerpt of `SettingsView`, inside which `siteConfigs` is built:
+
+```tsx
 // Add to imports
 import { NewPlatformIcon } from './icons/SiteIcons';
 
-const SettingsView: FC<SettingsViewProps> = ({ ... }) => {
-  const siteInfo = useMemo(() => ({
-    'newplatform.com': {
-      name: 'New Platform',
-      description: 'Description of the platform',
-      icon: <NewPlatformIcon />
-    },
-    // ... other platforms
-  }), []);
-
-  // ... rest of component
-};
+// In SettingsView: one entry per Platform, in the order the AI sites group lists them
+const siteConfigs: Record<string, SiteConfig> = useMemo(() => ({
+  // ... the other Platforms
+  'newplatform.com': {
+    name: 'New Platform',
+    icon: (isEnabled: boolean) => <NewPlatformIcon disabled={!isEnabled} />
+  }
+}), []);
 ```
 
 ---
@@ -771,6 +747,8 @@ const SettingsView: FC<SettingsViewProps> = ({ ... }) => {
 #### 7. Update Manifest Permissions
 
 **File**: `manifest.json`
+
+> ⚠️ Stop and ask the owner first, as the `add-platform` skill's Step 5 says. A host the published Release does not have is a permission increase: Chrome disables the extension on update, for every user, until each one accepts it. `src/test/guardrails/manifestHosts.test.ts` fails on any change to these two lists, and only the owner decides to change them.
 
 ```json
 {
@@ -891,7 +869,7 @@ That the text around the caret stays is tested for every Platform at once: add y
 **Expected:**
 - [ ] Icon visible and positioned correctly
 - [ ] Icon has proper hover state
-- [ ] Icon matches platform's design system
+- [ ] The Prompts button is the shared pill, in the extension's theme, light and dark
 
 ### 2. Content Insertion
 **Steps:**
@@ -951,7 +929,7 @@ npm run build
 - [ ] Platform configuration added to `config/platforms.ts`
 - [ ] Strategy class created in `platforms/newplatform-strategy.ts`
 - [ ] Strategy registered in `STRATEGY_CONSTRUCTORS`, under the `strategyClass` of its `platforms.ts` entry
-- [ ] Icon component created (content script + React)
+- [ ] Prompts button placed by the `iconPlacement` chain (the shared pill, no icon of the Platform's own); the Platform's logo for Settings as a React component in `SiteIcons.tsx`
 - [ ] Settings UI updated with platform info
 - [ ] Manifest permissions added (`host_permissions`, `content_scripts`), once the owner has decided: a host the published Release does not have disables the extension on update for every user (`src/test/guardrails/manifestHosts.test.ts`)
 - [ ] Unit tests written (15+ tests)
@@ -1035,7 +1013,7 @@ npm run build
 | **RequestAnimationFrame** | Icon position updates | Smooth 60fps rendering |
 | **Intersection Observer** | Visibility tracking | Efficient scroll performance |
 
-**Example: Gemini Strategy Caching**
+**Example: Gemini Strategy Caching**: members of `GeminiStrategy` (`gemini-strategy.ts`), without the class around them, cut to the cache and the throttle. Left out: the debug logs, and the looks at the element itself, at its `.ql-editor` parent and at its `.ql-editor` child, each cached.
 
 ```typescript
 private _quillEditorCache: WeakMap<HTMLElement, HTMLElement | null> = new WeakMap();
@@ -1044,20 +1022,31 @@ private static readonly PAGE_WIDE_SEARCH_THROTTLE_MS = 1000;
 
 private _findQuillEditor(element: HTMLElement): HTMLElement {
   // Cache hit: O(1)
-  const cached = this._quillEditorCache.get(element);
-  if (cached && document.contains(cached)) {
-    return cached;
+  const cachedEditor = this._quillEditorCache.get(element);
+  if (cachedEditor) {
+    if (document.contains(cachedEditor)) {
+      return cachedEditor;
+    }
+    this._quillEditorCache.delete(element); // Stale: the editor left the page
   }
 
-  // Throttled page-wide search
+  // ... the element itself, its .ql-editor parent, its .ql-editor child
+
+  // Last resort, at most once a second: any Quill editor of the page
   const now = Date.now();
-  if (now - this._lastPageWideSearchTime > 1000) {
+  if (now - this._lastPageWideSearchTime > GeminiStrategy.PAGE_WIDE_SEARCH_THROTTLE_MS) {
     this._lastPageWideSearchTime = now;
-    const quillEditor = document.querySelector('.ql-editor');
-    this._quillEditorCache.set(element, quillEditor);
+    const anyQuill = document.querySelector('div.ql-editor[contenteditable="true"][role="textbox"]');
+    if (anyQuill) {
+      const quillElement = anyQuill as HTMLElement;
+      this._quillEditorCache.set(element, quillElement);
+      return quillElement;
+    }
   }
 
-  return element; // Fallback
+  // None found: cached as null, the element itself stands in
+  this._quillEditorCache.set(element, null);
+  return element;
 }
 ```
 
@@ -1070,13 +1059,16 @@ private _findQuillEditor(element: HTMLElement): HTMLElement {
 
 ### 2. React Component Performance
 
-**Optimization Techniques**:
+**Optimization Techniques**: a sketch of three techniques in a component body, not code that compiles on its own. Only the `siteConfigs` entry is `SettingsView`'s own (its imports and the other Platforms' entries left out); `handleToggle`, `dependencies`, `isLoading` and `Spinner` stand for any handler, its dependencies and a loading state.
 
-```typescript
-// Memoization
-const siteInfo = useMemo(() => ({
-  'claude.ai': { name: 'Claude', ... },
-  // ... expensive computation
+```tsx
+// Memoization: SettingsView's siteConfigs, built once
+const siteConfigs: Record<string, SiteConfig> = useMemo(() => ({
+  'claude.ai': {
+    name: 'Claude',
+    icon: (isEnabled: boolean) => <ClaudeIcon disabled={!isEnabled} />
+  },
+  // ... one entry per Platform
 }), []);
 
 // Callback stability

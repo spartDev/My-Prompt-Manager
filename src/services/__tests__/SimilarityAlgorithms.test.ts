@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { expectCostRatioUnder } from '../../test/utils/costRatio';
 import {
   calculateSimilarityOptimized, 
   levenshteinDistanceOptimized
@@ -163,31 +164,9 @@ describe('SimilarityAlgorithms', () => {
     });
   });
 
-  /**
-   * A cost here is a ratio to a baseline timed in the same run, never a time in milliseconds: a busy
-   * machine slows both sides alike (My-Prompt-Manager-lb0v). Each side is the fastest of 20 runs, the two
-   * taken in turns. Under heavy load a measure is now and then off by up to 3 times (seen at loads over 250,
-   * under coverage), where a slower algorithm is off at every measure: a ratio over its limit is measured
-   * again, up to three times in all, and the lowest counts.
-   */
+  /** A cost here is a ratio to a baseline timed in the same run, as `expectCostRatioUnder` measures it. */
   describe('Cost', () => {
-    const expectCostRatioUnder = (limit: number, measured: () => unknown, baseline: () => unknown): void => {
-      let lowest = Infinity;
-      for (let attempt = 0; attempt < 3 && lowest >= limit; attempt++) {
-        const fastest = [Infinity, Infinity];
-        for (let round = 0; round < 20; round++) {
-          [measured, baseline].forEach((run, side) => {
-            const start = performance.now();
-            run();
-            fastest[side] = Math.min(fastest[side], performance.now() - start);
-          });
-        }
-        lowest = Math.min(lowest, fastest[0] / fastest[1]);
-      }
-      expect(lowest).toBeLessThan(limit);
-    };
-
-    it('gives up as soon as no alignment can stay within the distance allowed, not at the end', () => {
+    it('gives up as soon as no alignment can stay within the distance allowed, not at the end', async () => {
       // Within 20 edits, every row's minimum passes 20 at row 21: 42,000 cells, as many as a full comparison
       // of two 205-character strings (42,025). Compared to the end, as a threshold checked only on the
       // result would, it is 4,000,000 cells, 95 times as many.
@@ -199,14 +178,14 @@ describe('SimilarityAlgorithms', () => {
       // 0.96 to 1.03 at loads of 54 to 370 on 10 cores, under coverage too. Over 2 when the threshold is
       // checked every 64 rows (3.0), every 256 rows (12) or on the result only (91), or when the whole
       // matrix is allocated first (17); a check every 32 rows passes (1.5)
-      expectCostRatioUnder(
+      await expectCostRatioUnder(
         2,
         () => levenshteinDistanceOptimized(...apart, 20),
         () => levenshteinDistanceOptimized(...full)
       );
     });
 
-    it('costs per cell what the textbook two-row comparison costs', () => {
+    it('costs per cell what the textbook two-row comparison costs', async () => {
       const textbook = (a: string, b: string): number => {
         let previous = Array.from({ length: a.length + 1 }, (_, i) => i);
         let current = new Array<number>(a.length + 1).fill(0);
@@ -226,7 +205,7 @@ describe('SimilarityAlgorithms', () => {
 
       // 1.14 to 1.23 at loads of 54 to 370 on 10 cores, under coverage too; 10 with Intl.Collator comparing
       // each pair of characters. A smaller slowdown passes: 2.2 with toLowerCase on both characters
-      expectCostRatioUnder(
+      await expectCostRatioUnder(
         3,
         () => levenshteinDistanceOptimized(one, other),
         () => textbook(one, other)

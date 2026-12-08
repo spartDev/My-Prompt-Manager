@@ -463,16 +463,13 @@ localStorage.setItem('prompt-library-debug', 'true');
 location.reload();
 ```
 
-View debug information:
+The content script also sets a debug interface, `window.__promptLibraryDebug` (`src/content/index.ts`). It lives in the content script's isolated world: pick the extension's context in the DevTools console's menu of contexts first, or the page's console does not see it.
 ```javascript
-// Check active strategy
-window.__promptLibraryDebug?.activeStrategy
-
-// View found input elements
-window.__promptLibraryDebug?.foundElements
-
-// Test insertion manually
-window.__promptLibraryDebug?.testInsertion?.('test content')
+window.__promptLibraryDebug?.isInitialized(); // is the content script running?
+window.__promptLibraryDebug?.getInstance();   // the injector, and through it the platform manager and its strategies
+window.__promptLibraryDebug?.reinitialize();  // clean up, then start again
+window.__promptLibraryDebug?.cleanup();       // remove the button and stop
+window.__promptLibraryDebug?.getLogger();     // error, warn, info, debug
 ```
 
 ## 📈 Roadmap

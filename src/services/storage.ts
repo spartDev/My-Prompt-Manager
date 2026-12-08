@@ -114,6 +114,11 @@ export interface ImportPromptsReport {
  */
 interface RestoringLibrary {
   prompts: StoredPrompt[];
+  /**
+   * The stored list of Prompts holds entries that are not readable Prompts. Every write keeps them
+   * after the Prompts (withUnreadable), so the list is not empty even when `prompts` is.
+   */
+  unreadable: boolean;
   categories: unknown;
   size: number;
 }
@@ -410,11 +415,17 @@ export class StorageManager {
 
   /** The Library a restore starts from (RestoringLibrary), read and measured once. Caller holds CATEGORIES and PROMPTS. */
   private async readRestoringLibrary(): Promise<RestoringLibrary> {
-    const prompts = await this.getPrompts();
+    const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
+    const prompts = readPrompts(stored);
     // Raw: the upgrade pass keeps malformed entries (null, no name), which a restore skips and
     // writes back as they are
     const categories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
-    return { prompts, categories, size: storedSize(prompts) };
+    return {
+      prompts,
+      unreadable: Array.isArray(stored) && stored.length > prompts.length,
+      categories,
+      size: storedSize(prompts)
+    };
   }
 
   /**
@@ -460,7 +471,9 @@ export class StorageManager {
     const created: Category | undefined = categories.some(named)
       ? undefined
       : { id: uuidv4(), name: admitted.category };
-    const createdSize = created ? storedSize(created) : 0;
+    // The quota counts what each stored list gains (My-Prompt-Manager-0trg). The list of Categories
+    // gains the Category, and the comma that separates it from the others when it has any
+    const createdSize = created ? storedSize(created) + (categories.length > 0 ? 1 : 0) : 0;
     const admittedSize = storedSize(admitted);
 
     let prompts: StoredPrompt[];
@@ -477,11 +490,14 @@ export class StorageManager {
         await this.checkQuotaBeforeWrite(sizeDelta + createdSize);
       }
     } else {
-      // Add new prompt - check the cap and the quota for its full size
+      // Add new prompt - check the cap for the Library with it, and the quota for what the stored list
+      // of Prompts gains: the Prompt, and a comma unless the list is empty. Besides the Library's
+      // Prompts, it can hold entries that are not readable, which the write keeps after the Prompt
       prompts = [...library.prompts, admitted];
       size = storedSizeWithEntry(library.size, library.prompts.length, admittedSize);
       this.checkLibraryCap(size);
-      await this.checkQuotaBeforeWrite(admittedSize + createdSize);
+      const listed = library.prompts.length > 0 || library.unreadable;
+      await this.checkQuotaBeforeWrite(admittedSize + (listed ? 1 : 0) + createdSize);
     }
 
     if (created) {
