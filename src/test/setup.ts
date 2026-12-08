@@ -75,7 +75,12 @@ const storageChangeListeners: StorageChangeListener[] = [];
  * Enhanced InMemoryStorage with deep cloning and change listener support
  *
  * This class extends InMemoryStorage to add:
- * - Deep cloning to prevent test pollution from object mutations
+ * - Deep cloning to prevent test pollution from object mutations: what is stored is a copy no caller holds, and
+ *   get hands out copies of it. So a write copies its value once, and once more for the change listeners when
+ *   there are any; the value it replaces or a removal drops leaves storage, and goes to the listeners uncopied.
+ * - Changes done one after another, as Chrome does them: set, remove and clear read the values they replace and
+ *   change the data before their first await. Of changes made together, each replaces the value of the one
+ *   before, and each change event has an old value of its own.
  * - Storage change listener triggering (for chrome.storage.onChanged)
  * - Full compatibility with existing test infrastructure
  */
@@ -107,25 +112,22 @@ class TestStorage extends InMemoryStorage {
   }
 
   async set(items: Record<string, unknown>): Promise<void> {
-    const changes: Record<string, chrome.storage.StorageChange> = {};
-
-    // Capture old values and prepare changes
-    for (const [key, value] of Object.entries(items)) {
-      const oldValue = this.has(key) ? this.cloneDeep((await super.get(key))[key]) : undefined;
-      const newValue = this.cloneDeep(value);
-      changes[key] = { oldValue, newValue };
-    }
-
-    // Clone values before storing to prevent external mutations
+    const oldValues: Record<string, unknown> = {};
     const clonedItems: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(items)) {
+      oldValues[key] = this.stored(key);
       clonedItems[key] = this.cloneDeep(value);
     }
 
     await super.set(clonedItems);
 
-    // Trigger change listeners
-    if (Object.keys(changes).length > 0) {
+    // Trigger change listeners, each new value a copy of the one stored, which no listener may change
+    const keys = Object.keys(clonedItems);
+    if (keys.length > 0 && storageChangeListeners.length > 0) {
+      const changes: Record<string, chrome.storage.StorageChange> = {};
+      for (const key of keys) {
+        changes[key] = { oldValue: oldValues[key], newValue: this.cloneDeep(clonedItems[key]) };
+      }
       storageChangeListeners.forEach((listener) => {
         listener(changes, 'local');
       });
@@ -140,11 +142,8 @@ class TestStorage extends InMemoryStorage {
     }
 
     const changes: Record<string, chrome.storage.StorageChange> = {};
-    const allData = await super.get(null);
-
     for (const key of allKeys) {
-      const oldValue = this.cloneDeep(allData[key]);
-      changes[key] = { oldValue, newValue: undefined };
+      changes[key] = { oldValue: this.stored(key), newValue: undefined };
     }
 
     await super.clear();
@@ -159,11 +158,9 @@ class TestStorage extends InMemoryStorage {
     const keysArray = Array.isArray(keys) ? keys : [keys];
     const changes: Record<string, chrome.storage.StorageChange> = {};
 
-    // Capture old values
     for (const key of keysArray) {
       if (this.has(key)) {
-        const oldValue = this.cloneDeep((await super.get(key))[key]);
-        changes[key] = { oldValue, newValue: undefined };
+        changes[key] = { oldValue: this.stored(key), newValue: undefined };
       }
     }
 

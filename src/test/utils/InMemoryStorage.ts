@@ -58,8 +58,8 @@
  *   async set(items: Record<string, unknown>): Promise<void> {
  *     const changes: Record<string, any> = {};
  *     for (const [key, newValue] of Object.entries(items)) {
- *       const oldValue = this.has(key) ? (await super.get(key))[key] : undefined;
- *       changes[key] = { oldValue, newValue };
+ *       // Read before any await: a write made meanwhile would make it stale
+ *       changes[key] = { oldValue: this.stored(key), newValue };
  *     }
  *     await super.set(items);
  *     this.listeners.forEach(listener => listener(changes));
@@ -282,5 +282,14 @@ export class InMemoryStorage {
    */
   keys(): string[] {
     return Array.from(this.data.keys());
+  }
+
+  /**
+   * The value stored under `key`, read at once, or undefined. A subclass reads with it the value a write
+   * replaces, then writes before its first await, as Chrome does a change: all at once, one after another.
+   * Each method of this class changes the data before the promise it returns.
+   */
+  protected stored(key: string): unknown {
+    return this.data.get(key);
   }
 }
