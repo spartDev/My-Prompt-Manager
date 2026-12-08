@@ -69,7 +69,7 @@ My Prompt Manager is a Chrome extension built with a modular, extensible archite
 
 | Context | Technology | Purpose | Lifecycle |
 |---------|-----------|---------|-----------|
-| **Extension UI** | React 18 + TypeScript | Prompt management interface | On-demand (popup/side panel) |
+| **Extension UI** | React + TypeScript (versions in `package.json`) | Prompt management interface | On-demand (popup/side panel) |
 | **Content Script** | TypeScript modules | Platform integration | Per-tab, per-site |
 | **Background** | Service Worker | Side panel API, tab management, the What's new and Welcome records at install and update | Event-driven |
 
@@ -308,11 +308,12 @@ const strategy = new ClaudeStrategy('claude.ai'); // No mocking needed!
 ```typescript
 // services/storage.ts
 export class StorageManager {
-  private static instance: StorageManager | null = null;
+  private static instance: StorageManager | undefined;
   // Keyed locks shared across the popup, the side panel and the service worker (Web Locks API)
   private readonly mutex = new AsyncMutex({ scope: 'StorageManager' });
 
-  private constructor(private chrome: typeof chrome = globalThis.chrome) {}
+  // Private and without arguments (it reads the global `chrome`): `getInstance()` is the only way to get one
+  private constructor() {}
 
   static getInstance(): StorageManager {
     if (!StorageManager.instance) {
@@ -323,9 +324,9 @@ export class StorageManager {
 
   // Reads take no lock; writes run under the mutex (see below)
   async getPrompts(): Promise<StoredPrompt[]> {
-    const data = await this.getStorageData<unknown>('prompts');
+    const raw = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
     // Reading never writes and never changes text (see Security Architecture)
-    return readPrompts(data);
+    return readPrompts(raw);
   }
 
   // AsyncMutex (src/utils/asyncMutex.ts): navigator.locks.request('StorageManager:' + key, operation),
@@ -336,7 +337,7 @@ export class StorageManager {
 **Benefits**:
 - Prevents race conditions on storage operations, within a context and across contexts
 - One write path: Prompt text is admitted (Hidden characters removed, limits enforced) inside the text-writing methods, so no route can skip it
-- Testable via constructor injection
+- Tested without injection: `src/test/setup.ts` replaces the global `chrome` with an in-memory fake and spies on `getInstance()`, so each test gets a fresh instance running the real logic (see Dependency Injection above, and `docs/TESTING.md`)
 
 ---
 
@@ -1121,11 +1122,11 @@ describe('NewPlatformStrategy', () => {
 #### 10. Build and Test
 
 ```bash
-# Run unit tests
-npm test
+# The gates of AGENTS.md ("Done means green")
+npm test && npm run lint && npm run lint:changed && npm run typecheck
 
-# Run linting
-npm run lint
+# And, for a change to src/content, on the live Platforms (docs/TESTING.md)
+npm run live:check
 
 # Build extension
 npm run build
@@ -1161,7 +1162,8 @@ npm run build
 - [ ] Unit tests written (15+ tests)
 - [ ] Manual QA document created
 - [ ] All tests passing (`npm test`)
-- [ ] Linting clean (`npm run lint`)
+- [ ] Linting clean (`npm run lint`, and `npm run lint:changed` with no warning in the changed files)
+- [ ] Types check (`npm run typecheck`)
 - [ ] Manual testing completed on real site
 - [ ] Documentation updated (README, content-script.md)
 - [ ] Performance benchmarks met (<100ms insertion)
@@ -1347,6 +1349,7 @@ Stored Verbatim
 │ Layer 3: No HTML sink for text      │
 │ - textContent / value               │
 │ - execCommand('insertText')         │
+│ - paste event, text/plain only      │
 │ - Editor text APIs, React text      │
 │ - Never innerHTML                   │
 └─────────────────────────────────────┘
@@ -1384,7 +1387,7 @@ At the same two moments the service worker calls `upgradeStoredSiteSettings()` (
 
 - **Reading**: the content script reads Prompts through the shared `readPrompts()` (`getPrompts()` in `src/content/utils/storage.ts`). Reading never writes. Entries that are not Prompts at all are skipped, but no Prompt is changed, truncated or dropped because of what its text says.
 - **Prompt selector**: its React components (`src/content/selector/`) render title, Category and Prompt text as text nodes, never as markup, and pass the Prompt id through unchanged.
-- **Insertion**: strategies only set text, through `value`, `textContent` or text nodes, `document.execCommand('insertText')`, or the editor's own text API (ProseMirror `insertText`, Quill `insertText`). Nothing is parsed as markup.
+- **Insertion**: strategies only set text, through `value`, `textContent` or text nodes, `document.execCommand('insertText')`, a `paste` event whose `DataTransfer` carries only `text/plain` (`LexicalStrategy`), or the editor's own text API (ProseMirror `insertText`, Quill `insertText`). Nothing is parsed as markup.
 - **No HTML sink**: the only `innerHTML` assignment in the extension source sets a static help banner in the element picker, with no interpolated text.
 
 ### Where DOMPurify is still used
@@ -1428,7 +1431,3 @@ This architecture provides:
 
 Follow this guide when adding new platforms or modifying existing components to maintain architectural consistency and code quality.
 
----
-
-**Last Updated**: 2026-10-12
-**Version**: 1.5.0

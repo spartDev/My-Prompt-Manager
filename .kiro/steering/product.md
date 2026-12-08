@@ -17,7 +17,7 @@ inclusion: always
 ### Extension Contexts & User Flows
 - **Popup**: Primary management interface for organizing prompts, categories, and settings
 - **Content Scripts**: Inject prompt access icons into AI platforms for seamless workflow integration
-- **Side Panel**: Enhanced management UI for Chrome 114+ with expanded workspace
+- **Side Panel**: the same management UI in Chrome's side panel, with more room (the minimum Chrome version is `minimum_chrome_version` in `manifest.json`)
 - **Background Service Worker**: Coordinate data sync and cross-context messaging
 
 ## Platform Integration Strategy
@@ -38,7 +38,7 @@ inclusion: always
 
 ### Prompt Management
 - **Categories Required**: Every prompt must belong to a category - no orphaned prompts
-- **Search**: a case-insensitive substring match of the query in a Prompt's title, content or Category name; no fuzzy matching. The Library searches through `src/hooks/useSearch.ts` (behind the debounce of `src/hooks/useSearchWithDebounce.ts`), and its cards mark the first match in the title and the preview (`src/components/PromptCard.tsx`); the `//` Prompt selector searches through `promptsOf` in `src/content/selector/selectorData.ts` and marks nothing
+- **Search**: a case-insensitive substring match of the query in a Prompt's title, content or Category name; no fuzzy matching. The Library searches through `src/hooks/useSearch.ts` (behind the debounce of `src/hooks/useSearchWithDebounce.ts`), and its cards mark the first match in the title and the preview (`src/components/PromptCard.tsx`); the Prompt selector (Prompts button or `//`) searches through `promptsOf` in `src/content/selector/selectorData.ts` and marks nothing
 - **User Control**: Maintain user-defined ordering within categories
 - **Storage Awareness**: Warn users at 80% storage capacity, provide cleanup guidance
 
@@ -58,13 +58,13 @@ inclusion: always
 ### Search & Discovery
 - **Instant Results**: 300ms debounced search with real-time filtering
 - **Smart Matching**: Search across prompt titles, content, and categories
-- **Result Highlighting**: Highlight matching terms in search results
+- **Result Highlighting**: the Library's cards mark the first match in the title and the preview; the Prompt selector marks nothing
 - **Category Filtering**: Combined search and category filtering
 
 ### Prompt Insertion
 - **Context Awareness**: Detect appropriate insertion points on each platform
-- **Graceful Degradation**: Fallback to clipboard copy if insertion fails
-- **User Feedback**: Clear confirmation of successful insertion or fallback action
+- **Failed Insertion**: the confirmation shown above the input field says that the Insertion failed; nothing is copied to the clipboard instead
+- **User Feedback**: the same confirmation follows a successful Insertion and offers Undo
 - **Undo Support**: Allow users to easily remove or modify inserted content
 
 ### Storage Management

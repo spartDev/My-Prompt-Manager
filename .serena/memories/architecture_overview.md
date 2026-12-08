@@ -3,7 +3,7 @@
 ## Three-Context System
 
 ### 1. Extension UI (Popup & Side Panel)
-- **Technology**: React 18 + TypeScript + Tailwind CSS
+- **Technology**: React + TypeScript + Tailwind CSS (versions in `package.json`)
 - **Entry Points**: `src/popup.tsx`, `src/sidepanel.tsx`
 - **Shared Component Tree**: Via `src/App.tsx`
 - **State Management**: React contexts and custom hooks
@@ -15,8 +15,8 @@
 - **Core Components**:
   - `PromptLibraryInjector`: Main orchestration
   - `PlatformManager`: Strategy selection
-  - `InsertionManager`: Text insertion coordination
-  - `StorageManager`: Singleton storage wrapper
+  - `PlatformInsertionManager` (`src/content/core/insertion-manager.ts`): Text insertion coordination
+  - `getPrompts()` (`src/content/utils/storage.ts`): reads the Prompts through the shared `readPrompts()`; the content script does not load `StorageManager`
 
 ### 3. Background Service Worker
 - **Purpose**: Side panel API and tab management
@@ -34,10 +34,8 @@ Chrome Storage API ← → StorageManager (singleton)
 
 ## Content Script Strategy Pattern
 - `PlatformManager` detects current site
-- Each platform extends `BaseStrategy`:
-  - `ClaudeStrategy` (Priority 100)
-  - `ChatGPTStrategy` (Priority 90)  
-  - `PerplexityStrategy` (Priority 80)
+- Each platform extends `PlatformStrategy` (`src/content/platforms/base-strategy.ts`):
+  - The built-in Platforms are the entries of `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`), each with its `priority` and `strategyClass`
   - `DefaultStrategy` (Fallback)
 - Strategies handle DOM manipulation and text insertion
 - `UIElementFactory` creates platform-specific icons
@@ -45,5 +43,5 @@ Chrome Storage API ← → StorageManager (singleton)
 ## Critical Services
 - **StorageManager**: Singleton with mutex locking for concurrent operations
 - **PromptManager**: Validation, sorting, duplicate detection (Levenshtein distance)
-- **InsertionManager**: Platform-agnostic text insertion coordination
+- **PlatformInsertionManager**: Platform-agnostic text insertion coordination
 - **EventManager**: Centralized event listener management with cleanup

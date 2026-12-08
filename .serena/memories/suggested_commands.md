@@ -15,8 +15,11 @@ npm run test:coverage # Generate test coverage report
 ```
 
 ## Code Quality Commands (MANDATORY)
+The gates of `AGENTS.md` ("Done means green"): `npm test && npm run lint && npm run lint:changed && npm run typecheck`, and, for a change to `src/content`, `npm run live:check` (`docs/TESTING.md`).
 ```bash
-npm run lint         # Run Biome lint checks
+npm run lint         # Run Biome lint checks (tolerates the warnings main already has)
+npm run lint:changed # Fail on any Biome warning in a file the branch changes, old ones included
+npm run typecheck    # TypeScript type checking
 npm run lint:fix     # Fix Biome lint issues automatically
 ```
 

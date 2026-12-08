@@ -4,12 +4,17 @@ This directory contains comprehensive CI/CD workflows for the Chrome Extension p
 
 ## 🚨 Quality Gate Enforcement
 
-All workflows enforce the **MANDATORY** requirements from `CLAUDE.md`:
+The pull request checks (`pr-checks.yml`) run:
+- ✅ **TypeScript strict type checking** (`npm run typecheck`)
 - ✅ **Zero tolerance** for linting errors (`npm run lint`)
-- ✅ **All tests must pass** (`npm test`)
-- ✅ **Build verification** for Chrome extension
-- ✅ **Security scanning** with `npm audit`
+- ✅ **All tests must pass** (`npm test`, on Node 22.x and 24.x)
+- ✅ **Coverage threshold** (`npm run test:coverage`, on Node 22.x)
+- ✅ **Build verification** for Chrome extension (`npm run build`, `npm run package`)
+- ✅ **Playwright end-to-end suite** must pass (`npm run test:e2e`)
+- ✅ **Security scanning** with `npm audit` (`node scripts/audit.mjs`), dependency review and the manifest check
 - ✅ **Workflow files pass zizmor** (`uvx zizmor .github/workflows`)
+
+Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not run them: `npm run lint:changed`, and `npm run live:check` for a change to `src/content`.
 
 ## 📋 Available Workflows
 
@@ -110,13 +115,14 @@ To try a change to `release.yml`: `gh workflow run release.yml --ref <branch>` (
 
 ```bash
 # Test all commands used in workflows
+npm run typecheck     # Must pass - TypeScript strict mode
 npm run lint          # Must pass with zero errors
 npm test             # All tests must pass
-npm run test:coverage # Generate coverage reports
+npm run test:coverage # Generate coverage reports; fails under the coverage threshold
 npm run build        # Production build
 npm run package      # Chrome extension packaging
+npm run test:e2e     # Playwright end-to-end suite (~25 min in CI)
 node scripts/audit.mjs # Security check: npm audit at moderate, minus the waivers
-npm run lint:renovate # Validate renovate.json (pinned Renovate, via npx)
 uvx zizmor .github/workflows # Workflow lint (zizmor, via uv)
 ```
 
@@ -189,14 +195,14 @@ gh api repos/spartDev/My-Prompt-Manager/branches/main/protection \
 
 **Regular Updates**:
 - Node.js version updates in `env.NODE_VERSION` (currently 22.x LTS)
-- Matrix testing versions (currently 22.x LTS + 24.x latest)
-- Action version updates (`@v4`, `@v3`)
+- Matrix testing versions (currently 22.x and 24.x)
+- Renovate bumps each action's commit SHA (its release in the comment)
 - Security policy adjustments
 - Performance optimizations
 
 **Troubleshooting**:
 - Check workflow logs in GitHub Actions tab
-- Verify local commands work: `npm test && npm run lint`
+- Verify local commands work: `npm run typecheck && npm run lint && npm test`, then the command of the job that failed (`npm run test:coverage`, `npm run build`, `npm run test:e2e`, `node scripts/audit.mjs`)
 - Ensure `package.json` version consistency for releases
 - Review artifact uploads for size/content issues
 
