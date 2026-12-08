@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 const SCRIPT = path.resolve(__dirname, '..', 'pr-review.sh');
 // /bin/bash is bash 3.2 on macOS, the oldest bash the script must run under
@@ -367,12 +367,22 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
     });
 
+    // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <details>, though a Unicode case folding reads one
+    it('with --all, reads a person\'s text past a <detailſ>, which GitHub shows as text and does not fold', () => {
+      fakeGh({ pages: [[personThread(4, '<detailſ>\n\nRename this to `promptCount`.\n\n</detailſ>')]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
     it.each([
       { block: 'a block a <summary> line opens after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<summary>Why</summary>', '`</details><!-- ` -->'] },
       { block: 'a lone <picture> line after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '`</details><!-- ` -->'] },
       { block: 'nothing: the <picture> line continues a paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '<picture>', '`</details>` is code here.', '', '</details>'] },
       // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <section>, though a Unicode case folding reads one
       { block: 'nothing: <ſection> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<ſection>', '`</details>` is code here.', '', '</details>'] },
+      // Nor does the Kelvin sign (U+212A), which folds to a k, make a <blockquote>, or the sharp s, which folds to ss, an <address>
+      { block: 'nothing: <bloc\u212Aquote> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<bloc\u212Aquote>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: <addreß> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<addreß>', '`</details>` is code here.', '', '</details>'] },
     ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
       fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
 
@@ -393,6 +403,8 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { fold: 'a <details open> block, which GitHub shows expanded', body: '<details open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>', title: 'Repro' },
       { fold: 'a folded block inside a <details open> one', body: '<details open>\n\n<details>\n<summary>Log</summary>\n\nThe failing run.\n\n</details>\n\nPaste twice, then save.\n\n</details>', title: 'Paste twice, then save.' },
       { fold: 'a <details open> block inside a folded one', body: '<details>\n<summary>Log</summary>\n\n<details open>\n\nThe failing run.\n\n</details>\n\n</details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+      // GitHub reads a tag's name in ASCII letters of any case
+      { fold: 'a folded block opened by <DETAILS> and closed by </Details>', body: '<DETAILS>\n<summary>Log</summary>\n\nThe failing run.\n\n</Details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
     ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
@@ -500,44 +512,66 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
     /** A person's comment of `count` lines, each `line`: what --all lists it as, and the comment. */
     const lines = (line: string, count: number) => ({ title: line, body: Array.from({ length: count }, () => line).join('\n') });
 
-    /** How long --all takes to list `comment`, in ms, or Infinity when it is stopped at `limitMs`. */
-    const timeListing = ({ title, body }: ReturnType<typeof lines>, limitMs?: number) =>
-      new Promise<number>((resolve, reject) => {
-        fakeGh({ pages: [[personThread(4, body)]] });
-        const start = performance.now();
-        // In a process group of its own, killed whole: bash killed alone would leave its jq running
-        const child = spawn(BASH, [SCRIPT, '--all', '606'], {
-          detached: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
-          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-        });
-        let stdout = '';
-        child.stdout.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString();
-        });
-        const stop = () => {
-          try {
-            process.kill(-(child.pid as number), 'SIGKILL');
-          } catch {
-            // It ended meanwhile
-          }
-        };
-        const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
-        child.on('error', reject);
-        child.on('close', (status) => {
-          const elapsed = performance.now() - start;
-          clearTimeout(timer);
-          if (status === null) {
-            resolve(Infinity);
-          } else if (status === 0 && stdout === `4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`) {
-            resolve(elapsed);
-          } else {
-            reject(new Error(`--all exited ${status} and printed ${JSON.stringify(stdout)}`));
-          }
-        });
+    /**
+     * Times the listings of the test that calls it. Each runs in a process group of its own, killed whole: bash killed alone would leave
+     * its jq running. That group is in a session of its own, which outlives the Vitest worker, so when the test ends, passed, failed or
+     * timed out, the listing still running is killed. A test that timed out runs on: no listing starts once it has ended.
+     */
+    const listingTimer = () => {
+      let ended = false;
+      let group: number | undefined;
+      const stop = () => {
+        if (group === undefined) {
+          return;
+        }
+        try {
+          process.kill(-group, 'SIGKILL');
+        } catch {
+          // It ended meanwhile
+        }
+      };
+      onTestFinished(() => {
+        ended = true;
+        stop();
       });
+      /** How long --all takes to list `comment`, in ms, or Infinity when it is stopped at `limitMs` or by the end of the test. */
+      return ({ title, body }: ReturnType<typeof lines>, limitMs?: number) =>
+        new Promise<number>((resolve, reject) => {
+          if (ended) {
+            reject(new Error('The test has ended: no listing starts after it'));
+            return;
+          }
+          fakeGh({ pages: [[personThread(4, body)]] });
+          const start = performance.now();
+          const child = spawn(BASH, [SCRIPT, '--all', '606'], {
+            detached: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          });
+          group = child.pid;
+          let stdout = '';
+          child.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString();
+          });
+          const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
+          child.on('error', reject);
+          child.on('close', (status) => {
+            const elapsed = performance.now() - start;
+            clearTimeout(timer);
+            group = undefined;
+            if (status === null) {
+              resolve(Infinity);
+            } else if (status === 0 && stdout === `4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`) {
+              resolve(elapsed);
+            } else {
+              reject(new Error(`--all exited ${status} and printed ${JSON.stringify(stdout)}`));
+            }
+          });
+        });
+    };
 
     const expectListingRatioUnder = async (limit: number, measured: ReturnType<typeof lines>, baseline: ReturnType<typeof lines>) => {
+      const timeListing = listingTimer();
       let lowest = Infinity;
       for (let attempt = 0; attempt < 3 && lowest >= limit; attempt++) {
         const fastest = { measured: Infinity, baseline: Infinity };
@@ -565,9 +599,14 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
     }, TIME_TEST_LIMIT_MS);
 
     it('lists 10,000 lines in under 25 times the time of 1,000: a time that grows with the lines, not with their square', async () => {
-      // 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s, and 0.10 to 0.28 s, mostly the start of bash and jq).
-      // On main before My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of
-      // 153 to 163. A time in the square of the lines makes 100 here
+      // A time that grows with the lines makes 10 at most here, less the more the start of bash and jq, the same on both
+      // sides, weighs; a time in their square makes 100. On macOS, 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s,
+      // and 0.10 to 0.28 s, mostly that start). CI runs Ubuntu 26.04, bash 5.3.9 and jq 1.8.1, where that start weighs
+      // little: in an ubuntu:26.04 container (arm64, 2 CPUs) the fastest of 5 took 50 to 52 ms for 1,000 lines and 407
+      // to 427 ms for 10,000. So the ratio sits near 10, and noise takes it past: the lowest of each run was 6.8 to 18.7
+      // over 20 runs at host loads of 25 to 100, and 4.7 to 23.5 over 10 runs with two busy loops on those CPUs. One
+      // first attempt reached 26.5; its second gave 17.3. On main before My-Prompt-Manager-kfni, past 25 at each
+      // attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
       await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
     }, TIME_TEST_LIMIT_MS);
   });

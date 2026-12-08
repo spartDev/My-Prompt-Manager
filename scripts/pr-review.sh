@@ -90,9 +90,9 @@ list() {
     # The text a reader sees, line by line, outside code blocks, HTML comments and folded <details>
     # blocks (CodeRabbit folds its analysis and its prompt for agents). Each rule below is what
     # GitHub renders, checked through its Markdown API (POST /markdown, mode gfm) on 2026-12-08:
-    # - <details> and </details> fold wherever they stand on a line, not only at its start: the text
-    #   before an opening tag shows, and so does the text after a closing one. <details open> shows
-    #   what it holds, unless a folded block holds it.
+    # - <details> and </details>, in ASCII letters of any case, fold wherever they stand on a line, not
+    #   only at its start: the text before an opening tag shows, and so does the text after a closing
+    #   one. <details open> shows what it holds, unless a folded block holds it.
     # - A tag inside a code span, a fenced code block (``` or ~~~, closed by a fence of the same
     #   character at least as long) or an HTML comment is text, and so is a tag whose < a backslash
     #   escapes. Of a fenced code block, only its opening fence is kept, as a marker.
@@ -113,7 +113,8 @@ list() {
     #   in the paragraph;
     # - an HTML block that a lone tag starts after a heading or after a line of comment alone;
     # - a <details> opened mid-line in a heading or a table cell, which GitHub closes where that
-    #   heading or cell ends.
+    #   heading or cell ends;
+    # - a Unicode space (U+00A0, U+3000...): the \s of jq matches it, GitHub only ASCII whitespace.
     def CODE_SPAN: "(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\\k<ticks>(?!`)";
     def ESCAPE: "\\\\(?<char>[!-/:-@\\[-`{-~])";
     def FENCE: "^[\\s>]*(?<run>`{3,}(?=[^`]*$)|~{3,})";
@@ -124,8 +125,10 @@ list() {
     def BLOCK_TAGS: " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param section source summary table tbody td tfoot th thead title tr track ul ";
     def block_tag: (capture(OPENING_TAG).name // "" | ascii_downcase) as $name | $name != "" and (BLOCK_TAGS | contains(" \($name) "));
     def LONE_TAG: "^[\\s>]*(?:<(?!(?i:pre|script|style|textarea)(?:[\\s/>]|$))[A-Za-z][A-Za-z0-9-]*(?:\\s[^>]*)?/?>|</[A-Za-z][A-Za-z0-9-]*\\s*>)\\s*$";
-    # A comment, closed on the line or not, or a <details> tag.
-    def FOLD_OR_COMMENT: "<!--(?:.*?-->)?|<(?<close>/?)(?i:details)(?=[\\s/>])[^>]*>";
+    # A comment, closed on the line or not, or a <details> tag: its name in ASCII letters of either
+    # case, not matched with (?i:), whose Unicode case folding reads <detailſ>, with the long s
+    # (U+017F), as a <details> that GitHub shows as text.
+    def FOLD_OR_COMMENT: "<!--(?:.*?-->)?|<(?<close>/?)[Dd][Ee][Tt][Aa][Ii][Ll][Ss](?=[\\s/>])[^>]*>";
 
     # Reads $s, a line of markup or what follows the end of a comment on it ($start false): adds
     # its text outside folded blocks and comments to .out, and carries the open <details> blocks
