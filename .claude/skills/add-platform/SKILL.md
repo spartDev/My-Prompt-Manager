@@ -12,8 +12,8 @@ This skill guides you through adding support for new AI platforms (like Gemini, 
 Adding a new platform is a **10-step workflow** built on the centralized configuration in `src/config/platforms.ts`.
 
 **Architecture Pattern:** Strategy Pattern + Centralized Configuration
-- Each platform has a strategy class extending `PlatformStrategy`
-- All platforms are registered in `src/config/platforms.ts`
+- Each platform has a strategy class extending `PlatformStrategy` (`src/content/platforms/base-strategy.ts`), or `ReactPlatformStrategy` for a textarea that React controls, and implementing `canHandle()`, `insert()` and `getSelectors()`
+- The strategy is registered in `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`), and the Platform in `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`)
 - Platform detection, injection, and insertion are handled automatically
 
 ## Prerequisites
@@ -40,7 +40,8 @@ document.querySelectorAll('[role="textbox"]')
 **What to find:**
 - CSS selector for the text input element
 - The composer around the input element, and the elements of its Toolbar the icon can sit next to, by what they are for: a `data-testid`, a custom element, an ARIA label, a button `type`
-- Input element type: a `textarea` or a `contenteditable` element. The input field of a built-in Platform must be one of the two: `PlatformManager.getAllSelectors()` narrows every selector with `platformFieldSelector()` (`src/content/platforms/platform-field.ts`) to the textareas and editable elements it names, so a selector that only finds an `<input>`, a `[role="textbox"]` div without `contenteditable`, or an editor inside a shadow root or an iframe matches nothing, and the extension silently shows no Prompts button. `npm run live:check` and `npm run composers:capture` narrow the Platform's `selectors` with the same helper, so they never find an element this rule rejects. An input field of another kind needs a change to that rule first, not a selector
+- Input element type: a `textarea` or a `contenteditable` element. The input field of a built-in Platform must be one of the two: `PlatformManager.getAllSelectors()` narrows every selector with `platformFieldSelector()` (`src/content/platforms/platform-field.ts`) to the textareas and editable elements it names, so a selector that only finds an `<input>` or a `[role="textbox"]` div without `contenteditable` matches nothing, and the extension silently shows no Prompts button. `npm run live:check` and `npm run composers:capture` look for the editor with the selectors the extension uses, those of the Platform's strategy then `DefaultStrategy`'s, narrowed with the same helper (`editorSelectorsOf()` in `scripts/capture-composers.ts`), so they never find an element this rule rejects. An input field of another kind needs a change to that rule first, not a selector
+- Where the input field is: in the page's own document. The injector looks for it with `document.querySelectorAll()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`), which never enters a shadow root, and the content script runs in the top frame alone (`"all_frames": false` in `manifest.json`), so it never reads an iframe's document. The Prompts button never reaches a field inside a shadow root or an iframe, whatever its selector and its strategy; `//` can, in a textarea of an open shadow root while no other field is detected (`triggerField()` follows `event.composedPath()`), and that is not something to build on. The injector's lookup needs a change first (for a cross-origin iframe, the content script would also have to run in that frame). Until then the Platform gets no Prompts button, or `DefaultStrategy`'s generic selectors put it on another visible field of the page: `textarea`, `div[contenteditable="true"]`, and `[role="textbox"]`, which on a built-in Platform keeps any element of that role with a `contenteditable` other than `false` (a `<div contenteditable="plaintext-only" role="textbox">` too)
 
 **Common patterns:**
 - ChatGPT: `textarea[data-testid="chat-input"]`
@@ -191,14 +192,6 @@ export class YourPlatformStrategy extends PlatformStrategy {
 
 ### Step 4: Register the Strategy
 
-**File:** `src/content/platforms/index.ts`
-
-**Action:** Add export for your strategy:
-
-```typescript
-export { YourPlatformStrategy } from './yourplatform-strategy';
-```
-
 **File:** `src/content/platforms/strategy-constructors.ts`
 
 **Action:** Import it and add it to `STRATEGY_CONSTRUCTORS`, under the `strategyClass` name you gave it in `platforms.ts`. The manager builds its registry from that map and the platform config, and adds `DefaultStrategy` as the fallback itself:
@@ -212,6 +205,16 @@ export const STRATEGY_CONSTRUCTORS: Record<string, new (hostname?: string) => Pl
   'DefaultStrategy': DefaultStrategy
 };
 ```
+
+**File:** `src/content/platforms/index.ts`
+
+**Action:** Re-export it beside the other strategies:
+
+```typescript
+export { YourPlatformStrategy } from './yourplatform-strategy';
+```
+
+The registration is `STRATEGY_CONSTRUCTORS` alone: nothing in `src/` imports the strategies through this index.
 
 ### Step 5: Update Manifest Permissions
 
@@ -331,10 +334,13 @@ npm run build
 localStorage.setItem('prompt-library-debug', 'true');
 // Then reload the page
 
-// Check debug interface:
-console.log(window.__promptLibraryDebug?.strategies);
-console.log(window.__promptLibraryDebug?.activeStrategy);
-console.log(window.__promptLibraryDebug?.foundElements);
+// The debug interface (src/content/index.ts) lives in the content script's isolated world:
+// pick the extension's context in the console's menu of contexts first
+window.__promptLibraryDebug?.isInitialized(); // is the content script running?
+window.__promptLibraryDebug?.getInstance();   // the injector, and through it the platform manager and its strategies
+window.__promptLibraryDebug?.reinitialize();  // clean up, then start again
+window.__promptLibraryDebug?.cleanup();       // remove the button and stop
+window.__promptLibraryDebug?.getLogger();     // error, warn, info, debug
 ```
 
 ### Step 8: Run Automated Tests
@@ -411,17 +417,23 @@ export const YourPlatformIcon: React.FC<{ className?: string; disabled?: boolean
 **Symptoms:** Icon doesn't show up on the platform
 
 **Solutions:**
-1. Check `canHandle()` returns true for your domain
-2. Verify selectors match actual DOM elements using DevTools
+1. `canHandle()` does not decide whether the button shows: it only picks the strategy that inserts and undoes (`PlatformManager.findBestStrategy()`). The button shows when the host is in `manifest.json`, the Platform is on in Settings, the page is not one of its `pagesWithoutComposer`, and a selector of `getAllSelectors()` finds a visible field (item 2). `createIcon()` only chooses the icon: a strategy that returns null gets DefaultStrategy's floating one; only one that throws stops the button. To show no button on a page, use `pagesWithoutComposer`
+2. Verify selectors match actual DOM elements using DevTools, and that the element they find is a textarea or an editable element in the page's own document: `getAllSelectors()` drops any other element, and the injector never looks inside a shadow root or an iframe (Step 1). A selector DevTools finds on an `<input>` or a `[role="textbox"]` div without `contenteditable` still gives no button
 3. Ensure strategy is registered in `strategy-constructors.ts`
 4. Check browser console for injection errors
 5. Verify hostname in `platforms.ts` matches exactly
 
 **Debug:**
 ```javascript
-// In browser console:
+// In the browser console, on the top frame:
 document.querySelectorAll('your-selector-here')
-window.__promptLibraryDebug?.strategies
+// The elements the extension can take, with its own rule (platformFieldSelector()) inside the selector.
+// It takes the first visible one, in the order of getAllSelectors() (the strategy's selectors, then
+// DefaultStrategy's); visible is a nonzero box and not display: none (isElementVisible() in
+// src/content/core/injector.ts), so a display:none textarea this lists is skipped:
+document.querySelectorAll(':is(your-selector-here):is(textarea, [contenteditable]:not([contenteditable="false"]))')
+// From the extension's context of the console (its menu of contexts): is the content script running?
+window.__promptLibraryDebug?.isInitialized()
 ```
 
 ### Pitfall 2: Button Appears in Wrong Location
@@ -529,39 +541,38 @@ describe('insert', () => {
 
 ### Pattern 1: React-Based Platforms
 
-For platforms using React, you may need to trigger React's internal event system:
+When the input field is a textarea that React controls, extend `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) and insert with its `insertIntoReactTextarea()`. It puts the Prompt where the caret is, in place of the text selected there (`insertIntoTextControl()`), through the native value setter so React sees the change, then dispatches `input` and `change`. Never write the whole value of the field yourself: the text around the caret would be lost (CONTEXT.md, Insertion). `canHandle()` checks `element.tagName === 'TEXTAREA'`, unlike Step 3's, so a contenteditable falls to `DefaultStrategy` rather than to this `insert()`, which refuses it. `src/content/platforms/copilot-strategy.ts` is the real one. Of Step 6's tests, the contenteditable one changes with this pattern: `canHandle()` returns false for the div and `insert()` returns `success: false`, so test those two instead of the inserted text; the others hold as written.
 
 ```typescript
-private _setReactValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    window.HTMLTextAreaElement.prototype,
-    'value'
-  )?.set;
+import { getPlatformById } from '../../config/platforms';
+import type { InsertionResult } from '../types/index';
+import type { UIElementFactory } from '../ui/element-factory';
+import { ReactPlatformStrategy } from './react-platform-strategy';
 
-  if (nativeInputValueSetter) {
-    nativeInputValueSetter.call(element, value);
-    element.dispatchEvent(new Event('input', { bubbles: true }));
+export class YourPlatformStrategy extends ReactPlatformStrategy {
+  // constructor, getSelectors() and createIcon() as in Step 3
+
+  // The textarea alone: another element falls to DefaultStrategy instead of being refused below
+  canHandle(element: HTMLElement): boolean {
+    return this.hostname === getPlatformById('yourplatform')?.hostname && element.tagName === 'TEXTAREA';
   }
-}
-```
 
-### Pattern 2: Shadow DOM Elements
-
-For platforms using Shadow DOM:
-
-```typescript
-getSelectors(): string[] {
-  // Check for shadow DOM
-  const shadowHost = document.querySelector('your-shadow-host');
-  if (shadowHost?.shadowRoot) {
-    const shadowInput = shadowHost.shadowRoot.querySelector('textarea');
-    if (shadowInput) {
-      return []; // Handle separately
+  insert(element: HTMLElement, content: string): Promise<InsertionResult> {
+    const validation = this.validateContent(content);
+    if (!validation.valid) {
+      return Promise.resolve({ success: false, error: validation.error });
     }
+    if (!(element instanceof HTMLTextAreaElement)) {
+      return Promise.resolve({ success: false, error: 'Unsupported element type' });
+    }
+    return this.insertIntoReactTextarea(element, content, 'YourPlatform React', 'yourplatform-textarea');
   }
-  return this.config?.selectors || [];
 }
 ```
+
+### Pattern 2: An Input Field in a Shadow Root or an Iframe
+
+No selector can find such a field today. The injector finds the input field with `document.querySelectorAll()` over the selectors of `PlatformManager.getAllSelectors()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`): that never enters a shadow root, and the content script does not run in iframes (`"all_frames": false` in `manifest.json`). The Prompts button never reaches such a field; `//` can, in a textarea of an open shadow root while no other field is detected (`triggerField()` follows `event.composedPath()`), and that is not something to build on. A `getSelectors()` that returns `[]` hands the field to nothing: the Platform is left with `DefaultStrategy`'s selectors, which find no field, and no button shows, or find another visible field of the page and put the button there. The injector's lookup has to change first, a change to `src/content/core` with its own ticket, not to a strategy (Step 1).
 
 ### Pattern 3: Dynamic Input Elements
 
