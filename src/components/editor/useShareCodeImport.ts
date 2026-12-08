@@ -16,7 +16,8 @@ export interface ShareCodeImport {
   reset: () => void;
 }
 
-const DEBOUNCE_MS = 300;
+/** How long the code must stay unchanged before it is opened */
+export const SHARE_CODE_DEBOUNCE_MS = 300;
 
 /**
  * Opens a Share code as the user pastes it. Decoding only parses; whether the text may enter the
@@ -93,7 +94,7 @@ export function useShareCodeImport(onOpened?: (decoded: SharedPromptData) => voi
       } finally {
         setValidating(false);
       }
-    }, DEBOUNCE_MS);
+    }, SHARE_CODE_DEBOUNCE_MS);
   }, [clearTimer]);
 
   return { code, setCode, decoded, error, validating, reset };
