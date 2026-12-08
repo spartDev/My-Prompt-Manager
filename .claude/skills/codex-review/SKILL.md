@@ -65,7 +65,7 @@ For each finding the user approved, in turn:
 
 Then once for the round, when every fix has its commit. A round with no fix, replies only, skips this step:
 
-3. Run `npm test && npm run lint && npm run lint:changed && npm run typecheck`, then push: one push for the round. Each push starts the checks again (about half an hour to `✅ Quality Gate Summary`) and a CodeRabbit review, of which the free ones run out, and Codex has to be asked for the new head (step 5).
+3. Run `npm test && npm run lint && npm run lint:changed && npm run typecheck`, then push: one push for the round. Each push starts the checks again (about 17 minutes to `✅ Quality Gate Summary`) and a CodeRabbit review, of which the free ones run out, and Codex has to be asked for the new head (step 5).
 
 Then for each finding again:
 
