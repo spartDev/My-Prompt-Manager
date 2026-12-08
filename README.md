@@ -219,7 +219,7 @@ src/content/
 - **Factory Pattern:** UI element creation
 - **Observer Pattern:** Event management and state synchronization
 - **Module Pattern:** TypeScript module organization
-- **Singleton Pattern:** Platform manager instance
+- **Singleton Pattern:** `StorageManager`, `PromptManager` and `UsageTracker`, which the content script never loads; the content script's own three singletons are in `.serena/memories/code_style_conventions.md` (Content Script Patterns)
 
 ## 📖 User Guide
 

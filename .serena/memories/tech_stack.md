@@ -29,7 +29,7 @@ Versions are not listed here: read them from `package.json` (dependencies and de
 - **Strategy Pattern**: Platform-specific implementations
 - **Factory Pattern**: UI element creation
 - **Observer Pattern**: Event management and DOM mutations
-- **Singleton Pattern**: `StorageManager` and `PromptManager`, which the content script never loads
+- **Singleton Pattern**: `StorageManager`, `PromptManager` and `UsageTracker`, which the content script never loads; the content script's own three singletons are in `.serena/memories/code_style_conventions.md` (Content Script Patterns)
 - **Module Pattern**: TypeScript module organization
 
 ## Build System
