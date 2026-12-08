@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,7 +6,8 @@ import App from '../../App';
 import { useUsageStats } from '../../hooks/useUsageStats';
 import { onLibraryReviewRequested, takePendingLibraryReview } from '../../services/libraryReview';
 import { getChromeMock, getMockStorageManager } from '../../test/mocks';
-import type { Category } from '../../types';
+import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import type { Category, Prompt } from '../../types';
 import type { UsageStats, UseUsageStatsReturn } from '../../types/hooks';
 
 // Mock the useUsageStats hook
@@ -145,6 +146,137 @@ describe('App analytics integration', () => {
 
       await waitFor(() => { expect(screen.queryByRole('button', { name: 'Edit Used since' })).not.toBeInTheDocument(); });
       expect(screen.getByRole('button', { name: 'Edit Never inserted' })).toBeInTheDocument();
+    });
+  });
+
+  // My-Prompt-Manager-xhtx: Review leaves with Analytics, and the Library filter was disabled while the
+  // read Review starts ran, so its pill could not take the keyboard: it was on the document until the
+  // read ended, and stayed there over Error Loading Data when the read failed. The review filter's pill
+  // now takes it in the commit that shows the Library, while the read runs
+  describe('the keyboard after a review (My-Prompt-Manager-xhtx)', () => {
+    const now = Date.now();
+    const used: Prompt = { id: 'p1', title: 'Used', content: 'One', category: 'Work', createdAt: now, updatedAt: now, usageCount: 2 };
+    const idle: Prompt = { id: 'p2', title: 'Never inserted', content: 'Two', category: 'Work', createdAt: now, updatedAt: now, usageCount: 0 };
+
+    /** The next read of the Prompts, held until the test ends it */
+    const heldRead = (): { succeed: (prompts: Prompt[]) => Promise<void>; fail: (message: string) => Promise<void> } => {
+      let resolve: (prompts: Prompt[]) => void = () => undefined;
+      let reject: (error: Error) => void = () => undefined;
+      getMockStorageManager().getPrompts.mockImplementationOnce(() => new Promise<Prompt[]>((resolveRead, rejectRead) => { resolve = resolveRead; reject = rejectRead; }));
+      return {
+        succeed: async (prompts) => { await act(async () => { resolve(prompts); }); },
+        fail: async (message) => { await act(async () => { reject(new Error(message)); }); }
+      };
+    };
+
+    /** No commit since start() ended with the keyboard on the document */
+    const expectNeverOnTheDocument = (keyboard: KeyboardAtCommits): void => {
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    };
+
+    /** Analytics, the keyboard on Tidy up's Review of the Never used Prompts, as a keyboard user leaves it */
+    const openOnReview = async (keyboard: KeyboardAtCommits): Promise<void> => {
+      getMockStorageManager().getPrompts.mockResolvedValue([used, idle]);
+      mockUseUsageStats.mockReturnValue({
+        ...createMockReturn(),
+        history: [{ promptId: 'p1', timestamp: now, platform: 'claude', categoryId: null }],
+        prompts: [used, idle]
+      });
+      render(keyboard.wrap(<App />));
+      await screen.findByRole('heading', { name: /my prompt manager/i });
+      await userEvent.click(screen.getByRole('tab', { name: 'Analytics' }));
+      const review = await screen.findByRole('button', { name: 'Review the 1 prompt never used' });
+      act(() => { review.focus(); });
+    };
+
+    it('AC1: Enter on Review, its read held: the review filter\'s pill takes the keyboard in the commit that shows the Library, and keeps it, enabled, while the read runs; the read done, the Never used Prompts listed; never on the document at any commit', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await openOnReview(keyboard);
+      const read = heldRead();
+      keyboard.start();
+
+      await user.keyboard('{Enter}');
+
+      // The Library, its read under way
+      expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+      const pill = screen.getByRole('radio', { name: 'Never used' });
+      expect(pill).toBeChecked();
+      expect(pill).toBeEnabled();
+      expect(pill).toHaveFocus();
+
+      await read.succeed([{ ...used, usageCount: 3 }, idle]);
+
+      expect(await screen.findByRole('button', { name: 'Edit Never inserted' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Edit Used' })).not.toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'Never used' })).toHaveFocus();
+      expectNeverOnTheDocument(keyboard);
+    });
+
+    it('AC2: Enter on Review, its read refused: Error Loading Data, Try again with the keyboard in the commit that shows it; never on the document at any commit', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await openOnReview(keyboard);
+      const read = heldRead();
+      keyboard.start();
+
+      await user.keyboard('{Enter}');
+      await read.fail('Storage unavailable');
+
+      expect(await screen.findByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      expectNeverOnTheDocument(keyboard);
+    });
+
+    // Main lands here too, through the landing it keeps pending until the read ends. The pill now takes
+    // the keyboard during the read, and leaves with the Library filter when the read finds no Prompt:
+    // this guards that the keyboard still reaches the empty Library's main action
+    it('Enter on Review, its read finding every Prompt deleted from another surface: "Write your first prompt" takes the keyboard in the commit that shows the empty Library, never on the document from the read\'s end', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await openOnReview(keyboard);
+      const read = heldRead();
+      await user.keyboard('{Enter}');
+      keyboard.start();
+
+      await read.succeed([]);
+
+      const empty = await screen.findByTestId('library-empty');
+      expect(within(empty).getByRole('button', { name: /write your first prompt/i })).toHaveFocus();
+      expectNeverOnTheDocument(keyboard);
+    });
+
+    it.each([
+      { read: 'works', lands: 'the review filter\'s pill' },
+      { read: 'is refused', lands: 'Try again, on Error Loading Data' }
+    ] as const)('a review the side panel takes while a card\'s Copy has the keyboard, its read $read: the cards leave and the pill takes the keyboard while the read runs, then $lands has it; never on the document at any commit', async ({ read }) => {
+      getMockStorageManager().getPrompts.mockResolvedValue([used, idle]);
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<App context="sidepanel" />));
+      const copy = (await screen.findAllByRole('button', { name: /^Copy content of / }))[0];
+      act(() => { copy.focus(); });
+      const held = heldRead();
+      mockTakePendingLibraryReview.mockResolvedValueOnce({ kind: 'neverUsed' });
+      const requested = mockOnLibraryReviewRequested.mock.calls.at(-1)?.[0];
+      keyboard.start();
+
+      await act(async () => { requested?.(); });
+
+      // The read under way: the cards, and the Copy with them, have left
+      expect(screen.queryAllByTestId('prompt-card')).toHaveLength(0);
+      expect(screen.getByRole('radio', { name: 'Never used' })).toHaveFocus();
+
+      if (read === 'works') {
+        await held.succeed([used, idle]);
+        expect(await screen.findByRole('button', { name: 'Edit Never inserted' })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'Never used' })).toHaveFocus();
+      } else {
+        await held.fail('Storage unavailable');
+        expect(await screen.findByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      }
+      expectNeverOnTheDocument(keyboard);
     });
   });
 
