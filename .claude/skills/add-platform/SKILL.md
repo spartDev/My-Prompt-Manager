@@ -12,7 +12,7 @@ This skill guides you through adding support for new AI platforms (like Gemini, 
 Adding a new platform is a **10-step workflow** built on the centralized configuration in `src/config/platforms.ts`.
 
 **Architecture Pattern:** Strategy Pattern + Centralized Configuration
-- Each platform has a strategy class extending `PlatformStrategy` (`src/content/platforms/base-strategy.ts`), or `ReactPlatformStrategy` for a textarea that React controls, and implementing `canHandle()`, `insert()` and `getSelectors()`
+- Each platform has a strategy class extending one of three base classes, chosen in this order: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) for a Lexical editor, even on a React page; `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) for a textarea that React controls; `PlatformStrategy` (`src/content/platforms/base-strategy.ts`) otherwise. It implements `canHandle()`, `insert()` and `getSelectors()`; a `LexicalStrategy` subclass gets `insert()` from its base class
 - The strategy is registered in `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`), and the Platform in `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`)
 - Platform detection, injection, and insertion are handled automatically
 
@@ -118,6 +118,12 @@ Add the platform's row to the AI sites group of Settings, so users can turn the 
 
 **File:** `src/content/platforms/yourplatform-strategy.ts`
 
+**Choose the base class first**, asking in this order (`docs/PLATFORM_INTEGRATION.md`, Step 1: Choose Your Base Class):
+
+1. **A Lexical editor** (`data-lexical-editor` on the field), even on a React page → extend `LexicalStrategy`. It does the Insertion and Undo as a paste; give only the constructor, `canHandle()`, `getSelectors()` and `createIcon()`, as `src/content/platforms/perplexity-strategy.ts` does (Perplexity and M365 Copilot use it). Of Step 6's tests, the textarea one changes: `LexicalStrategy` reports a textarea Insertion as the strategy's name followed by `-value`, so it expects `yourplatform-value`, not `yourplatform-textarea`; test the paste into the editor the way `src/content/platforms/__tests__/perplexity-strategy.test.ts` does (`perplexity-paste`, and `perplexity-value` for a textarea). Never override `insert()` to make Step 6 pass.
+2. **A textarea that React controls** → extend `ReactPlatformStrategy`: see Pattern 1 (React-Based Platforms) under Advanced Patterns.
+3. **Neither** → extend `PlatformStrategy`, with the template below.
+
 **Action:** Create a new strategy class:
 
 ```typescript
@@ -188,7 +194,7 @@ export class YourPlatformStrategy extends PlatformStrategy {
 }
 ```
 
-**Reference Example:** See `src/content/platforms/perplexity-strategy.ts` for a complete implementation with multiple fallback methods.
+**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`.
 
 ### Step 4: Register the Strategy
 
@@ -231,7 +237,7 @@ The registration is `STRATEGY_CONSTRUCTORS` alone: nothing in `src/` imports the
 **Action:** Create comprehensive tests:
 
 ```typescript
-import { describe, it, expect, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { YourPlatformStrategy } from '../yourplatform-strategy';
 
 describe('YourPlatformStrategy', () => {
@@ -371,7 +377,7 @@ When a Platform's bar has no room for the label, `fitPromptsPill()` shrinks the 
 
 Save a sanitized copy of the Platform's live composer in `tests/fixtures/composers/`, named after the Platform id, as `tests/fixtures/composers/claude.html` is (strip user content and tokens), and add `'yourplatform'` to the `it.each` list of `src/content/core/__tests__/icon-placement-chains.test.ts`, which checks that the chain resolves its first anchor on that fixture.
 
-Add a stand-in page for the Platform to `tests/e2e/fixtures/platform-pages.ts` (its input field and its action bar), so `tests/e2e/content/prompt-selector.spec.ts` and `tests/e2e/content/prompt-insertion.spec.ts` (the `//` trigger, the confirmation, Undo) run the whole flow on it. An Insertion goes where the caret is: add the Platform to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and its stand-in page to `PLATFORM_FIXTURES`, which `tests/e2e/content/caret-insertion.spec.ts` runs on, to prove the text before and after the caret stays. Undo goes through `restore()` of the base strategy, which replaces the whole field; override it when the Platform's editor does not take `execCommand`, or takes it without putting the whole draft back (Perplexity's Lexical editor drops the line breaks, so `PerplexityStrategy.restore()` pastes the draft instead).
+Add a stand-in page for the Platform to `tests/e2e/fixtures/platform-pages.ts` (its input field and its action bar), so `tests/e2e/content/prompt-selector.spec.ts` and `tests/e2e/content/prompt-insertion.spec.ts` (the `//` trigger, the confirmation, Undo) run the whole flow on it. An Insertion goes where the caret is: add the Platform to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and its stand-in page to `PLATFORM_FIXTURES`, which `tests/e2e/content/caret-insertion.spec.ts` runs on, to prove the text before and after the caret stays. Undo goes through `restore()` of the base strategy, which replaces the whole field; override it when the Platform's editor does not take `execCommand`, or takes it without putting the whole draft back (a Lexical editor drops the line breaks, so `LexicalStrategy.restore()`, which Perplexity and M365 Copilot inherit, pastes the draft instead).
 
 #### The Platform's icon in Settings (React component)
 
@@ -572,7 +578,7 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
 
 ### Pattern 2: An Input Field in a Shadow Root or an Iframe
 
-No selector can find such a field today. The injector finds the input field with `document.querySelectorAll()` over the selectors of `PlatformManager.getAllSelectors()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`): that never enters a shadow root, and the content script does not run in iframes (`"all_frames": false` in `manifest.json`). The Prompts button never reaches such a field; `//` can, in a textarea of an open shadow root while no other field is detected (`triggerField()` follows `event.composedPath()`), and that is not something to build on. A `getSelectors()` that returns `[]` hands the field to nothing: the Platform is left with `DefaultStrategy`'s selectors, which find no field, and no button shows, or find another visible field of the page and put the button there. The injector's lookup has to change first, a change to `src/content/core` with its own ticket, not to a strategy (Step 1).
+No selector brings such a field into the injector's lookup today. The injector finds the input field with `document.querySelectorAll()` over the selectors of `PlatformManager.getAllSelectors()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`): that never enters a shadow root, and the content script does not run in iframes (`"all_frames": false` in `manifest.json`). The Prompts button never reaches such a field; `//` can, in a textarea of an open shadow root while no other field is detected (`triggerField()` follows `event.composedPath()`), and that is not something to build on. A `getSelectors()` that returns `[]` hands the field to nothing: the Platform is left with `DefaultStrategy`'s selectors, which find no field, and no button shows, or find another visible field of the page and put the button there. The injector's lookup has to change first, a change to `src/content/core` with its own ticket, not to a strategy (Step 1).
 
 ### Pattern 3: Dynamic Input Elements
 

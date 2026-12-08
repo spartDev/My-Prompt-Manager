@@ -81,22 +81,25 @@ My Prompt Manager is a Chrome extension built with a modular, extensible archite
 
 **Purpose**: Encapsulate platform-specific text insertion logic
 
-**Implementation**: Each AI platform (Claude, ChatGPT, Gemini, etc.) has a dedicated strategy class that extends `PlatformStrategy`.
+**Implementation**: Each AI platform (Claude, ChatGPT, Gemini, etc.) has a dedicated strategy class that extends one of three abstract base classes: `LexicalStrategy` when the input field is a Lexical editor (Perplexity, M365 Copilot), `ReactPlatformStrategy` when it is a textarea that React controls (Copilot), and `PlatformStrategy` itself otherwise (Claude, ChatGPT, Gemini, Mistral). `LexicalStrategy` and `ReactPlatformStrategy` both extend `PlatformStrategy`.
 
 **File Structure**:
 ```
 src/content/platforms/
-├── base-strategy.ts            # Abstract base class
-├── react-platform-strategy.ts  # React-specific base class
+├── base-strategy.ts            # PlatformStrategy, the abstract base class
+├── react-platform-strategy.ts  # ReactPlatformStrategy, abstract base class of a React textarea
+├── lexical-strategy.ts         # LexicalStrategy, abstract base class of a Lexical editor: Insertion and Undo as a paste
 ├── claude-strategy.ts          # Claude.ai implementation
 ├── chatgpt-strategy.ts         # ChatGPT implementation
 ├── gemini-strategy.ts          # Google Gemini implementation
 ├── mistral-strategy.ts         # Mistral.ai implementation
-├── lexical-strategy.ts         # Insertion and Undo of a Lexical editor (Perplexity, M365 Copilot), as a paste
-├── perplexity-strategy.ts      # Perplexity implementation
+├── perplexity-strategy.ts      # Perplexity (extends Lexical)
 ├── copilot-strategy.ts         # Microsoft Copilot (extends React)
 ├── m365copilot-strategy.ts     # M365 Copilot (extends Lexical)
 ├── default-strategy.ts         # Fallback for unknown sites
+├── platform-field.ts           # The rule every built-in Platform's input field follows: a textarea or an editable element
+├── strategy-constructors.ts    # STRATEGY_CONSTRUCTORS: strategyClass names to strategy classes
+├── index.ts                    # Re-exports the strategies
 └── platform-manager.ts         # Strategy orchestration
 ```
 
@@ -142,7 +145,7 @@ Where the icon goes is not a strategy's business: `PlatformManager.getIconPlacem
 
 **Purpose**: Provide shared functionality for React-based AI platforms
 
-**When to Use**: Platforms that use React for their input controls (e.g., Microsoft Copilot)
+**When to Use**: A textarea that React controls (e.g., Microsoft Copilot). A Lexical editor on a React page takes `LexicalStrategy` instead
 
 **Implementation**: `ReactPlatformStrategy` extends `PlatformStrategy` and provides:
 
@@ -188,28 +191,53 @@ export class CopilotStrategy extends ReactPlatformStrategy {
 - **Future Scalability**: Easy to add new React-based platforms
 - **Consistent Behavior**: All React platforms use same insertion logic
 
+#### Lexical Strategy (Specialized Base Class)
+
+**Purpose**: The Insertion and Undo of a Platform whose input field is a Lexical editor (`data-lexical-editor` on the field)
+
+**When to Use**: Perplexity and Microsoft 365 Copilot. Ask this first: a Lexical editor on a React page is still a Lexical editor.
+
+**Implementation**: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) extends `PlatformStrategy` and implements `insert()` and `restore()`:
+
+1. **Insertion**: a `paste` event whose `DataTransfer` carries only `text/plain`, where the caret is; Lexical lays the lines out itself. When nothing on the page takes the paste, the base strategy's `insertEditableText()` inserts instead; once the editor took it, the text is never written again by another path. A `<textarea>` or `<input>` takes the text through `insertIntoTextControl()`.
+2. **Undo**: `restore()` pastes the whole draft over everything a contenteditable field holds, so its line breaks come back too; any other field goes to the base strategy's `restore()`.
+
+A subclass gives only its constructor (name, priority, selectors), `canHandle()`, `getSelectors()` and `createIcon()`: `perplexity-strategy.ts` and `m365copilot-strategy.ts` are the two.
+
 ---
 
 ### 2. Factory Pattern with Strategy Registry
 
 **Purpose**: Data-driven strategy instantiation without conditional logic
 
-**Implementation**:
+**Implementation**: a strategy is registered in two places. `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`) maps each `strategyClass` name to its class, and each entry of `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`) names its `strategyClass`. `PlatformManager` builds its registry from the two, once, when the module loads:
 
 ```typescript
+// strategy-constructors.ts
+export const STRATEGY_CONSTRUCTORS: Record<string, new (hostname?: string) => PlatformStrategy> = {
+  'ClaudeStrategy': ClaudeStrategy,
+  'ChatGPTStrategy': ChatGPTStrategy,
+  // ... one entry per strategy class ...
+  'DefaultStrategy': DefaultStrategy
+};
+
 // platform-manager.ts
+function buildStrategyRegistry(): Record<string, new (hostname?: string) => PlatformStrategy> {
+  const registry: Record<string, new (hostname?: string) => PlatformStrategy> = {};
+  for (const [platformId, platform] of Object.entries(SUPPORTED_PLATFORMS)) {
+    const StrategyConstructor = STRATEGY_CONSTRUCTORS[platform.strategyClass];
+    if (StrategyConstructor) {
+      registry[platformId] = StrategyConstructor;
+    } else {
+      warn(`Platform ${platformId} references unknown strategy class: ${platform.strategyClass}`);
+    }
+  }
+  return registry;
+}
+
 export class PlatformManager {
-  // Type-safe registry mapping platform IDs to constructor functions
-  private static readonly STRATEGY_REGISTRY: Record<
-    string,
-    new (hostname?: string) => PlatformStrategy
-  > = {
-    'claude': ClaudeStrategy,
-    'chatgpt': ChatGPTStrategy,
-    'gemini': GeminiStrategy,
-    'mistral': MistralStrategy,
-    'perplexity': PerplexityStrategy
-  };
+  // Platform ids to strategy constructors, built from SUPPORTED_PLATFORMS and STRATEGY_CONSTRUCTORS
+  private static readonly STRATEGY_REGISTRY = buildStrategyRegistry();
 
   private _createStrategyForHostname(hostname: string): PlatformStrategy[] {
     const platform = getPlatformByHostname(hostname);
@@ -228,6 +256,8 @@ export class PlatformManager {
   }
 }
 ```
+
+`STRATEGY_CONSTRUCTORS` is its own module, with no import of the manager's, so `npm run composers:capture` reads the strategies' editor selectors from it under Node. `src/content/platforms/index.ts` re-exports the strategies, but nothing in `src/` registers them through it.
 
 **Configuration-Driven Architecture**:
 
@@ -258,8 +288,8 @@ export const SUPPORTED_PLATFORMS = {
 **Benefits**:
 - Single source of truth for platform configuration
 - No conditional chains (`if platform === 'claude' else if ...`)
-- TypeScript enforces registry completeness at compile time
-- Easy to add platforms by updating config + registry
+- A `strategyClass` that `STRATEGY_CONSTRUCTORS` does not have is caught by no type check, and that Platform gets `DefaultStrategy` alone. It is warned about in Debug mode only, as every warning of the content logger (`src/content/utils/logger.ts`): `buildStrategyRegistry()` warns as the module loads, before the logger has read the Debug mode switch, so in a release build that warning never prints; on the Platform's page, `_createStrategyForHostname()` warns `No strategy found for platform`
+- Easy to add platforms by updating config + `STRATEGY_CONSTRUCTORS`
 
 ---
 
@@ -574,26 +604,31 @@ Anchors name what elements are for (test ids, custom elements, ARIA labels, butt
 
 #### 2. Choose the Right Base Class
 
-**Decision Tree**: Which base class should your strategy extend?
+**Decision Tree**: Which base class should your strategy extend? Ask in this order, as [PLATFORM_INTEGRATION.md](./PLATFORM_INTEGRATION.md) (Step 1: Choose Your Base Class) does: a Lexical editor on a React page is still a Lexical editor.
 
 ```
-Is the platform's input field powered by React?
+Is the field a Lexical editor (data-lexical-editor on the field)?
 │
-├─ YES → Use ReactPlatformStrategy
+├─ YES → Use LexicalStrategy (template 3c)
+│   │
+│   └─ Examples:
+│       • Perplexity (www.perplexity.ai)
+│       • Microsoft 365 Copilot (m365.cloud.microsoft)
+│
+├─ A textarea that React manages? → Use ReactPlatformStrategy (template 3b)
 │   │
 │   └─ Examples:
 │       • Microsoft Copilot (copilot.microsoft.com)
-│       • Any platform with React-managed textarea/input
 │   │
 │   └─ Benefits:
 │       • Automatic React event handling
 │       • Built-in content type check
 │
-└─ NO → Use PlatformStrategy
+└─ Neither → Use PlatformStrategy (template 3a)
     │
     └─ Examples:
-        • Claude (claude.ai) - Custom contenteditable
-        • ChatGPT (chatgpt.com) - Custom ProseMirror editor
+        • Claude (claude.ai) - ProseMirror editor
+        • ChatGPT (chatgpt.com) - ProseMirror editor
         • Gemini (gemini.google.com) - Quill editor
     │
     └─ Implementation:
@@ -612,7 +647,7 @@ Is the platform's input field powered by React?
 
 **File**: `src/content/platforms/newplatform-strategy.ts`
 
-**Use this template for non-React platforms**:
+**Use this template for a field that is neither a Lexical editor nor a React textarea**:
 
 ```typescript
 import { PlatformStrategy } from './base-strategy';
@@ -747,7 +782,7 @@ export class NewPlatformStrategy extends PlatformStrategy {
 
 **File**: `src/content/platforms/newreactplatform-strategy.ts`
 
-**Use this template for React-based platforms**:
+**Use this template for a textarea that React controls**:
 
 ```typescript
 import { getPlatformById } from '../../config/platforms';
@@ -838,6 +873,14 @@ export class NewReactPlatformStrategy extends ReactPlatformStrategy {
 - ✅ Content type check
 - ✅ Consistent error handling
 - ✅ Security: content is set as the textarea `value`, never parsed as markup
+
+---
+
+#### 3c. Create Strategy Class (Lexical Editor)
+
+**File**: `src/content/platforms/newplatform-strategy.ts`
+
+Extend `LexicalStrategy` and give only the constructor (name, priority, selectors), `canHandle()`, `getSelectors()` and `createIcon()`: `insert()` and `restore()` come from `LexicalStrategy` (see [Lexical Strategy](#lexical-strategy-specialized-base-class)). `src/content/platforms/perplexity-strategy.ts` is a whole one.
 
 ---
 
@@ -1155,7 +1198,7 @@ npm run build
 ```markdown
 - [ ] Platform configuration added to `config/platforms.ts`
 - [ ] Strategy class created in `platforms/newplatform-strategy.ts`
-- [ ] Strategy registered in `STRATEGY_REGISTRY`
+- [ ] Strategy registered in `STRATEGY_CONSTRUCTORS`, under the `strategyClass` of its `platforms.ts` entry
 - [ ] Icon component created (content script + React)
 - [ ] Settings UI updated with platform info
 - [ ] Manifest permissions added (`host_permissions`, `content_scripts`), once the owner has decided: a host the published Release does not have disables the extension on update for every user (`src/test/guardrails/manifestHosts.test.ts`)
