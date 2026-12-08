@@ -38,7 +38,9 @@
 
 ## Checklist
 - [ ] `npm test`: <files> files, <tests> tests
-- [ ] `npm run lint`: <warnings> warnings, none in the changed files
+- [ ] `npm run lint`: <warnings> warnings
+- [ ] `npm run lint:changed`: no warning in the changed files
+- [ ] `npm run live:check`, for a change to `src/content`: <passed> of <total> PASS, each FAIL that `docs/TESTING.md` expects named
 - [ ] `npm run typecheck`
 - [ ] `npx playwright test`: <passed> of <total>
 - [ ] CI checks green

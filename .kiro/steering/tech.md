@@ -9,12 +9,12 @@ inclusion: always
 ## Critical Rules for AI Assistants
 
 ### ALWAYS Do
-- **Sanitize ALL user input** with DOMPurify before DOM insertion
+- **Keep Prompt text Verbatim** (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`): Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission.
 - **Use `StorageManager` singleton** for ALL Chrome storage operations
 - **Co-locate tests** in `__tests__/` directories next to source files
 - **Extend `PlatformStrategy`** for new AI platform support
 - **Define explicit return types** for async functions
-- **Run quality checks** after each task: `npm test`, `npm run lint`, `npm run typecheck`
+- **Run quality checks** after each task: `npm test`, `npm run lint`, `npm run lint:changed`, `npm run typecheck` (see Quality Gates below)
 
 ### NEVER Do
 - **Business logic in React components** - use services and hooks instead
@@ -30,11 +30,13 @@ inclusion: always
 **When**: Adding support for new AI platforms (Claude, ChatGPT, etc.)
 **Location**: `src/content/platforms/[platform]-strategy.ts`
 **Steps**:
-1. Extend `PlatformStrategy` base class
-2. Implement: `getInsertionPoint()`, `createPromptIcon()`, `insertPrompt()`
-3. Register in `PlatformManager` constructor
+1. Extend the base class that `docs/PLATFORM_INTEGRATION.md` (Step 1) picks, in this order: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) for a Lexical editor, even on a React page; `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) for a textarea React manages; otherwise `PlatformStrategy` (`src/content/platforms/base-strategy.ts`)
+2. Implement the abstract methods the base class leaves: `canHandle()`, `getSelectors()`, and `insert()` unless it is a `LexicalStrategy`
+3. Register it: add the class to `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`) and the Platform, with its `strategyClass`, to `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`); `PlatformManager` builds its `STRATEGY_REGISTRY` from the two
 4. Add platform-specific tests
 5. Test on actual platform pages
+
+The full steps, among them the manifest hosts and the icon's anchors in the Platform's Toolbar: the `add-platform` skill (`.claude/skills/add-platform/SKILL.md`).
 
 ### Service Layer - Business Logic
 **When**: All data operations and business logic
@@ -65,10 +67,12 @@ inclusion: always
 
 ## Technology Stack & Standards
 
-- **React 18.3.1** + **TypeScript 5.5.3** (strict mode)
-- **Tailwind CSS 3.4.4** (utility-first, dark mode support)
-- **Vite 6.3.6** (build tool with HMR)
+- **React** + **TypeScript** (strict mode)
+- **Tailwind CSS** (utility-first; colors through the token classes of `src/theme/tokens.css`, per `CODING_STANDARDS.md`)
+- **Vite** (build tool with HMR)
 - **Chrome Extension Manifest V3** (service workers only)
+
+Their versions are in `package.json`; the minimum Chrome version is `minimum_chrome_version` in `manifest.json`. Read them there rather than copying a number here.
 
 ### TypeScript Rules
 - Use `import type` for type-only imports
@@ -84,7 +88,7 @@ inclusion: always
 
 ## Security Requirements (CRITICAL)
 
-- **Input Sanitization**: DOMPurify for ALL user content before DOM insertion
+- **Prompt text is Verbatim** (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`): Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission. DOMPurify cleans only the text fields of custom site configurations (`src/utils/configurationSecurity.ts`), never Prompt text.
 - **CSP Compliance**: No inline scripts, proper event delegation only
 - **Data Validation**: Validate ALL imported configuration with error handling
 - **Chrome Extension**: Service workers only, declarative permissions
@@ -100,17 +104,21 @@ inclusion: always
 - **SPA Handling**: Handle route changes with proper cleanup
 
 ### Testing Requirements
-- **Coverage**: Keep every test passing: `npm test` runs them; Vitest's summary gives the current count
+- **Passing tests**: Keep every test passing: `npm test` runs them; Vitest's summary gives the current count
+- **Coverage**: `npm run test:coverage` fails when statement coverage falls under `coverage.thresholds.statements` in `vitest.config.ts`
 - **Chrome APIs**: Mock properly in all tests
 - **Edge Cases**: Test error conditions and edge cases
 - **Descriptive Names**: Test names should explain scenarios
 - **Co-location**: Tests in `__tests__/` directories next to source
 
 ### Quality Gates (Run After Each Task)
+The gates of `AGENTS.md` ("Done means green"), and, for a change to `src/content`, `npm run live:check` (`docs/TESTING.md`):
+
 ```bash
-npm test           # Must pass - every test; Vitest's summary gives the current count
-npm run lint       # Must pass - no Biome lint errors
-npm run typecheck  # Must pass - TypeScript strict mode
+npm test               # Must pass - every test; Vitest's summary gives the current count
+npm run lint           # Must pass - no Biome lint error (tolerates the warnings main already has)
+npm run lint:changed   # Must pass - no Biome warning in any file the branch changes, old ones included
+npm run typecheck      # Must pass - TypeScript strict mode
 ```
 
 ## Common Implementation Patterns

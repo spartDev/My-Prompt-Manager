@@ -7,7 +7,7 @@ inclusion: always
 ## Critical Safety Rules (NEVER BREAK)
 
 ### Security & Data Safety
-- **ALWAYS** sanitize user input with `DOMPurify` before DOM insertion
+- **NEVER** sanitize, escape or rewrite Prompt text outside Admission, with DOMPurify or anything else: Prompt text is Verbatim (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`). Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission.
 - **NEVER** use inline scripts - CSP violations will break the extension
 - **ONLY** use `StorageManager` singleton for Chrome storage - never direct calls
 - **ALWAYS** validate imported data before processing
@@ -20,10 +20,13 @@ inclusion: always
 
 ## Quality Gates (Run After Each Task)
 
+The gates of `AGENTS.md` ("Done means green"), and, for a change to `src/content`, `npm run live:check` (`docs/TESTING.md`):
+
 ```bash
-npm test           # Must pass - every test; Vitest's summary gives the current count
-npm run lint       # Must pass - zero Biome lint errors
-npm run typecheck  # Must pass - TypeScript strict mode
+npm test               # Must pass - every test; Vitest's summary gives the current count
+npm run lint           # Must pass - no Biome lint error (tolerates the warnings main already has)
+npm run lint:changed   # Must pass - no Biome warning in any file the branch changes, old ones included
+npm run typecheck      # Must pass - TypeScript strict mode
 ```
 
 ## Quick Decision Tree
@@ -45,7 +48,7 @@ npm run typecheck  # Must pass - TypeScript strict mode
 - Direct Chrome storage calls (use `StorageManager`)
 - Business logic in components (use services)
 - Missing error boundaries in React
-- Skipping input sanitization
+- Sanitizing, escaping or rewriting Prompt text after Admission (it is Verbatim), or rendering it through `innerHTML`
 
 ### Test Failures
 - Not mocking Chrome APIs properly

@@ -68,10 +68,12 @@ src/
 
 ### Adding New AI Platform Support
 1. Create `src/content/platforms/[platform]-strategy.ts` (kebab-case)
-2. Extend `PlatformStrategy` base class
-3. Implement: `getInsertionPoint()`, `createPromptIcon()`, `insertPrompt()`
-4. Register in `PlatformManager` constructor
+2. Extend the base class that `docs/PLATFORM_INTEGRATION.md` (Step 1) picks, in this order: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) for a Lexical editor, even on a React page; `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) for a textarea React manages; otherwise `PlatformStrategy` (`src/content/platforms/base-strategy.ts`)
+3. Implement the abstract methods the base class leaves: `canHandle()`, `getSelectors()`, and `insert()` unless it is a `LexicalStrategy`
+4. Register it: add the class to `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`) and the Platform, with its `strategyClass`, to `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`); `PlatformManager` builds its `STRATEGY_REGISTRY` from the two
 5. Add tests in `src/content/platforms/__tests__/[platform]-strategy.test.ts`
+
+The full steps, among them the manifest hosts and the icon's anchors in the Platform's Toolbar: the `add-platform` skill (`.claude/skills/add-platform/SKILL.md`).
 
 ### Adding New React Component
 1. Create `src/components/[ComponentName].tsx` (PascalCase)

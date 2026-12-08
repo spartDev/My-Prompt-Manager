@@ -2,11 +2,13 @@
 
 ## CRITICAL Workflow Rules
 
-**After EVERY code change, you MUST run:**
+**After EVERY code change, you MUST run** the gates of `AGENTS.md` ("Done means green"), and, for a change to `src/content`, `npm run live:check` (`docs/TESTING.md`):
 1. `npm test` - Ensure every test passes; Vitest's summary gives the current count
-2. `npm run lint` - Verify code quality
+2. `npm run lint` - No Biome lint error (tolerates the warnings `main` already has)
+3. `npm run lint:changed` - No Biome warning in any file the branch changes, old ones included
+4. `npm run typecheck` - TypeScript strict mode
 
-**Never proceed without both passing. No exceptions for "small changes".**
+**Never proceed until all four pass, and `npm run live:check` too for a change to `src/content`. No exceptions for "small changes".**
 
 ## Development Process
 1. Check existing patterns in similar components/services
@@ -17,7 +19,8 @@
 
 ## Code Change Checklist
 - [ ] Tests pass (`npm test`)
-- [ ] Linting passes (`npm run lint`)
+- [ ] Linting passes (`npm run lint` and `npm run lint:changed`)
+- [ ] Types check (`npm run typecheck`)
 - [ ] Build succeeds (`npm run build`)
 - [ ] Chrome extension loads without errors
 - [ ] Feature works on target AI platforms
@@ -26,7 +29,7 @@
 ```bash
 git checkout -b feature/your-feature-name
 # Make changes
-npm test && npm run lint && npm run build
+npm test && npm run lint && npm run lint:changed && npm run typecheck && npm run build
 git commit -m "feat: add new feature"
 git push origin feature/your-feature-name
 ```

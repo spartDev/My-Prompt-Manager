@@ -131,6 +131,7 @@ Versions: `package.json`.
 | `npm run test:ui` | Run tests with Vitest UI | Interactive Testing |
 | `npm run test:coverage` | Generate coverage report | Code Coverage |
 | `npm run lint` | Run Biome lint checks | Code Quality |
+| `npm run lint:changed` | Fail on any Biome warning in a file the branch changes, old ones included | Code Quality |
 | `npm run lint:fix` | Auto-fix Biome lint issues | Code Formatting |
 | `npm run typecheck` | TypeScript type checking | Code Quality |
 | `npm run test:e2e` | Run Playwright E2E tests | E2E Testing |
@@ -373,8 +374,10 @@ We welcome contributions! Please follow these guidelines:
 
 4. **Run quality checks:**
    ```bash
-   npm run lint
    npm test
+   npm run lint
+   npm run lint:changed
+   npm run typecheck
    npm run build
    ```
 
