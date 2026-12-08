@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import type { AddPacksResult } from '../services/storage';
 import { MOTION } from '../theme/motion';
@@ -87,15 +87,21 @@ export const isAddFailure = (toast: Toast | null): toast is Toast => toast?.type
  * the Packs refused; and a Try again refused again gives the keyboard to the new Notification's Try
  * again, its own having left with the old one (My-Prompt-Manager-5lf). A press
  * while an exit is under way (a double click, Enter then a click) does nothing, so the Packs are
- * added once and the Welcome finished once. An add that lands after the unmount (the popup closed)
+ * added once and the Welcome finished once. A refused exit is under way until React has committed
+ * the render that shows its failure Notification: a press before then does nothing either, as it
+ * would hide no Notification and the one React renders next would stay over the add tried again
+ * (My-Prompt-Manager-5frc). An add that lands after the unmount (the popup closed)
  * does nothing more: the next opening finds the Welcome pending over a Library with Prompts, which
  * counts as finished.
  */
 export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly string[]) => void) => {
   // The latest callbacks, for an add that lands, a timer that fires and a press: taken in the commit,
-  // as its layout effects run, so a press acts with the render on screen. A passive effect runs a task
-  // later, after the paint, and a press in between would hide the Notification of the render before
-  // (none), leaving the failure Notification over the add tried again (My-Prompt-Manager-lo4l)
+  // as its layout effects run, so a press acts with the render on screen. A passive effect can run
+  // later: React 19.3.1 runs the passive effects of a commit off the Sync lane (an update from a
+  // promise or a timer, such as an add settling, not from a click or a key), made outside act and
+  // with no layout effect setting state, in a later task of its Scheduler, once it has yielded to the
+  // browser. A press in between would hide the Notification of the render before (none), leaving the
+  // failure Notification over the add tried again (My-Prompt-Manager-lo4l)
   const latest = useRef(options);
   useLayoutEffect(() => {
     latest.current = options;
@@ -103,6 +109,23 @@ export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly
 
   // An exit under way, or done: a second press of the primary button does nothing
   const leaving = useRef(false);
+
+  // A refused add ends its exit in the commit that shows its failure Notification, not before. The add
+  // settles in a promise, outside a click or a key (it crosses to the browser process) and outside
+  // act, so React 19.3.1 puts what the refusal changes on the Default lane and renders it in a later
+  // task of its Scheduler. A press in between would hide no Notification (the render on screen has
+  // none) and add again, and React would then render the failure Notification over that add
+  // (My-Prompt-Manager-5frc). The refusal counts itself here in the same synchronous run as showToast
+  // sets App's state (useToast), so both updates take the same lane, whatever it is, and React renders
+  // them in one render, whose commit runs this layout effect: the exit ends as the failure
+  // Notification shows. With Notifications off, that commit still comes, with no Notification
+  const [refusals, setRefusals] = useState(0);
+  useLayoutEffect(() => {
+    if (refusals > 0) {
+      leaving.current = false;
+    }
+  }, [refusals]);
+
   const mounted = useRef(false);
   const editorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -157,7 +180,8 @@ export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly
       if (!mounted.current) {
         return;
       }
-      leaving.current = false;
+      // The exit ends as this render commits, its failure Notification with it (`refusals`)
+      setRefusals((count) => count + 1);
       // No time of its own (duration 0): it stays until the user acts, so it is read whole and the
       // retry stays within reach. Try again is the primary button's exit, with the same Packs. After a
       // Try again, whose button left with its Notification, the new Try again takes the keyboard the

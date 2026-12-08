@@ -8,9 +8,9 @@
  * mode. StorageManager is the real one over the test storage, so the Prompts listed are the ones
  * stored.
  */
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, getConfig, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactElement } from 'react';
+import { createElement, Profiler, type ReactElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from '../../App';
@@ -96,35 +96,102 @@ const watchForFlash = (texts: readonly string[]): (() => string[]) => {
   };
 };
 
+/** The failure Notification of a refused add, the only alert over the Welcome */
+const ALERT = '[role="alert"]';
+
+/** Why a press meant to come before a commit's passive effects fails its test: it came after them */
+const PASSIVE_EFFECTS_FIRST =
+  'React ran the passive effects of the commit that put the element in the document before the press: this test no longer presses in the window it guards';
+
 /**
- * Clicks `target()` as soon as an element matching `selector` is in the document: in the microtask
- * after the commit that put it there, once that commit's layout effects have run
- * (My-Prompt-Manager-lo4l). Resolves once it has clicked; the observer goes when the test finishes,
- * clicked or not, so a test that fails first leaves nothing to click in the tests after it.
+ * A press of the user's in the window between a commit and its passive effects
+ * (My-Prompt-Manager-lo4l, My-Prompt-Manager-5frc). `wrap` goes around App: a Profiler whose
+ * onPostCommit React calls once it has run the passive effects of a commit under it (in its
+ * development build, which the tests run; @types/react does not declare that prop). `press(run)`
+ * calls `run` as soon as an element matching `selector` comes into the document: in the microtask
+ * after the commit that put it there, once that commit's layout effects have run (happy-dom delivers
+ * a MutationObserver's records with `queueMicrotask`).
  *
- * That click comes before the commit's passive effects only when React made the commit in a task of
- * its Scheduler, outside `act` and outside a click or a key, and no layout effect of the commit sets
- * state. React then yields for the paint and runs them in a later task, where a click of the user's
- * can land first: the commit of a refused add's failure Notification, from the add settling, is one.
- * React runs them inside the commit when it is on the Sync lane (a click, a key), when a layout
- * effect sets state (before that update renders), and inside `act` before `act` returns. So the App
- * test that uses this is red on main only while nothing in that commit sets state in a layout effect;
- * the guard that does not depend on App's tree is the Profiler test of
- * src/hooks/__tests__/useWelcomeExit.test.ts, which presses inside the commit itself.
+ * That press comes before the commit's passive effects only when React 19.3.1 made the commit in a
+ * task of its Scheduler: off the Sync lane (an update from a promise, such as the add settling, not
+ * from a click or a key), outside `act`, and with no layout effect of the commit setting state. React
+ * then yields to the browser and runs them in a later task, where a press of the user's can land
+ * first. On the Sync lane it runs them before the commit returns; when a layout effect sets state,
+ * before that update renders; inside `act`, before `act` returns. A test of that window would then
+ * pass on the bug, so `press` presses nothing and rejects with PASSIVE_EFFECTS_FIRST. It rejects with
+ * `run`'s own error when `run` throws, and when nothing matching `selector` comes within the time a
+ * findBy waits (asyncUtilTimeout, on the real clock). The guard of the hook alone, which no tree
+ * around it can move out of that window, is the Profiler test of
+ * src/hooks/__tests__/useWelcomeExit.test.ts: it presses inside the commit.
+ *
+ * It waits as a findBy does, through Testing Library's asyncWrapper: React's updates from the add
+ * settling are outside `act` by design, and that wrapper sets IS_REACT_ACT_ENVIRONMENT to false, so
+ * React does not warn about them, until its promise settles. It resolves once `run` has returned and
+ * the wrapper has let a task go by. A test that ends before the press (it failed before the element
+ * came) ends the wait too: the observer goes and the promise rejects, and the test is finished only
+ * once the wrapper has put IS_REACT_ACT_ENVIRONMENT back, so the tests after it still hear React's
+ * act warnings and have nothing left to press.
  */
-const clickAsSoonAsShown = (selector: string, target: () => HTMLElement): Promise<void> =>
-  new Promise((resolve) => {
-    const observer = new MutationObserver(() => {
-      if (document.querySelector(selector) === null) {
-        return;
+const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => ReactElement; press: (run: () => void) => Promise<void> } => {
+  let passiveEffectsRan = false;
+  // A variable, not a literal in the call: ProfilerProps has no onPostCommit
+  const profiler = {
+    id: 'passive-effects',
+    onRender: (): void => undefined,
+    onPostCommit: (): void => {
+      if (document.querySelector(selector) !== null) {
+        passiveEffectsRan = true;
       }
-      observer.disconnect();
-      fireEvent.click(target());
-      resolve();
+    }
+  };
+  const wrap = (app: ReactElement): ReactElement => createElement(Profiler, profiler, app);
+  /** Presses as `run` once the element comes; `ending` is given the way to end the wait first */
+  const pressWhenShown = (run: () => void, ending: (end: () => void) => void): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        if (document.querySelector(selector) === null) {
+          return;
+        }
+        stop();
+        if (passiveEffectsRan) {
+          reject(new Error(PASSIVE_EFFECTS_FIRST));
+          return;
+        }
+        try {
+          run();
+          resolve();
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+      const { asyncUtilTimeout } = getConfig();
+      const timeout = setTimeout(() => {
+        stop();
+        reject(new Error(`Nothing matching ${selector} came into the document within ${String(asyncUtilTimeout)}ms`));
+      }, asyncUtilTimeout);
+      const stop = (): void => {
+        observer.disconnect();
+        clearTimeout(timeout);
+      };
+      observer.observe(document.body, { childList: true, subtree: true });
+      ending(() => {
+        stop();
+        reject(new Error(`The test ended before anything matching ${selector} came into the document`));
+      });
     });
-    observer.observe(document.body, { childList: true, subtree: true });
-    onTestFinished(() => { observer.disconnect(); });
-  });
+  const press = (run: () => void): Promise<void> => {
+    let end = (): void => undefined;
+    const pressed = getConfig().asyncWrapper(() => pressWhenShown(run, (ends) => { end = ends; })) as Promise<void>;
+    // One callback, so the wait it settles is the one it awaits: the wrapper's `finally` has run once
+    // `pressed` settles. A press already settled is left as it is
+    onTestFinished(async () => {
+      end();
+      await pressed.then(() => undefined, () => undefined);
+    });
+    return pressed;
+  };
+  return { wrap, press };
+};
 
 /**
  * Counts the Prompt cards added to the document, even ones gone again before the test looks: the
@@ -462,6 +529,25 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    // My-Prompt-Manager-5frc: the Welcome's key listener acted with the handlers of the render before,
+    // whose step change had no Notification to hide
+    it("ArrowLeft as soon as the failure Notification is in the document, before React runs that commit's passive effects, moves back a step and hides it", async () => {
+      const early = beforePassiveEffects(ALERT);
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2, early.wrap);
+      refuseOnce();
+      const pressed = early.press(() => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); });
+
+      fireEvent.click(primary());
+
+      await pressed;
+      // Every render and effect the key brought has run
+      await settle();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
+    });
+
     // My-Prompt-Manager-5lf: its Try again would add the refused selection, no longer the one on screen
     it('a Pack toggled hides the failure Notification, the keyboard stays on that Pack, and the primary button adds exactly the Packs on screen', async () => {
       const packToggle = (id: string): HTMLElement => {
@@ -600,6 +686,40 @@ describe('App: leaving the Welcome for a ready Library', () => {
 
     // My-Prompt-Manager-lo4l: such a press reached the exit with the options of the render before, and hid nothing
     it("a second press with the Packs as soon as the failure Notification is in the document, before React runs that commit's passive effects, hides it while that add runs", async () => {
+      const early = beforePassiveEffects(ALERT);
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2, early.wrap);
+      const addPacks = vi.mocked(getMockStorageManager().addPacks);
+      const add = addPacks.getMockImplementation() as typeof addPacks;
+      refuseOnce();
+      // The add tried again takes a while
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      addPacks.mockImplementationOnce(async (packs) => {
+        await held;
+        return add(packs);
+      });
+      const pressedAgain = early.press(() => { fireEvent.click(primary()); });
+
+      fireEvent.click(primary());
+
+      await pressedAgain;
+      await waitFor(() => { expect(addPacks).toHaveBeenCalledTimes(2); });
+      // Every render and effect the press brought has run: the failure Notification is gone, the add still held
+      await settle();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      act(() => { release(); });
+      await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(addPacks).toHaveBeenCalledTimes(2);
+    });
+
+    // My-Prompt-Manager-5frc: such a press hid nothing, React having rendered no failure Notification
+    // yet, and added again; React then rendered that Notification, which stayed over the add tried again
+    it('a second press with the Packs after the add is refused, before React renders the failure Notification, does nothing: the Notification shows, and a press then hides it while that add runs', async () => {
       await openingOver({ welcome: { status: 'pending', step: 2 } });
       await openWelcome(2);
       const addPacks = vi.mocked(getMockStorageManager().addPacks);
@@ -612,21 +732,47 @@ describe('App: leaving the Welcome for a ready Library', () => {
         await held;
         return add(packs);
       });
-      const pressedAgain = clickAsSoonAsShown('[role="alert"]', primary);
+      // A press queued as the exit logs the refusal (Logger.error writes it to console.error, its
+      // message second), the first thing it does with it: the press lands in the microtask after the
+      // refusal is handled, before React renders what it changed, which it does in a later task of
+      // its Scheduler (the Default lane, outside act)
+      let pressed = false;
+      let alertAtPress: boolean | null = null;
+      const errors = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        if (pressed || args[1] !== 'Could not add the Packs at the end of the Welcome') {
+          return;
+        }
+        pressed = true;
+        queueMicrotask(() => {
+          alertAtPress = document.querySelector(ALERT) !== null;
+          fireEvent.click(primary());
+        });
+      });
+      onTestFinished(() => { errors.mockRestore(); });
+
+      fireEvent.click(primary());
+
+      // The guard first: a press after the render would hide the failure Notification, and the wait
+      // for it below would fail with nothing to say why
+      await waitFor(() => { expect(alertAtPress, 'the press queued as the exit logs the refusal').not.toBeNull(); });
+      expect(alertAtPress, 'the press landed after React rendered the failure Notification: this test no longer presses in the window it guards').toBe(false);
+      const alert = await screen.findByRole('alert');
+      await settle();
+      // That press did nothing, as a press during the add does: no add tried again under the failure
+      // Notification, which stays with its Try again
+      expect(addPacks).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toBe(alert);
+      expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
 
       fireEvent.click(primary());
 
       await waitFor(() => { expect(addPacks).toHaveBeenCalledTimes(2); });
-      await pressedAgain;
-      // Every render and effect the press brought has run: the failure Notification is gone, the add still held
       await settle();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
       expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
       act(() => { release(); });
       await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
       expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(addPacks).toHaveBeenCalledTimes(2);
     });
   });
@@ -1080,5 +1226,61 @@ describe('App: leaving the Welcome for a ready Library', () => {
 
       expect(screen.getByTestId('toast')).toHaveTextContent('Prompt copied');
     });
+  });
+});
+
+/** Shows an alert when its button is clicked */
+const ShowsAlert = (): ReactElement => {
+  const [shown, setShown] = useState(false);
+  return (
+    <>
+      <button type="button" onClick={() => { setShown(true); }}>Show</button>
+      {shown && <div role="alert">Shown</div>}
+    </>
+  );
+};
+
+// My-Prompt-Manager-6eto: a test of the window before a commit's passive effects fails on its own
+// cause, never later on an assertion that cannot tell why
+describe("beforePassiveEffects, which the tests of the window before a commit's passive effects lean on", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('presses nothing and rejects, naming the cause, when React ran the passive effects of the commit first: a commit from a click, inside act', async () => {
+    const early = beforePassiveEffects(ALERT);
+    render(early.wrap(<ShowsAlert />));
+    const run = vi.fn();
+    const pressed = early.press(run);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+
+    await expect(pressed).rejects.toThrow(PASSIVE_EFFECTS_FIRST);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the error the press throws', async () => {
+    const early = beforePassiveEffects(ALERT);
+    // No Welcome on screen: no primary button to click
+    const pressed = early.press(() => { fireEvent.click(primary()); });
+    const alert = document.createElement('div');
+    alert.setAttribute('role', 'alert');
+    onTestFinished(() => { alert.remove(); });
+
+    document.body.append(alert);
+
+    await expect(pressed).rejects.toThrow('Unable to find an element by: [data-testid="welcome-primary"]');
+  });
+
+  it('presses nothing and rejects when nothing matching comes within the time a findBy waits', async () => {
+    vi.useFakeTimers();
+    const early = beforePassiveEffects(ALERT);
+    const run = vi.fn();
+    const pressed = early.press(run);
+
+    vi.advanceTimersByTime(getConfig().asyncUtilTimeout);
+
+    await expect(pressed).rejects.toThrow(`Nothing matching ${ALERT} came into the document within ${String(getConfig().asyncUtilTimeout)}ms`);
+    expect(run).not.toHaveBeenCalled();
   });
 });
