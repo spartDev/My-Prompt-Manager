@@ -73,6 +73,7 @@ What the test cleans up itself:
 |------|-----|
 | `src/test/builders/index.ts` | `buildPrompt()` and `buildCategory()`: test data with defaults |
 | `src/test/helpers/hostile-text.ts` | `HOSTILE_TEXTS` and `expectNoMarkupIn`: prove Prompt text stays text wherever it is shown or inserted (Verbatim, ADR-001) |
+| `src/test/helpers/category-names.ts` | `LOOKALIKE_CATEGORY_NAMES`: Category names a Library can hold side by side that an inexact match would confuse (prefix, suffix, case, accent, Unicode form, inner spaces, a zero-width non-joiner, a colon or other punctuation); prove a Category is found by its exact name |
 | `src/test/utils/FakeLockManager.ts` | A fake `navigator.locks`; two `AsyncMutex` given the same fake stand for two contexts of the extension |
 | `src/test/utils/storageGates.ts` | Holds a read (`pauseRead`), a write (`pauseWrite`, the nth that sets a key) or a removal (`slowClear`) of the storage fake so another context acts meanwhile; `settle` lets the other contexts run, `settledWithin` fails a test whose operations wait on a lock that is never released |
 | `src/test/utils/InMemoryStorage.ts` | The storage fake, for a test that needs its own instance |

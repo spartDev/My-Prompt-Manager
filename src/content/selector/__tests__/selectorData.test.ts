@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
+import { LOOKALIKE_CATEGORY_NAMES } from '../../../test/helpers/category-names';
 import { categoryTabKey, promptsOf, tabsOf, variableCount } from '../selectorData';
 
 import { ids, library, prompt } from './selector.fixtures';
@@ -54,13 +55,14 @@ describe('Prompts of a tab', () => {
     expect(promptsOf(library, 'category:Empty', '')).toEqual([]);
   });
 
-  it('each tab of Dev, Development and dev lists only its own Prompts, dev and Dev a case pair from data an earlier version saved', () => {
-    const devLibrary = {
-      prompts: [prompt('a', { category: 'Dev' }), prompt('b', { category: 'Development' }), prompt('c', { category: 'dev' })],
-      categories: [{ name: 'Dev' }, { name: 'Development' }, { name: 'dev' }]
+  it('each tab of the lookalike Category names lists only its own Prompt, by exact name', () => {
+    const lookalikes = {
+      prompts: LOOKALIKE_CATEGORY_NAMES.map((name, i) => prompt(`p-${String(i)}`, { category: name })),
+      categories: LOOKALIKE_CATEGORY_NAMES.map(name => ({ name }))
     };
 
-    expect(['Dev', 'Development', 'dev'].map(name => ids(promptsOf(devLibrary, categoryTabKey(name), '')))).toEqual([['a'], ['b'], ['c']]);
+    expect(LOOKALIKE_CATEGORY_NAMES.map(name => ids(promptsOf(lookalikes, categoryTabKey(name), ''))))
+      .toEqual(LOOKALIKE_CATEGORY_NAMES.map((_, i) => [`p-${String(i)}`]));
   });
 
   it('a search looks in the whole Library, whatever the tab, in title, content and Category', () => {
