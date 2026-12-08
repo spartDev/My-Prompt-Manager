@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 import type { AddPacksResult } from '../services/storage';
 import { MOTION } from '../theme/motion';
@@ -92,9 +92,12 @@ export const isAddFailure = (toast: Toast | null): toast is Toast => toast?.type
  * counts as finished.
  */
 export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly string[]) => void) => {
-  // The latest callbacks, for an add that lands and a timer that fires after App rendered again
+  // The latest callbacks, for an add that lands, a timer that fires and a press: taken in the commit,
+  // as its layout effects run, so a press acts with the render on screen. A passive effect runs a task
+  // later, after the paint, and a press in between would hide the Notification of the render before
+  // (none), leaving the failure Notification over the add tried again (My-Prompt-Manager-lo4l)
   const latest = useRef(options);
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = options;
   });
 
