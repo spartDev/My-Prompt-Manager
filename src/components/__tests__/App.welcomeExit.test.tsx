@@ -11,7 +11,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from '../../App';
 import { type LaunchStateChange, writeLaunchState } from '../../launch/write';
@@ -95,6 +95,36 @@ const watchForFlash = (texts: readonly string[]): (() => string[]) => {
     return [...seen];
   };
 };
+
+/**
+ * Clicks `target()` as soon as an element matching `selector` is in the document: in the microtask
+ * after the commit that put it there, once that commit's layout effects have run
+ * (My-Prompt-Manager-lo4l). Resolves once it has clicked; the observer goes when the test finishes,
+ * clicked or not, so a test that fails first leaves nothing to click in the tests after it.
+ *
+ * That click comes before the commit's passive effects only when React made the commit in a task of
+ * its Scheduler, outside `act` and outside a click or a key, and no layout effect of the commit sets
+ * state. React then yields for the paint and runs them in a later task, where a click of the user's
+ * can land first: the commit of a refused add's failure Notification, from the add settling, is one.
+ * React runs them inside the commit when it is on the Sync lane (a click, a key), when a layout
+ * effect sets state (before that update renders), and inside `act` before `act` returns. So the App
+ * test that uses this is red on main only while nothing in that commit sets state in a layout effect;
+ * the guard that does not depend on App's tree is the Profiler test of
+ * src/hooks/__tests__/useWelcomeExit.test.ts, which presses inside the commit itself.
+ */
+const clickAsSoonAsShown = (selector: string, target: () => HTMLElement): Promise<void> =>
+  new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector(selector) === null) {
+        return;
+      }
+      observer.disconnect();
+      fireEvent.click(target());
+      resolve();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => { observer.disconnect(); });
+  });
 
 /**
  * Counts the Prompt cards added to the document, even ones gone again before the test looks: the
@@ -566,6 +596,38 @@ describe('App: leaving the Welcome for a ready Library', () => {
       act(() => { release(); });
       await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
       expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+    });
+
+    // My-Prompt-Manager-lo4l: such a press reached the exit with the options of the render before, and hid nothing
+    it("a second press with the Packs as soon as the failure Notification is in the document, before React runs that commit's passive effects, hides it while that add runs", async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      const addPacks = vi.mocked(getMockStorageManager().addPacks);
+      const add = addPacks.getMockImplementation() as typeof addPacks;
+      refuseOnce();
+      // The add tried again takes a while
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      addPacks.mockImplementationOnce(async (packs) => {
+        await held;
+        return add(packs);
+      });
+      const pressedAgain = clickAsSoonAsShown('[role="alert"]', primary);
+
+      fireEvent.click(primary());
+
+      await waitFor(() => { expect(addPacks).toHaveBeenCalledTimes(2); });
+      await pressedAgain;
+      // Every render and effect the press brought has run: the failure Notification is gone, the add still held
+      await settle();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      act(() => { release(); });
+      await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(addPacks).toHaveBeenCalledTimes(2);
     });
   });
 
