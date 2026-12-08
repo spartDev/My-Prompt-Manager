@@ -313,7 +313,12 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       // Import categories first (prompts reference categories)
       await importEach(data.categories, 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
       const namesBefore = new Set((await storageManager.getCategories()).map((category) => category.name));
-      await importEach(data.prompts, 'prompts', (prompt) => prompt.id, (prompt) => prompt.title, (prompt) => storageManager.importPrompt(prompt));
+      // The Prompts in one batch, which checks the Library cap without measuring the whole Library
+      // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does
+      await storageManager.importPrompts(data.prompts, {
+        imported: () => { imported.prompts += 1; },
+        refused: (prompt, error) => { skipped.push({ key: `prompts:${prompt.id}`, label: prompt.title, reason: error.message }); }
+      });
       createdCategories = (await storageManager.getCategories()).filter((category) => !namesBefore.has(category.name)).length;
     } catch (error) {
       Logger.error('Import failed', toError(error));

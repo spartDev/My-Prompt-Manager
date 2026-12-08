@@ -6,6 +6,7 @@ import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import { AdmissionRefusedError } from '../../services/promptAdmission';
 import { enabledPlatforms, parseSiteSettings } from '../../services/siteSettings';
+import type { ImportPromptsReport } from '../../services/storage';
 import { getChromeMockFunctions, getMockStorageManager, triggerChromeStorageChange } from '../../test/mocks';
 import { type Category, DEFAULT_SETTINGS, type Prompt } from '../../types';
 import SettingsView from '../SettingsView';
@@ -43,6 +44,29 @@ const renderSettings = async (showToastMock = vi.fn(), onStorageRefusedMock = vi
 
 const STORAGE_REFUSAL = 'Storage quota exceeded. Please delete old prompts to free up space.';
 const storageRefusal = () => Object.assign(new Error(STORAGE_REFUSAL), { type: 'STORAGE_QUOTA_EXCEEDED' });
+
+/**
+ * Makes the restore of the Backup's Prompts (StorageManager.importPrompts) restore each one through
+ * `restore`, as importPrompts restores each: a Prompt Admission refuses is reported and skipped, any
+ * other error stops the restore, the Prompts before it kept. Returns `restore` as a mock, to count
+ * the Prompts it was given.
+ */
+const restoreEachWith = (restore: (prompt: Prompt) => Promise<Prompt>) => {
+  const restoreOne = vi.fn(restore);
+  vi.mocked(getMockStorageManager().importPrompts).mockImplementation(async (prompts: readonly Prompt[], report: ImportPromptsReport) => {
+    for (const prompt of prompts) {
+      try {
+        report.imported(await restoreOne(prompt));
+      } catch (error) {
+        if (!(error instanceof AdmissionRefusedError)) {
+          throw error;
+        }
+        report.refused(prompt, error);
+      }
+    }
+  });
+  return restoreOne;
+};
 
 describe('SettingsView', () => {
   beforeEach(() => {
@@ -91,7 +115,7 @@ describe('SettingsView', () => {
 
     await waitFor(() => {
       expect(storageMock.importCategory).toHaveBeenCalledWith(categories[0]);
-      expect(storageMock.importPrompt).toHaveBeenCalledWith(prompts[0]);
+      expect(storageMock.importPrompts).toHaveBeenCalledWith(prompts, expect.anything());
     });
 
     expect(showToastMock).toHaveBeenCalledWith('Backup imported', 'success', { sub: expect.stringMatching(/prompt/) });
@@ -101,7 +125,7 @@ describe('SettingsView', () => {
   it('skips a refused item, restores the rest, and says what was skipped', async () => {
     const storageMock = getMockStorageManager();
     const showToastMock = vi.fn();
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    const restoreOne = restoreEachWith((prompt: Prompt) => {
       if (prompt.id === 'bad') {
         return Promise.reject(
           new AdmissionRefusedError({
@@ -135,7 +159,7 @@ describe('SettingsView', () => {
     );
 
     await waitFor(() => {
-      expect(storageMock.importPrompt).toHaveBeenCalledTimes(3);
+      expect(restoreOne).toHaveBeenCalledTimes(3);
     });
     await waitFor(() => {
       expect(showToastMock).toHaveBeenCalledWith('Skipped 1', 'warning', { sub: 'Imported 2 prompts and 0 categories. See Your data.' });
@@ -152,7 +176,7 @@ describe('SettingsView', () => {
     const refusal = () => new AdmissionRefusedError({
       content: { field: 'content', reason: 'too_long', length: 20_001, max: 20_000, message: 'Content cannot exceed 20,000 characters' }
     });
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) =>
+    restoreEachWith((prompt: Prompt) =>
       prompt.id.startsWith('bad') ? Promise.reject(refusal()) : Promise.resolve(prompt)
     );
 
@@ -192,7 +216,7 @@ describe('SettingsView', () => {
     const storageMock = getMockStorageManager();
     let library: Category[] = [];
     storageMock.getCategories.mockImplementation(() => Promise.resolve(library));
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    restoreEachWith((prompt: Prompt) => {
       library = [...library, { id: 'created', name: prompt.category }];
       return Promise.resolve(prompt);
     });
@@ -230,7 +254,7 @@ describe('SettingsView', () => {
       expect(showToastMock).toHaveBeenCalledWith('Import failed', 'error', { sub: expect.stringMatching(/invalid json/i) });
     });
     expect(alertSpy).not.toHaveBeenCalled();
-    expect(storageMock.importPrompt).not.toHaveBeenCalled();
+    expect(storageMock.importPrompts).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 
@@ -257,7 +281,7 @@ describe('SettingsView', () => {
       expect(showToastMock).toHaveBeenCalledWith('Import failed', 'error', { sub: expect.stringMatching(/one or more prompts have invalid structure/i) });
     });
     expect(alertSpy).not.toHaveBeenCalled();
-    expect(storageMock.importPrompt).not.toHaveBeenCalled();
+    expect(storageMock.importPrompts).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 
@@ -290,7 +314,7 @@ describe('SettingsView', () => {
     const storageMock = getMockStorageManager();
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     let stored = 0;
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    const restoreOne = restoreEachWith((prompt: Prompt) => {
       if (stored === 2) {
         return Promise.reject(storageRefusal());
       }
@@ -332,7 +356,7 @@ describe('SettingsView', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Import' })).not.toHaveAttribute('aria-disabled');
     });
-    expect(storageMock.importPrompt).toHaveBeenCalledTimes(3);
+    expect(restoreOne).toHaveBeenCalledTimes(3);
     expect(alertSpy).not.toHaveBeenCalled();
     expect(showToastMock).not.toHaveBeenCalledWith(expect.anything(), 'error', expect.anything());
     // Settings shows the Prompts that were imported
@@ -348,7 +372,7 @@ describe('SettingsView', () => {
     const storageMock = getMockStorageManager();
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     let stored = 0;
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    const restoreOne = restoreEachWith((prompt: Prompt) => {
       if (stored === 2) {
         return Promise.reject(
           Object.assign(new Error('Storage API is unavailable. Please try again later.'), { type: 'STORAGE_UNAVAILABLE' })
@@ -392,7 +416,7 @@ describe('SettingsView', () => {
     expect(atNotification[0].after).toBeGreaterThanOrEqual(RETRY_FAILURE_HOLD_MS - 1);
     expect(atNotification[0]).toMatchObject({ importBusy: 'true', report: false });
     expect(screen.getByRole('button', { name: 'Import' })).not.toHaveAttribute('aria-disabled');
-    expect(storageMock.importPrompt).toHaveBeenCalledTimes(3);
+    expect(restoreOne).toHaveBeenCalledTimes(3);
     expect(onStorageRefusedMock).not.toHaveBeenCalled();
     expect(alertSpy).not.toHaveBeenCalled();
     // Settings shows the Prompts that were imported
@@ -407,7 +431,7 @@ describe('SettingsView', () => {
   it('keeps Import focusable but inactive while an import runs', async () => {
     const storageMock = getMockStorageManager();
     let finishImport: () => void = () => undefined;
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) =>
+    restoreEachWith((prompt: Prompt) =>
       new Promise(resolve => { finishImport = () => { resolve(prompt); }; })
     );
 

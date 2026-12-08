@@ -581,7 +581,7 @@ describe('App prompt workflows', () => {
   it('opens the storage warning, not an alert, when storage stops a Settings import', async () => {
     const storageMock = getMockStorageManager();
     const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
-    vi.mocked(storageMock.importPrompt).mockRejectedValue(quotaError);
+    vi.mocked(storageMock.importPrompts).mockRejectedValue(quotaError);
     // jsdom has no alert(): give it one to watch
     const alertMock = vi.fn();
     window.alert = alertMock;
