@@ -550,9 +550,11 @@ const toStderr = (text: string): void => {
  * report and its exit code. Thrown from the command's 'error' event, its error would end this
  * process with no report written, and leave the command running when the error was the refusal
  * (EPERM) of the signal it tried to pass on; after a failed start there is no command. Thrown in
- * run(), it would leave the session without its report. This catches a throw only: the command
- * line drops the error a write to its stderr reports later, a closed pipe's EPIPE, with the
- * 'error' listener it gives that stream.
+ * run(), it would leave the session without its report. This catches a throw only: an error that a
+ * write reports later comes to the 'error' listener the command line gives each stream. It drops
+ * every error of stderr, and a closed pipe's EPIPE on stdout: the report is then lost, nothing can
+ * deliver it, and the exit code is still the command's, 127 when it could not start. Another error
+ * of stdout it says on stderr, and a 0 becomes 1.
  */
 const neverThrowing =
   (warn: (text: string) => void) =>
@@ -626,15 +628,44 @@ export async function main(argv: string[], options: RunOptions = {}): Promise<nu
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   /*
-   * What cannot be written to stderr is lost and the run goes on, as in `neverThrowing`: a warning,
-   * the usage text or main()'s error message. A closed stderr's EPIPE comes after the write has
-   * returned. With no listener it would end this process with code 1: before its report when the
-   * warning came first (a failed start; a signal it could not pass on, the command then left
-   * running), after its report when the requests could not be kept, and in place of the 2 of the
+   * A write to stdout or stderr returns, and an error it meets comes after, as an 'error' event of
+   * the stream. With no listener that event would end this process with code 1 and print
+   * "Unhandled 'error' event" on stderr.
+   *
+   * On stdout, a closed pipe's EPIPE says only that the reader is gone: the report is lost, nothing
+   * can deliver it, and this process ends with its own code, the command's, 127 when it could not
+   * start, 0 after a report. The session file still holds the requests that came, which
+   * `npm run telemetry -- report` prints. Any other error of stdout (a full disk's ENOSPC) is said
+   * on stderr, and a 0 becomes 1: a report that could not be written is no success. A command's
+   * other codes are kept. The two writes of a report come in one turn of the event loop, and a
+   * failing stream reports one error for both.
+   *
+   * On stderr every error is dropped, as in `neverThrowing`, since there is nowhere to say it: the
+   * usage text, main()'s error message, or a warning, after which the run goes on to its report, is
+   * lost, and the exit code stays this process's own. With no listener the 1 would come before the
+   * report when the warning came first (a failed start; a signal it could not pass on, the command
+   * then left running), after it when the requests could not be kept, and in place of the 2 of the
    * usage text or of main()'s error message.
+   *
+   * `on`, not `once`: a write in a later turn of the event loop fails anew, as the warning of each
+   * signal the command may not be sent does. The 0 becomes 1 as this process exits, when main() has
+   * ended and every error of stdout has come, whichever came first: Node reads the exit code again
+   * after its 'exit' listeners.
    */
+  let reportFailed = false;
   process.stderr.on('error', () => {
-    /* dropped: what it held is lost, the run goes on */
+    /* dropped: there is nowhere to say it, and the exit code stays this process's own */
+  });
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') {
+      reportFailed = true;
+      process.stderr.write(`Could not write the report: ${error.message}\n`);
+    }
+  });
+  process.on('exit', (code) => {
+    if (reportFailed && code === 0) {
+      process.exitCode = 1;
+    }
   });
   main(process.argv.slice(2)).then(
     (code) => {
