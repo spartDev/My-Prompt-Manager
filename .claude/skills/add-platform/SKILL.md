@@ -46,7 +46,7 @@ document.querySelectorAll('[role="textbox"]')
 **Common patterns:**
 - ChatGPT: `textarea[data-testid="chat-input"]`
 - Claude: `div[contenteditable="true"][role="textbox"]`
-- Perplexity: `textarea[placeholder*="Ask"]`
+- Perplexity: `div[contenteditable="true"][role="textbox"]#ask-input`
 
 ### Step 2: Add Platform Configuration
 
@@ -468,25 +468,9 @@ iconPlacement: {
 
 **Solutions:**
 1. Verify correct element type (textarea vs contenteditable)
-2. Try multiple insertion methods (execCommand, textContent, value)
+2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
 3. Add comprehensive event triggering
 4. Wait for platform initialization (50-100ms delay)
-
-**Pattern - Multiple Fallback Methods:**
-```typescript
-async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
-  // Method 1: execCommand
-  const execResult = await this._tryExecCommand(element, content);
-  if (execResult.success) return execResult;
-
-  // Method 2: Direct assignment
-  const directResult = this._tryDirectAssignment(element, content);
-  if (directResult.success) return directResult;
-
-  // Method 3: DOM manipulation
-  return this._tryDOMManipulation(element, content);
-}
-```
 
 ### Pitfall 4: Platform Doesn't Recognize Content
 
