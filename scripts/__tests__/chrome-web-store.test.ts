@@ -111,7 +111,9 @@ async function submit(store: ReturnType<typeof fakeStore>, version = '2.0.0', zi
   return { result, lines, summary: summary.join('\n'), sleeps };
 }
 
-const GOOGLE_ERROR = (code: number, message: string) => ({ error: { code, message, status: 'INVALID_ARGUMENT' } });
+/** Google's error body; each HTTP code carries the status Google pairs it with. */
+const GOOGLE_STATUS = { 400: 'INVALID_ARGUMENT', 401: 'UNAUTHENTICATED', 403: 'PERMISSION_DENIED' } as const;
+const GOOGLE_ERROR = (code: keyof typeof GOOGLE_STATUS, message: string) => ({ error: { code, message, status: GOOGLE_STATUS[code] } });
 
 describe('submitRelease', () => {
   it('uploads the zip, publishes it with DEFAULT_PUBLISH and prints the status when the upload succeeds at once', async () => {
@@ -570,6 +572,10 @@ describe('storeStatus', () => {
 
     expect(result).toEqual({ ok: false });
     expect(summary.join('\n')).toContain(`\`\`\`text\n${message}\n\`\`\``);
+    // The annotation, where the real 403 shows in the run, carries the message verbatim too
+    const annotations = lines.filter((line) => line.startsWith('::error::'));
+    expect(annotations).toHaveLength(1);
+    expect(annotations[0]).toContain(`(Google's message: ${message})`);
   });
 });
 
