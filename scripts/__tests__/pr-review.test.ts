@@ -318,7 +318,7 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
     it('keeps the analysis folded past a </details> on a line of its fenced code', () => {
       const script = "```bash\nsed -n '37,88p;95,112p;127,197p' src/content/selector/inputText.ts";
       expect(REAL_CODERABBIT).toContain(script);
-      const body = REAL_CODERABBIT.replace(script, script.replace('\n', "\nrg -n '</details>' scripts/pr-review.sh\n"));
+      const body = REAL_CODERABBIT.replace(script, script.split('\n').join("\nrg -n '</details>' scripts/pr-review.sh\n"));
       fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body } })]] });
 
       expect(run(['547']).stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
