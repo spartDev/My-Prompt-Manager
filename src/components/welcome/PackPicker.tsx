@@ -6,7 +6,7 @@ import { PACKS } from '../../welcome/packs';
 import { welcomePlatformNames } from '../../welcome/platforms';
 import type { PromptPack } from '../../welcome/types';
 
-/** The Platforms the extension works on, from the config */
+/** The Platforms the extension works on from the install, from the config (welcomePlatformNames) */
 const PLATFORM_NAMES = welcomePlatformNames();
 
 /**

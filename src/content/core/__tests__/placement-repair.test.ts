@@ -7,7 +7,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
-import { withTheWorkAccountHost } from '../../../test/helpers/work-account-host';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { PLACEMENT_REPORT_MESSAGE, PlacementRepair } from '../placement-repair';
 
@@ -53,9 +52,7 @@ describe('PlacementRepair.report', () => {
     }
   };
 
-  describe('at copilot.cloud.microsoft, once ticket My-Prompt-Manager-j74b gives it back to M365 Copilot', () => {
-    withTheWorkAccountHost();
-
+  describe('at copilot.cloud.microsoft, the host of M365 Copilot the user grants', () => {
     it('sends its Toolbar while another host of its Platform has a repair, which only this report can clear', async () => {
       // m365.cloud.microsoft redirects a work account here: its repair waits for a report of this host
       await chrome.storage.local.set({ [ICON_PLACEMENT_REPAIRS_KEY]: { 'm365.cloud.microsoft': { status: 'overlay' } } });

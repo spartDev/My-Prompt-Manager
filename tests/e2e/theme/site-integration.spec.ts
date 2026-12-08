@@ -154,9 +154,11 @@ test.describe('Site integration Settings on the tokens', () => {
       await expect(card).toHaveCSS('border-top-color', colors.border);
       expect(await backdropOf(card.locator('..'))).toBe(colors.app);
       await expect(section.getByTestId('site-row')).toHaveCount(6);
-      // In the order of Atelier 1C, Copilot showing the M365 domain its switch also turns on
-      await expect(section.getByTestId('site-row').locator('span[id]')).toHaveText(['Claude', 'ChatGPT', 'Google Gemini', 'Mistral AI', 'Perplexity', 'Microsoft Copilot']);
-      // Not copilot.cloud.microsoft, where 2.0.0 does not run (ticket My-Prompt-Manager-totf)
+      // In the order of Atelier 1C, Copilot showing the M365 domain its switch also turns on. The names
+      // of the rows, not those of the hosts to grant under Copilot's (host-grant-switches.spec.ts)
+      await expect(section.getByTestId('site-row').locator('span[id]:not([data-testid="host-grants"] *)')).toHaveText(['Claude', 'ChatGPT', 'Google Gemini', 'Mistral AI', 'Perplexity', 'Microsoft Copilot']);
+      // The row's domains are the manifest's: copilot.com and copilot.cloud.microsoft, the hosts to grant,
+      // sit under "Allow in Chrome", each with its own switch (host-grant-switches.spec.ts)
       await expect(section.getByText('copilot.microsoft.com · m365.cloud.microsoft', { exact: true })).toBeVisible();
 
       const chatgpt = siteRow(section, 'ChatGPT');

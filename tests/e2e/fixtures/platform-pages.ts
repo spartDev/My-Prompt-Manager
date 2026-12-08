@@ -34,9 +34,11 @@ import { expect } from './extension';
  * the composer of copilot.cloud.microsoft, a Lexical editor too, with Copilot's own slash menu
  * written by hand (COPILOT_SLASH_MENU).
  *
- * The two pages of that composer are served at m365.cloud.microsoft: 2.0.0 does not run at
- * copilot.cloud.microsoft (ticket My-Prompt-Manager-totf), and M365 Copilot's selectors and anchor
- * chain take its composer on either host. Ticket My-Prompt-Manager-j74b serves them there again.
+ * The two pages of that composer are served at m365.cloud.microsoft, where the manifest's content
+ * script runs with no grant: at copilot.cloud.microsoft the extension runs only once the user grants
+ * the host (ticket My-Prompt-Manager-j74b), and M365 Copilot's selectors and anchor chain take its
+ * composer on either host. hosts-to-grant.spec.ts serves it at copilot.cloud.microsoft, and Copilot's
+ * at copilot.com, through `options.url`, before and after the grant.
  *
  * And one keeps the Fluent composer m365.cloud.microsoft served before it redirected a work account
  * to copilot.cloud.microsoft, so the content script is proven to run on that host still.
@@ -483,7 +485,7 @@ const FIXTURES: Record<PlatformFixture | EditorFixture, { url: string; html: str
   'chatgpt-editor': { url: 'https://chatgpt.com/', html: CHATGPT_EDITOR_HTML },
   'mistral-editor': { url: 'https://chat.mistral.ai/', html: MISTRAL_EDITOR_HTML },
   'perplexity-editor': { url: 'https://www.perplexity.ai/', html: PERPLEXITY_EDITOR_HTML },
-  // The composer of copilot.cloud.microsoft, where 2.0.0 does not run (see the header)
+  // The composer of copilot.cloud.microsoft, served where no grant is needed (see the header)
   'm365copilot-editor': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_EDITOR_HTML },
   'm365copilot-fluent': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_FLUENT_HTML },
   chatgpt: { url: 'https://chatgpt.com/', html: CHATGPT_REACT_HTML },

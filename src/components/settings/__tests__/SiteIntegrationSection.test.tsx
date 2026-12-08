@@ -52,15 +52,29 @@ describe('SiteIntegrationSection - AI sites group', () => {
     expect(screen.getByTestId('site-logo')).toHaveClass('grayscale', 'opacity-50', 'duration-(--duration-dim)');
   });
 
-  it('shows the linked M365 Copilot domains on the Copilot row, which one switch turns on', () => {
+  it('shows the linked M365 Copilot domains on the Copilot row, which one switch turns on, and a switch per host to grant under it', async () => {
     const siteConfigs = { 'copilot.microsoft.com': { name: 'Microsoft Copilot', icon: () => <span>C</span> } };
     render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} />);
 
-    // Not copilot.cloud.microsoft, where 2.0.0 does not run (ticket My-Prompt-Manager-totf)
+    // Not copilot.com nor copilot.cloud.microsoft, the hosts the user grants: the switch alone does not turn them on
     const domains = screen.getByText('copilot.microsoft.com · m365.cloud.microsoft');
     // Cut to the row's width in the popup: whole on hover
     expect(domains).toHaveAttribute('title', 'copilot.microsoft.com · m365.cloud.microsoft');
-    expect(screen.getAllByRole('switch')).toHaveLength(1);
+    expect(screen.getByRole('switch', { name: 'Microsoft Copilot' })).toBeInTheDocument();
+    // Their own switches, once Chrome is read (HostGrantSwitches.test.tsx)
+    expect(await screen.findByRole('switch', { name: 'copilot.com' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' })).toBeInTheDocument();
+    expect(screen.getAllByRole('switch')).toHaveLength(3);
+  });
+
+  it('says on the Copilot row that a Custom site the user kept at a host to grant decides there', async () => {
+    const siteConfigs = { 'copilot.microsoft.com': { name: 'Microsoft Copilot', icon: () => <span>C</span> } };
+    const kept: CustomSite = { hostname: 'copilot.cloud.microsoft', displayName: 'Copilot at work', enabled: true, dateAdded: 1_760_000_000_000 };
+    render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} customSites={[kept]} />);
+
+    const work = await screen.findByRole('switch', { name: 'copilot.cloud.microsoft' });
+    expect(work).toHaveAccessibleDescription(expect.stringContaining('A Custom site you added decides here'));
+    expect(screen.getByRole('switch', { name: 'copilot.com' })).not.toHaveAccessibleDescription(expect.stringContaining('A Custom site'));
   });
 
   it('ends with Add a custom site, with or without custom sites', async () => {

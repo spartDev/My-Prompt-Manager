@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { getAllSupportedHostnames, getDefaultEnabledPlatforms, getLinkedPlatformHostnames } from '../../config/platforms';
-import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
+import { allHostsToGrant, getAllSupportedHostnames, getDefaultEnabledPlatforms, getLinkedPlatformHostnames } from '../../config/platforms';
 import { getChromeMock } from '../../test/mocks';
 import type { CustomSite } from '../../types';
 import {
@@ -13,6 +12,7 @@ import {
   enabledPlatforms,
   isHostnameEnabled,
   isPlatformEnabled,
+  keptCustomSite,
   onSiteSettingsChanged,
   PLATFORMS_OF_THE_ENABLED_LIST,
   parseSiteSettings,
@@ -69,7 +69,8 @@ describe('parseSiteSettings', () => {
       const settings = parseSiteSettings({ enabledSites: ['claude.ai', 'copilot.microsoft.com'] });
 
       expect(isPlatformEnabled(settings, 'm365.cloud.microsoft')).toBe(true);
-      expect(enabledPlatforms(settings)).toEqual(['claude.ai', 'copilot.microsoft.com', 'm365.cloud.microsoft']);
+      // Each Platform followed by the host the user grants for it, which follows its switch
+      expect(enabledPlatforms(settings)).toEqual(['claude.ai', 'copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft', 'copilot.cloud.microsoft']);
     });
 
     it('takes M365 Copilot from a list an earlier release changed after a rollback, which lists it as it is', () => {
@@ -163,17 +164,16 @@ describe('isPlatformEnabled', () => {
     expect(isPlatformEnabled(parseSiteSettings({ platformChoices: { 'm365.cloud.microsoft': false } }), 'copilot.microsoft.com')).toBe(false);
   });
 
-  it('turns nothing on at copilot.cloud.microsoft in 2.0.0, which is no Platform\'s, and keeps a Custom site there as 1.9.0 did (ticket My-Prompt-Manager-totf)', () => {
-    expect(isHostnameEnabled(defaultSiteSettings(), 'copilot.cloud.microsoft')).toBe(false);
-    expect(enabledHostnames(defaultSiteSettings())).not.toContain('copilot.cloud.microsoft');
-
-    const settings = parseSiteSettings({ customSites: [customSite({ hostname: 'copilot.cloud.microsoft' })] });
-    expect(settings.customSites.map((site) => site.hostname)).toEqual(['copilot.cloud.microsoft']);
-    expect(isHostnameEnabled(settings, 'copilot.cloud.microsoft')).toBe(true);
-  });
-
-  describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {
-    withTheWorkAccountHost();
+  describe('at the hosts the user grants, copilot.com (Copilot) and copilot.cloud.microsoft (M365 Copilot)', () => {
+    it('turns copilot.com, where copilot.microsoft.com redirects, on and off with Copilot and M365 Copilot', () => {
+      expect(isHostnameEnabled(defaultSiteSettings(), 'copilot.com')).toBe(true);
+      expect(isHostnameEnabled(parseSiteSettings({ platformChoices: { 'copilot.microsoft.com': false } }), 'copilot.com')).toBe(false);
+      expect(isHostnameEnabled(parseSiteSettings({ platformChoices: { 'm365.cloud.microsoft': false } }), 'copilot.com')).toBe(false);
+      expect(isHostnameEnabled(parseSiteSettings({ enabledSites: ['claude.ai'] }), 'copilot.com')).toBe(false);
+      expect(isHostnameEnabled(parseSiteSettings({ enabledSites: ['claude.ai', 'copilot.microsoft.com'] }), 'copilot.com')).toBe(true);
+      // A choice stored for the host itself, as a list of an earlier release could hold one, is not its own
+      expect(isHostnameEnabled(parseSiteSettings({ platformChoices: { 'copilot.com': true, 'copilot.microsoft.com': false } }), 'copilot.com')).toBe(false);
+    });
 
     it('turns copilot.cloud.microsoft, where M365 Copilot redirects a work account, on and off with M365 Copilot and Copilot', () => {
       expect(isHostnameEnabled(defaultSiteSettings(), 'copilot.cloud.microsoft')).toBe(true);
@@ -216,17 +216,96 @@ describe('isPlatformEnabled', () => {
       expect(isHostnameEnabled(afterOn, 'copilot.cloud.microsoft')).toBe(true);
     });
 
-    it('drops a Custom site added at copilot.cloud.microsoft before it was a host of M365 Copilot, so the Copilot switch decides there', () => {
+    /**
+     * A user of 2.0.0 or earlier may have added copilot.com or copilot.cloud.microsoft as a Custom
+     * site, and granted it then. It is kept with every choice it holds, and its switch alone decides
+     * at its host, as before the update (owner rule of 2026-12-07: none of the user's sites
+     * disappears silently, ticket My-Prompt-Manager-j74b).
+     */
+    describe('a Custom site the user added there before', () => {
+      const PICK = { mode: 'custom' as const, placement: 'before' as const, selector: '#send' };
+
+      it.each([
+        ['copilot.cloud.microsoft', 'm365.cloud.microsoft'],
+        ['copilot.com', 'copilot.microsoft.com']
+      ])('is kept at %s with its name, its switch and its pick', (hostname, platformHostname) => {
+        const kept = customSite({ hostname, displayName: 'My Copilot', positioning: PICK });
+        const settings = parseSiteSettings({ customSites: [kept, customSite({ hostname: 'on.example.com' })] });
+
+        expect(settings.customSites).toEqual([kept, customSite({ hostname: 'on.example.com' })]);
+        expect(keptCustomSite(settings, hostname)).toEqual(kept);
+        expect(keptCustomSite(settings, platformHostname)).toBeNull();
+      });
+
+      it.each(['copilot.cloud.microsoft', 'copilot.com'])('decides at %s while on, though the user turned Copilot off', (hostname) => {
+        const settings = parseSiteSettings({
+          platformChoices: { 'copilot.microsoft.com': false, 'm365.cloud.microsoft': false },
+          customSites: [customSite({ hostname })]
+        });
+
+        expect(isHostnameEnabled(settings, hostname)).toBe(true);
+        expect(enabledHostnames(settings).filter((enabled) => enabled === hostname)).toEqual([hostname]);
+        // Its Platform's other hosts follow the Platform's switch still
+        expect(isHostnameEnabled(settings, 'copilot.microsoft.com')).toBe(false);
+        expect(isHostnameEnabled(settings, 'm365.cloud.microsoft')).toBe(false);
+      });
+
+      it.each(['copilot.cloud.microsoft', 'copilot.com'])('decides at %s while off, though Copilot is on', (hostname) => {
+        const settings = parseSiteSettings({ customSites: [customSite({ hostname, enabled: false })] });
+
+        expect(isHostnameEnabled(settings, hostname)).toBe(false);
+        expect(enabledHostnames(settings)).not.toContain(hostname);
+        expect(isHostnameEnabled(settings, 'copilot.microsoft.com')).toBe(true);
+        expect(isHostnameEnabled(settings, 'm365.cloud.microsoft')).toBe(true);
+      });
+
+      it('gives the host back to its Platform\'s switch once the user removes it', () => {
+        const settings = parseSiteSettings({
+          platformChoices: { 'copilot.microsoft.com': false, 'm365.cloud.microsoft': false },
+          customSites: [customSite({ hostname: 'copilot.cloud.microsoft' })]
+        });
+
+        const removed = applySiteSettingsChange(settings, { type: 'removeCustomSite', hostname: 'copilot.cloud.microsoft' }, 0);
+
+        expect(keptCustomSite(removed, 'copilot.cloud.microsoft')).toBeNull();
+        expect(isHostnameEnabled(removed, 'copilot.cloud.microsoft')).toBe(false);
+        const on = applySiteSettingsChange(removed, { type: 'setPlatformEnabled', hostname: 'copilot.microsoft.com', enabled: true }, 0);
+        expect(isHostnameEnabled(on, 'copilot.cloud.microsoft')).toBe(true);
+      });
+
+      it('is switched by its own switch, not by its Platform\'s', () => {
+        const settings = parseSiteSettings({ customSites: [customSite({ hostname: 'copilot.com' })] });
+
+        const platformOff = applySiteSettingsChange(settings, { type: 'setPlatformEnabled', hostname: 'copilot.microsoft.com', enabled: false }, 0);
+        expect(isHostnameEnabled(platformOff, 'copilot.com')).toBe(true);
+        const siteOff = applySiteSettingsChange(platformOff, { type: 'setCustomSiteEnabled', hostname: 'copilot.com', enabled: false }, 0);
+        expect(isHostnameEnabled(siteOff, 'copilot.com')).toBe(false);
+      });
+
+      it('stays in storage through a change of the Site settings, for a rollback to a release that knows it only as a Custom site', async () => {
+        const kept = customSite({ hostname: 'copilot.cloud.microsoft', positioning: PICK });
+        await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { platformChoices: {}, customSites: [kept], debugMode: false } });
+
+        await changeSiteSettings({ type: 'setDebugMode', enabled: true });
+
+        const stored = (await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY] as { customSites: CustomSite[]; enabledSites: string[] };
+        expect(stored.customSites).toEqual([kept]);
+        // The list for a rollback holds only the hosts an earlier release knows as Platforms
+        expect(stored.enabledSites).not.toContain('copilot.cloud.microsoft');
+        expect(stored.enabledSites).not.toContain('copilot.com');
+      });
+    });
+
+    it('drops a Custom site at a host the manifest\'s content script runs on, as 2.0.0 does: the Platform\'s switch decides there', () => {
       const settings = parseSiteSettings({
-        platformChoices: { 'copilot.microsoft.com': false, 'm365.cloud.microsoft': false },
-        customSites: [customSite({ hostname: 'copilot.cloud.microsoft' }), customSite({ hostname: 'on.example.com' })]
+        platformChoices: { 'gemini.google.com': false },
+        customSites: [customSite({ hostname: 'gemini.google.com' }), customSite({ hostname: 'm365.cloud.microsoft' }), customSite({ hostname: 'on.example.com' })]
       });
 
       expect(settings.customSites.map((site) => site.hostname)).toEqual(['on.example.com']);
-      expect(isHostnameEnabled(settings, 'copilot.cloud.microsoft')).toBe(false);
-      expect(enabledHostnames(settings)).not.toContain('copilot.cloud.microsoft');
+      expect(keptCustomSite(settings, 'gemini.google.com')).toBeNull();
+      expect(isHostnameEnabled(settings, 'gemini.google.com')).toBe(false);
     });
-
   });
 
   it('is the default of a Platform the user never switched', () => {
@@ -248,9 +327,10 @@ describe('PLATFORMS_OF_THE_ENABLED_LIST', () => {
   // The hostnames of the Platforms added after the release that started storing the Platform
   // choices. A new Platform goes here, never in the frozen list, which says which Platforms a stored
   // list of the Platforms that were on could hold (.claude/skills/add-platform/SKILL.md)
-  // None in 2.0.0: copilot.cloud.microsoft, where Microsoft 365 Copilot redirects a work account
-  // (ticket My-Prompt-Manager-axv), comes here again with ticket My-Prompt-Manager-j74b
-  const ADDED_AFTER_THE_PLATFORM_CHOICES: string[] = [];
+  // The hosts the user grants: copilot.cloud.microsoft, where Microsoft 365 Copilot redirects a work
+  // account (tickets My-Prompt-Manager-axv and My-Prompt-Manager-j74b), and copilot.com, where
+  // copilot.microsoft.com redirects (ticket My-Prompt-Manager-1c88)
+  const ADDED_AFTER_THE_PLATFORM_CHOICES: string[] = ['copilot.cloud.microsoft', 'copilot.com'];
 
   it('is every Platform of the release that started storing the Platform choices', () => {
     const platformsOfThatRelease = getAllSupportedHostnames().filter((hostname) => !ADDED_AFTER_THE_PLATFORM_CHOICES.includes(hostname));
@@ -444,30 +524,15 @@ describe('changeSiteSettings', () => {
   it('starts from no choice when nothing is stored, and stores only the choice made', async () => {
     await changeSiteSettings({ type: 'setPlatformEnabled', hostname: 'chatgpt.com', enabled: false });
 
+    // The list an earlier release reads holds the hosts it knows: not the hosts to grant, which follow their Platform
+    const listed = getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'chatgpt.com' && !allHostsToGrant().includes(hostname));
+    expect(getDefaultEnabledPlatforms()).toEqual(expect.arrayContaining(['copilot.com', 'copilot.cloud.microsoft']));
     expect(await stored()).toEqual({
       platformChoices: { 'chatgpt.com': false },
       customSites: [],
       debugMode: false,
-      enabledSites: getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'chatgpt.com'),
-      enabledSitesWritten: getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'chatgpt.com')
-    });
-  });
-
-  describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {
-    withTheWorkAccountHost();
-
-    it('stores a list for an earlier release without copilot.cloud.microsoft, which follows M365 Copilot', async () => {
-      await changeSiteSettings({ type: 'setPlatformEnabled', hostname: 'chatgpt.com', enabled: false });
-
-      expect(getDefaultEnabledPlatforms()).toContain('copilot.cloud.microsoft');
-      expect(await stored()).toEqual({
-        platformChoices: { 'chatgpt.com': false },
-        customSites: [],
-        debugMode: false,
-        // The list an earlier release reads holds the hosts it knows: not copilot.cloud.microsoft, which follows M365 Copilot
-        enabledSites: getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'chatgpt.com' && hostname !== 'copilot.cloud.microsoft'),
-        enabledSitesWritten: getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'chatgpt.com' && hostname !== 'copilot.cloud.microsoft')
-      });
+      enabledSites: listed,
+      enabledSitesWritten: listed
     });
   });
 

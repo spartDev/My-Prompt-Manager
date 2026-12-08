@@ -61,6 +61,7 @@ const MIGRATED = [
   'components/settings/SegmentedControl.tsx',
   'components/settings/Switch.tsx',
   'components/settings/SiteRow.tsx',
+  'components/settings/HostGrantSwitches.tsx',
   'components/settings/HelpSection.tsx',
   'components/settings/rowStyles.ts',
   // My-Prompt-Manager-el4.6: Analytics

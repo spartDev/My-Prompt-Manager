@@ -112,7 +112,8 @@ vi.mock('../../utils/element-fingerprint', () => ({
 }));
 
 vi.mock('../../../config/platforms', () => ({
-  getPlatformByHostname: vi.fn().mockReturnValue(null)
+  getPlatformByHostname: vi.fn().mockReturnValue(null),
+  isHostToGrant: vi.fn().mockReturnValue(false)
 }));
 
 // Mock DOM methods

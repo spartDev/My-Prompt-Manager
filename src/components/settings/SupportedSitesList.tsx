@@ -1,8 +1,11 @@
 import type { FC, ReactNode } from 'react';
 
-import { getLinkedPlatformHostnames } from '../../config/platforms';
+import { getLinkedPlatformHostnames, isHostToGrant } from '../../config/platforms';
 import { type IconPlacementRepairs, repairForHostnames } from '../../services/iconPlacementRepairs';
+import { defaultSiteSettings, keptCustomSite } from '../../services/siteSettings';
+import type { CustomSite } from '../../types';
 
+import HostGrantSwitches from './HostGrantSwitches';
 import SiteRow from './SiteRow';
 
 export interface SiteConfig {
@@ -13,6 +16,8 @@ export interface SiteConfig {
 interface SupportedSitesListProps {
   siteConfigs: Record<string, SiteConfig>;
   enabledPlatforms: string[];
+  /** The Custom sites: one kept at a host to grant decides there, and its row says so */
+  customSites?: CustomSite[];
   onSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
   saving?: boolean;
   /** How the icon was placed on the Platforms whose Toolbar was not found */
@@ -21,14 +26,26 @@ interface SupportedSitesListProps {
   placeError?: { hostname: string; message: string } | null;
 }
 
-/** The domains a Platform's switch turns on: its own, then its linked Platforms' (Copilot and M365 Copilot) */
+/**
+ * The domains a Platform's switch turns on: its own, then its linked Platforms' (Copilot and M365
+ * Copilot). Not the hosts the user grants (copilot.com, copilot.cloud.microsoft), where the switch
+ * does nothing without the grant
+ */
 export const platformDomains = (hostname: string): string =>
-  getLinkedPlatformHostnames(hostname).map(domain => domain.replace(/^www\./, '')).join(' · ');
+  getLinkedPlatformHostnames(hostname)
+    .filter((domain) => !isHostToGrant(domain))
+    .map(domain => domain.replace(/^www\./, ''))
+    .join(' · ');
+
+/** The hosts to grant a Platform's row covers: its own and its linked Platforms' (copilot.com, copilot.cloud.microsoft) */
+export const rowHostsToGrant = (hostname: string): string[] =>
+  getLinkedPlatformHostnames(hostname).filter(isHostToGrant);
 
 /** The Platforms, one row each, in the order of siteConfigs */
 const SupportedSitesList: FC<SupportedSitesListProps> = ({
   siteConfigs,
   enabledPlatforms,
+  customSites = [],
   onSiteToggle,
   saving = false,
   placementRepairs = {},
@@ -40,6 +57,9 @@ const SupportedSitesList: FC<SupportedSitesListProps> = ({
       const isEnabled = enabledPlatforms.includes(hostname);
       // The switch covers the linked Platforms too (Copilot and M365 Copilot), so does the notice
       const repair = onPlaceIcon ? repairForHostnames(placementRepairs, getLinkedPlatformHostnames(hostname)) : null;
+      const hostsToGrant = rowHostsToGrant(hostname);
+      // A Custom site kept at a host decides there, whatever the Platform choices: the list is all it needs
+      const keptHosts = hostsToGrant.filter((host) => keptCustomSite({ ...defaultSiteSettings(), customSites }, host) !== null);
       return (
         <SiteRow
           key={hostname}
@@ -56,7 +76,9 @@ const SupportedSitesList: FC<SupportedSitesListProps> = ({
             onPlace: () => { onPlaceIcon(repair.hostname); },
             error: placeError?.hostname === repair.hostname ? placeError.message : undefined
           } : undefined}
-        />
+        >
+          {hostsToGrant.length > 0 && <HostGrantSwitches hosts={hostsToGrant} keptHosts={keptHosts} />}
+        </SiteRow>
       );
     })}
   </>

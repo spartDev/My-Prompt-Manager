@@ -367,13 +367,14 @@ describe("useTheme", () => {
           theme: "dark",
         });
       });
-      // Every host of every Platform; not copilot.cloud.microsoft, where 2.0.0 runs no content script (ticket My-Prompt-Manager-totf)
+      // Every host of every Platform, the hosts the user grants included: a content script runs there once granted
       const queried = vi.mocked(chrome.tabs.query).mock.calls.map(([query]) => query.url).find(Array.isArray) as string[];
       expect(queried).toEqual(expect.arrayContaining([
         "https://claude.ai/*",
         "https://m365.cloud.microsoft/*",
+        "https://copilot.com/*",
+        "https://copilot.cloud.microsoft/*",
       ]));
-      expect(queried).not.toContain("https://copilot.cloud.microsoft/*");
     });
 
     it("should handle tabs without content script gracefully", async () => {

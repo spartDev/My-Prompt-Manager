@@ -8,19 +8,22 @@ interface SwitchProps {
   labelledBy?: string;
   /** Name of the switch when no visible label names it */
   ariaLabel?: string;
+  /** Ids of the elements that describe the switch beyond its name (a detail, an outcome) */
+  describedBy?: string;
 }
 
 /**
  * A setting that is on or off (Atelier 1C). On: the accent track; off: the field-outline track, 3:1 on
  * every surface. The knob slides with the spring curve; both durations are motion tokens.
  */
-const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel }) => (
+const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel, describedBy }) => (
   <button
     type="button"
     role="switch"
     aria-checked={checked}
     aria-labelledby={labelledBy}
     aria-label={labelledBy ? undefined : ariaLabel}
+    aria-describedby={describedBy}
     onClick={() => { onChange(!checked); }}
     disabled={disabled}
     className={`
