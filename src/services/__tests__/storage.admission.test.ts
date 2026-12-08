@@ -172,6 +172,22 @@ describe('StorageManager Admission', () => {
       expect(await storedPrompts()).toEqual([imported]);
     });
 
+    // Admission removes Hidden characters and nothing else: the content keeps its spaces, tabs and line breaks
+    it.each<[string, (typeof backed)[]]>([
+      ['a new Prompt', []],
+      ['a Prompt that replaces one of the Library', [{ ...backed, content: 'Old body' }]]
+    ])('removes the Hidden characters from the content of %s and keeps the rest Verbatim', async (_case, library) => {
+      await chrome.storage.local.set({ prompts: library });
+
+      const { imported: [imported] } = await restoreInOneBatch([{
+        ...backed,
+        content: '  Use <example>\u{200B}x</example>\u{FEFF};\r\n\treply\u{202E}\n\n'
+      }]);
+
+      expect(imported.content).toBe('  Use <example>x</example>;\r\n\treply\n\n');
+      expect(await storedPrompts()).toEqual([imported]);
+    });
+
     it('keeps the usage and createdAt of the Prompt it replaces when the Backup has none (saved before usage tracking)', async () => {
       await chrome.storage.local.set({
         prompts: [{ ...backed, title: 'Old', createdAt: 1, updatedAt: 2, usageCount: 7, lastUsedAt: 900 }]

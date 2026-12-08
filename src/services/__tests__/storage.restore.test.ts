@@ -237,6 +237,39 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
     });
   });
 
+  // Chrome's quota, apart from the cap: what Chrome counts in use (getBytesInUse) against QUOTA_BYTES.
+  // The storage fake counts 1 KB per key, so the usage is mocked.
+  describe('with Chrome storage 97.5% full, 26 KB under its 98% safety threshold', () => {
+    const usage = (): number => 0.975 * chrome.storage.local.QUOTA_BYTES;
+
+    beforeEach(() => {
+      // The Promise form of getBytesInUse: vi.mocked would type its last overload, the callback one
+      const getBytesInUse: () => Promise<number> = chrome.storage.local.getBytesInUse;
+      vi.mocked(getBytesInUse).mockResolvedValue(usage());
+    });
+
+    // The heavy Prompt's 10,000 Chinese characters, 3 bytes each, store 30 KB: past the 26 KB left
+    it.each<[string, Prompt[]]>([
+      ['a new Prompt', []],
+      ['a Prompt that replaces a shorter one', [buildPrompt({ id: 'heavy', title: 'Heavy', content: 'Short' })]]
+    ])('stops when %s takes Chrome storage past the threshold, keeping the Prompts restored before it', async (_case, library) => {
+      await chrome.storage.local.set({ prompts: library });
+      const backup = ['before', 'heavy', 'after'].map((id) =>
+        buildPrompt({ id, title: id, content: id === 'heavy' ? chinese(10_000) : 'Body' })
+      );
+
+      const outcome = await restoreInOneBatch(context(), backup);
+
+      expect(outcome.imported).toEqual(['before']);
+      expect(outcome.refused).toEqual([]);
+      expect(outcome.stopped).toMatchObject({
+        type: 'STORAGE_QUOTA_EXCEEDED',
+        details: { currentUsage: usage(), totalQuota: chrome.storage.local.QUOTA_BYTES }
+      });
+      expect(await storedPrompts()).toEqual([...library, backup[0]]);
+    });
+  });
+
   // The size a batch keeps is good only while it holds the locks: every writer of the Prompts and the
   // Categories, in every context, takes them, and the next batch measures the Library again
   describe('with another context writing the Library', () => {
