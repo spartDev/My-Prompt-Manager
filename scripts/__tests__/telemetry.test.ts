@@ -390,14 +390,14 @@ describe('with a directory', () => {
     return performance.now() - started < 90;
   };
 
-  /** What a test says when its last run's 30 ms came late too */
-  const LATE_THRICE = 'the 30 ms came 60 ms late or more in each of three runs: the event loop was held up';
+  /** What a test says when its last attempt's 30 ms came late too */
+  const LATE_THRICE = 'the 30 ms came 60 ms late or more in each of three attempts: the event loop was held up';
 
-  /** Runs `attempt` again while its 30 ms came late, three runs at most, and resolves with what the last run gave */
-  const untilOnTime = async <Run extends { onTime: boolean }>(attempt: (run: number) => Promise<Run>): Promise<Run> => {
-    let last = await attempt(1);
-    for (let run = 2; run <= 3 && !last.onTime; run += 1) {
-      last = await attempt(run);
+  /** Runs `tryOnce` again while its 30 ms came late, three attempts at most, and resolves with what the last attempt gave */
+  const untilOnTime = async <Attempt extends { onTime: boolean }>(tryOnce: (attempt: number) => Promise<Attempt>): Promise<Attempt> => {
+    let last = await tryOnce(1);
+    for (let attempt = 2; attempt <= 3 && !last.onTime; attempt += 1) {
+      last = await tryOnce(attempt);
     }
     return last;
   };
@@ -516,19 +516,19 @@ describe('with a directory', () => {
 
     it('keeps the export of a connection it hears of only after the command ended', async () => {
       /* The system can tell the receiver of a connection after the end of the command that made it reached the receiver, a turn of its event loop later as a rule, 12 ms at most as measured: here the connection comes 30 ms after closing has begun, well within the default listening */
-      const { onTime, roles } = await untilOnTime(async (run) => {
-        const file = path.join(dir, `session-${run}.jsonl`);
+      const { onTime, roles } = await untilOnTime(async (attempt) => {
+        const file = path.join(dir, `session-${attempt}.jsonl`);
         const sink = await startSink(file);
 
         const closed = sink.close();
-        const onTime = await waited30msOnTime();
+        const inTime = await waited30msOnTime();
         const socket = connect(sink.port, '127.0.0.1');
         socket.on('error', () => undefined);
         socket.resume();
         socket.end(rawPost(JSON.stringify(exportOf(apiRequest()))));
         await closed;
 
-        return { onTime, roles: readRequests([file]).map((each) => each.role) };
+        return { onTime: inTime, roles: readRequests([file]).map((each) => each.role) };
       });
 
       expect(roles, onTime ? undefined : LATE_THRICE).toEqual(['main']);
@@ -537,7 +537,7 @@ describe('with a directory', () => {
     it('takes in, once its listening is over, a connection the system told it of while its event loop was held up', async () => {
       const file = path.join(dir, 'session.jsonl');
       const sink = await startSink(file, { listenMs: 0 });
-      /* The test goes on from a timers phase, as run() closes from a phase before the check phase: a turn that closing takes before the end of its listening then comes in the next check phase, before the command below holds the event loop up, and takes nothing in */
+      /* The test goes on from a timers phase, a phase before the check phase, as is the one run() closes from: the listening that closing sets from there cannot end before the command below holds the event loop up in this turn's check phase, and the turn the receiver takes after its listening comes a turn later, once the connection is taken in. This start keeps the receiver as it is green; it is not what fails a receiver that takes its turn before its listening, which fails from any start. From a check phase, as after a setImmediate, the listening can end in the next timers phase, before the command, and its turn then comes right after the command, before the connection is taken in: the export is lost on a slow run */
       await new Promise((tick) => {
         setTimeout(tick, 0);
       });
