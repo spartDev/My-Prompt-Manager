@@ -18,7 +18,20 @@ LAUNCHERS=("$HERE/launch.sh" "$SKILLS/dev-workflow/scripts/dev-workflow.sh")
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/launch-claims-test.XXXXXX")"
-trap 'rm -rf "$ROOT"' EXIT
+# Every process under <pid>, each stopped before its children are read so that
+# it starts no other, then killed. KILL, which no launcher can trap: a launcher
+# that outlived ROOT would find the real tmux and bd in PATH
+kill_tree() { # <pid>
+    local child
+    for child in $(pgrep -P "$1"); do
+        kill -STOP "$child" 2>/dev/null
+        kill_tree "$child"
+        kill -KILL "$child" 2>/dev/null
+    done
+}
+# On TERM (launch-claims.test.ts's limit) bash runs this at once, while the
+# current case still runs: what the script started dies before its stubs go
+trap 'kill_tree $$; rm -rf "$ROOT"' EXIT
 
 PASSED=0
 FAILED=0
@@ -175,6 +188,10 @@ esac
 STUB
 
 for tool in claude gh; do printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN/$tool"; done
+# sleep: returns at once. The launchers wait before they attach to tmux (1 s)
+# and between two panes (0.2 s) for a person watching; against the tmux stub
+# those waits only added 5 s to every run
+printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
 
 # perl, ln and mkdir: the real commands, but with the fault term-at-lock (or
 # term-at-reap), the one that creates the claim lock (or the removal lock)
@@ -619,7 +636,12 @@ expect_eq "files defining the claim functions" "$CLAIMS" "$copies"
 
 if command -v shellcheck >/dev/null; then
     CASE="shellcheck"
-    if out=$(cd "$HERE" && shellcheck -x -S warning "$CLAIMS" "${LAUNCHERS[@]}" "$HERE/$(basename "$0")" 2>&1); then pass; else fail "$out"; fi
+    # Into a file: bash 3.2 does not act on a TERM while it reads a command substitution
+    if (cd "$HERE" && shellcheck -x -S warning "$CLAIMS" "${LAUNCHERS[@]}" "$HERE/$(basename "$0")") > "$ROOT/shellcheck.out" 2>&1; then
+        pass
+    else
+        fail "$(cat "$ROOT/shellcheck.out")"
+    fi
 fi
 
 echo "$PASSED passed, $FAILED failed"

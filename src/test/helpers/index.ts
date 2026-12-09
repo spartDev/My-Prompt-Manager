@@ -17,6 +17,9 @@
  * - `HOSTILE_TEXTS` - Hostile-looking strings (markup, handlers, URLs) that must stay plain text
  * - `expectNoMarkupIn()` - Assert nothing under an element was made from Prompt text
  *
+ * ### Category Names
+ * - `NEAR_MISS_CATEGORY_NAMES` - Category names a Library can hold side by side that an inexact match would confuse
+ *
  * ## Usage
  *
  * ```typescript
@@ -37,6 +40,7 @@
  * ```
  */
 
+export { NEAR_MISS_CATEGORY_NAMES } from './category-names';
 export { testEncoderRoundtrip } from './encoder-helpers';
 export { expectNoMarkupIn, HOSTILE_TEXTS } from './hostile-text';
 export { setupThemeTest, testThemeToggle } from './theme-helpers';

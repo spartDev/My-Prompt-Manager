@@ -20,7 +20,8 @@ import {
   checkQuotaAvailability,
   type StorageWarningLevel,
   storageWarningLevel,
-  storedSize
+  storedSize,
+  storedSizeWithEntry
 } from '../utils/storageQuota';
 import type { PromptPack } from '../welcome/types';
 import { clearStorageKeepingRecords, withKeptRecordLocks } from './clearStorage';
@@ -90,6 +91,36 @@ interface PackPlan {
   readonly contents: ReadonlySet<string>;
   readonly skipped: number;
   readonly packNames: readonly string[];
+}
+
+/**
+ * What restoring a Backup's Prompts says of each one as it goes, in the Backup's order (importPrompts).
+ * Called while the restore holds the locks: neither waits on anything.
+ */
+export interface ImportPromptsReport {
+  /** The Prompt is stored, as Admission let it in. */
+  readonly imported: (prompt: Prompt) => void;
+  /** Admission refused the Prompt: it is skipped and the restore goes on. */
+  readonly refused: (prompt: Prompt, error: AdmissionRefusedError) => void;
+}
+
+/**
+ * The Library as a restore holds it from one Prompt to the next: its Prompts and its Categories
+ * (raw) as stored, and the bytes the Prompts take, `storedSize(prompts)`. Read and measured once,
+ * after the CATEGORIES and PROMPTS locks are taken, and kept up to date with each write, so the
+ * Library cap is checked without measuring the whole Library at every Prompt. It lives only
+ * inside those locks: no other context can write the Library meanwhile, and the next restore
+ * reads and measures the Library again.
+ */
+interface RestoringLibrary {
+  prompts: StoredPrompt[];
+  /**
+   * The stored list of Prompts holds entries that are not readable Prompts. Every write keeps them
+   * after the Prompts (withUnreadable), so the list is not empty even when `prompts` is.
+   */
+  unreadable: boolean;
+  categories: unknown;
+  size: number;
 }
 
 /** Two Prompts have the same content when they differ only by surrounding spaces, as a Duplicate pair compares them. */
@@ -202,7 +233,7 @@ export class StorageManager {
         }
 
         const updatedPrompts = [...existingPrompts, newPrompt];
-        this.checkLibraryCap(updatedPrompts);
+        this.checkLibraryCap(storedSize(updatedPrompts));
 
         // Proactive quota check BEFORE attempting write (Chrome API check)
         await this.checkQuotaBeforeWrite(storedSize(newPrompt));
@@ -248,7 +279,7 @@ export class StorageManager {
 
         // Only check the cap and the quota if size is increasing
         if (sizeDelta > 0) {
-          this.checkLibraryCap(existingPrompts);
+          this.checkLibraryCap(storedSize(existingPrompts));
           await this.checkQuotaBeforeWrite(sizeDelta);
         }
 
@@ -352,87 +383,134 @@ export class StorageManager {
   }
 
   // Import operations for backup/restore functionality
-  importPrompt(prompt: Prompt): Promise<Prompt> {
-    // CATEGORIES before PROMPTS (lock order): the Prompt may name a Category that has to be created
+
+  /**
+   * Restores a Backup's Prompts, in its order, under one hold of the CATEGORIES and PROMPTS locks,
+   * so the Library is measured once for the cap rather than at every Prompt (My-Prompt-Manager-2vxm).
+   * CATEGORIES before PROMPTS (lock order): a Prompt may name a Category that has to be created.
+   * Each Prompt is admitted, checked and written in turn (restorePrompt), and `report` hears of it:
+   * a Prompt Admission refuses is skipped and the restore goes on. Any other error (the Library
+   * cap, the quota, a Prompt with no id, title or content, a failed write) stops it and rejects:
+   * the Prompts restored before it stay stored.
+   */
+  importPrompts(prompts: readonly Prompt[], report: ImportPromptsReport): Promise<void> {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
-        const existingPrompts = await this.getPrompts();
-        const existing = existingPrompts.find(p => p.id === prompt.id);
-
-        // A Backup saved before usage tracking has no usage fields: the Prompt it replaces keeps its
-        // own, and the Backup's values win wherever it has them (as `{ ...existing, ...prompt }` did).
-        const merged = existing ? { ...existing, ...prompt } : prompt;
-
-        // The Library may spell the Prompt's Category differently (`Work` for `work`): the Prompt takes
-        // the stored spelling. The Categories are read raw: the upgrade pass keeps malformed entries
-        // (null, no name), which are skipped here and written back as they are, and the default
-        // Category is written only when the Prompt names it and it is missing (below).
-        const storedCategories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
-        const incoming = readPrompt(
-          typeof merged.category === 'string'
-            ? { ...merged, category: matchStoredCategory(merged.category, storedCategories) }
-            : merged
-        );
-        if (!incoming) {
-          throw new Error('Cannot import: the Prompt is missing its id, title or content');
-        }
-
-        const existingIndex = existingPrompts.findIndex(p => p.id === incoming.id);
-        const replacing = existingIndex >= 0;
-
-        // Admission: the same rules as every other route, before any size or quota estimate.
-        const admission = admitRestored(incoming, Date.now(), { replacing });
-        if (!admission.ok) {
-          throw new AdmissionRefusedError(admission.errors);
-        }
-        const admitted = admission.prompt;
-
-        // A Category that neither the Backup nor the Library has is created from the name the
-        // Prompt gives it, already admitted with the Prompt, so every Prompt names an existing
-        // Category (ADR-001). Without a colour, like the default Category.
-        const categories: unknown[] = Array.isArray(storedCategories) ? storedCategories : [];
-        const named = (entry: unknown): boolean =>
-          typeof entry === 'object' && entry !== null && 'name' in entry && entry.name === admitted.category;
-        const created: Category | undefined = categories.some(named)
-          ? undefined
-          : { id: uuidv4(), name: admitted.category };
-        const createdSize = created ? storedSize(created) : 0;
-        const write = async (prompts: StoredPrompt[]): Promise<void> => {
-          if (!created) {
-            await this.writePrompts(prompts);
-            return;
+        const library = await this.readRestoringLibrary();
+        for (const prompt of prompts) {
+          try {
+            report.imported(await this.restorePrompt(library, prompt));
+          } catch (error) {
+            if (!(error instanceof AdmissionRefusedError)) {
+              throw error;
+            }
+            report.refused(prompt, error);
           }
-          // The default Category stays first, as readCategoriesWithDefault writes it
-          const withCreated = created.name === DEFAULT_CATEGORY ? [created, ...categories] : [...categories, created];
-          await this.writeCategoriesAndPrompts(withCreated, prompts);
-        };
-
-        if (replacing) {
-          // Update existing prompt - check quota if size is increasing
-          const sizeDelta = storedSize(admitted) - storedSize(existingPrompts[existingIndex]);
-
-          existingPrompts[existingIndex] = admitted;
-          if (sizeDelta > 0) {
-            this.checkLibraryCap(existingPrompts);
-          }
-          if (sizeDelta + createdSize > 0) {
-            await this.checkQuotaBeforeWrite(sizeDelta + createdSize);
-          }
-
-          await write(existingPrompts);
-          return admitted;
         }
-
-        // Add new prompt - check the cap and the quota for its full size
-        const updatedPrompts = [...existingPrompts, admitted];
-        this.checkLibraryCap(updatedPrompts);
-        await this.checkQuotaBeforeWrite(storedSize(admitted) + createdSize);
-        await write(updatedPrompts);
-        return admitted;
       } catch (error) {
         throw this.handleStorageError(error);
       }
     }));
+  }
+
+  /** The Library a restore starts from (RestoringLibrary), read and measured once. Caller holds CATEGORIES and PROMPTS. */
+  private async readRestoringLibrary(): Promise<RestoringLibrary> {
+    const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
+    const prompts = readPrompts(stored);
+    // Raw: the upgrade pass keeps malformed entries (null, no name), which a restore skips and
+    // writes back as they are
+    const categories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
+    return {
+      prompts,
+      unreadable: Array.isArray(stored) && stored.length > prompts.length,
+      categories,
+      size: storedSize(prompts)
+    };
+  }
+
+  /**
+   * Restores one Prompt of a Backup into `library`, which it updates once the write is done: the
+   * Library's Prompt with the same id is replaced, else the Prompt is added. Caller holds CATEGORIES
+   * and PROMPTS. Nothing is written, and `library` is left as it was, when it throws.
+   */
+  private async restorePrompt(library: RestoringLibrary, prompt: Prompt): Promise<Prompt> {
+    const existing = library.prompts.find(p => p.id === prompt.id);
+
+    // A Backup saved before usage tracking has no usage fields: the Prompt it replaces keeps its
+    // own, and the Backup's values win wherever it has them (as `{ ...existing, ...prompt }` did).
+    const merged = existing ? { ...existing, ...prompt } : prompt;
+
+    // The Library may spell the Prompt's Category differently (`Work` for `work`): the Prompt takes
+    // the stored spelling. The default Category is written only when the Prompt names it and it is
+    // missing (below).
+    const incoming = readPrompt(
+      typeof merged.category === 'string'
+        ? { ...merged, category: matchStoredCategory(merged.category, library.categories) }
+        : merged
+    );
+    if (!incoming) {
+      throw new Error('Cannot import: the Prompt is missing its id, title or content');
+    }
+
+    const existingIndex = library.prompts.findIndex(p => p.id === incoming.id);
+    const replacing = existingIndex >= 0;
+
+    // Admission: the same rules as every other route, before any size or quota estimate.
+    const admission = admitRestored(incoming, Date.now(), { replacing });
+    if (!admission.ok) {
+      throw new AdmissionRefusedError(admission.errors);
+    }
+    const admitted = admission.prompt;
+
+    // A Category that neither the Backup nor the Library has is created from the name the
+    // Prompt gives it, already admitted with the Prompt, so every Prompt names an existing
+    // Category (ADR-001). Without a colour, like the default Category.
+    const categories: unknown[] = Array.isArray(library.categories) ? library.categories : [];
+    const named = (entry: unknown): boolean =>
+      typeof entry === 'object' && entry !== null && 'name' in entry && entry.name === admitted.category;
+    const created: Category | undefined = categories.some(named)
+      ? undefined
+      : { id: uuidv4(), name: admitted.category };
+    // The quota counts what each stored list gains (My-Prompt-Manager-0trg). The list of Categories
+    // gains the Category, and the comma that separates it from the others when it has any
+    const createdSize = created ? storedSize(created) + (categories.length > 0 ? 1 : 0) : 0;
+    const admittedSize = storedSize(admitted);
+
+    let prompts: StoredPrompt[];
+    let size: number;
+    if (replacing) {
+      // Update existing prompt - check the cap and the quota if size is increasing
+      const sizeDelta = admittedSize - storedSize(library.prompts[existingIndex]);
+      prompts = library.prompts.map((stored, index) => (index === existingIndex ? admitted : stored));
+      size = library.size + sizeDelta;
+      if (sizeDelta > 0) {
+        this.checkLibraryCap(size);
+      }
+      if (sizeDelta + createdSize > 0) {
+        await this.checkQuotaBeforeWrite(sizeDelta + createdSize);
+      }
+    } else {
+      // Add new prompt - check the cap for the Library with it, and the quota for what the stored list
+      // of Prompts gains: the Prompt, and a comma unless the list is empty. Besides the Library's
+      // Prompts, it can hold entries that are not readable, which the write keeps after the Prompt
+      prompts = [...library.prompts, admitted];
+      size = storedSizeWithEntry(library.size, library.prompts.length, admittedSize);
+      this.checkLibraryCap(size);
+      const listed = library.prompts.length > 0 || library.unreadable;
+      await this.checkQuotaBeforeWrite(admittedSize + (listed ? 1 : 0) + createdSize);
+    }
+
+    if (created) {
+      // The default Category stays first, as readCategoriesWithDefault writes it
+      const withCreated = created.name === DEFAULT_CATEGORY ? [created, ...categories] : [...categories, created];
+      await this.writeCategoriesAndPrompts(withCreated, prompts);
+      library.categories = withCreated;
+    } else {
+      await this.writePrompts(prompts);
+    }
+    library.prompts = prompts;
+    library.size = size;
+    return admitted;
   }
 
   importCategory(incoming: Category): Promise<Category> {
@@ -486,7 +564,7 @@ export class StorageManager {
           if (byName) {
             // First wins: the stored Category keeps its id and its name (names are unique ignoring
             // case, and the Library's Prompts name the stored spelling), and takes the other fields
-            // (colour) from the Backup. importPrompt snaps the Backup's Prompts to the stored spelling.
+            // (colour) from the Backup. importPrompts snaps the Backup's Prompts to the stored spelling.
             const { index, category: existing } = byName;
             const updatedCategory: Category = { ...category, id: existing.id, name: existing.name };
             await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, replacedAt(storedCategories, index, updatedCategory));
@@ -529,7 +607,7 @@ export class StorageManager {
    * The stored entries under the categories key, writing the default Category first when it is
    * absent. Caller holds CATEGORIES. They are returned and written as they are, in their order, with
    * the default Category before them: an entry that is not a Category is kept, as the upgrade pass,
-   * addPacks and importPrompt keep one; a stored value that is not a list holds none, and is written
+   * addPacks and importPrompts keep one; a stored value that is not a list holds none, and is written
    * over. The writers find and compare among them only the Categories (categoryWithId,
    * categoryNamed) and write the other entries back as they are, in their place.
    */
@@ -714,7 +792,7 @@ export class StorageManager {
   addPacks(packs: readonly PromptPack[]): Promise<AddPacksResult> {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
-        // Raw, as importPrompt reads them: an entry that is not a Category is written back as it is
+        // Raw, as importPrompts reads them: an entry that is not a Category is written back as it is
         const storedCategories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
         const existingPrompts = await this.getPrompts();
         const plan = this.planPacks(packs, Array.isArray(storedCategories) ? storedCategories : [], existingPrompts);
@@ -739,7 +817,7 @@ export class StorageManager {
               }
             });
           }
-          this.checkLibraryCap(updatedPrompts);
+          this.checkLibraryCap(storedSize(updatedPrompts));
           await this.checkQuotaBeforeWrite(storedSize([...plan.prompts, ...plan.created]));
 
           await this.writeCategoriesAndPrompts(plan.categories, updatedPrompts);
@@ -1080,11 +1158,10 @@ export class StorageManager {
   /**
    * HARD LIMIT: refuse a write that takes the Prompts past MAX_TOTAL_SIZE, in the bytes Chrome will store
    *
-   * @param prompts The Prompts as they will be written
+   * @param totalSize The bytes the Prompts will take as they will be written, `storedSize(prompts)`
    * @throws StorageError if they would pass the cap
    */
-  private checkLibraryCap(prompts: StoredPrompt[]): void {
-    const totalSize = storedSize(prompts);
+  private checkLibraryCap(totalSize: number): void {
     if (totalSize > this.STORAGE_LIMITS.MAX_TOTAL_SIZE) {
       throw new StorageError({
         message: 'Storage quota exceeded. Please delete old prompts to free up space.',

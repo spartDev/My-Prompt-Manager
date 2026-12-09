@@ -1,33 +1,35 @@
 # Technology Stack
 
+Versions are not listed here: read them from `package.json` (dependencies and devDependencies), and the minimum Chrome version from `minimum_chrome_version` in `manifest.json`.
+
 ## Core Technologies
-- **React**: 18.3.1 (UI Framework)
-- **TypeScript**: 5.5.3 (Type Safety)
-- **Tailwind CSS**: 3.4.4 (Styling)
-- **Vite**: 6.3.5 (Build Tool)
-- **Vitest**: 3.2.4 (Testing Framework)
+- **React** (UI Framework)
+- **TypeScript** (Type Safety)
+- **Tailwind CSS** (Styling)
+- **Vite** (Build Tool)
+- **Vitest** (Testing Framework)
 
 ## Chrome Extension Specific
 - **Manifest V3**: Modern Chrome extension architecture
-- **@crxjs/vite-plugin**: 2.2.0 (Chrome extension development with Vite)
-- **@types/chrome**: 0.0.269 (Chrome API TypeScript definitions)
+- **@crxjs/vite-plugin** (Chrome extension development with Vite)
+- **@types/chrome** (Chrome API TypeScript definitions)
 
 ## Security & Utilities
-- **DOMPurify**: 3.2.6 (XSS protection)
-- **uuid**: 10.0.0 (Unique ID generation)
-- **lz-string**: 1.5.0 (Data compression)
+- **DOMPurify** (cleans the text fields of custom site configurations in `src/utils/configurationSecurity.ts`; never Prompt text, which is Verbatim per `CODING_STANDARDS.md`)
+- **uuid** (Unique ID generation)
+- **lz-string** (Data compression)
 
 ## Development Tools
-- **Biome**: 2.4.15 (Code linting)
-- **Husky**: 9.1.7 (Git hooks)
-- **@testing-library/react**: 16.3.0 (Component testing)
-- **jsdom**: 26.1.0 (DOM testing environment)
+- **Biome** (Code linting)
+- **Husky** (Git hooks)
+- **@testing-library/react** (Component testing)
+- **happy-dom** (the default DOM testing environment, set in `vitest.config.ts`) and **jsdom** (for the tests that ask for it)
 
 ## Architecture Patterns
 - **Strategy Pattern**: Platform-specific implementations
 - **Factory Pattern**: UI element creation
 - **Observer Pattern**: Event management and DOM mutations
-- **Singleton Pattern**: Storage and prompt management
+- **Singleton Pattern**: `StorageManager`, `PromptManager` and `UsageTracker`, which the content script never loads; the content script's own three singletons are in `.serena/memories/code_style_conventions.md` (Content Script Patterns)
 - **Module Pattern**: TypeScript module organization
 
 ## Build System

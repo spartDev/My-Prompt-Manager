@@ -5,7 +5,7 @@
  * AA-compliant in light and dark mode (getSoftBadgeColors). Display only: it is not a control.
  *
  * Usage:
- *   <CategoryBadge category={category} size="sm" />
+ *   <CategoryBadge category={category} />
  */
 
 import type { CSSProperties, FC } from 'react';
@@ -17,17 +17,11 @@ import { cn } from '../utils/cn';
 interface CategoryBadgeProps {
   /** Category object with name and optional color */
   category: Category;
-  /** Size of the badge */
-  size?: 'sm' | 'md';
   /** Additional CSS classes */
   className?: string;
 }
 
-export const CategoryBadge: FC<CategoryBadgeProps> = ({
-  category,
-  size = 'sm',
-  className = ''
-}) => {
+export const CategoryBadge: FC<CategoryBadgeProps> = ({ category, className = '' }) => {
   const color = category.color || DEFAULT_CATEGORY_COLOR;
   const light = getSoftBadgeColors(color, 'light');
   const dark = getSoftBadgeColors(color, 'dark');
@@ -43,8 +37,7 @@ export const CategoryBadge: FC<CategoryBadgeProps> = ({
   return (
     <span
       className={cn(
-        'inline-block max-w-full truncate align-middle rounded-full font-semibold transition-all duration-200',
-        size === 'sm' ? 'px-2.5 py-1 text-xs' : 'px-3 py-1 text-sm',
+        'inline-block max-w-full truncate align-middle rounded-full px-2.5 py-1 text-xs font-semibold transition-all duration-200',
         'bg-[var(--badge-bg)] text-[var(--badge-fg)] dark:bg-[var(--badge-bg-dark)] dark:text-[var(--badge-fg-dark)]',
         className
       )}

@@ -5,11 +5,12 @@
  * once. The add resolved, so the Welcome is finished and the success Notification shows; the Library
  * shows Error Loading Data in its place.
  *
- * AC2, light and dark, popup 400 x 500: the error screen offers Try again, reached by Tab, its focus
+ * AC2, light and dark, popup 400 x 500: the error screen offers Try again, which has the keyboard as
+ * the screen shows, "Add 9 prompts" having left with the Welcome (My-Prompt-Manager-648m), its focus
  * ring drawn whole; no "Couldn't add the prompts", the Packs stored, the Welcome done. Try again reads
- * the Library again and lists the Packs' Prompts. Two screenshots per theme, load-error-<theme>.png
- * (at rest) and load-error-focused-<theme>.png (Try again with the keyboard), in
- * WELCOME_LOAD_ERROR_SCREENSHOTS (test-results/welcome-load-error when unset).
+ * the Library again and lists the Packs' Prompts. One screenshot per theme, load-error-focused-<theme>.png
+ * (the screen, Try again with the keyboard), in WELCOME_LOAD_ERROR_SCREENSHOTS
+ * (test-results/welcome-load-error when unset).
  *
  * CR26 of PR #607, light and dark: the Categories are part of that read. Both reads fail after the
  * Packs are stored, then the first Try again reads the Prompts and fails on the Categories: Error
@@ -20,9 +21,10 @@
  *
  * AC4 of My-Prompt-Manager-ou48: Start empty at a first opening whose read of the Categories fails
  * (the opening's own read, hidden behind the Welcome). Start empty leaves the Welcome, finished, for
- * Error Loading Data, and the editor it opens 250ms later waits behind that screen. Try again, from
- * the keyboard, leads where Start empty leads: the empty Library with the editor on a new Prompt, the
- * keyboard in its title field. No dead end. One screenshot, start-empty-after-try-again-light.png.
+ * Error Loading Data, Try again with the keyboard Start empty had (My-Prompt-Manager-648m), and the
+ * editor it opens 250ms later waits behind that screen. Try again, from the keyboard, leads where Start
+ * empty leads: the empty Library with the editor on a new Prompt, the keyboard in its title field. No
+ * dead end. One screenshot, start-empty-after-try-again-light.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -151,7 +153,7 @@ const animationsDone = (page: Page): Promise<void> =>
 
 test.describe('Error Loading Data after the Welcome\'s Packs', () => {
   for (const theme of ['light', 'dark'] as const) {
-    test(`AC2 (${theme}): the Library's read fails once after the Packs are stored; Error Loading Data offers Try again, with its focus ring, and Try again lists the ${String(DEFAULT_COUNT)} Prompts`, async ({ page, storage, extensionId }) => {
+    test(`AC2 (${theme}): the Library's read fails once after the Packs are stored; Error Loading Data offers Try again, with the keyboard and its focus ring, and Try again lists the ${String(DEFAULT_COUNT)} Prompts`, async ({ page, storage, extensionId }) => {
       await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 0 }, settings: { ...DEFAULT_SETTINGS, theme } });
       await page.addInitScript(failTheNextLibraryReads, { message: READ_FAILURE, prompts: 1, categories: 0 });
       await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -164,10 +166,10 @@ test.describe('Error Loading Data after the Welcome\'s Packs', () => {
       }
       await expect(page.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '0');
 
-      // Skip, then Add 9 prompts
+      // Skip, then Enter on Add 9 prompts
       await page.getByRole('button', { name: 'Skip' }).click();
       await expect(page.getByTestId('welcome-primary')).toHaveText(`Add ${String(DEFAULT_COUNT)} prompts`);
-      await page.getByTestId('welcome-primary').click();
+      await page.getByTestId('welcome-primary').press('Enter');
 
       // The error screen, its way on, under the Notification of the add
       await expect(page.getByTestId('welcome')).toHaveCount(0);
@@ -184,17 +186,14 @@ test.describe('Error Loading Data after the Welcome\'s Packs', () => {
       expect(await storage.getPrompts()).toHaveLength(DEFAULT_COUNT);
       await expect.poll(async () => (await storage.get<Record<string, unknown>>(WELCOME_KEY))[WELCOME_KEY]).toEqual({ status: 'done' });
 
-      // At rest, the pointer off the button so it shows no hover
+      // "Add 9 prompts" left with the Welcome: Try again has the keyboard (My-Prompt-Manager-648m), with
+      // the ring of focus-primary drawn whole
+      await expect(tryAgain).toBeFocused();
+      expect(await tryAgain.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+      // The Primary Button's transition-all brings the ring in over 200ms: read it once drawn, the
+      // pointer off the button so it shows no hover
       await animationsDone(page);
       await page.mouse.move(2, HEIGHT - 2);
-      await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
-      await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `load-error-${theme}.png`) });
-
-      // Reached by Tab from where the Welcome left the keyboard, with the ring of focus-primary drawn whole
-      await page.keyboard.press('Tab');
-      await expect(tryAgain).toBeFocused();
-      // The Primary Button's transition-all brings the ring in over 200ms: read it once drawn
-      await animationsDone(page);
       const ring = await focusRingOf(tryAgain);
       expect({ style: ring.style, width: ring.width, reach: ring.reach }).toEqual({ style: 'solid', width: PRIMARY_RING.width, reach: PRIMARY_RING.width + PRIMARY_RING.offset });
       const sides = await ringSides(page, ring);
@@ -202,6 +201,7 @@ test.describe('Error Loading Data after the Welcome\'s Packs', () => {
       for (const side of sides) {
         expect(side.worst, `the Try again ring's ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
       }
+      await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
       await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `load-error-focused-${theme}.png`) });
 
       // Try again: the Library read again, with the Packs' Prompts; the add is not tried again
@@ -304,7 +304,7 @@ test.describe('Error Loading Data after the Welcome\'s Packs', () => {
     await expect(title).toBeVisible();
     await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
 
-    await page.keyboard.press('Tab');
+    // Start empty left with the Welcome: Try again has the keyboard it had (My-Prompt-Manager-648m)
     await expect(tryAgain).toBeFocused();
     await page.keyboard.press('Enter');
 

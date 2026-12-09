@@ -7,6 +7,7 @@
  * (My-Prompt-Manager-ojz.20). A second press while the first is under way does nothing.
  */
 import { act, renderHook } from '@testing-library/react';
+import { createElement, type FC, Profiler, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SELECTOR_TRIGGER } from '../../content/selector/inputText';
@@ -39,8 +40,8 @@ const deferred = <T,>() => {
   return { promise, resolve, reject };
 };
 
-/** The hook over spies that write, in `log`, the order of what it does */
-const renderExit = (overrides: Partial<WelcomeExitOptions> = {}) => {
+/** The hook over spies that write, in `log`, the order of what it does; under `wrapper` when given */
+const renderExit = (overrides: Partial<WelcomeExitOptions> = {}, wrapper?: FC<{ children: ReactNode }>) => {
   const log: string[] = [];
   const addPacks = vi.fn<WelcomeExitOptions['addPacks']>(async (packs: readonly PromptPack[]) => {
     log.push(`addPacks ${packs.map((pack) => pack.id).join(',')}`);
@@ -53,7 +54,7 @@ const renderExit = (overrides: Partial<WelcomeExitOptions> = {}) => {
   const showToast = vi.fn<ShowToast>((message) => { log.push(`toast ${message}`); });
   const hideNotification = vi.fn(() => { log.push('hideNotification'); });
   const options: WelcomeExitOptions = { addPacks, finishWelcome, showLibrary, focusFirstPrompt, openNewPrompt, showToast, hideNotification, ...overrides };
-  const view = renderHook((props: WelcomeExitOptions) => useWelcomeExit(props), { initialProps: options });
+  const view = renderHook((props: WelcomeExitOptions) => useWelcomeExit(props), { initialProps: options, wrapper });
   return { ...view, log, addPacks, finishWelcome, showLibrary, focusFirstPrompt, openNewPrompt, showToast, hideNotification, options };
 };
 
@@ -297,6 +298,41 @@ describe('useWelcomeExit', () => {
       expect(showToast).toHaveBeenLastCalledWith(`${String(DEFAULT_COUNT)} prompts added`, 'success', EXIT_OPTIONS);
     });
 
+    // My-Prompt-Manager-5frc: such a press hid nothing (no Notification rendered yet) and added again,
+    // and React then rendered the failure Notification over that add
+    it('a press after the refusal, before React renders what it changes, does nothing, as during the add; from the commit of that render on, a press tries again', async () => {
+      const add = deferred<AddPacksResult>();
+      const addPacks = refused().mockImplementationOnce(() => add.promise);
+      // The press comes as the refusal asks for its failure Notification, the last thing it does:
+      // React has rendered nothing of it yet. The spies render nothing either, so the commit that
+      // ends the wait is the hook's own
+      let pressNow: (() => void) | null = null;
+      const showToast = vi.fn<ShowToast>(() => {
+        const press = pressNow;
+        pressNow = null;
+        press?.();
+      });
+      const { result, hideNotification } = renderExit({ addPacks, showToast });
+      pressNow = () => { result.current(DEFAULT_IDS); };
+
+      act(() => { result.current(DEFAULT_IDS); });
+      await flush();
+
+      expect(pressNow).toBeNull();
+      expect(showToast).toHaveBeenCalledTimes(1);
+      expect(addPacks).toHaveBeenCalledTimes(1);
+      expect(hideNotification).toHaveBeenCalledTimes(1);
+
+      // React has committed the render of the refusal: the failure Notification is on screen
+      act(() => { result.current(DEFAULT_IDS); });
+
+      expect(hideNotification).toHaveBeenCalledTimes(2);
+      expect(addPacks).toHaveBeenCalledTimes(2);
+      add.resolve({ added: DEFAULT_COUNT, skipped: 0, packNames: ['Product', 'Writing'] });
+      await flush();
+      expect(showToast).toHaveBeenLastCalledWith(`${String(DEFAULT_COUNT)} prompts added`, 'success', EXIT_OPTIONS);
+    });
+
     it('Try again does nothing once another exit is under way', async () => {
       const add = deferred<AddPacksResult>();
       const addPacks = refused().mockImplementationOnce(() => add.promise);
@@ -502,5 +538,31 @@ describe('useWelcomeExit', () => {
 
     expect(later).toHaveBeenCalledTimes(1);
     expect(openNewPrompt).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-lo4l: a press between a commit and its passive effects acted with the options of the render before
+  it("acts with the options of the render on screen from its commit on: a press before React runs that commit's passive effects hides its Notification and adds through it", async () => {
+    // A press in the commit itself: React calls a Profiler's onRender once the layout effects under it
+    // have run and before any passive effect, the earliest a press can follow the render
+    let pressInCommit: (() => void) | null = null;
+    const onRender = (): void => {
+      const press = pressInCommit;
+      pressInCommit = null;
+      press?.();
+    };
+    const { result, rerender, options, hideNotification, addPacks } = renderExit({}, ({ children }) => createElement(Profiler, { id: 'exit', onRender }, children));
+    const shownNow = vi.fn();
+    const addNow = vi.fn<WelcomeExitOptions['addPacks']>(async () => ({ added: DEFAULT_COUNT, skipped: 0, packNames: ['Product', 'Writing'] }));
+    pressInCommit = () => { result.current(DEFAULT_IDS); };
+
+    // App renders again: a failure Notification on screen, so a hideNotification that hides it
+    rerender({ ...options, hideNotification: shownNow, addPacks: addNow });
+
+    expect(pressInCommit).toBeNull();
+    expect(shownNow).toHaveBeenCalledTimes(1);
+    expect(hideNotification).not.toHaveBeenCalled();
+    expect(addNow).toHaveBeenCalledTimes(1);
+    expect(addPacks).not.toHaveBeenCalled();
+    await flush();
   });
 });

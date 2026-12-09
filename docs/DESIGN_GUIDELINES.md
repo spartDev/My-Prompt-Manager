@@ -25,7 +25,7 @@ Every color in the popup, side panel and Analytics page comes from a **semantic 
 
 - Light values live in `@theme static`; the `.dark` class that `useTheme` puts on `<html>` overrides every one of them. A token class therefore switches theme by itself: **never pair it with a `dark:` variant**.
 - Components use token classes only, never raw palette classes (`gray-*`, `purple-*`, `indigo-*`, `red-*`, `white`...). Category colors are the one exception (see [Category Colors](#category-colors)).
-- `src/theme/__tests__/tokens.test.ts` reads the compiled CSS and fails when a token loses its dark value, a class stops existing, or a contrast drops under its threshold.
+- `src/theme/__tests__/tokens.test.ts` reads the compiled CSS and fails when a token loses its dark value, a class stops existing, a contrast drops under its threshold, or the table of [Color Contrast](#color-contrast) and the pair tables `CHECKED_PAIRS` lists differ.
 
 Visual reference (both modes side by side): the palette canvas linked from beads epic `My-Prompt-Manager-el4`.
 
@@ -52,7 +52,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `border-default` | `#ECE6F5` | `#352C4C` | Cards, unselected pills. Also the color of a bare `border` |
 | `border-divider` | `#F0EBF8` | `#2F2744` | Dividers inside a card |
 | `border-strong` | `#DCD4EA` | `#41375A` | Secondary button; the line under the header, shown only once the list scrolls |
-| `border-input` | `#8F87A5` | `#766C8E` | Field outlines, off track of a switch, unpinned star, the Welcome's Back and unselected Packs (3:1 on every surface) |
+| `border-input` | `#8F87A5` | `#766C8E` | Field outlines, off track of a switch, unpinned star, the Welcome's Back and unselected Packs: 3:1 on `bg-app`, `bg-card` and `bg-subtle`, where they sit, not on every surface (see [Color Contrast](#color-contrast)) |
 | `border-focus` | accent | accent | A focused field (`focus-input` applies it) |
 | `border-error` | danger | danger | A field in error |
 | `border-ghost` | `#CFC5E3` | `#4A4066` | Dashed outline of what is not there yet, in an [empty state](#empty-states): ghost cards and tiles on `bg-app` |
@@ -65,7 +65,7 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `text-primary` | `#1D1530` | `#F1EDF9` | Titles, main text |
 | `text-secondary` | `#5C5370` | `#BCB3D0` | Labels, body text |
 | `text-tertiary` | `#6F6787` | `#A39ABB` | Previews, metadata, placeholders (`placeholder:text-tertiary`) |
-| `text-faint` | `#B5ADC8` | `#7D7495` | Disabled and decorative only (2.15:1 in light: never for information) |
+| `text-faint` | `#B5ADC8` | `#7D7495` | Disabled and decorative only (2.15:1 at most in light on `bg-app`, `bg-card`, `bg-subtle`, `bg-raised` and `bg-muted`: never for information) |
 | `text-on-inverse` | `#C9BFE6` | `#C9BFE6` | Message on `bg-inverse` |
 | `text-on-inverse-muted` | `#A99CC9` | `#C9BFE6` | Day labels under the Analytics bars, on `bg-inverse` (the mockup's dark `#A99CC9` is 3.8:1, so dark takes `on-inverse`) |
 | `text-callout` | `#78350F` | `#FDE68A` | Text of the Tidy up callout, on `bg-callout` |
@@ -84,8 +84,9 @@ Surfaces are **opaque**. `bg-backdrop` is the only translucent one: no transluce
 | `text-accent` | `#5B21B6` | `#C4B5FD` | Links, accent icons |
 | `text-accent-strong` | `#4C1D95` | `#DDD3FE` | Text of a chosen item |
 | `border-accent` | `#C4B5FD` | `#6D4FC4` | Accent borders |
+| `bg-accent-unavailable` / `text-on-accent-unavailable` | `#BD9EEE` / `#FFFFFF` | `#4F318A` / `#86828F` | An unavailable primary button that keeps the keyboard ([Unavailable State](#unavailable-state)): `bg-accent` and `text-on-accent` at 45% on `bg-card`. Under 3:1 by design, never a focus ring |
 | `outline-accent`, `ring-accent` | accent | accent | Focus rings |
-| `--scrollbar-color-thumb` (variable, no class) | `#8B5CF6` | `#8B5CF6` | Scrollbar thumb, read by `popup.css` (at least 3:1 on every surface) |
+| `--scrollbar-color-thumb` (variable, no class) | `#8B5CF6` | `#8B5CF6` | Scrollbar thumb, read by `popup.css`: at least 3:1 on the surfaces something scrolls on, `bg-app`, `bg-card`, `bg-subtle`, `bg-raised`, `bg-warning-subtle` and `bg-danger-subtle`, and on `bg-muted` (under it in dark on three that do not scroll: see [Color Contrast](#color-contrast)) |
 
 The brand gradient (`bg-brand`: `#6D28D9` to `#4C1D95`, the same in both modes) is reserved for the logo. Every other surface is flat.
 
@@ -100,7 +101,7 @@ The Prompt selector shown on Platforms is plain CSS, not Tailwind, inside its ow
 | `bg-success` | `#10B981` | `#10B981` | Dots and badges only (2.54:1 on white: never text) |
 | `bg-success-subtle` / `text-success` | `#E7F8EF` / `#065F46` | `#0F2D22` / `#6EE7B7` | Success message |
 | `bg-warning` | `#D97706` | `#FBBF24` | Graphics only: bars and marks (3:1 on `bg-card`, never text) |
-| `bg-warning-subtle` / `border-warning` / `text-warning` | `#FEF3C7` / `#F5DFA6` / `#92400E` | `#33270F` / `#5A4515` / `#FCD34D` | Warning banner |
+| `bg-warning-subtle` / `border-warning` / `text-warning` | `#FEF3C7` / `#F5DFA6` / `#92400E` | `#30250E` / `#5A4515` / `#FCD34D` | Warning banner. A control in it keeps its focus ring 3:1 on `bg-warning-subtle` (the dark `#33270F` held it to 2.97:1, My-Prompt-Manager-t4c9) |
 | `bg-danger` / `bg-danger-hover` | `#DC2626` / `#B91C1C` | `#DC2626` / `#B91C1C` | Destructive button |
 | `bg-danger-subtle` / `border-danger` / `text-danger` | `#FDECEC` / `#F6CFCF` / `#991B1B` | `#3A1518` / `#5E2228` / `#FCA5A5` | Error banner and message |
 | `text-pin` | `#D97706` | `#FBBF24` | Filled star of a Pinned Prompt |
@@ -123,7 +124,7 @@ Category colors are user data, not tokens: the chip (soft badge) rule and its co
 
 ### Adding or changing a token
 
-Declare it in both blocks of `src/theme/tokens.css` (`@theme static` and `.dark`), with the property namespace that gives the class you want (`--background-color-*`, `--text-color-*`, `--border-color-*`, `--ring-color-*`, `--outline-color-*`). A token that only reuses another one may be a `var()` reference in `@theme` alone. Add it to the class list of `tokens.test.ts`, and to a contrast pair when text or a control sits on it.
+Declare it in both blocks of `src/theme/tokens.css` (`@theme static` and `.dark`), with the property namespace that gives the class you want (`--background-color-*`, `--text-color-*`, `--border-color-*`, `--ring-color-*`, `--outline-color-*`). A token that only reuses another one may be a `var()` reference in `@theme` alone. Add it to the class list of `tokens.test.ts`, and, when text or a control sits on it, add the pair to a contrast table of that file and a row to the table of [Color Contrast](#color-contrast).
 
 ---
 
@@ -513,7 +514,7 @@ user too.
 </button>
 ```
 
-An icon that is the only content of a button takes `text-tertiary` or stronger: `text-faint` is under 3:1.
+An icon that is the only content of a button takes `text-tertiary` or stronger: `text-faint` is under 3:1 in light on `bg-app`, `bg-card`, `bg-subtle`, `bg-raised` and `bg-muted` (2.15:1 at most).
 
 #### Focus Classes
 
@@ -544,6 +545,12 @@ A button that keeps the keyboard while it is busy (Error Loading Data's Try agai
 
 Import in Settings and the starter Categories of the empty Categories also follow this rule (My-Prompt-Manager-tg6l): Import reads "Importing...", its press counted from the file chosen; the starter tapped shows the spinner in place of its color dot and is named "Creating category Work...", the other starters waiting with it, `aria-disabled` too, none dimmed. Their busy state and its hold come from `useBusyButton` (`src/hooks/useBusyButton.ts`), which shows a failure in the same commit as the idle button. Import's outcome (its Notification, its report or the storage warning) comes with its idle button. A starter holds only its busy state: its outcome, the failure Notification or the storage warning, still shows at once, as App shows it, until My-Prompt-Manager-86lj.
 
+The Category sheet's Create or Save and its Delete follow it too (My-Prompt-Manager-f4r4), through `useBusyButton`: the one pressed shows the spinner before its busy name, "Creating...", "Saving..." or "Deleting...", the other waiting with it, `aria-disabled`, with no spinner; both keep their colors, the busy cursor and no hover or press change (no `active:scale-95` on Create or Save), and the whole sheet stays frozen until the hold has passed. Create or Save counts its press from the submit, and a refusal (a name taken) shows under the name with the idle button. A Create or Save that fails for another reason also shows its reason under the name with the idle button, but App's failure Notification ("Couldn't create Category", "Couldn't save Category") shows at once, while the button still reads busy, as a starter's does until My-Prompt-Manager-86lj; a Create refused by a full storage is not held: the sheet closes at once for the storage warning. Delete counts its press from the start of the deletion, the press of the confirmation's Delete when the Notifications are off, and holds only its busy state: the failure Notification is App's and shows at once, as a starter's does. At 320 px the busy footer stays within the sheet's content box, in line with the name and the swatches: Cancel is pushed right by `ms-auto` rather than a spacer and its gap, and the busy button gives 4px a side of its padding to the spinner (Create or Save `px-[18px]` for `px-[22px]`, Delete `px-1` for `px-2`).
+
+Settings' "Open in" follows it too when the mode chosen is not saved (My-Prompt-Manager-y563), through `useBusyButton`: its radios stay busy, `aria-disabled` at full strength with the spinner beside them, until the save has failed and no sooner than 300 ms after the press; then the control is free, the keyboard still on the radio it moved to, and the failure Notification ("Couldn't save the setting", its sub "Open in") and the mode storage holds come with it. If storage cannot be read either, the mode shown stays. The 3 s it stays locked after a save that works are My-Prompt-Manager-p40z's to keep or end.
+
+In forced colors a busy button's label and border take `GrayText`, as an unavailable one's do ([Forced Colors](#forced-colors)).
+
 ```tsx
 <button type="button" aria-disabled={busy ? true : undefined} className="... focus-primary aria-disabled:cursor-wait aria-disabled:hover:bg-accent aria-disabled:hover:shadow-lg">
   {busy ? (
@@ -555,9 +562,33 @@ Import in Settings and the starter Categories of the empty Categories also follo
 </button>
 ```
 
+#### Unavailable State
+
+A button that cannot act yet but keeps its place in the keyboard's path (the Category sheet's Create while the name is blank, My-Prompt-Manager-bbit) takes `aria-disabled`, never `disabled`, as a busy one does: a screen reader names it unavailable where it stands, and a press does nothing. It looks unavailable through its colors, never through `opacity`: an outline is drawn with its element, so `opacity-45` on Create took the ring of `focus-primary` to 2.26:1 in light and 1.66:1 in dark, under the 3:1 of a focus indicator. A primary button takes `bg-accent-unavailable` and `text-on-accent-unavailable`, the accent and its label at 45% on `bg-card` as opaque colors; another kind of button gets tokens of its own, made the same way from its colors and its surface (see [Adding or changing a token](#adding-or-changing-a-token)). It is flat (no shadow), keeps the default cursor (`cursor-default`), and has no hover or press change. Its focus ring stays whole and at full strength, 3:1 or more against the surface. That 3:1 is the project's own rule on an unavailable control ([Color Contrast](#color-contrast)). For Create it is held twice: `src/theme/__tests__/tokens.test.ts` holds `focus-primary` to `--outline-color-accent`, and that token, `outline-accent`, to 3:1 on `bg-card` among the surfaces of its row in Color Contrast; `tests/e2e/theme/unavailable-buttons.spec.ts` holds Create's ring as drawn, whole and 3:1 or more against the pixels beside it, which it reads back with `focusedAsDrawn` of `tests/e2e/utils/focusRing.ts`. It does not rest on WCAG 1.4.11: its exception for user interface components reads "except for inactive components or where the appearance of the component is determined by the user agent and not modified by the author", and names no part of an inactive component, its focus indicator among them, that stays held to 3:1. Once it can act, it takes its usual classes back, over its 200 ms transition.
+
+Busy and unavailable are two states: a busy button has been pressed and waits, at its full colors with the spinner ([Loading State](#loading-state)); an unavailable one waits for the user. The `disabled:opacity-50` of the [Primary Button](#primary-button) is for a `disabled` button, which leaves the keyboard: no ring is ever drawn on it.
+
+In forced colors, which draw every color of an HTML element from the user's palette, the colors that say a button is unavailable are lost: the unavailable Create drew as the available one. There, every `aria-disabled` button, busy or unavailable, takes `GrayText` for its label and border, as Chrome draws a `disabled` one ([Forced Colors](#forced-colors)).
+
+```tsx
+<button
+  type="submit"
+  aria-disabled={blank ? true : undefined}
+  onClick={(event) => { if (blank) { event.preventDefault(); } }}
+  className={cn(
+    'h-11 px-[22px] rounded-full text-sm font-bold transition-[background-color,color,box-shadow,scale] duration-200 focus-primary',
+    blank
+      ? 'bg-accent-unavailable text-on-accent-unavailable cursor-default'
+      : 'bg-accent text-on-accent shadow-sm hover:bg-accent-hover active:scale-95'
+  )}
+>
+  Create
+</button>
+```
+
 ### Input Fields
 
-A field on a card takes `bg-subtle`; a field placed directly on `bg-app` takes `bg-card`. Both take `border-input` (3:1 on every surface), `focus-input` and `placeholder:text-tertiary`. The Library search is the one exception: see Search Input below.
+A field on a card takes `bg-subtle`; a field placed directly on `bg-app` takes `bg-card`. Both take `border-input` (3:1 on `bg-subtle`, `bg-card` and `bg-app`, not on every surface: under it on `bg-muted` or in an info box, `bg-accent-subtle`, among the surfaces [Color Contrast](#color-contrast) lists), `focus-input` and `placeholder:text-tertiary`. The Library search is the one exception: see Search Input below.
 
 #### Text Input
 
@@ -724,7 +755,7 @@ The footer holds the Category, the Variables and the use count, then Copy and Sh
 <div className="mt-3 flex items-center gap-2">
   <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
     <span className="flex min-w-0 max-w-max grow basis-24">
-      <CategoryBadge category={category} size="sm" className="min-w-0" />
+      <CategoryBadge category={category} className="min-w-0" />
     </span>
     <span className="max-w-full truncate rounded-full px-2.5 py-1 text-xs font-semibold bg-subtle text-secondary">2 variables</span>
     <span className="ml-auto max-w-full truncate text-xs text-tertiary">Never used</span>
@@ -861,6 +892,8 @@ One item chosen among several (Library filter pill, active Section):
 </button>
 ```
 
+The Library filter's pills (`LibraryFilterBar`), and the x that clears a review filter, are never disabled nor dimmed, not while the Library is read nor while it is written (My-Prompt-Manager-xhtx). A pill can have the keyboard meanwhile: the review filter's takes it as Review leaves with Analytics, while the read Review starts runs, and the active one as the editor's way back, while the deletion it made is written. When the write empties the pill's Category, the pill leaves and All takes the keyboard (see [When the control with the keyboard leaves](#when-the-control-with-the-keyboard-leaves)). Chrome takes the keyboard from a `disabled` button, and `opacity-50` would draw its ring under 3:1. A press then only changes the Library filter, which no read or write uses. New, beside them, stays `disabled` while the Library is read or written.
+
 #### Segmented Control
 
 A choice among two or three options (the theme, popup or side panel): `src/components/settings/SegmentedControl.tsx`. A 186×34px `bg-subtle` track holds the options; a `bg-card` puck slides under the chosen one with the spring (`duration-(--duration-spring) ease-spring`). The puck carries a 1.5px `border-input` outline: card on subtle is about 1.1:1 in both modes, so the outline is what gives the chosen option 3:1 (WCAG 1.4.11). Labels are `text-[12.5px] font-bold`, `text-primary` when chosen, `text-tertiary` otherwise. It is a radio group, with the keyboard of `useRadioGroup`:
@@ -937,7 +970,7 @@ A choice among two or three options (the theme, popup or side panel): `src/compo
 
 ### Toggle Switch
 
-`src/components/settings/Switch.tsx`: a 42×24px track, `bg-accent` when on and filled with the field-outline token when off (`border-input`, 3:1 on every surface; Atelier 1C's paler `#DCD4EA` is 1.4:1, so it is not used). The 18px knob is white in both modes (`text-on-accent`), with `shadow-knob`, and slides 18px with the spring. A switch is named by its row's label through `aria-labelledby`:
+`src/components/settings/Switch.tsx`: a 42×24px track, `bg-accent` when on and filled with the field-outline token when off (`border-input`, 3:1 on the `bg-card` of the Settings card every switch sits on, and on `bg-app` and `bg-subtle`, not on every surface: [Color Contrast](#color-contrast) lists where it falls under; Atelier 1C's paler `#DCD4EA` is 1.4:1, so it is not used). The 18px knob is white in both modes (`text-on-accent`), with `shadow-knob`, and slides 18px with the spring. A switch is named by its row's label through `aria-labelledby`:
 
 ```tsx
 <Switch checked={enabled} onChange={setEnabled} labelledBy={labelId} />
@@ -945,19 +978,47 @@ A choice among two or three options (the theme, popup or side panel): `src/compo
 
 ### Notification
 
-A Notification (Atelier 1C) is a 40px pill at the top center of the popup or side panel, on
-`bg-inverse` in both modes (`#1D1530` in light, `#4A3D6B` in dark). Only one shows at a time: a new
-one replaces it. A confirmation (success, info) has a violet check round (`bg-inverse-mark`) and
-leaves after 2.7s (the exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
+A Notification (Atelier 1C) is a 40px pill at the top of the popup or side panel, centered (in the
+side panel a wide one moves left, off the close button: below), on `bg-inverse` in both modes
+(`#1D1530` in light, `#4A3D6B` in dark). Only one shows at a time: a new one replaces it. A
+confirmation (success, info) has a violet check round (`bg-inverse-mark`) and leaves after 2.7s (the
+exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
 round (`bg-inverse-alert`), is a `role="alert"`, and leaves after 6s. There is no close button and no
 progress bar: Escape closes it.
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
 Category) can be reached and read; it runs out the rest once neither is.
 Settings has one switch for all of them.
 
-The bold message stays whole; the optional sub (the object's name, or the reason) is cut with an
-ellipsis when the pill runs out of room. Write the message short (`Prompt saved`, `Couldn't delete
-Prompt`) and put the name in the sub.
+In the popup and in a side panel 360px wide or more, the bold message stays whole and the optional sub
+(the object's name, or the reason) is cut with an ellipsis when the pill runs out of room; a 320px side
+panel cuts more (below). Write the message short (`Prompt saved`, `Couldn't delete Prompt`) and put the
+name in the sub.
+
+In the side panel the close button is in the pill's band, at the top right of every Section's header:
+24px in from the edge in the Library, 20px in Categories, Settings and Analytics, 36px wide. There a
+floating pill keeps 8px clear of the Library's, the nearer (`src/sidepanel.css`, My-Prompt-Manager-h1dh
+and My-Prompt-Manager-dclj): centered while it can be, moved left by what it must, never nearer the left
+edge than its 16px room (`toast-clear-close`); and the room of a pill whose text gives way ends 8px short
+of the button, the side panel less 84px (`toast-room-clear-close`). A one-line pill as wide as its room
+stands from 16px to 252px at 320px (the button from 260px), to 292px at 360px, to 332px at 400px; one no
+wider than the side panel less 136px stays centered. No pixel of the button is under a pill in any frame,
+the pill's entrance and a Section's slide included (the button holds still as its Section slides in from
+the left: Section transition, below), so a click anywhere on it closes the side panel and a pointer
+resting there never holds a Notification's time. A pill moves sideways only (`translate`, which adds to
+the entrance's transform). The popup has no close button: there every pill stays centered, 16px from each edge at its
+widest. Nor has Error Loading Data, whose Notification stays centered in the side panel too, with that
+room (`centered` of `ToastContainer`).
+
+That room costs text in a 320px side panel. The pill's text has 170px there, 124px beside Undo (222px
+and 176px with the side panel less 32px). A longer message is cut with an ellipsis: "Couldn't save the
+sort order", "Couldn't export configuration" and "Couldn't import configuration". A sub left less room
+than its first letter and the ellipsis shows that letter clipped, with no ellipsis, or nothing:
+"Category deleted" leaves 8px to the Category's name ("Work" shows "W"), and "Couldn't save the setting"
+of "Open in" 9px to its sub (a clipped "O"); "Couldn't delete Prompt" and
+the failures to create, save, restore or delete a Category keep under 20px of their sub; "Clipboard
+access blocked" and the failed export and import of a configuration keep none, so their reason is
+gone. From 360px every message is whole and every sub keeps 20px or more. My-Prompt-Manager-2dqm lists
+each Notification and is where this is to be fixed.
 
 On the Welcome (My-Prompt-Manager-ojz.20, My-Prompt-Manager-5lf), the Notification passes two opt-in
 props of `ToastContainer` that nothing else passes. `wrap`: the message wraps onto a second line
@@ -987,20 +1048,16 @@ py-1.5 rounded-[20px]`), and the sub takes a line of its own under the message (
 items-start`), never cut: 238px wide and 48px high, whole from the 320px side panel to the popup. It
 ends 60px from the top, above the search field (96px in the popup, 124px in a 320px side panel).
 
-Two lines high, it comes down to the height of the side panel's close button, at the Library header's
-top right (24px in from the edge, 36px wide), so in the side panel it keeps 8px clear of it
-(`toast-clear-close`, in `src/sidepanel.css`, My-Prompt-Manager-h1dh): centered while it can be, from
-about 374px wide; narrower, moved left by what it must, never nearer the left edge than its 16px room,
-which wins at 320px. At 320px it stands from 16px to 254px, 6px from the button (260px to 296px); at
-360px from 54px to 292px; at 400px centered, as in the popup, which has no close button. No pixel of
-the button is under it in any frame, its entrance included, so a click anywhere on the button closes the
-side panel and a pointer resting there never holds its time. It moves sideways only (`translate`, which
-adds to the entrance's transform). Moved left, it would cover the Cancel of an editor opened while it
-shows (the editor's bar, Cancel at the left and Save at the right, is in its band), so in the side panel
-it leaves as the editor opens, New or Edit (App's `openEditor`): the user has moved on from the
-Library it was about. It stays over everything else (z-50), What's new of a Debug replay included. Every
-other Notification stays centered, and stays as the editor opens; in the popup the exit Notification
-stays too. A one-line pill as wide as its room still reaches the button's top 8px in a 320px side panel.
+Two lines high, it comes down to the height of the side panel's close button, and keeps clear of it as
+every floating pill does (above, My-Prompt-Manager-h1dh), at the width of its two lines: the room of a
+pill whose text gives way, 236px at 320px, would break its second line. Centered from about 374px wide;
+narrower, moved left by what it must, its 16px room winning at 320px. At 320px it stands from 16px to
+254px, 6px from the button (260px to 296px); at 360px from 54px to 292px; at 400px centered, as in the
+popup. In the side panel it leaves as the editor opens, New or Edit (App's `openEditor`): the user has
+moved on from the Library it is about, and its 6s, over twice a confirmation's, would keep it over the
+editor's bar (Cancel at the left, Save at the right, both in its band) long after. It stays over
+everything else (z-50), What's new of a Debug replay included. Every other Notification stays as the
+editor opens; in the popup the exit Notification stays too.
 
 It stays 6s, not a confirmation's 2.7s (My-Prompt-Manager-syj): its 9 words take about 2.3s to read
 and `//` comes last. `useWelcomeExit` passes `duration: 6000`, for "Your library is ready" (a Debug
@@ -1147,7 +1204,7 @@ duration or a curve: it uses a class, and a timer reads `MOTION`.
 | `animate-category-sheet-in` / `animate-category-sheet-out` (`MOTION.categorySheetIn` / `categorySheetOut`) | `sheet-in` 500ms / `sheet-out` 280ms, both ease-sheet | the Category sheet, which rises slower and leaves faster than the editor; it unmounts after (`useCategorySheet`) |
 | `animate-backdrop-in` / `animate-backdrop-out` (`MOTION.backdropIn` / `backdropOut`) | `backdrop-in` 300ms / `backdrop-out` 280ms, ease | the backdrop of the Category sheet, from 0 to full opacity and back |
 | `animate-category-pop` (`MOTION.categoryPop`) | `pop` 500ms, ease-spring | a Category appearing in the list (created, or back from Undo) |
-| `animate-toast-in` | `toast-in` 450ms, ease-spring | the Notification pill, from 14px above the top center |
+| `animate-toast-in` | `toast-in` 450ms, ease-spring | the Notification pill, from 14px above where it rests at the top |
 | `animate-bar-grow` (`MOTION.barGrow`) | `bar-grow` 800ms, ease-spring | an Analytics bar growing from the bottom: the hero's weekday bars set `animationDelay` to `MOTION.barDelay` + index × `MOTION.barStagger` (200ms, then 60ms apart); the Daily use and Time of day pills spread the same stagger over as long as seven bars take |
 | `animate-card-rise` (`MOTION.cardRise`) | `card-rise` 500ms, ease-spring | the blocks of an [empty state](#empty-states), `MOTION.emptyStagger` (70ms) apart; the Top platform and Top category cards rising 12px, at 100ms and 180ms (`cardDelay`, `cardStagger`), and the Tidy up callout; in the full-page view the Platforms, Categories, Daily use and Time of day cards follow, each `cardStagger` later |
 | `animate-clear-pop` (`MOTION.clearPop`) | `pop` 350ms, ease-spring | the clear button of the Library search appearing |
@@ -1215,6 +1272,8 @@ Arriving on a Section from the tab bar slides it 26px in from the side of its ta
 
 The slide moves the Section with `left`, relatively positioned for the length of the animation only, never with `transform`: a transformed Section would become the containing block of any fixed element inside it. The fade would still dim one, so every sheet and dialog opened from a Section portals to `document.body` (Clear history in Analytics included), out of reach of the slide and the fade. The wrapper around the Section (`editor-beneath` in `App`) clips horizontal overflow (`overflow-x-clip`), so the 26px of the slide never make the popup scroll sideways; a clip, unlike a transform, leaves those fixed dialogs on the viewport.
 
+In the side panel, the close button holds still while its Section slides in from the left (`side-panel-close`, in `src/sidepanel.css`, My-Prompt-Manager-dclj): it takes the opposite slide, on the same length, easing and start, so it rests where it will stay and fades in there with its Section. Sliding with its header, it came under the right end of a wide Notification already resting there for the first 80ms or so: 18px of the Library's button, 14px of the other Sections'. From the right the Section slides away from the pill, and the button slides with it.
+
 ### Keyframe Animations
 
 #### Category Sheet
@@ -1232,9 +1291,12 @@ the shared `pop` keyframes, scale .3, 1.2, then 1, 500ms ease-spring). Under `pr
 all of them last 1ms. Only one dialog is reachable at a time, by assistive
 technology too: while the sheet is open, the screen behind and the tab bar are `inert`, and the sheet
 is `inert` while it leaves or while the delete confirmation is on top of it. While a create, save or
-delete runs, Escape, the backdrop, Close and Cancel wait for it to end, and a save and a deletion never
-run together. While a create, save or deletion runs, the name is read-only and the swatches and Save are
-`aria-disabled`. A refused name has `border-error`, with the reason under it.
+delete runs, and while the hold of its failure lasts ([Loading State](#loading-state)), Escape, the
+backdrop, Close and Cancel do nothing, and a save and a deletion never run together. Meanwhile the name
+is read-only, and the swatches, Delete and Create or Save are `aria-disabled`; the one pressed reads
+"Creating...", "Saving..." or "Deleting..." beside the spinner. While the name is blank, Create is unavailable ([Unavailable State](#unavailable-state)):
+`aria-disabled`, in `bg-accent-unavailable`, its focus ring at full strength. A refused name has
+`border-error`, with the reason under it.
 
 ```tsx
 <div className="fixed inset-0 z-40">
@@ -1539,7 +1601,7 @@ h-6 w-6  /* 24px - Page headers, dialogs */
 /* Neutral */
 text-tertiary    /* Default icon color (3:1 and more on every surface) */
 text-secondary   /* Stronger neutral icons */
-text-faint       /* Decorative icons only: under 3:1 */
+text-faint       /* Decorative icons only: under 3:1 in light on bg-app, bg-card, bg-subtle, bg-raised and bg-muted */
 
 /* Brand */
 text-accent      /* Accent icons, and icons in a bg-accent-subtle square */
@@ -1624,6 +1686,30 @@ Use the predefined focus classes:
 .focus-interactive
 ```
 
+#### When the control with the keyboard leaves
+
+A control removed while it has the keyboard leaves the keyboard on the document: a keyboard user starts again from the top, and a screen reader says nothing. So whatever removes it hands the keyboard on. A dialog or sheet that closes gives the keyboard back to what had it when it opened, if that is still there (the `aria-modal` dialogs and sheets through `useModalFocus`, the editor through `App`); the places below are for a control that has left for good. The Library filter's pill, the empty Library's main action, the first card's Copy, a Section's tab and Try again take the keyboard in a `useLayoutEffect`, in the commit that shows them ready to take it (the Library filter's pill even while the Prompts are read, as it is never disabled; the first card's Copy and the empty Library's main action once no read runs, as neither the cards nor the empty state show while one does), and a deleted Category's neighbour in the handler of the deletion, once `flushSync` has closed the sheet. The Library filter hands the keyboard on within itself: it notes while rendering whether its row has the keyboard, and when a change of the filter takes away the pill or the x that had it, its active pill takes it in a `useLayoutEffect` of the commit that removes that one; with the keyboard outside the row, or on no element, it moves nothing (My-Prompt-Manager-xhtx). The keyboard is on the document for a time in the known cases below, besides the Welcome's Start empty, whose editor opens 250 ms after the step has left (in the table):
+
+- The editor's way back. `App` gives the keyboard back to what opened the editor, or asks the Library filter or Analytics for it, in a passive `useEffect` once the sheet has left, and Analytics' Most used rows take it in another, so the keyboard is on the document until those effects have run: up to about 350 ms after the press, the sheet's exit included (My-Prompt-Manager-dfai).
+- Undo, in the Notification of a deleted Category. Pressed, it leaves with its Notification, and nothing hands the keyboard on: it stays on the document as the Category comes back, and over Error Loading Data when the read that follows fails (My-Prompt-Manager-zqfe).
+- The first Category of the user. Created, it replaces the empty Categories, and with them "Create a category" or the starter that was tapped; "Add category" takes the keyboard in a passive `useEffect` once no Category sheet is open, so the keyboard can be on the document until that effect has run.
+
+A place asked ahead of time (the first card's Copy after the Welcome, a Notification's action) takes the keyboard only when it is on no element, so a control the user has already reached keeps it.
+
+| The control that leaves | The keyboard goes to |
+|---|---|
+| What opened the editor, gone once its sheet has left: a card whose Prompt was deleted or edited out of the active Library filter, a Most used row whose Prompt was deleted | In the Library, the active Library filter's pill, or with no Prompt left "Write your first prompt", the main action of the empty Library. In Analytics, the first Most used row left, or the Section's content |
+| Review in Analytics' Tidy up, "Go to the library" of the empty Analytics, "Show all prompts" of an emptied review filter | The active Library filter's pill: after Review, the review filter's, in the commit that shows the Library, while the read Review starts runs (My-Prompt-Manager-xhtx); after "Show all prompts", All; after "Go to the library", whichever filter is active, a Category or Pinned among them, as the Library filter lasts across Sections |
+| A pill of the Library filter, or the x of a review filter, that has the keyboard as a change of the filter takes it away: a Category's pill when a write empties its Category, as the deletion of its last Prompt from the editor, written past the sheet's exit while the way back has given the pill the keyboard, or written while the user presses the pill; the x with the review filter it clears | All, the active pill once the filter is back on it, in the commit that removes the one that had it (My-Prompt-Manager-xhtx) |
+| A Category's row, the Category deleted from its sheet | The next Category's row, else the one before; with no Category of the user's left, "Create a category", the main action of the empty Categories |
+| "Create a category" or a starter, gone with the empty Categories once the first Category of the user is created | "Add category", once no Category sheet is open |
+| The search, New or the Library filter, gone with the last Prompt when a read finds the Library empty, as Review's read when every Prompt was deleted from another surface meanwhile, its pill having the keyboard (My-Prompt-Manager-xhtx) | "Write your first prompt", the main action of the empty Library, in the commit that shows it |
+| The Welcome's last step | With Packs, the first card's Copy, as the cards show; with Start empty, the title field of the editor on a new Prompt, as it opens 250 ms later, the keyboard on the document until then (see [Welcome exit](#welcome-exit)) |
+| The screen Error Loading Data replaces, when a control of it has the keyboard as Error Loading Data takes its place (My-Prompt-Manager-648m), as after the Welcome's exit from its button, with Packs whose read fails or Start empty over an opening whose read failed; after a Category deleted or renamed, or a Section left from Settings by its tab, whose read fails; after Cmd+K from Settings, its read failing once the search field has the keyboard; after Review in Analytics' Tidy up, or a review the side panel takes, whose read fails: the review filter's pill has the keyboard by then, taken in the commit that shows it (My-Prompt-Manager-xhtx) | Try again, in the commit that shows the screen, its ring drawn as for any keyboard focus |
+| Try again, its read done | The Section that comes back: in the Library, its active Library filter (All at an opening), or with no Prompt "Write your first prompt", or after the Welcome's exit with Packs the first card's Copy, or after Start empty the title field of the editor on a new Prompt, which waited behind the screen and opens over the empty Library; in another Section, its tab |
+
+At a plain opening no control has the keyboard, and Error Loading Data leaves it on no element, where a normal opening leaves it: the first Tab reaches Try again. While Try again reads, and when its read fails again, it keeps the keyboard (see [Loading State](#loading-state)). It takes the keyboard while the Enter that brought the screen can still be down, so, as the Copy after the Welcome, it ignores a repeated Enter (`event.repeat`): the held Enter that brought the screen does not press it.
+
 ### ARIA Labels
 
 All interactive elements MUST have appropriate ARIA labels:
@@ -1675,16 +1761,64 @@ All interactive elements MUST have appropriate ARIA labels:
 
 ### Color Contrast
 
-**WCAG AA Standards:**
-- Normal text: 4.5:1 contrast ratio
-- Large text (18px+): 3:1 contrast ratio
-- Interactive elements: 3:1 contrast ratio
+**WCAG 2.2 AA, and the project's rule for focus rings:**
+- Text: 4.5:1 (1.4.3 Contrast (Minimum)), but for its Incidental exception: "Text or images of text that are part of an inactive user interface component, that are pure decoration, that are not visible to anyone, or that are part of a picture that contains significant other visual content, have no contrast requirement." The label of an unavailable button (`text-on-accent-unavailable`, under 3:1) is such text.
+- Large text: 3:1. WCAG's large text is "at least 18 point or 14 point bold", and "1pt = 1.333px" ([Understanding 1.4.3](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html)): 24px, or 18.7px bold (the Understanding page rounds 14pt to "approximately 18.5px"). Text of 18px is not large, bold or not (18px is 13.5pt): it takes 4.5:1.
+- User interface components and their states: 3:1 against the colors beside them (1.4.11 Non-text Contrast), for the "Visual information required to identify user interface components and states, except for inactive components or where the appearance of the component is determined by the user agent and not modified by the author". [Understanding 1.4.11](https://www.w3.org/WAI/WCAG22/Understanding/non-text-contrast.html) says what an inactive component is: "An inactive user interface component is visible but not currently operable." A busy button ([Loading State](#loading-state)) and an unavailable one ([Unavailable State](#unavailable-state)) are inactive: WCAG 2.2 AA holds none of their colors to 3:1.
+- Parts of graphics required to understand the content: 3:1 against the colors beside them (1.4.11), with an exception of their own: "except when a particular presentation of graphics is essential to the information being conveyed".
+- Focus rings: 3:1 against the surface behind the control, on every control that draws one. On an active control it is 1.4.11's rule: "the visual focus indicator for a component must have sufficient contrast against the adjacent background when the component is focused" (Understanding 1.4.11, Relationship with Focus Visible). On a busy or unavailable control it is the project's own rule, not WCAG 2.2 AA's. The Intent of Understanding 1.4.11 says "Note that this requirement does not apply to inactive user interface components", and its User Interface Components paragraph, which holds a focused state to 3:1 ("Also, any visual information necessary to indicate state, such as whether a component is selected or focused must also ensure that the information used to identify the control in that state has a minimum 3:1 contrast ratio"), opens "Unless the control is inactive".
 
-**Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark:**
-- `text-primary`, `text-secondary` and `text-tertiary` on `bg-app`, `bg-card` and `bg-subtle`: 4.5:1
-- Text on fills and tints (`text-on-accent` on `bg-accent` and `bg-danger`, each state text on its `-subtle` background, `text-on-inverse` on `bg-inverse`): 4.5:1
-- Controls (`border-input`, the focus ring, `text-pin`, the Notification rounds, the scrollbar thumb): 3:1
-- `text-faint` is under 3:1: decorative and disabled content only
+**Verified by `src/theme/__tests__/tokens.test.ts`, in light and dark.** A row holds each color of its first column, on each surface of its second, to the contrast of its third. The table names the pairs of two tokens in the file's contrast tables, the ones its `CHECKED_PAIRS` lists, and only those: the file fails when a pair of those tables is missing here, a pair named here is in none of them, or a line of it cannot be read, so a pair added to one is added to the other in the same change. Every line of the table, from its header to the next blank line, starts with `|`; the header has as many cells as the separator under it; and each line after the separator is a row: names in backticks, then `N:1`. A contrast the file asserts outside those tables is not compared (see Guardrail tests in [TESTING.md](./TESTING.md#guardrail-tests)). The pairs a Pack draws in its own colors, which are not tokens, are named under the table.
+
+| Color | On | At least | What it draws |
+|---|---|---|---|
+| `text-primary`, `text-secondary`, `text-tertiary` | `bg-app`, `bg-card`, `bg-subtle` | 4.5:1 | Text on the three surfaces |
+| `text-primary` | `bg-highlight` | 4.5:1 | A search match, in a Prompt's title and preview |
+| `text-primary`, `text-secondary` | `bg-accent-selected` | 4.5:1 | A hovered tile of What's new: the hero sentence, a title, a description |
+| `text-tertiary` | `bg-muted`, `bg-raised` | 4.5:1 | The logo square of a Platform switched off; empty states and dashed panels |
+| `text-on-accent` | `bg-accent`, `bg-accent-hover`, `bg-danger`, `bg-danger-hover` | 4.5:1 | Primary and destructive buttons, at rest and hovered |
+| `text-on-welcome-primary` | `bg-welcome-primary` | 4.5:1 | The Welcome's primary button |
+| `text-accent` | `bg-accent-subtle`, `bg-accent-selected`, `bg-card` | 4.5:1 | Info boxes; in What's new, the "New in" pill, the hero's Variable pills (`bg-card` once the hero is hovered) and the Feature icons |
+| `text-accent-strong` | `bg-accent-selected` | 4.5:1 | The text of a chosen item; the name typed in the Welcome's blank |
+| `text-success` | `bg-success-subtle` | 4.5:1 | A success message; the Fixed pill of What's new |
+| `text-warning` | `bg-warning-subtle`, `bg-card` | 4.5:1 | A warning banner; Review, the `bg-card` pill of the Tidy up callout |
+| `text-danger` | `bg-danger-subtle` | 4.5:1 | An error banner and message |
+| `text-callout` | `bg-callout` | 4.5:1 | The text of the Tidy up callout |
+| `text-on-inverse`, `text-on-inverse-strong`, `text-on-inverse-muted` | `bg-inverse` | 4.5:1 | Text on `bg-inverse`: the Notification's message, the day labels of the Analytics hero |
+| `text-on-inverse-mark` | `bg-inverse-mark`, `bg-inverse-alert` | 4.5:1 | The glyph on the Notification's round |
+| `border-input` | `bg-app`, `bg-card`, `bg-subtle` | 3:1 | Field outlines, the off track of a switch, the unpinned star; the Welcome's Back and unselected Packs |
+| `bg-accent` | `bg-card`, `bg-subtle` | 3:1 | A primary button or a setting that is on, on a card; the Welcome's active dot |
+| `bg-welcome-primary` | `bg-subtle` | 3:1 | The Welcome's primary button, against its screen |
+| `bg-step-dot` | `bg-subtle` | 3:1 | An inactive dot of the Welcome |
+| `bg-warning` | `bg-card` | 3:1 | Warning bars and marks, graphics only |
+| `text-pin` | `bg-card` | 3:1 | The filled star of a Pinned Prompt |
+| `text-primary` | `bg-accent-subtle` | 3:1 | The Welcome's close glyph, hovered |
+| `border-blank` | `bg-card` | 3:1 | The underline of the Welcome's blank |
+| `bg-inverse-mark`, `bg-inverse-alert` | `bg-inverse` | 3:1 | The Notification's round: a confirmation's, a failure's |
+| `text-on-inverse-dim` | `bg-inverse` | 3:1 | The 0 of the empty Analytics hero, 46 px: large text only |
+| `border-inverse-blank` | `bg-inverse` | 3:1 | The dashed blank of the Welcome's ink card (decorative) |
+| `text-tile-blue`, `text-tile-pink`, `text-tile-violet` | `bg-app` | 3:1 | The tiles of the empty Categories illustration |
+| `--scrollbar-color-thumb` | `bg-app`, `bg-card`, `bg-subtle`, `bg-raised`, `bg-muted`, `bg-warning-subtle`, `bg-danger-subtle` | 3:1 | The scrollbar thumb; on the last two, the list of skipped items of an import report |
+| `outline-accent` | `bg-app`, `bg-card`, `bg-subtle`, `bg-callout`, `bg-warning-subtle`, `bg-danger-subtle` | 3:1 | The focus ring of `focus-primary`, `focus-secondary` and `focus-interactive` |
+| `ring-accent` | `bg-app`, `bg-card` | 3:1 | The focus ring of `focus-input` |
+| `outline-danger` | `bg-app`, `bg-card` | 3:1 | The focus ring of `focus-danger` |
+
+- A focus ring lies on the surface behind its control, so a control that draws one on another surface adds that pair to `tokens.test.ts` and to this table.
+- `border-input` is checked on `bg-app`, `bg-card` and `bg-subtle`, where a field, a switch, the unpinned star, the Welcome's Back and an unselected Pack sit. It is under 3:1 on `bg-muted`, the hover of a neutral element (2.95:1 in light, 2.91:1 in dark), in an info box, `bg-accent-subtle` (2.92:1 in both), on `bg-accent-selected` (2.79:1 in light, 2.54:1 in dark), on `bg-highlight` (2.73:1 in light, 1.87:1 in dark), on `bg-danger-subtle` in light (2.98:1) and on `bg-inverse` in dark (1.98:1). A control that draws it on another surface adds that pair to `tokens.test.ts` and to this table.
+- The scrollbar thumb is checked on every surface something scrolls on, and on `bg-muted`. In dark it is under 3:1 on `bg-inverse` (2.28:1), `bg-highlight` (2.16:1) and `bg-accent-selected` (2.93:1), where nothing scrolls; an area that scrolls on another surface adds that pair to `tokens.test.ts` and to this table.
+- Each Pack of the Welcome draws in its own colors (`src/welcome/packColors.ts`), on its tint: the Category chip's, over `bg-card`. `tokens.test.ts` checks them for every Pack, in light and dark: its name and count at 4.5:1 on its tint; its color at 3:1 as a selected Pack's border on `bg-subtle`, as its check round on its tint, and as an unselected Pack's dot on `bg-card`; and `text-on-pack-check`, the glyph of the check, at 3:1 on that round.
+- `text-faint` is under 3:1 in light, 1.86:1 to 2.15:1 on `bg-app`, `bg-card`, `bg-subtle`, `bg-raised` and `bg-muted` (3.25:1 to 4.35:1 in dark, still under the 4.5:1 of text): decorative and disabled content only.
+- `bg-accent-unavailable` and `text-on-accent-unavailable` are under 3:1: the colors of an unavailable button only, whose focus ring keeps the accent. `tokens.test.ts` holds them to `bg-accent` and `text-on-accent` at 45% on `bg-card`.
+
+### Forced Colors
+
+A user who turns on a contrast theme, as Windows' high contrast themes, puts Chrome in forced colors (`@media (forced-colors: active)`): it draws the page in the user's palette, the CSS system colors. In [CSS Color Adjustment](https://www.w3.org/TR/css-color-adjust-1/) (3.1), each color property, `color`, `background-color`, `border-color` and `outline-color` among them, "if its computed value is a color other than a system color, its used value is instead forced to a system color", a background keeping "its alpha channel"; and "box-shadow and text-shadow compute to none". On an HTML element every color but a system color is forced, a token's among them, so what a color alone says is lost there. An `<svg>` is the exception: "In order to not break SVG content, UAs are expected to add the following rules to their UA style sheet", among them `svg|svg { forced-color-adjust: preserve-parent-color; }` (3.2). Under it, "if the color property inherits from its parent", it "computes to the used color of its parent’s color value"; "In all other respects, behaves the same as none", and under `none` "The element’s colors are not automatically adjusted by the UA in forced colors mode." So an `<svg>` keeps a color it sets itself, and only a color it inherits is forced: the folder icon of Your Categories, `text-accent` on its `<svg>`, keeps the accent of the app's theme while its heading beside it is forced (My-Prompt-Manager-typv).
+
+- An `aria-disabled` button, busy ([Loading State](#loading-state)) or unavailable ([Unavailable State](#unavailable-state)), takes `GrayText` for its label and border, as Chrome draws a `disabled` button: without it the unavailable Create drew as the available one (My-Prompt-Manager-sm68). One unlayered rule of `src/popup.css` gives it, so it wins over every Tailwind utility that is not important; it names the system color, not a token, as on an HTML element a system color an author sets is the one color left as it is.
+- A focus ring of `focus-primary`, `focus-secondary`, `focus-danger` or `focus-interactive` keeps its outline, 2px wide and as far off its control as the class sets it; only its color is forced: to `Highlight` on a keyboard focus (`:focus-visible`), and on a click, which draws it too, to the control's text color: `ButtonText` on a button, `GrayText` on an `aria-disabled` one, `LinkText` on a link (Help's, in Settings).
+- A focused field draws no ring there: `focus-input` is `focus:outline-none` and a `ring-2`, which is a box-shadow, and box-shadow computes to none. Only its 1px border changes, to `Highlight`. A known gap, not handled yet (My-Prompt-Manager-uqdb).
+- `tests/e2e/theme/unavailable-buttons.spec.ts` holds Create in Chrome's light and dark palettes, in the popup and a side panel 320 px wide: unavailable, its label computes `GrayText` and is drawn in it, read back from the pixels; available, its label computes `ButtonText` and is drawn in it, not in `GrayText`. How to emulate forced colors in a spec: Playwright in [TESTING.md](./TESTING.md#playwright).
+- Not handled yet: the 12 color swatches of the Category sheet, whose fill and selected ring are forced away, and the Category color dots drawn the same way (My-Prompt-Manager-6iww).
 
 ### Screen Reader Support
 
@@ -1739,6 +1873,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - **Don't forget hover states** on interactive elements
 - **Don't use multiple transition durations** - stick to 200ms
 - **Don't create custom focus styles** - use the predefined classes
+- **Don't dim a control that keeps the keyboard with `opacity`**: its focus ring dims with it (see [Unavailable State](#unavailable-state))
 - **Don't forget ARIA labels** on icon-only buttons
 - **Don't use box-shadow directly** - use Tailwind shadow utilities
 - **Don't skip the loading state** for async operations

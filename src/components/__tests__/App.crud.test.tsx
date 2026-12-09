@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import { getChromeMock, getMockPromptManager, getMockStorageManager } from '../../test/mocks';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { AppError, Category, DeletedCategory, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -163,6 +164,125 @@ describe('App prompt workflows', () => {
     await userEvent.click(await screen.findByRole('button', { name: /^delete$/i }));
 
     await waitFor(() => { expect(screen.getByRole('radio', { name: 'All' })).toHaveFocus(); });
+  });
+
+  // My-Prompt-Manager-xhtx: the Library filter is no longer disabled while the Prompts are read or
+  // written. The deletion from the editor writes while the Library is back in reach
+  it('keeps the Library filter at hand while a Prompt deleted from the editor is written: a pill pressed meanwhile changes the filter, and the deletion lands as before', async () => {
+    const storageMock = getMockStorageManager();
+    const report: Prompt = { ...basePrompt, id: 'prompt-2', title: 'Weekly report' };
+    const plan: Prompt = { ...basePrompt, id: 'prompt-3', title: 'Plan the week', category: 'Uncategorized' };
+    storageMock.getPrompts.mockResolvedValue([basePrompt, report, plan]);
+    let finishDelete: () => void = () => undefined;
+    vi.mocked(storageMock.deletePrompt).mockImplementationOnce(() => new Promise<void>((resolve) => { finishDelete = resolve; }));
+    const user = userEvent.setup();
+    await renderApp();
+
+    await user.click(await screen.findByRole('button', { name: `Edit ${basePrompt.title}` }));
+    await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
+    await user.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+    // The deletion is being written
+    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id);
+    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    // The editor leaves over 250 ms, its own Category radios with it: the Library filter's pill
+    const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
+    const work = within(libraryFilter()).getByRole('radio', { name: 'Work' });
+    expect(work).toBeEnabled();
+    await user.click(work);
+    expect(work).toBeChecked();
+
+    await act(async () => { finishDelete(); });
+
+    const deleted = await screen.findByTestId('toast');
+    expect(deleted).toHaveTextContent('Prompt deleted');
+    expect(deleted).toHaveTextContent(basePrompt.title);
+    expect(within(libraryFilter()).getByRole('radio', { name: 'Work' })).toBeChecked();
+    expect(screen.getAllByTestId('prompt-card')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: `Edit ${basePrompt.title}` })).not.toBeInTheDocument();
+  });
+
+  // Review round 1 of My-Prompt-Manager-xhtx: a pill could have the keyboard while a write ran, and the
+  // write emptying its Category took the pill away with it, the keyboard left on the document. The
+  // Library filter now hands it to its active pill, All, in the commit that removes the pill
+  it.each([
+    { how: 'the editor\'s way back, the write outlasting the sheet\'s exit, landing on the pill of the active Category', filterFirst: true },
+    { how: 'the pill pressed while the write runs', filterFirst: false }
+  ] as const)('a Prompt deleted from the editor, the last of its Category but not of the Library, its write held, the keyboard on that Category\'s pill ($how): the write landing, the pill leaves and All takes the keyboard, never on the document from the write\'s end', async ({ filterFirst }) => {
+    const storageMock = getMockStorageManager();
+    const plan: Prompt = { ...basePrompt, id: 'prompt-3', title: 'Plan the week', category: 'Uncategorized' };
+    storageMock.getPrompts.mockResolvedValue([basePrompt, plan]);
+    let finishDelete: () => void = () => undefined;
+    vi.mocked(storageMock.deletePrompt).mockImplementationOnce(() => new Promise<void>((resolve) => { finishDelete = resolve; }));
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<App />));
+    const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
+    const work = (): HTMLElement => within(libraryFilter()).getByRole('radio', { name: 'Work' });
+    await screen.findByRole('heading', { name: /my prompt manager/i });
+    if (filterFirst) {
+      await user.click(work());
+    }
+
+    await user.click(await screen.findByRole('button', { name: `Edit ${basePrompt.title}` }));
+    await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
+    await user.click(await screen.findByRole('button', { name: /^delete$/i }));
+    await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 2000 });
+    if (filterFirst) {
+      // The way back has landed on Work's pill while the write still runs
+      await waitFor(() => { expect(work()).toHaveFocus(); });
+    } else {
+      await user.click(work());
+    }
+    expect(work()).toBeChecked();
+    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    keyboard.start();
+
+    await act(async () => { finishDelete(); });
+
+    expect(within(libraryFilter()).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
+    const all = within(libraryFilter()).getByRole('radio', { name: 'All' });
+    expect(all).toBeChecked();
+    expect(all).toHaveFocus();
+    expect(screen.getByRole('button', { name: `Edit ${plan.title}` })).toBeInTheDocument();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('keeps the Library filter at hand while the Undo of a deleted Category is written, from the Library: a pill pressed meanwhile changes the filter, and the Category comes back as before', async () => {
+    const storageMock = getMockStorageManager();
+    const work = defaultCategories[1];
+    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] };
+    storageMock.getPrompts.mockResolvedValue([basePrompt]);
+    vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
+    let finishRestore: () => void = () => undefined;
+    vi.mocked(storageMock.restoreCategory).mockImplementationOnce(() => new Promise<Category>((resolve) => { finishRestore = () => { resolve(work); }; }));
+    const user = userEvent.setup();
+    await renderApp();
+    await user.click(screen.getByRole('tab', { name: 'Categories' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+    await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+    const notification = await screen.findByTestId('toast');
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    await waitFor(() => { expect(screen.queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument(); });
+
+    await user.click(within(notification).getByRole('button', { name: 'Undo' }));
+
+    // The Undo is being written
+    expect(storageMock.restoreCategory).toHaveBeenCalledWith(deleted);
+    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    const pinned = screen.getByRole('radio', { name: 'Pinned' });
+    expect(pinned).toBeEnabled();
+    await user.click(pinned);
+    expect(pinned).toBeChecked();
+
+    await act(async () => { finishRestore(); });
+
+    expect(await screen.findByRole('radio', { name: 'Work' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Pinned' })).toBeChecked();
+    await user.click(screen.getByRole('tab', { name: 'Categories' }));
+    expect(await screen.findByRole('button', { name: 'Edit category Work' })).toBeInTheDocument();
   });
 
   it('keeps the Library, brings the Prompt back and shows a toast when a delete fails', async () => {
@@ -461,7 +581,7 @@ describe('App prompt workflows', () => {
   it('opens the storage warning, not an alert, when storage stops a Settings import', async () => {
     const storageMock = getMockStorageManager();
     const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
-    vi.mocked(storageMock.importPrompt).mockRejectedValue(quotaError);
+    vi.mocked(storageMock.importPrompts).mockRejectedValue(quotaError);
     // jsdom has no alert(): give it one to watch
     const alertMock = vi.fn();
     window.alert = alertMock;

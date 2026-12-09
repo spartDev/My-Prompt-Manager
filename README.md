@@ -1,6 +1,6 @@
 # My Prompt Manager - Chrome Extension
 
-[![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)](https://github.com/spartDev/My-Prompt-Manager)
+[![Version](https://img.shields.io/badge/version-2.0.1-blue.svg)](https://github.com/spartDev/My-Prompt-Manager)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Chrome](https://img.shields.io/badge/Chrome-116%2B-yellow.svg)](https://www.google.com/chrome/)
 
@@ -48,8 +48,8 @@ Transform your AI interactions with a powerful personal prompt library that inte
 | Google Gemini | ✅ Fully Supported | gemini.google.com | 85 |
 | Mistral LeChat | ✅ Fully Supported | chat.mistral.ai | 85 |
 | Perplexity | ✅ Fully Supported | www.perplexity.ai | 80 |
-| Microsoft Copilot | ❌ Not supported in 2.0.0: Microsoft now redirects copilot.microsoft.com to copilot.com | copilot.microsoft.com | 80 |
-| Microsoft 365 Copilot | ❌ Not supported in 2.0.0: Microsoft redirects a work account to copilot.cloud.microsoft | m365.cloud.microsoft | 80 |
+| Microsoft Copilot | ❌ Not supported in 2.0.1: Microsoft now redirects copilot.microsoft.com to copilot.com | copilot.microsoft.com | 80 |
+| Microsoft 365 Copilot | ❌ Not supported in 2.0.1: Microsoft redirects a work account to copilot.cloud.microsoft | m365.cloud.microsoft | 80 |
 | Custom Sites | ✅ Configurable | User-defined | Variable |
 
 See our [Platform Integration Guide](docs/PLATFORM_INTEGRATION.md) to add your own platforms.
@@ -131,6 +131,7 @@ Versions: `package.json`.
 | `npm run test:ui` | Run tests with Vitest UI | Interactive Testing |
 | `npm run test:coverage` | Generate coverage report | Code Coverage |
 | `npm run lint` | Run Biome lint checks | Code Quality |
+| `npm run lint:changed` | Fail on any Biome warning in a file the branch changes, old ones included | Code Quality |
 | `npm run lint:fix` | Auto-fix Biome lint issues | Code Formatting |
 | `npm run typecheck` | TypeScript type checking | Code Quality |
 | `npm run test:e2e` | Run Playwright E2E tests | E2E Testing |
@@ -218,7 +219,7 @@ src/content/
 - **Factory Pattern:** UI element creation
 - **Observer Pattern:** Event management and state synchronization
 - **Module Pattern:** TypeScript module organization
-- **Singleton Pattern:** Platform manager instance
+- **Singleton Pattern:** `StorageManager`, `PromptManager` and `UsageTracker`, which the content script never loads; the content script's own three singletons are in `.serena/memories/code_style_conventions.md` (Content Script Patterns)
 
 ## 📖 User Guide
 
@@ -305,7 +306,7 @@ npm test -- src/content/platforms/__tests__/claude-strategy.test.ts
    ```bash
    npm run package
    ```
-   This creates `prompt-library-extension-v2.0.0.zip`
+   This creates `prompt-library-extension-v2.0.1.zip`
 
 4. **Submit to the Chrome Web Store:**
    - A release tag does it: `.github/workflows/release.yml` builds and attests the zip, attaches it to the GitHub Release, then uploads it and submits it for Store review through the Chrome Web Store API V2 once the owner approves the run ([docs/RELEASE_WORKFLOW.md](docs/RELEASE_WORKFLOW.md))
@@ -331,7 +332,7 @@ npm test -- src/content/platforms/__tests__/claude-strategy.test.ts
 - **Stored on your device:** What the extension keeps is in Chrome's storage on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it
 - **Nothing sent by the extension:** It sends nothing to the developer or to anyone else: no telemetry, no analytics service, no crash reports, no ads. A Prompt you insert goes into the chat box of the site you are on, and what the extension shows inside a site's page can be read by that site's own scripts. A Share code, a configuration code or a Backup file leaves your device only where you put it
 - **Analytics is local:** The Analytics section counts your insertions on your device, from a usage history kept in Chrome's local storage. Nothing about your use is sent anywhere
-- **Element Picker Security:** It cannot pick an element whose attributes contain password, token, key, account, card or a few other such words, nor a field whose type marks it as a password, e-mail or phone field, or whose `autocomplete` marks it as a password, payment or one-time-code field; a phone or e-mail field that the page marks only by its label, its name or its `autocomplete` can be picked, and its description then keeps that label and name, not what you typed in it. It turns itself off on some sites that look sensitive (the list does not recognize every one). Values that look sensitive are left out of its description of an element, but not out of its CSS selector, and the description can hold the first 50 characters of a draft in the chat box: see [Element picker](privacy-policy.md#element-picker). From the version after 2.0.0, the description no longer records the page's address nor the element's text, keeps its labels, type and role as the site wrote them, with any copy of either that the site put there, its class names as written, an identifier only when it looks like a name the site gave the element (a draft or a token in that shape, such as `merger-closes-friday` or `deadbeef123`, looks like one and is kept), and its other attributes only from a short list (test ids, on/off switches and accessibility values); its CSS selector uses an `id` (the element's, or that of an element up to four levels above it) or an attribute only when it passes the same rules, which keep an `id` built from a name such as `dm-jane-doe`, and its class names are the element's first two, as the site wrote them; a configuration code leaves the rest out on Export and on import; a pick saved with 1.5.0 to 2.0.0 keeps its page address and text on your device, since there is no migration, until its element is picked again or the site is removed
+- **Element Picker Security:** It cannot pick an element whose attributes contain password, token, key, account, card or a few other such words, nor a field whose type marks it as a password, e-mail or phone field, or whose `autocomplete` marks it as a password, payment or one-time-code field; a phone or e-mail field that the page marks only by its label, its name or its `autocomplete` can be picked, and its description then keeps that label and name, not what you typed in it. It turns itself off on some sites that look sensitive (the list does not recognize every one). Values that look sensitive are left out of its description of an element, but not out of its CSS selector, and the description can hold the first 50 characters of a draft in the chat box: see [Element picker](privacy-policy.md#element-picker). From the version after 2.0.1, the description no longer records the page's address nor the element's text, keeps its labels, type and role as the site wrote them, with any copy of either that the site put there, its class names as written, an identifier only when it looks like a name the site gave the element (a draft or a token in that shape, such as `merger-closes-friday` or `deadbeef123`, looks like one and is kept), and its other attributes only from a short list (test ids, on/off switches and accessibility values); its CSS selector uses an `id` (the element's, or that of an element up to four levels above it) or an attribute only when it passes the same rules, which keep an `id` built from a name such as `dm-jane-doe`, and its class names are the element's first two, as the site wrote them; a configuration code leaves the rest out on Export and on import; a pick saved with 1.5.0 to 2.0.1 keeps its page address and text on your device, since there is no migration, until its element is picked again or the site is removed
 
 ### Privacy Commitment
 
@@ -373,8 +374,10 @@ We welcome contributions! Please follow these guidelines:
 
 4. **Run quality checks:**
    ```bash
-   npm run lint
    npm test
+   npm run lint
+   npm run lint:changed
+   npm run typecheck
    npm run build
    ```
 
@@ -453,23 +456,20 @@ For more complex integrations, see our comprehensive [Platform Integration Guide
 
 Turn on **Settings → Advanced → Debug mode**: detailed logging on the Platforms, and each time you open the popup or side panel the Welcome shows from its first step; once you finish it, What's new follows, with the installed Release's notes (else the newest Release that has notes). Debug mode records nothing about either: not the step reached, not the Welcome finished, not the Last seen Release, so turning Debug mode off gives back what you saw before. The Packs you add at the Welcome's end do go into your Library, as in normal use, and adding them again adds no duplicate. To reach Settings again and turn it off, finish the Welcome and close What's new. [docs/TESTING.md](docs/TESTING.md#the-welcome-by-hand) walks through a replay step by step, and through each of the Welcome's twelve scenarios by hand.
 
-In 2.0.0 and earlier, the release build also turns on Debug mode's logging on the Platforms, with the boxes it draws in the page for warnings and errors, at `localhost` and on a page whose own localStorage holds the flag below. From the version after 2.0.0, a release build (`npm run build`, what the Chrome Web Store gets) turns Debug mode on only with this switch, kept in the extension's own storage, which no site can write; only a development build (`npm run dev`) still turns on that logging and those boxes at `localhost` and with the flag. The flag never shows the Welcome or What's new, which read the switch alone.
+Up to 2.0.0, the release build also turns on Debug mode's logging on the Platforms, with the boxes it draws in the page for warnings and errors, at `localhost` and on a page whose own localStorage holds the flag below. From 2.0.1, a release build (`npm run build`, what the Chrome Web Store gets) turns Debug mode on only with this switch, kept in the extension's own storage, which no site can write; only a development build (`npm run dev`) also turns on that logging, and the boxes it draws in the page for warnings and errors, at `localhost` and with the flag below. The flag never shows the Welcome or What's new, which read the switch alone.
 ```javascript
 // In the browser console, on a development build only
 localStorage.setItem('prompt-library-debug', 'true');
 location.reload();
 ```
 
-View debug information:
+The content script also sets a debug interface, `window.__promptLibraryDebug` (`src/content/index.ts`). It lives in the content script's isolated world: pick the extension's context in the DevTools console's menu of contexts first, or the page's console does not see it.
 ```javascript
-// Check active strategy
-window.__promptLibraryDebug?.activeStrategy
-
-// View found input elements
-window.__promptLibraryDebug?.foundElements
-
-// Test insertion manually
-window.__promptLibraryDebug?.testInsertion?.('test content')
+window.__promptLibraryDebug?.isInitialized(); // is the content script running?
+window.__promptLibraryDebug?.getInstance();   // the injector, and through it the platform manager and its strategies
+window.__promptLibraryDebug?.reinitialize();  // clean up, then start again
+window.__promptLibraryDebug?.cleanup();       // remove the button and stop
+window.__promptLibraryDebug?.getLogger();     // error, warn, info, debug
 ```
 
 ## 📈 Roadmap

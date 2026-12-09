@@ -81,18 +81,6 @@ export interface StorageData {
   settings: Settings;
 }
 
-// Form data interfaces for components
-export interface PromptFormData {
-  title: string;
-  content: string;
-  category: string;
-}
-
-export interface CategoryFormData {
-  name: string;
-  color?: string;
-}
-
 // Custom site interface for site integration
 export interface CustomSite {
   hostname: string;
@@ -164,21 +152,6 @@ export interface EncodedCustomSitePayloadV1 {
     d?: string;
   };
   c: string;
-}
-
-// View type for navigation state
-export type ViewType = 'library' | 'add' | 'edit';
-
-// UI state interfaces
-export interface AppState {
-  prompts: Prompt[];
-  categories: Category[];
-  currentView: ViewType;
-  selectedPrompt: Prompt | null;
-  searchQuery: string;
-  selectedCategory: string | null;
-  loading: boolean;
-  error: string | null;
 }
 
 // Error types (string union for better tree-shaking - erased at compile time)

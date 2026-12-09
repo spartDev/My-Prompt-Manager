@@ -566,7 +566,7 @@ test.describe('A new user, from the first install of the Release that brings the
 // =====================================================================================================
 
 test.describe('A restart of Chrome and updates, each a real event of Chromium', () => {
-  /** The Releases of S5: the registry has Release notes for 2.0.0 only, so the user installs this build at a lower version */
+  /** The Releases of S5: the registry has no Release notes for 1.9.1 or 1.9.2, so the user installs this build at a lower version */
   const S5_INSTALLED = '1.9.1';
   const S5_WITHOUT_NOTES = '1.9.2';
   const S5_WITH_NOTES = NEW_RELEASE;

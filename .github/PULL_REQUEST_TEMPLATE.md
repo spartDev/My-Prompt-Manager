@@ -34,11 +34,13 @@
 | <img src="" width="380"> | <img src="" width="380"> |
 
 ## Review rounds
-<!-- One "### <reviewer>, round <n> (<commit>)" per round of review comments: what each comment found, and the change that answers it. Delete when there was none. -->
+<!-- One "### <reviewer>, round <n> (<commit>)" per round of review comments, one bullet per finding: "what it found → the commit that answers it → the link of your reply". A thread GitHub returned with no comment goes under "### No comment": "<thread id>: no comment, open until the owner says", then what the owner said and what was done. Delete when there was none. -->
 
 ## Checklist
 - [ ] `npm test`: <files> files, <tests> tests
-- [ ] `npm run lint`: <warnings> warnings, none in the changed files
+- [ ] `npm run lint`: <warnings> warnings
+- [ ] `npm run lint:changed`: no warning in the changed files
+- [ ] `npm run live:check`, for a change to `src/content`: <passed> of <total> PASS, each FAIL that `docs/TESTING.md` expects named
 - [ ] `npm run typecheck`
 - [ ] `npx playwright test`: <passed> of <total>
 - [ ] CI checks green

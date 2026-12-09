@@ -23,13 +23,13 @@ const EXPECTED = {
     app: 'rgb(244, 241, 250)', card: 'rgb(255, 255, 255)', subtle: 'rgb(244, 241, 250)', muted: 'rgb(241, 237, 248)',
     border: 'rgb(236, 230, 245)', divider: 'rgb(240, 235, 248)', strong: 'rgb(220, 212, 234)', input: 'rgb(143, 135, 165)',
     tertiary: 'rgb(111, 103, 135)', accent: 'rgb(109, 40, 217)', accentBorder: 'rgb(196, 181, 253)', accentText: 'rgb(91, 33, 182)', backdrop: 'rgba(42, 33, 64, 0.45)',
-    danger: 'rgb(153, 27, 27)'
+    danger: 'rgb(153, 27, 27)', accentUnavailable: 'rgb(189, 158, 238)'
   },
   dark: {
     app: 'rgb(18, 14, 27)', card: 'rgb(35, 28, 52)', subtle: 'rgb(43, 35, 64)', muted: 'rgb(46, 38, 69)',
     border: 'rgb(53, 44, 76)', divider: 'rgb(47, 39, 68)', strong: 'rgb(65, 55, 90)', input: 'rgb(118, 108, 142)',
     tertiary: 'rgb(163, 154, 187)', accent: 'rgb(132, 75, 242)', accentBorder: 'rgb(109, 79, 196)', accentText: 'rgb(196, 181, 253)', backdrop: 'rgba(7, 5, 12, 0.7)',
-    danger: 'rgb(252, 165, 165)'
+    danger: 'rgb(252, 165, 165)', accentUnavailable: 'rgb(79, 49, 138)'
   }
 } as const;
 
@@ -136,10 +136,11 @@ test.describe('Categories view on the tokens', () => {
         .toBe(`${colors.card} 0px 0px 0px 2px, rgb(3, 105, 161) 0px 0px 0px 4px`);
 
       const create = view.getSubmitButton();
-      await expect(create).toHaveCSS('background-color', colors.accent);
-      await expect(create).toHaveCSS('opacity', '0.45');
-      await view.fillSheetName('Traduction');
+      // Unavailable while the name is blank, by its colors and never an opacity (DESIGN_GUIDELINES, Unavailable State)
+      await expect(create).toHaveCSS('background-color', colors.accentUnavailable);
       await expect(create).toHaveCSS('opacity', '1');
+      await view.fillSheetName('Traduction');
+      await expect(create).toHaveCSS('background-color', colors.accent);
       await expect(view.getSheetCancelButton()).toHaveCSS('border-top-color', colors.strong);
       await view.chooseColor('Purple');
       await expect(view.getSheetPreview()).toHaveCSS('background-color', 'rgb(147, 51, 234)');

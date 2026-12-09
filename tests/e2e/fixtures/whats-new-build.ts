@@ -22,7 +22,7 @@ import path from 'node:path';
 import { RELEASE_NOTES } from '../../../src/whatsNew/releaseNotes';
 import { copyDistWithManifest } from './dist-copy';
 
-/** The Release the first copy is installed at: the one the registry has Release notes for */
+/** The Release the first copy is installed at: 2.0.0, which the registry has Release notes for */
 export const WHATS_NEW_UPDATE_VERSION = '2.0.0';
 
 export const WHATS_NEW_UPDATE_EXTENSION_PATH = path.resolve(process.cwd(), 'dist-e2e-whats-new');

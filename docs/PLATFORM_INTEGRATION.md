@@ -84,7 +84,7 @@ Written by hand: the Platform's row in Settings, with its logo (`siteConfigs` in
 | `selectors` | string[] | ✅ | CSS selectors of the input field, read only by the strategies that ask for them (`CopilotStrategy`, `M365CopilotStrategy`), and by `npm run composers:capture` for what a fixture keeps. The input field is found by each strategy's own `getSelectors()`: the Platform's strategy, then the fallback (`DefaultStrategy`). On a built-in Platform only a `textarea` or a `contenteditable` element they name is taken (`PlatformManager.getAllSelectors()` narrows every strategy's selectors, the fallback's included, with `platformFieldSelector()` of `src/content/platforms/platform-field.ts`), so a search box (`input[type="text"]`) or a row whose class holds `input` gets no Prompts button; a custom site keeps every selector as it is. `npm run live:check` and `npm run composers:capture` look for the editor with the same selectors (`editorSelectorsOf()` of `scripts/capture-composers.ts`), so they find the element the extension takes |
 | `pagesWithoutComposer` | string[] | ❌ | Paths of the Platform's pages that have no composer (`/settings` covers `/settings/...`): no input field is looked for there, so a search box or a form field gets no Prompts button (ChatGPT: `/settings`). `PlatformManager.getAllSelectors()` returns none on those pages, read on each call, since the Platform moves between pages without reloading |
 | `iconPlacement` | `IconPlacement` | ✅ (optional in the type, required by the test "Icon placement selectors") | Where the icon goes: `composer`, a selector found with `editor.closest()`, and `anchors`, each `{ find, relation }` with `relation` one of `before`, `after`, `inside-start`, `inside-end`, tried in order inside the composer; the first found wins. The one source: `PlatformManager.getIconPlacement()` reads it, no strategy keeps a copy. When no anchor is found, the icon is anchored inside the editor's bottom-end corner by `src/content/core/anchored-overlay.ts`, and goes into the toolbar if the Platform renders it within `IconPlacementController.TOOLBAR_GRACE_MS` (`awaitToolbar`: a toolbar may render after its editor; the same holds for an icon at the element the user picked, which only the chain's first anchor takes the icon from, since a later one may show only at times, like a send button). Still not found by then, a warning is logged and the overlay is reported, so Settings offers to place the icon; the icon keeps looking for the chain's first anchor, or for the element the user picked, at most once a second (`LATE_TOOLBAR_CHECK_MS`), and goes there if it shows later, which replaces the overlay report. A later anchor does not count then: it may show only once the draft holds text (a send button), and would move the icon as the user types. A composer whose usual anchor is a later one (Fluent's `.fai-ChatInput__actions` on m365.cloud.microsoft) therefore keeps the icon on the overlay when its toolbar comes late. The picked element is looked for then by its selector only, not its fingerprint, which scores every element of its tag: a pick whose selector no longer matches is not found late |
-| `strategyClass` | string | ✅ | The strategy's key in `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`), from which `PlatformManager` builds its registry. An unknown name logs a warning, and the Platform gets only `DefaultStrategy` |
+| `strategyClass` | string | ✅ | The strategy's key in `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`), from which `PlatformManager` builds its registry. An unknown name gives the Platform only `DefaultStrategy`; no type check catches it, and it is warned about in Debug mode only ([ARCHITECTURE.md](./ARCHITECTURE.md), Factory Pattern with Strategy Registry, Limits) |
 | `hostnamePatterns` | string[] | ❌ | Read only by `getAllHostnamePatterns()` and `isHostnameSupported()`, which no detection code calls: a Platform is detected by `hostname` and `otherHostnames` |
 | `brandColors` | `{ enabled: string }` | ❌ | Tailwind classes of the logo square when the site is on; the accent (`bg-accent-subtle text-accent`) when omitted. Every site shares one disabled state (`bg-muted text-tertiary`, `src/constants/brandColors.ts`), so its logo component takes `disabled` and draws in `currentColor` |
 | `iconMethod` | PlatformIconMethod | ❌ | The UIElementFactory method that renders the icon. When omitted, each strategy's `createIcon()` is asked, highest priority first, and `createFloatingIcon()` is the last fallback |
@@ -112,15 +112,13 @@ For platforms that need custom insertion logic or special handling, you'll need 
 
 #### Icon Method Reference
 
-The Prompts button looks the same on every Platform (a pill with the extension's badge and the label "Prompts"), with no wrapper; where it goes is the `iconPlacement` chain's business. Set the `iconMethod` field to one of the UI factory helpers:
+The Prompts button looks the same on every Platform (a pill with the extension's badge and the label "Prompts"), with no wrapper; where it goes is the `iconPlacement` chain's business.
 
-- `createFloatingIcon` – default floating action button (no additional config required)
-- `createAbsoluteIcon` / `createRelativeIcon` – positioning-specific variants
-- `createChatGPTIcon`
-- `createPerplexityIcon`
-- `createMistralIcon`
-- `createCopilotIcon`
-- `createGeminiIcon`
+**A new Platform** gets its button from its strategy's `createIcon()` alone, and sets no `iconMethod`: `createIcon()` returns the Platform's own method of `UIElementFactory`, which returns `this.createPill('prompt-library-integrated-icon')` (Step 2a, and the add-platform skill's Step 3). That class is what the e2e tests and `npm run live:check` find the button by.
+
+**`iconMethod`** is what the Mistral (`createMistralIcon`), Gemini (`createGeminiIcon`), Copilot and M365 Copilot (`createCopilotIcon`) entries set. `PlatformManager.createIcon()` reads it before it asks any strategy, so it takes precedence over the strategy's `createIcon()`. A name used there must be in the `PlatformIconMethod` union of `src/config/platforms.ts`, or the entry does not compile.
+
+**The floating helpers** `createFloatingIcon`, `createAbsoluteIcon` and `createRelativeIcon` are in that union too, but they draw the badge laid over the page that `DefaultStrategy` and Custom sites use, without the `prompt-library-integrated-icon` class: not for a built-in Platform. As an `iconMethod` they would even replace the strategy's pill.
 
 If `iconMethod` is omitted, the manager asks each strategy's `createIcon()`, highest priority first, and falls back to `createFloatingIcon` when none returns an icon.
 
@@ -257,11 +255,13 @@ export class YourPlatformStrategy extends PlatformStrategy {
   }
 
   /**
-   * Creates platform-specific icon (optional - can use generic)
+   * The Prompts button: the shared pill, from the method you add to UIElementFactory
+   * (`return this.createPill('prompt-library-integrated-icon');`, the add-platform skill's
+   * Step 3). Not createFloatingIcon(): that badge, laid over the page, is DefaultStrategy's
+   * and Custom sites', without the class the e2e tests and live:check find the button by
    */
   createIcon(uiFactory: UIElementFactory): HTMLElement | null {
-    return uiFactory.createFloatingIcon(); // Use generic icon
-    // OR create custom: uiFactory.createYourPlatformIcon();
+    return uiFactory.createYourPlatformIcon();
   }
 }
 ```
@@ -341,10 +341,11 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
   }
 
   /**
-   * Creates platform-specific icon (optional)
+   * The Prompts button: the shared pill, from the method you add to UIElementFactory, as in
+   * Step 2a (not createFloatingIcon(), the badge of DefaultStrategy and Custom sites)
    */
   createIcon(uiFactory: UIElementFactory): HTMLElement | null {
-    return uiFactory.createFloatingIcon();
+    return uiFactory.createYourPlatformIcon();
     // createCopilotIcon() alone returns { element, cleanup }: CopilotStrategy stores the cleanup
     // on the element as __cleanup
   }
@@ -443,8 +444,8 @@ async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   if (element.isContentEditable || element.getAttribute('contenteditable') === 'true') {
     // At the caret, through execCommand('insertText') as typing would; when the editor
     // does not take it, the base strategy writes the text directly, the text around
-    // the caret included. The method in the result is 'your-platform-execCommand'
-    // or 'your-platform-dom'
+    // the caret included, if it could read that text first (else the Insertion fails).
+    // The method in the result is 'your-platform-execCommand' or 'your-platform-dom'
     return this.insertEditableText(element, content, 'your-platform');
   }
   return { success: false };
@@ -514,8 +515,8 @@ window.__promptLibraryDebug?.getLogger();      // error, warn, info, debug
 
 **Button doesn't appear:**
 - Check the host is in `manifest.json` (`host_permissions` and the content script's `matches`)
-- Verify the strategy's `getSelectors()` match actual DOM elements (`PlatformManager.getAllSelectors()` finds the field with them)
-- Check the strategy's `createIcon()`, or the `iconMethod` of the config, returns an icon
+- Verify the strategy's `getSelectors()` match actual DOM elements (`PlatformManager.getAllSelectors()` finds the field with them), and that the element found is a textarea or an editable element in the page's own document. On a built-in Platform, `getAllSelectors()` narrows every selector to those (`platformFieldSelector()`, `src/content/platforms/platform-field.ts`), and the injector's `document.querySelectorAll()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`) never enters a shadow root or an iframe: a selector DevTools finds on an `<input>`, or on a field in a shadow root or an iframe, still gives no button
+- `createIcon()` only chooses the icon: a strategy that returns null gets DefaultStrategy's floating one; only one that throws stops the button. To show no button on a page, use `pagesWithoutComposer`
 - Check strategy is registered in strategy-constructors.ts
 - `canHandle()` decides only which strategy inserts and undoes, not whether the button shows
 
@@ -548,23 +549,14 @@ selectors: [
 
 ### 2. Event Triggering
 
-The base helpers already dispatch the events typing would send (`input` and `change` for a textarea, `input` for a contenteditable). When a Platform expects more, trigger them after the helper returned:
+The base helpers already dispatch the events typing would send (`input` and `change` for a textarea, `input` for a contenteditable). When a Platform expects more, trigger them after the helper returned, with no content: never another `input` event carrying the Prompt. On Perplexity such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`).
 
 ```typescript
-private _triggerEvents(element: HTMLElement, content: string): void {
-  // Primary input event
-  element.dispatchEvent(new InputEvent('input', {
-    bubbles: true,
-    cancelable: true,
-    inputType: 'insertText',
-    data: content
-  }));
-  
-  // Additional events frameworks might expect
-  const events = ['change', 'keyup', 'compositionend'];
-  events.forEach(eventType => {
-    element.dispatchEvent(new Event(eventType, { bubbles: true }));
-  });
+private _notifyPlatform(element: HTMLElement): void {
+  // No `input` event here: the helper sent it, and one carrying the Prompt can insert it twice
+  for (const type of ['change', 'keyup', 'compositionend']) {
+    element.dispatchEvent(new Event(type, { bubbles: true }));
+  }
 }
 ```
 
@@ -634,14 +626,20 @@ Two anchor chains of `src/config/platforms.ts`, as examples:
 
 **Possible Causes:**
 1. The host is missing from `manifest.json`, so the content script never runs
-2. The strategy's selectors don't match actual DOM elements
+2. The strategy's selectors don't match actual DOM elements, or match one the extension does not take: on a built-in Platform the field is a textarea or an editable element in the page's own document (see [Common Issues](#common-issues))
 3. Strategy not registered in strategy-constructors.ts
 4. Content script not injected properly
 
 **Solutions:**
 ```javascript
-// In browser console, test your selectors:
+// In browser console, on the top frame, test your selectors:
 document.querySelectorAll('your-selector-here')
+
+// The elements the extension can take, with its own rule (platformFieldSelector()) inside the selector.
+// It takes the first visible one, in the order of getAllSelectors() (the strategy's selectors, then
+// DefaultStrategy's); visible is a nonzero box and not display: none (isElementVisible() in
+// src/content/core/injector.ts), so a display:none textarea this lists is skipped:
+document.querySelectorAll(':is(your-selector-here):is(textarea, [contenteditable]:not([contenteditable="false"]))')
 
 // From the extension's context of the console: is the content script running?
 window.__promptLibraryDebug?.isInitialized()
@@ -704,16 +702,18 @@ async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   }
 
   // A contenteditable: execCommand('insertText') first, then a direct write of the
-  // field's text when the editor did not take it. result.method says which one ran
+  // field's text when the editor did not take it and the text around the caret could
+  // be read. result.method says which one ran
   return this.insertEditableText(element, content, 'your-platform');
 }
 
-// Trigger comprehensive events:
-private _triggerEvents(element: HTMLElement): void {
-  const events = ['input', 'change', 'keyup', 'compositionend', 'blur', 'focus'];
-  events.forEach(eventType => {
-    element.dispatchEvent(new Event(eventType, { bubbles: true }));
-  });
+// Events the Platform expects beyond the helper's, with no content: the helper sent
+// `input`, and another one carrying the Prompt can insert it twice (Event Triggering,
+// under Best Practices). No blur or focus: the field keeps the caret, after the Prompt
+private _notifyPlatform(element: HTMLElement): void {
+  for (const type of ['change', 'keyup', 'compositionend']) {
+    element.dispatchEvent(new Event(type, { bubbles: true }));
+  }
 }
 ```
 

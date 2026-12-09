@@ -101,4 +101,26 @@ describe('SegmentedControl', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole('radio', { name: 'Dark' })).toHaveAttribute('aria-disabled', 'true');
   });
+
+  it('is busy while locked, as the Loading State says: none dimmed, the busy cursor, no hover change, the keyboard kept', async () => {
+    const user = userEvent.setup();
+    renderControl('light', { locked: true });
+
+    const group = screen.getByRole('radiogroup', { name: 'Theme' });
+    expect(group).toHaveAttribute('aria-disabled', 'true');
+    // An opacity would dim the focus ring of the radio with the keyboard under 3:1
+    expect(group.className).not.toMatch(/opacity/);
+    for (const radio of screen.getAllByRole('radio')) {
+      expect(radio).toHaveAttribute('aria-disabled', 'true');
+      expect(radio).not.toBeDisabled();
+      expect(radio.className).not.toMatch(/opacity/);
+      expect(radio).toHaveClass('focus-interactive', 'aria-disabled:cursor-wait');
+      expect(radio).not.toHaveClass('cursor-not-allowed');
+    }
+    expect(screen.getByRole('radio', { name: 'Dark' })).toHaveClass('text-tertiary', 'aria-disabled:hover:text-tertiary');
+
+    await user.tab();
+    await user.keyboard('{ArrowRight}');
+    expect(screen.getByRole('radio', { name: 'Light' })).toHaveFocus();
+  });
 });

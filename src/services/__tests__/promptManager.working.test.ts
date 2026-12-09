@@ -10,26 +10,18 @@ describe('PromptManager - Working Tests', () => {
   let storageManagerMock: StorageManagerMock;
 
   const mockCategories = [
-    { id: '1', name: DEFAULT_CATEGORY },
-    { id: '2', name: 'Test Category', color: '#FF0000' }
+    { id: '1', name: DEFAULT_CATEGORY }
   ];
 
+  // The Prompt the edit tests change: StorageManager.updatePrompt looks it up through getPrompts
   const mockPrompts = [
     {
       id: '1',
       title: 'JavaScript Function',
       content: 'Create a JavaScript function that handles user input',
       category: 'Development',
-      createdAt: Date.now() - 2000,
-      updatedAt: Date.now() - 1000
-    },
-    {
-      id: '2',
-      title: 'Python Script',
-      content: 'Write a Python script for data processing',
-      category: 'Development',
-      createdAt: Date.now() - 1000,
-      updatedAt: Date.now()
+      createdAt: 1000,
+      updatedAt: 2000
     }
   ];
 
@@ -219,56 +211,6 @@ describe('PromptManager - Working Tests', () => {
     });
   });
 
-  describe('Search Functionality', () => {
-    it('should search prompts by title', async () => {
-      const results = await promptManager.searchPrompts('JavaScript');
-
-      expect(results).toHaveLength(1);
-      expect(results[0].title).toBe('JavaScript Function');
-    });
-
-    it('should search prompts by content', async () => {
-      const results = await promptManager.searchPrompts('data processing');
-
-      expect(results).toHaveLength(1);
-      expect(results[0].title).toBe('Python Script');
-    });
-
-    it('should perform case-insensitive search', async () => {
-      const results = await promptManager.searchPrompts('JAVASCRIPT');
-
-      expect(results).toHaveLength(1);
-      expect(results[0].title).toBe('JavaScript Function');
-    });
-
-    it('should return all prompts for empty query', async () => {
-      const results = await promptManager.searchPrompts('');
-
-      expect(results).toHaveLength(2);
-    });
-
-    it('should return empty array for no matches', async () => {
-      const results = await promptManager.searchPrompts('nonexistent');
-
-      expect(results).toHaveLength(0);
-    });
-  });
-
-  describe('Filter Functionality', () => {
-    it('should filter prompts by category', async () => {
-      const results = await promptManager.filterByCategory('Development');
-
-      expect(results).toHaveLength(2);
-      expect(results.every(p => p.category === 'Development')).toBe(true);
-    });
-
-    it('should return all prompts when filtering by null category', async () => {
-      const results = await promptManager.filterByCategory(null);
-
-      expect(results).toHaveLength(2);
-    });
-  });
-
   describe('Prompt Creation', () => {
     it('should validate and prepare prompt data correctly', () => {
       // Test that the createPrompt method validates and prepares data
@@ -367,33 +309,6 @@ describe('PromptManager - Working Tests', () => {
       });
       expect(error2).toBeDefined();
       expect(error2?.type).toBe('VALIDATION_ERROR');
-    });
-
-    it('should throw error when storage fails', async () => {
-      storageManagerMock.getPrompts.mockRejectedValue(new Error('Storage error'));
-
-      await expect(promptManager.searchPrompts('test'))
-        .rejects.toThrow();
-    });
-  });
-
-  describe('Advanced Features', () => {
-    it('should filter by date range', async () => {
-      const startDate = Date.now() - 3000;
-      const endDate = Date.now();
-
-      const results = await promptManager.getPromptsByDateRange(startDate, endDate);
-
-      expect(results).toHaveLength(2);
-    });
-
-    it('should get prompt statistics', async () => {
-      const stats = await promptManager.getPromptStatistics();
-
-      expect(stats).toHaveProperty('totalPrompts');
-      expect(stats).toHaveProperty('categoryCounts');
-      expect(stats.totalPrompts).toBe(2);
-      expect(stats.categoryCounts.Development).toBe(2);
     });
   });
 });

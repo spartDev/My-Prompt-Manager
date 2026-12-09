@@ -4,15 +4,16 @@
  * jsdom, not happy-dom: happy-dom keeps <script> text when DOMPurify >=3.4.12
  * strips tags, so XSS assertions would fail although real browsers strip it.
  */
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import LZString from 'lz-string';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AdmissionRefusedError, admit } from '../../services/promptAdmission';
 import { encode } from '../../services/promptEncoder';
 import { PromptManager } from '../../services/promptManager';
 import type { Category, Prompt } from '../../types';
+import { SHARE_CODE_DEBOUNCE_MS } from '../editor/useShareCodeImport';
 import PromptEditor from '../PromptEditor';
 
 const defaultCategories: Category[] = [
@@ -30,6 +31,15 @@ const testPrompt: Prompt = {
   updatedAt: Date.now()
 };
 
+/*
+ * The Share code field opens a code SHARE_CODE_DEBOUNCE_MS after its last change. Its timer runs on
+ * Vitest's clock, which a test moves by exactly that: a loaded machine cannot make it late
+ * (My-Prompt-Manager-qxwm). shouldAdvanceTime: the clock follows real time as well, or Testing
+ * Library's async wrapper, which ends each user-event action on a setTimeout of 0, never resolves.
+ */
+beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+afterEach(() => { vi.useRealTimers(); });
+
 const renderForm = (props: Partial<React.ComponentProps<typeof PromptEditor>> = {}) => {
   const defaultProps: React.ComponentProps<typeof PromptEditor> = {
     categories: [...defaultCategories],
@@ -37,8 +47,17 @@ const renderForm = (props: Partial<React.ComponentProps<typeof PromptEditor>> = 
     onClose: vi.fn(),
     ...props
   };
+  // user-event's own pauses run on the same clock, at once
+  const user = userEvent.setup({ advanceTimers: (ms) => { vi.advanceTimersByTime(ms); } });
 
-  return { ...render(<PromptEditor {...defaultProps} />), props: defaultProps };
+  return { ...render(<PromptEditor {...defaultProps} />), props: defaultProps, user };
+};
+
+/** Pastes `code` into the Share code field and lets its debounce pass: the code is opened, or refused, on return */
+const pasteShareCode = async (user: UserEvent, code: string): Promise<void> => {
+  await user.click(screen.getByLabelText('Share code'));
+  await user.paste(code);
+  await act(async () => { await vi.advanceTimersByTimeAsync(SHARE_CODE_DEBOUNCE_MS); });
 };
 
 describe('PromptEditor - Import Integration Tests', () => {
@@ -50,20 +69,14 @@ describe('PromptEditor - Import Integration Tests', () => {
     // Generate a real sharing code using the encoder
     const sharingCode = encode(testPrompt);
 
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
-    // Paste the sharing code
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
-
-    // Wait for debounced validation
-    await waitFor(() => {
-      expect(screen.getByText('Share code opened')).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, sharingCode);
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
     // Verify decoded data is displayed
     expect(screen.getByText(testPrompt.title)).toBeInTheDocument();
@@ -72,7 +85,7 @@ describe('PromptEditor - Import Integration Tests', () => {
     // Submit the import
     const submitButton = screen.getByRole('button', { name: 'Import' });
     expect(submitButton).not.toBeDisabled();
-    await userEvent.click(submitButton);
+    await user.click(submitButton);
 
     // Verify onSubmit was called with the correct data
     await waitFor(() => {
@@ -92,27 +105,21 @@ describe('PromptEditor - Import Integration Tests', () => {
     };
     const sharingCode = encode(promptWithNonExistentCategory);
 
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
-    // Paste the sharing code
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
-
-    // Wait for validation
-    await waitFor(() => {
-      expect(screen.getByText('Share code opened')).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, sharingCode);
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
     // The default Category is chosen instead
     expect(screen.getByRole('radio', { name: 'Uncategorized' })).toHaveAttribute('aria-checked', 'true');
 
     // Submit the import
     const submitButton = screen.getByRole('button', { name: 'Import' });
-    await userEvent.click(submitButton);
+    await user.click(submitButton);
 
     // Verify onSubmit was called with the default category
     await waitFor(() => {
@@ -127,29 +134,23 @@ describe('PromptEditor - Import Integration Tests', () => {
   it('allows user to change category before importing', async () => {
     const sharingCode = encode(testPrompt);
 
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
-    // Paste the sharing code
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
-
-    // Wait for validation
-    await waitFor(() => {
-      expect(screen.getByText('Share code opened')).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, sharingCode);
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
     // The Category the code names is chosen; choose 'Personal' instead
     expect(screen.getByRole('radio', { name: 'Work' })).toHaveAttribute('aria-checked', 'true');
-    await userEvent.click(screen.getByRole('radio', { name: 'Personal' }));
+    await user.click(screen.getByRole('radio', { name: 'Personal' }));
     expect(screen.getByRole('radio', { name: 'Personal' })).toHaveAttribute('aria-checked', 'true');
 
     // Submit the import
     const submitButton = screen.getByRole('button', { name: 'Import' });
-    await userEvent.click(submitButton);
+    await user.click(submitButton);
 
     // Verify onSubmit was called with the new category
     await waitFor(() => {
@@ -170,27 +171,21 @@ describe('PromptEditor - Import Integration Tests', () => {
     };
     const sharingCode = encode(longPrompt);
 
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
-    // Paste the sharing code
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
-
-    // Wait for validation
-    await waitFor(() => {
-      expect(screen.getByText('Share code opened')).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, sharingCode);
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
     // Check character count is displayed
     expect(screen.getByText(/9,000 characters/)).toBeInTheDocument();
 
     // Submit the import
     const submitButton = screen.getByRole('button', { name: 'Import' });
-    await userEvent.click(submitButton);
+    await user.click(submitButton);
 
     // Verify onSubmit was called with the long content
     await waitFor(() => {
@@ -210,27 +205,21 @@ describe('PromptEditor - Import Integration Tests', () => {
     };
     const sharingCode = encode(specialPrompt);
 
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
-    // Paste the sharing code
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
-
-    // Wait for validation
-    await waitFor(() => {
-      expect(screen.getByText('Share code opened')).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, sharingCode);
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
     // The preview shows the text as shared, tags included
     expect(screen.getByText('Test 💡 Prompt with "quotes" & <tags>')).toBeInTheDocument();
 
     // Submit the import
     const submitButton = screen.getByRole('button', { name: 'Import' });
-    await userEvent.click(submitButton);
+    await user.click(submitButton);
 
     await waitFor(() => {
       expect(props.onSubmit).toHaveBeenCalledWith({
@@ -242,25 +231,25 @@ describe('PromptEditor - Import Integration Tests', () => {
   });
 
   it('prevents import when switching away and back without valid code', async () => {
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
     // Switch back to create mode without entering code
     const createButton = screen.getByRole('button', { name: 'Write a new prompt instead' });
-    await userEvent.click(createButton);
+    await user.click(createButton);
 
     // Switch back to import mode
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
     // Try to submit (should be disabled)
     const submitButton = screen.getByRole('button', { name: 'Import' });
     expect(submitButton).toBeDisabled();
 
     // Try clicking anyway (shouldn't do anything due to disabled state)
-    await userEvent.click(submitButton);
+    await user.click(submitButton);
 
     // Verify onSubmit was not called
     expect(props.onSubmit).not.toHaveBeenCalled();
@@ -276,55 +265,40 @@ describe('PromptEditor - Import Integration Tests', () => {
     };
     const sharingCode2 = encode(prompt2);
 
-    renderForm();
+    const { user } = renderForm();
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
-    // Paste first sharing code
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode1);
-
-    // Wait for validation
-    await waitFor(() => {
-      expect(screen.getByText(testPrompt.title)).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, sharingCode1);
+    expect(screen.getByText(testPrompt.title)).toBeInTheDocument();
 
     // Clear and paste second sharing code
-    await userEvent.clear(codeInput);
-    await userEvent.type(codeInput, sharingCode2);
-
-    // Wait for re-validation
-    await waitFor(() => {
-      expect(screen.getByText(prompt2.title)).toBeInTheDocument();
-      expect(screen.queryByText(testPrompt.title)).not.toBeInTheDocument();
-    }, { timeout: 600 });
+    await user.clear(screen.getByLabelText('Share code'));
+    await pasteShareCode(user, sharingCode2);
+    expect(screen.getByText(prompt2.title)).toBeInTheDocument();
+    expect(screen.queryByText(testPrompt.title)).not.toBeInTheDocument();
   });
 });
 
 describe('PromptEditor - End-to-End Workflow Tests', () => {
   it('complete workflow: create mode -> import mode -> create mode with submission', async () => {
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
     // Start in create mode, fill in some data
-    await userEvent.type(screen.getByLabelText(/content/i), 'Initial content');
+    await user.type(screen.getByLabelText(/content/i), 'Initial content');
 
     // Switch to import mode
     const importButton = screen.getByRole('button', { name: 'Paste a Share code' });
-    await userEvent.click(importButton);
+    await user.click(importButton);
 
     // Import a prompt
-    const sharingCode = encode(testPrompt);
-    const codeInput = screen.getByLabelText('Share code');
-    await userEvent.type(codeInput, sharingCode);
-
-    await waitFor(() => {
-      expect(screen.getByText('Share code opened')).toBeInTheDocument();
-    }, { timeout: 600 });
+    await pasteShareCode(user, encode(testPrompt));
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
     const importSubmitButton = screen.getByRole('button', { name: 'Import' });
-    await userEvent.click(importSubmitButton);
+    await user.click(importSubmitButton);
 
     // Verify import submission
     await waitFor(() => {
@@ -339,6 +313,15 @@ describe('PromptEditor - End-to-End Workflow Tests', () => {
     // (In a real app, the parent would close the form or reset it)
   });
 });
+
+/**
+ * The refusal shows once React has rendered what the refused save returned: 20 to 30 ms from the click
+ * at loads of 138 to 150 on 10 cores, 20 ms of it Testing Library's async wrapper waiting for the fake
+ * clock's next tick. Real work ran 5 to 32 times slower at the loads of 2026-12-07 (My-Prompt-Manager-lb0v),
+ * close to Testing Library's 1 s default; 3 s still fails a refusal that never shows before Vitest's 5 s
+ * for the test.
+ */
+const REFUSAL_RENDER_TIMEOUT_MS = 3000;
 
 /**
  * Opening a Share code is one of the routes into the Library (ADR-001): the text must arrive
@@ -357,24 +340,24 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
     });
   });
 
-  // Pastes the code into the form and clicks Import, saving through the real PromptManager.
-  const openShareCode = async (code: string) => {
+  // Pastes the code into the form and clicks Import, saving through the real PromptManager. Returns
+  // once the save has ended: the test awaits the save itself, not a state polled against a time limit
+  const openShareCode = async (code: string): Promise<void> => {
+    let saving: Promise<Prompt> | undefined;
     const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
-      await PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
+      saving = PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
+      await saving;
     });
-    renderForm({ onSubmit });
+    const { user } = renderForm({ onSubmit });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
-    await userEvent.click(screen.getByLabelText('Share code'));
-    await userEvent.paste(code);
+    await user.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await pasteShareCode(user, code);
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
 
-    await screen.findByText('Share code opened');
-    await userEvent.click(screen.getByRole('button', { name: 'Import' }));
-    await waitFor(() => {
-      expect(onSubmit).toHaveBeenCalled();
-    });
-
-    return onSubmit;
+    // React runs a form's action in the submit event: the save has started when the click returns
+    await user.click(screen.getByRole('button', { name: 'Import' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await act(async () => { await saving; });
   };
 
   it('saves tags, "metadata:" and surrounding whitespace exactly as shared', async () => {
@@ -383,9 +366,6 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
 
     await openShareCode(code);
 
-    await waitFor(async () => {
-      expect(await storedPrompts()).toHaveLength(1);
-    });
     expect(await storedPrompts()).toEqual([
       expect.objectContaining({ title: 'Metadata helper', content, category: 'Work' })
     ]);
@@ -402,9 +382,6 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
 
     await openShareCode(code);
 
-    await waitFor(async () => {
-      expect(await storedPrompts()).toHaveLength(1);
-    });
     expect(await storedPrompts()).toEqual([
       expect.objectContaining({
         title: 'Hidden title',
@@ -416,13 +393,12 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
 
   it('tells the user straight away when a Share code holds a Prompt that Admission would refuse', async () => {
     const code = encode({ ...testPrompt, content: 'x'.repeat(20_001) });
-    const { props } = renderForm();
+    const { props, user } = renderForm();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
-    await userEvent.click(screen.getByLabelText('Share code'));
-    await userEvent.paste(code);
+    await user.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await pasteShareCode(user, code);
 
-    expect(await screen.findByText('Content cannot exceed 20,000 characters')).toBeInTheDocument();
+    expect(screen.getByText('Content cannot exceed 20,000 characters')).toBeInTheDocument();
     expect(screen.queryByText('Share code opened')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Import' })).toBeDisabled();
     expect(props.onSubmit).not.toHaveBeenCalled();
@@ -436,10 +412,9 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
 
     await openShareCode(code);
 
-    await waitFor(async () => {
-      expect(await storedPrompts()).toHaveLength(1);
-    });
-    expect((await storedPrompts())[0].title).toBe(`${'T'.repeat(50)}${'t'.repeat(50)}`);
+    const stored = await storedPrompts();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].title).toBe(`${'T'.repeat(50)}${'t'.repeat(50)}`);
   });
 
   it('selects the Category a Share code names even when the name has spaces or a Hidden character around it', async () => {
@@ -449,10 +424,9 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
 
     await openShareCode(code);
 
-    await waitFor(async () => {
-      expect(await storedPrompts()).toHaveLength(1);
-    });
-    expect((await storedPrompts())[0].category).toBe('Personal');
+    const stored = await storedPrompts();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].category).toBe('Personal');
   });
 
   it('shows the refusal in the form when saving is refused at Admission', async () => {
@@ -461,14 +435,14 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
       throw new Error('Expected the text to be refused');
     }
     const onSubmit = vi.fn().mockRejectedValue(new AdmissionRefusedError(refusal.errors));
-    renderForm({ onSubmit });
+    const { user } = renderForm({ onSubmit });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
-    await userEvent.click(screen.getByLabelText('Share code'));
-    await userEvent.paste(encode(testPrompt));
-    await screen.findByText('Share code opened');
-    await userEvent.click(screen.getByRole('button', { name: 'Import' }));
+    await user.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await pasteShareCode(user, encode(testPrompt));
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Import' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Content cannot exceed 20,000 characters');
+    expect(await screen.findByRole('alert', undefined, { timeout: REFUSAL_RENDER_TIMEOUT_MS }))
+      .toHaveTextContent('Content cannot exceed 20,000 characters');
   });
 });

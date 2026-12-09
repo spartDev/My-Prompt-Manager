@@ -7,9 +7,9 @@ inclusion: always
 ## Critical Safety Rules (NEVER BREAK)
 
 ### Security & Data Safety
-- **ALWAYS** sanitize user input with `DOMPurify` before DOM insertion
+- **NEVER** sanitize or escape Prompt text, with DOMPurify or anything else, and never rewrite it after Admission: Prompt text is Verbatim (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`). Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission.
 - **NEVER** use inline scripts - CSP violations will break the extension
-- **ONLY** use `StorageManager` singleton for Chrome storage - never direct calls
+- **ONLY** `StorageManager` (`src/services/storage.ts`) writes the `prompts` and `categories` keys, and the `settings` key: its writers admit the text and hold those keys' locks, so never write them directly. Every other key is written directly by the one module that owns it (table in `docs/SERVICES_AND_HOOKS.md`). The content script never loads `StorageManager` (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`, "Existing data"; `src/services/siteSettings.ts`). It reads `chrome.storage.local` directly: the Prompts and Categories with `getPrompts()` and `getCategories()` (`src/content/utils/storage.ts`), the theme in `src/content/utils/theme-manager.ts`, the Site settings through `src/services/siteSettings.ts`, and the icon placement repairs through `src/services/iconPlacementRepairs.ts` and `src/content/core/placement-repair.ts`. It writes no `chrome.storage` key: the use of a Prompt, an icon placement report and an Element picker pick go to the service worker as messages (`src/content/core/injector.ts`, `src/content/core/placement-repair.ts`, `src/content/modules/element-picker.ts`), and the service worker writes them, but hands a Custom site's pick to Settings.
 - **ALWAYS** validate imported data before processing
 
 ### Code Safety
@@ -20,10 +20,13 @@ inclusion: always
 
 ## Quality Gates (Run After Each Task)
 
+The gates of `AGENTS.md` ("Done means green"), and, for a change to `src/content`, `npm run live:check` (`docs/TESTING.md`):
+
 ```bash
-npm test           # Must pass - maintain 470+ tests
-npm run lint       # Must pass - zero Biome lint errors
-npm run typecheck  # Must pass - TypeScript strict mode
+npm test               # Must pass - every test; Vitest's summary gives the current count
+npm run lint           # Must pass - no Biome lint error (tolerates the warnings main already has)
+npm run lint:changed   # Must pass - no Biome warning in any file the branch changes, old ones included
+npm run typecheck      # Must pass - TypeScript strict mode
 ```
 
 ## Quick Decision Tree
@@ -42,10 +45,10 @@ npm run typecheck  # Must pass - TypeScript strict mode
 - Not handling SPA route changes
 
 ### Breaking Changes
-- Direct Chrome storage calls (use `StorageManager`)
+- Writing the `prompts`, `categories` or `settings` key without `StorageManager`, or loading `StorageManager` in the content script (see Security & Data Safety above)
 - Business logic in components (use services)
 - Missing error boundaries in React
-- Skipping input sanitization
+- Sanitizing or escaping Prompt text, with DOMPurify or anything else, rewriting it after Admission (it is Verbatim), or rendering it through `innerHTML`
 
 ### Test Failures
 - Not mocking Chrome APIs properly
