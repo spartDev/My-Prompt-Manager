@@ -273,3 +273,140 @@ describe('SiteIntegrationSection - importing a configuration', () => {
     expect(onShowToast).toHaveBeenCalled();
   });
 });
+
+// My-Prompt-Manager-v3hk: a Custom site served over http, which a grant of https alone leaves without its Prompts button
+describe('SiteIntegrationSection - the host permission of a Custom site', () => {
+  const ollama: CustomSite = { hostname: 'ollama.lan', displayName: 'Ollama', enabled: false, dateAdded: 1_760_000_000_000 };
+
+  /** The tabs open on ollama.lan, and the origins Chrome already granted */
+  const givenTabs = (urls: string[], granted: string[] = []) => {
+    (chrome.tabs.query as unknown as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+      Promise.resolve(query.url === '*://ollama.lan/*' ? urls.map((url, index) => ({ id: index + 10, url })) : []));
+    (chrome.permissions.contains as unknown as Mock).mockImplementation(({ origins }: chrome.permissions.Permissions) =>
+      Promise.resolve(origins?.every((origin) => granted.includes(origin)) ?? false));
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+  };
+
+  /** Settings' onCustomSiteToggle, saving the change */
+  const saves = () => vi.fn((_hostname: string, _enabled: boolean) => Promise.resolve(true));
+
+  beforeEach(() => {
+    givenTabs([]);
+  });
+
+  it('imports a configuration code with https and http asked for in one request: a code names a hostname, not an address', async () => {
+    const user = userEvent.setup();
+    const onAddCustomSite = vi.fn();
+    const code = await ConfigurationEncoder.encode({ ...ollama, enabled: true });
+    render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Import Configuration'));
+    await user.type(screen.getByLabelText('Encoded configuration string'), code);
+    await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+    await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
+
+    await waitFor(() => {
+      expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'ollama.lan', enabled: true }));
+    });
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['https://ollama.lan/*', 'http://ollama.lan/*'] });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_PERMISSION', data: { origins: ['https://ollama.lan/*', 'http://ollama.lan/*'] } });
+  });
+
+  it('turned on, asks Chrome for the origin of each of its open tabs not granted yet, once it is saved as on', async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    const onCustomSiteToggle = vi.fn(async () => { await Promise.resolve(); calls.push('saved'); return true; });
+    givenTabs(['http://ollama.lan:3000/chat', 'http://ollama.lan/other', 'https://ollama.lan/'], ['https://ollama.lan/*']);
+    (chrome.permissions.request as unknown as Mock).mockImplementation(async () => { await Promise.resolve(); calls.push('requested'); return true; });
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => {
+      expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['http://ollama.lan/*'] });
+    });
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(onCustomSiteToggle).toHaveBeenCalledWith('ollama.lan', true);
+    expect(calls).toEqual(['saved', 'requested']);
+    await waitFor(() => {
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_PERMISSION', data: { origins: ['http://ollama.lan/*'] } });
+    });
+  });
+
+  // Review round 1: answered more than 5 s after the click, the service worker's re-request after
+  // REQUEST_PERMISSION is refused for want of a gesture. An injection per tab needs none
+  it('once granted, asks the service worker to inject into each of its open tabs of the origin granted', async () => {
+    const user = userEvent.setup();
+    givenTabs(['http://ollama.lan:3000/chat', 'http://ollama.lan/other', 'https://ollama.lan/'], ['https://ollama.lan/*']);
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={saves()} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => {
+      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 10 } });
+    });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 11 } });
+    // The https tab's origin was granted before: no injection asked for it
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 12 } });
+  });
+
+  // Review round 1: a save that fails leaves the site off, so Chrome's prompt would ask for a site that stays off
+  it('turned on, a save that fails asks Chrome for nothing', async () => {
+    const user = userEvent.setup();
+    const onCustomSiteToggle = vi.fn(() => Promise.resolve(false));
+    givenTabs(['http://ollama.lan/chat']);
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => {
+      expect(onCustomSiteToggle).toHaveBeenCalledWith('ollama.lan', true);
+    });
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+    expect(chrome.tabs.query).not.toHaveBeenCalledWith({ url: '*://ollama.lan/*' });
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+  });
+
+  it('turned on with no tab of it open, asks Chrome for nothing', async () => {
+    const user = userEvent.setup();
+    const onCustomSiteToggle = saves();
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => {
+      expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://ollama.lan/*' });
+    });
+    expect(onCustomSiteToggle).toHaveBeenCalledWith('ollama.lan', true);
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+  });
+
+  it('turned on with every open tab\'s origin granted, asks Chrome for nothing', async () => {
+    const user = userEvent.setup();
+    givenTabs(['https://ollama.lan/chat'], ['https://ollama.lan/*']);
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={saves()} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => {
+      expect(chrome.permissions.contains).toHaveBeenCalledWith({ origins: ['https://ollama.lan/*'] });
+    });
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+  });
+
+  it('turned off, asks Chrome for nothing', async () => {
+    const user = userEvent.setup();
+    const onCustomSiteToggle = saves();
+    givenTabs(['http://ollama.lan/chat']);
+    render(<SiteIntegrationSection {...defaultProps} customSites={[{ ...ollama, enabled: true }]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    expect(onCustomSiteToggle).toHaveBeenCalledWith('ollama.lan', false);
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+    expect(chrome.tabs.query).not.toHaveBeenCalledWith({ url: '*://ollama.lan/*' });
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+  });
+});

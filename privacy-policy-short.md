@@ -31,7 +31,7 @@ What the extension shows inside a site's page, such as the titles and Categories
 - **`sidePanel`:** opens the extension in Chrome's side panel.
 - **`scripting`:** adds the extension's own packaged script to the tabs of the Platforms and of the sites you allowed.
 - **Host permissions:** the addresses of the seven Platforms: `https://claude.ai/*`, `https://chatgpt.com/*`, `https://gemini.google.com/*`, `https://www.perplexity.ai/*`, `https://chat.mistral.ai/*`, `https://copilot.microsoft.com/*`, `https://m365.cloud.microsoft/*`. The extension works on the first five. Microsoft Copilot is not supported in this version: Microsoft now redirects `copilot.microsoft.com` to copilot.com, and a work account to copilot.cloud.microsoft, two addresses this version does not run on.
-- **Optional `https://*/*` and `http://*/*`:** never granted at install; Chrome asks you for one site at a time, when you add a site or use the Element picker on it.
+- **Optional `https://*/*` and `http://*/*`:** never granted at install; Chrome asks you for one site at a time, when you add a site or use the Element picker on it, and, from the version after 2.0.0, when you turn on a site you added while one of its pages the extension has no access to yet is open.
 
 ## Your control
 
