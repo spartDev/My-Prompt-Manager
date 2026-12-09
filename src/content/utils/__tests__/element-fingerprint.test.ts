@@ -1,6 +1,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import type { ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../element-fingerprint';
 
 describe('ElementFingerprintGenerator', () => {
@@ -23,7 +24,7 @@ describe('ElementFingerprintGenerator', () => {
       const element = document.createElement('button');
       element.id = 'submit-btn';
       element.setAttribute('data-testid', 'submit-button');
-      element.setAttribute('data-id', '123');
+      element.setAttribute('data-id', 'checkout-submit');
       element.setAttribute('name', 'submit');
       element.setAttribute('aria-label', 'Submit Form');
       container.appendChild(element);
@@ -32,7 +33,7 @@ describe('ElementFingerprintGenerator', () => {
 
       expect(fingerprint.primary.id).toBe('submit-btn');
       expect(fingerprint.primary.dataTestId).toBe('submit-button');
-      expect(fingerprint.primary.dataId).toBe('123');
+      expect(fingerprint.primary.dataId).toBe('checkout-submit');
       expect(fingerprint.primary.name).toBe('submit');
       expect(fingerprint.primary.ariaLabel).toBe('Submit Form');
       expect(fingerprint.meta.confidence).toBe('high');
@@ -53,15 +54,35 @@ describe('ElementFingerprintGenerator', () => {
       expect(fingerprint.secondary.placeholder).toBe('Enter email');
     });
 
-    it('should extract content identifiers', () => {
+    // My-Prompt-Manager-je37: the text of a chat box, or of the box around it, is the user's draft
+    it('keeps neither the text of the element nor the address of the page', () => {
       const element = document.createElement('div');
       element.textContent = '  Some Content  ';
       container.appendChild(element);
 
       const fingerprint = generator.generate(element);
 
-      expect(fingerprint.content.textContent).toBe('Some Content');
-      expect(fingerprint.content.textHash).toBeDefined();
+      expect(fingerprint.content).toEqual({});
+      expect(fingerprint.meta).not.toHaveProperty('url');
+    });
+
+    // My-Prompt-Manager-je37: a record id, a user id or a token is not an identifier the page's authors wrote
+    it('leaves out the ids and test ids that are not shaped as identifiers', () => {
+      const parent = document.createElement('div');
+      parent.id = 'thread-4815162342';
+      const element = document.createElement('div');
+      element.id = ['e5f6a7b8', '1c2d', '4e5f', '8a9b', '0c1d2e3f4a5b'].join('-');
+      element.setAttribute('data-testid', ['jane', 'example.org'].join('@'));
+      element.setAttribute('data-id', ['a8f3c2e1', 'b7d94e06'].join(''));
+      element.setAttribute('name', 'message body');
+      parent.appendChild(element);
+      container.appendChild(parent);
+
+      const fingerprint = generator.generate(element);
+
+      expect(fingerprint.primary).toEqual({});
+      expect(fingerprint.context.parentId).toBeUndefined();
+      expect(fingerprint.attributes).toEqual({});
     });
 
     it('should ignore sensitive IDs and attributes', () => {
@@ -98,20 +119,28 @@ describe('ElementFingerprintGenerator', () => {
       expect(fingerprint.context.siblingCount).toBe(3);
     });
 
+    // My-Prompt-Manager-je37: test ids, switches and ARIA tokens; not an attribute the page may copy a draft into
     it('should extract stable attributes', () => {
       const element = document.createElement('div');
-      element.setAttribute('data-custom', 'value');
+      element.setAttribute('data-qa', 'composer-field');
+      element.setAttribute('data-lexical-editor', 'true');
       element.setAttribute('aria-expanded', 'true');
+      element.setAttribute('aria-describedby', 'composer-hint');
+      element.setAttribute('data-draft', 'hello');
+      element.setAttribute('data-custom', 'value');
       element.setAttribute('ng-model', 'data');
+      element.setAttribute('aria-valuetext', 'Draft saved');
       element.setAttribute('random-attr', 'random'); // Should be ignored
       container.appendChild(element);
 
       const fingerprint = generator.generate(element);
 
-      expect(fingerprint.attributes['data-custom']).toBe('value');
-      expect(fingerprint.attributes['aria-expanded']).toBe('true');
-      expect(fingerprint.attributes['ng-model']).toBe('data');
-      expect(fingerprint.attributes['random-attr']).toBeUndefined();
+      expect(fingerprint.attributes).toEqual({
+        'data-qa': 'composer-field',
+        'data-lexical-editor': 'true',
+        'aria-expanded': 'true',
+        'aria-describedby': 'composer-hint'
+      });
     });
   });
 
@@ -155,11 +184,11 @@ describe('ElementFingerprintGenerator', () => {
     it('should distinguish between similar elements', () => {
       const btn1 = document.createElement('button');
       btn1.textContent = 'Button 1';
-      btn1.setAttribute('data-id', '1');
+      btn1.setAttribute('data-id', 'first');
 
       const btn2 = document.createElement('button');
       btn2.textContent = 'Button 2';
-      btn2.setAttribute('data-id', '2');
+      btn2.setAttribute('data-id', 'second');
 
       container.appendChild(btn1);
       container.appendChild(btn2);
@@ -206,6 +235,143 @@ describe('ElementFingerprintGenerator', () => {
        const found = generator.findElement(fingerprint);
 
        expect(found).toBe(btn2);
+    });
+
+    // CodeRabbit on PR #639: a pick keeps no text since ticket My-Prompt-Manager-je37, so two
+    // elements that differ only by their text score the same (tag, name, type and place: 35)
+    describe('twins that differ only by their text', () => {
+      const addTwin = (text: string): HTMLButtonElement => {
+        const holder = document.createElement('div');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.name = 'action';
+        button.textContent = text;
+        holder.appendChild(button);
+        container.appendChild(holder);
+        return button;
+      };
+
+      it('finds neither, whichever was picked: no element is the match, so the selector decides', () => {
+        const summarize = addTwin('Summarize');
+        const translate = addTwin('Translate');
+
+        expect(generator.findElement(generator.generate(translate))).toBeNull();
+        expect(generator.findElement(generator.generate(summarize))).toBeNull();
+      });
+
+      it('finds the element that scores highest alone, though twins tie below it', () => {
+        addTwin('Summarize');
+        addTwin('Translate');
+        const send = addTwin('Send');
+        send.setAttribute('data-testid', 'send-action');
+
+        expect(generator.findElement(generator.generate(send))).toBe(send);
+      });
+    });
+
+    // CodeRabbit on PR #639, pass 2: two sibling buttons that differ only by their text and by a
+    // class a pick does not keep as a pattern (`SendAction`). Send, picked second, took the 3 points
+    // of its place among its siblings; once the page puts it first, Attach stands at that place and
+    // scored 35 to Send's 32, so the button went by Attach. Their place alone does not tell which one
+    // was picked: the selector, `button.SendAction`, does
+    describe('siblings that only their place among them tells apart', () => {
+      const toolbar = (sendClass: string, order: 'attach-first' | 'send-first') => {
+        container.innerHTML = '';
+        const holder = document.createElement('div');
+        const button = (text: string) => {
+          const element = document.createElement('button');
+          element.type = 'button';
+          element.name = 'action';
+          element.textContent = text;
+          return element;
+        };
+        const attach = button('Attach');
+        const send = button('Send');
+        send.className = sendClass;
+        holder.append(...(order === 'attach-first' ? [attach, send] : [send, attach]));
+        container.appendChild(holder);
+        return { attach, send };
+      };
+
+      it('finds neither once the page has swapped them, though the other now stands at the place picked', () => {
+        const picked = generator.generate(toolbar('SendAction', 'attach-first').send);
+        toolbar('SendAction', 'send-first');
+
+        expect(generator.findElement(picked)).toBeNull();
+      });
+
+      it('finds neither in the order they were picked in either: the place is all that tells them apart', () => {
+        const { send } = toolbar('SendAction', 'attach-first');
+
+        expect(generator.findElement(generator.generate(send))).toBeNull();
+      });
+
+      it('finds neither when the place picks one and a value the pick keeps picks the other', () => {
+        // `send-action` is kept as a class pattern: 2 points, against the place's 3
+        const picked = generator.generate(toolbar('send-action', 'attach-first').send);
+        toolbar('send-action', 'send-first');
+
+        expect(generator.findElement(picked)).toBeNull();
+      });
+
+      it('finds neither when the first matches a value the pick keeps and another as many points with its place', () => {
+        // The first button matches the test id (35, no place); the second of the toolbar has none,
+        // but stands at the place picked among as many siblings (32 + 3 = 35): a tie at the best score
+        const picked: ElementFingerprint = {
+          primary: { name: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingIndex: 1, siblingCount: 2 },
+          attributes: { 'data-qa': 'send' },
+          meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+        };
+        container.innerHTML = '<div><button type="button" name="action" data-qa="send">Send</button></div>'
+          + '<div><button type="button" name="action">Attach</button><button type="button" name="action">Share</button></div>';
+
+        expect(generator.findElement(picked)).toBeNull();
+      });
+
+      it('finds the one picked while it stays where it was, when a value the pick keeps names it alone', () => {
+        const { send } = toolbar('send-action', 'attach-first');
+
+        expect(generator.findElement(generator.generate(send))).toBe(send);
+      });
+    });
+  });
+
+  // My-Prompt-Manager-je37, AC3: a fingerprint stored before the change keeps the page's address and
+  // the element's text; it is read as stored, and finds its element as it did
+  describe('a fingerprint stored before je37', () => {
+    const storedBefore = (): ElementFingerprint => ({
+      primary: {},
+      secondary: { tagName: 'button', type: 'button' },
+      content: { textContent: 'Send', textHash: '1j5ig' },
+      context: { parentTagName: 'div', siblingIndex: 1, siblingCount: 2, depth: 3 },
+      attributes: {},
+      classPatterns: ['toolbar-btn'],
+      meta: {
+        generatedAt: 1_760_000_000_000,
+        url: 'https://notes.example.com/chat/42?draft=1#composer',
+        confidence: 'medium'
+      }
+    });
+
+    it('still finds the element by its text, which only it holds', () => {
+      const toolbar = document.createElement('div');
+      const attach = document.createElement('button');
+      attach.type = 'button';
+      attach.className = 'toolbar-btn';
+      attach.textContent = 'Attach';
+      const send = document.createElement('button');
+      send.type = 'button';
+      send.className = 'toolbar-btn';
+      send.textContent = 'Send';
+      toolbar.append(attach, send);
+      container.appendChild(toolbar);
+
+      expect(generator.findElement(storedBefore())).toBe(send);
+      // Picked now, the same button keeps no text: its fingerprint holds neither the text nor the address
+      expect(generator.generate(send).content).toEqual({});
     });
   });
 
@@ -254,9 +420,11 @@ describe('ElementFingerprintGenerator', () => {
         const btn = document.createElement('button');
         btn.className = 'common-btn';
         btn.textContent = `Button ${i}`;
-        // Add stable attributes to enable reliable element identification
+        // Add stable attributes to enable reliable element identification: a pick keeps no text
+        // (ticket My-Prompt-Manager-je37), and the place among siblings alone chooses none
         btn.setAttribute('type', 'button');
         btn.setAttribute('role', 'button');
+        btn.setAttribute('data-testid', `button-${String(i)}`);
         container.appendChild(btn);
         elements.push(btn);
       }
