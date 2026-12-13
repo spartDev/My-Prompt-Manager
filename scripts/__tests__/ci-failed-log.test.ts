@@ -10,6 +10,14 @@ const SCRIPT = path.resolve(__dirname, '..', 'ci-failed-log.sh');
 /** macOS's own bash is 3.2, the oldest the script must run under; elsewhere the bash on PATH. */
 const BASH = process.platform === 'darwin' && existsSync('/bin/bash') ? '/bin/bash' : 'bash';
 
+/**
+ * A run of the script starts bash, jq, awk and the fake gh, itself bash, find and jq, once per call: a test took 0.4 to
+ * 0.6 s at loads of 40 to 60 on 10 cores (2026-12-13). A run past SCRIPT_LIMIT_MS, about 100 times that, is taken for
+ * hung: spawnSync holds the worker, so Vitest cannot stop the script, the run's own limit does. A test runs the script
+ * once; Vitest's limit comes after it.
+ */
+const SCRIPT_LIMIT_MS = 60_000;
+
 const WORKSPACE = '/home/runner/work/My-Prompt-Manager/My-Prompt-Manager';
 const REPO = 'https://github.com/spartDev/My-Prompt-Manager';
 const SEP = ' › ';
@@ -159,6 +167,104 @@ const npmCiLog = (base: string, after: string[] = POST_JOB) =>
     ...after,
   ]);
 
+const GATE = '✅ Quality Gate Summary';
+
+/**
+ * The Quality Gate's log, as run 49165754234 of PR #769 printed it: its first step prints the result of each job it
+ * needs and fails unless all succeeded. Then `after`, its next steps.
+ */
+const gateLog = (results: [string, string][], after: string[] = []) => {
+  const passed = results.every(([, result]) => result === 'success');
+  return jobLog([
+    ...SETUP,
+    ...step('echo "📋 Quality Gate Summary for PR #769"', [
+      '📋 Quality Gate Summary for PR #769',
+      '==================================',
+      ...results.map(([name, result]) => `${name}: ${result}`),
+      '',
+      ...(passed
+        ? ['🎉 ✅ ALL QUALITY GATES PASSED!']
+        : ['❌ 🚨 QUALITY GATES FAILED!', '🛑 This PR does not meet the mandatory requirements.', '##[error]Process completed with exit code 1.']),
+    ]),
+    ...after,
+  ]);
+};
+
+/** The Quality Gate's second step, which posts its results on the PR, failing. */
+const COMMENT_FAILED = step('actions/github-script@3a2844b', [
+  'RequestError [HttpError]: Resource not accessible by integration',
+  '##[error]Unhandled error: HttpError: Resource not accessible by integration',
+]);
+
+/** The Security & Dependencies job of run 49165754234: the audit found an advisory. */
+const AUDIT_LOG = jobLog([
+  ...SETUP,
+  ...step('echo "🔒 Running npm security audit..."', [
+    '🔒 Running npm security audit...',
+    'audit: moderate css-what: Deeply nested selectors overflow the parser call stack (css-what)',
+    '##[error]Process completed with exit code 1.',
+  ]),
+]);
+
+/** What GitHub names a skipped matrix job of a draft's run, the expression left as it is (run 48171198563). */
+const SHARD_EXPRESSION = `🎯 E2E Shard \${{ matrix.shard }}/3`;
+
+/**
+ * A workflow file shaped as .github/workflows/pr-checks.yml: job names unquoted, in double or single quotes, with an
+ * expression and a comment, or none (`build`), a matrix, and `name:` keys deeper down that are no job's.
+ */
+const WORKFLOW = `name: 🔍 Pull Request Checks
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  # Job 1: Setup dependencies
+  setup:
+    name: 📦 Dependencies & Setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: 🛎️ Checkout Repository
+        uses: actions/checkout@v6
+
+  type-check:
+    name: "📘 TypeScript Type Checking"
+    needs: setup
+    steps:
+      - run: |
+          echo "name: not a job"
+
+  test:
+    name: 🧪 Test Suite & Coverage
+    needs: [setup, type-check]
+    strategy:
+      matrix:
+        node-version: ['22.x', '24.x']
+
+  e2e-shard:
+    name: 🎯 E2E Shard \${{ matrix.shard }}/3 # one job per shard
+    needs: setup
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+
+  e2e:
+    name: '🎯 End-to-End Tests'
+    needs: [setup, e2e-shard]
+    steps:
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+
+  build:
+    needs: [type-check, test]
+
+  quality-gate:
+    name: ${GATE}
+    needs: [setup, type-check, test, e2e, build]
+`;
+
 interface Check {
   name: string;
   workflowName?: string;
@@ -178,27 +284,31 @@ const job = (run: number, id: number, name: string, conclusion: string | null, s
   ...over,
 });
 
-describe('ci-failed-log.sh', () => {
+describe('ci-failed-log.sh', { timeout: SCRIPT_LIMIT_MS + 10_000 }, () => {
   let bin: string;
   let logDir: string;
 
   /**
    * Puts a fake `gh` first on PATH. Each call records its arguments in `call-<n>`, NUL-separated, then answers:
-   * `pr view` from `pr.json`, `run view` from `run.json`, `run list` from `runs.json`, `api --help` with a help
-   * that names --allow-escape-sequences unless `noEscapes` is given, and a job's log from `logs/<job id>`, or
-   * an error when that file is missing. A branch from `branch.json`, the commit at its tip being `tip`, or an error
-   * when `tip` is not given. `'error'` for `pr`, `run` or `runs` makes that read fail, as a 404 does.
-   * Like gh, it applies the call's `--jq` and prints strings raw.
+   * `pr view` from `pr.json`, `run view` from `run.json`, `run list` from `runs.json`, `workflow view` from
+   * `workflow` as it is, `api --help` with a help that names --allow-escape-sequences unless `noEscapes` is given, and
+   * a job's log from `logs/<job id>`, or an error when that file is missing. A branch from `branch.json`, the commit at
+   * its tip being `tip`, or an error when `tip` is not given. `'error'` for `pr`, `run` or `runs`, or no `workflow`,
+   * makes that read fail, as a 404 does. Like gh, it applies the call's `--jq` and prints strings raw.
    */
   const fakeGh = (responses: {
     pr?: object | 'error';
     run?: object | 'error';
     runs?: object[] | 'error';
+    workflow?: string;
     tip?: string;
     logs?: Record<number, string>;
     noEscapes?: boolean;
   }) => {
     mkdirSync(path.join(bin, 'logs'));
+    if (responses.workflow !== undefined) {
+      writeFileSync(path.join(bin, 'workflow.yml'), responses.workflow);
+    }
     const answers = {
       pr: responses.pr ?? {},
       run: responses.run ?? {},
@@ -229,6 +339,7 @@ case "$1 $2" in
   "pr view") answer "$bin/pr.json" ;;
   "run view") answer "$bin/run.json" ;;
   "run list") answer "$bin/runs.json" ;;
+  "workflow view") filter=; answer "$bin/workflow.yml" ;;
   "api --help") ${responses.noEscapes ? 'echo "      --hostname string"' : 'echo "      --allow-escape-sequences   Allow printing terminal escape sequences"'} ;;
   *)
     for arg; do
@@ -253,12 +364,23 @@ esac
       .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))
       .map((name) => readFileSync(path.join(bin, name), 'utf8').split('\0').slice(0, -1));
 
-  const run = (args: string[]) =>
-    spawnSync(BASH, [SCRIPT, ...args], {
+  const run = (args: string[]) => {
+    const result = spawnSync(BASH, [SCRIPT, ...args], {
       encoding: 'utf8',
       input: '',
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CI_FAILED_LOG_DIR: logDir },
+      timeout: SCRIPT_LIMIT_MS,
     });
+    // The error of a script that could not start or overflowed its buffer, or one that says it ran past its limit
+    const error: NodeJS.ErrnoException | undefined = result.error;
+    if (error?.code === 'ETIMEDOUT') {
+      throw new Error(`ci-failed-log.sh ${args.join(' ')} did not run to its end within ${SCRIPT_LIMIT_MS / 1000} s`, { cause: error });
+    }
+    if (error) {
+      throw error;
+    }
+    return result;
+  };
 
   beforeEach(() => {
     bin = mkdtempSync(path.join(tmpdir(), 'ci-failed-log-'));
@@ -423,6 +545,54 @@ esac
     });
   });
 
+  describe('the Quality Gate', () => {
+    const NEEDS: [string, string][] = [
+      ['📦 Dependencies & Setup', 'success'],
+      ['🎯 End-to-End Tests', 'skipped'],
+      ['🔒 Security & Dependencies', 'failure'],
+      ['🌈 Workflow Lint', 'success'],
+    ];
+    const rollup = [job(1, 2, '🔒 Security & Dependencies', 'FAILURE', '2026-12-13T21:24:21Z'), job(1, 3, GATE, 'FAILURE', '2026-12-13T21:31:42Z')];
+    /** What the script prints of the Quality Gate: its block, the last one. */
+    const gateBlock = (stdout: string) => stdout.slice(stdout.indexOf(`== ${GATE}\n`));
+
+    it('names in one line the jobs it needs that did not succeed, not its step that repeats the blocks above it', () => {
+      fakeGh({ pr: { headRefOid: 'd254f4721ddb', statusCheckRollup: rollup }, logs: { 2: AUDIT_LOG, 3: gateLog(NEEDS) } });
+
+      const result = run(['769']);
+
+      expect(gateBlock(result.stdout)).toBe(
+        [
+          `== ${GATE}`,
+          `Run 1, job 3. Full log: ${path.join(logDir, 'job-3.log')}`,
+          'Jobs it needs that did not succeed: 🎯 End-to-End Tests (skipped), 🔒 Security & Dependencies (failure).',
+          '',
+        ].join('\n')
+      );
+      expect(result.stdout).toContain('== 🔒 Security & Dependencies\n');
+      expect(result.stdout).toContain('  audit: moderate css-what');
+      expect(result.status).toBe(1);
+    });
+
+    it('then shows another step of its own that reported an error', () => {
+      fakeGh({ pr: { headRefOid: 'd254f4721ddb', statusCheckRollup: rollup }, logs: { 2: AUDIT_LOG, 3: gateLog(NEEDS, COMMENT_FAILED) } });
+
+      expect(gateBlock(run(['769']).stdout)).toMatch(
+        /\nJobs it needs that did not succeed: [^\n]+\nStep: actions\/github-script@3a2844b\n {2}RequestError \[HttpError\]: [^\n]+\n {2}error: Unhandled error: [^\n]+\n$/
+      );
+    });
+
+    it('reads as any other job a Quality Gate that failed while every job it needs succeeded', () => {
+      const succeeded = NEEDS.map(([name]): [string, string] => [name, 'success']);
+      fakeGh({ pr: { headRefOid: 'd254f4721ddb', statusCheckRollup: [job(1, 3, GATE, 'FAILURE', '2026-12-13T21:31:42Z')] }, logs: { 3: gateLog(succeeded, COMMENT_FAILED) } });
+
+      const block = gateBlock(run(['769']).stdout);
+
+      expect(block).not.toContain('Jobs it needs');
+      expect(block).toMatch(/\nStep: actions\/github-script@3a2844b\n/);
+    });
+  });
+
   describe('which checks', () => {
     it('reads only the latest run of each workflow on the head commit, in the order its jobs started', () => {
       fakeGh({
@@ -470,7 +640,7 @@ esac
           headRefOid: 'b66e0991234',
           statusCheckRollup: [
             job(1, 2, 'End-to-End Tests', 'SUCCESS', '2026-12-07T14:22:58Z'),
-            job(1, 3, 'Build Verification', 'SKIPPED', '2026-12-07T14:22:58Z'),
+            job(1, 3, 'Build Verification', 'SUCCESS', '2026-12-07T14:22:58Z'),
             { name: 'CodeRabbit', status: 'COMPLETED', conclusion: 'NEUTRAL', startedAt: '2026-12-07T14:22:23Z', detailsUrl: 'https://coderabbit.ai' },
             { context: 'license/cla', state: 'SUCCESS', targetUrl: 'https://cla.example' },
           ],
@@ -517,8 +687,8 @@ esac
       fakeGh({
         pr: STILL_RUNNING,
         runs: [
-          { databaseId: 300, workflowName: 'Pull Request Checks', status: 'in_progress', conclusion: '' },
-          { databaseId: 200, workflowName: 'Pull Request Checks', status: 'completed', conclusion: 'success' },
+          { databaseId: 200, workflowName: 'Pull Request Checks', status: 'in_progress', conclusion: '' },
+          { databaseId: 150, workflowName: 'Pull Request Checks', status: 'completed', conclusion: 'success' },
           { databaseId: 100, workflowName: 'Pull Request Checks', status: 'completed', conclusion: 'failure' },
         ],
       });
@@ -558,6 +728,246 @@ esac
 
       expect(result.stdout).toBe('PR #5 at abc1234: no check at all.\n');
       expect(result.status).toBe(5);
+    });
+  });
+
+  describe('a skipped check', () => {
+    const DRAFT_LINE = 'The PR is a draft: jobs that skip drafts run once it is marked ready for review.';
+    const SKIPPED_LINE = 'PR #762 at c21d82e: 2 of 4 checks passed, 2 skipped: 📦 Dependencies & Setup, ✅ Quality Gate Summary.';
+    /** A draft's checks: Pull Request Checks skips every job of a draft, CodeQL and CodeRabbit run. */
+    const draftRollup = [
+      job(90, 9, 'Analyze (actions)', 'SUCCESS', '2026-12-08T21:58:40Z', { workflowName: 'CodeQL' }),
+      job(1, 2, '📦 Dependencies & Setup', 'SKIPPED', '2026-12-08T21:58:41Z'),
+      job(1, 3, GATE, 'SKIPPED', '2026-12-08T21:58:42Z'),
+      { name: 'CodeRabbit', status: 'COMPLETED', conclusion: 'NEUTRAL', startedAt: '2026-12-08T21:58:43Z', detailsUrl: 'https://coderabbit.ai' },
+    ];
+
+    it('has not passed: on a draft PR it names the skipped checks, says the PR is a draft, and exits 6', () => {
+      fakeGh({ pr: { headRefOid: 'c21d82e7dece', state: 'OPEN', isDraft: true, statusCheckRollup: draftRollup } });
+
+      const result = run(['762']);
+
+      expect(result.stdout).toBe([SKIPPED_LINE, DRAFT_LINE, ''].join('\n'));
+      expect(result.status).toBe(6);
+    });
+
+    it('has not passed on a PR that is no draft either, with no word of a draft', () => {
+      fakeGh({ pr: { headRefOid: 'c21d82e7dece', state: 'OPEN', isDraft: false, statusCheckRollup: draftRollup } });
+
+      const result = run(['762']);
+
+      expect(result.stdout).toBe(`${SKIPPED_LINE}\n`);
+      expect(result.status).toBe(6);
+    });
+
+    it('is counted apart beside a check that failed', () => {
+      // Run 49163617154 of PR #769: the type check failed, so the jobs that need it were skipped.
+      fakeGh({
+        pr: {
+          headRefOid: 'abc1234def',
+          statusCheckRollup: [
+            job(1, 2, '📦 Dependencies & Setup', 'SUCCESS', '2026-12-13T21:04:44Z'),
+            job(1, 3, '📘 TypeScript Type Checking', 'FAILURE', '2026-12-13T21:13:03Z'),
+            job(1, 4, '🧹 Code Quality & Linting', 'SKIPPED', '2026-12-13T21:13:19Z'),
+            job(1, 5, '🏗️ Build Verification', 'SKIPPED', '2026-12-13T21:13:20Z'),
+          ],
+        },
+        logs: { 3: TYPECHECK_LOG },
+      });
+
+      const result = run(['769']);
+
+      expect(result.stdout).toMatch(/^PR #769 at abc1234: 1 of 4 checks failed, 2 skipped\.\n\n== 📘 TypeScript Type Checking\n/);
+      expect(result.status).toBe(1);
+    });
+
+    it("has not passed in a run given by its id: a draft's run, every job skipped", () => {
+      // Run 48171198563: Pull Request Checks on a draft, every job skipped, the run's conclusion "skipped".
+      fakeGh({
+        run: {
+          headSha: 'c21d82e7dece3b5e',
+          headBranch: 'release/v2.0.1',
+          status: 'completed',
+          conclusion: 'skipped',
+          url: `${REPO}/actions/runs/48171198563`,
+          workflowDatabaseId: 179246935,
+          workflowName: '🔍 Pull Request Checks',
+          jobs: [
+            { databaseId: 147849346520, name: '📦 Dependencies & Setup', status: 'completed', conclusion: 'skipped', url: `${REPO}/actions/runs/48171198563/job/147849346520` },
+            { databaseId: 147849431209, name: SHARD_EXPRESSION, status: 'completed', conclusion: 'skipped', url: `${REPO}/actions/runs/48171198563/job/147849431209` },
+          ],
+        },
+        pr: { state: 'OPEN', isDraft: true, baseRefName: 'main' },
+      });
+
+      const result = run(['--run', '48171198563']);
+
+      expect(result.stdout).toBe([`Run 48171198563 at c21d82e: 0 of 2 jobs passed, 2 skipped: 📦 Dependencies & Setup, ${SHARD_EXPRESSION}.`, DRAFT_LINE, ''].join('\n'));
+      expect(result.status).toBe(6);
+    });
+  });
+
+  describe('a run that goes on', () => {
+    const HEAD = '0087423a574e';
+    const RUNS = [{ databaseId: 200, workflowName: 'Pull Request Checks', workflowDatabaseId: 179246935, status: 'in_progress', conclusion: '' }];
+    /** The checks of run 200 whose jobs started, as run 49173397083 of PR #671 had them: those that wait on others have none yet. */
+    const started = (over: Record<string, string | null> = {}) =>
+      (
+        [
+          [1, '📦 Dependencies & Setup', 'SUCCESS', '2026-12-13T22:35:48Z'],
+          [2, '📘 TypeScript Type Checking', 'SUCCESS', '2026-12-13T22:36:16Z'],
+          [3, '🎯 E2E Shard 2/3', null, '2026-12-13T22:36:19Z'],
+          [4, '🎯 E2E Shard 3/3', 'SUCCESS', '2026-12-13T22:36:35Z'],
+          [5, '🎯 E2E Shard 1/3', 'SUCCESS', '2026-12-13T22:36:36Z'],
+          [6, '🧪 Test Suite & Coverage (22.x)', 'SUCCESS', '2026-12-13T22:37:38Z'],
+          [7, '🧪 Test Suite & Coverage (24.x)', null, '2026-12-13T22:38:46Z'],
+        ] as const
+      ).map(([id, name, conclusion, at]) => job(200, id, name, name in over ? over[name] : conclusion, at));
+
+    it('names the jobs that wait on others, from its workflow file at the commit, after those still running', () => {
+      fakeGh({ pr: { headRefOid: HEAD, statusCheckRollup: started() }, runs: RUNS, workflow: WORKFLOW });
+
+      const result = run(['671']);
+
+      expect(result.stdout).toBe(
+        'PR #671 at 0087423: nothing has failed yet; still running: 🎯 E2E Shard 2/3, 🧪 Test Suite & Coverage (24.x); not started yet: 🎯 End-to-End Tests, build, ✅ Quality Gate Summary.\n'
+      );
+      expect(result.status).toBe(3);
+      expect(calls()).toContainEqual(['workflow', 'view', '179246935', '--yaml', '--ref', HEAD]);
+    });
+
+    it('does not say every check passed while a job that waits on others has not started', () => {
+      const rollup = [
+        ...started({ '🎯 E2E Shard 2/3': 'SUCCESS', '🧪 Test Suite & Coverage (24.x)': 'SUCCESS' }),
+        job(200, 8, '🎯 End-to-End Tests', 'SUCCESS', '2026-12-13T22:43:00Z'),
+        job(200, 9, '🏗️ Build Verification', 'SUCCESS', '2026-12-13T22:43:10Z'),
+      ];
+      fakeGh({ pr: { headRefOid: HEAD, statusCheckRollup: rollup }, runs: RUNS, workflow: WORKFLOW.replace(/\n {2}build:\n/, '\n  build:\n    name: 🏗️ Build Verification\n') });
+
+      const result = run(['671']);
+
+      expect(result.stdout).toBe('PR #671 at 0087423: nothing has failed yet; not started yet: ✅ Quality Gate Summary.\n');
+      expect(result.status).toBe(3);
+    });
+
+    it('says the run goes on when its workflow file cannot be read', () => {
+      fakeGh({ pr: { headRefOid: HEAD, statusCheckRollup: started({ '🎯 E2E Shard 2/3': 'SUCCESS', '🧪 Test Suite & Coverage (24.x)': 'SUCCESS' }) }, runs: RUNS });
+
+      const result = run(['671']);
+
+      expect(result.stdout).toBe('PR #671 at 0087423: nothing has failed yet; not started yet: the next jobs of Pull Request Checks.\n');
+      expect(result.status).toBe(3);
+    });
+
+    it('names, after the failures, what still runs and what has not started', () => {
+      fakeGh({
+        pr: { headRefOid: HEAD, statusCheckRollup: started({ '📘 TypeScript Type Checking': 'FAILURE' }) },
+        runs: RUNS,
+        workflow: WORKFLOW,
+        logs: { 2: TYPECHECK_LOG },
+      });
+
+      const result = run(['671']);
+
+      expect(result.stdout).toMatch(
+        /\n\nStill running: 🎯 E2E Shard 2\/3, 🧪 Test Suite & Coverage \(24\.x\); not started yet: 🎯 End-to-End Tests, build, ✅ Quality Gate Summary\.\n$/
+      );
+      expect(result.status).toBe(1);
+    });
+
+    it('names the jobs that wait on others in a run given by its id', () => {
+      fakeGh({
+        run: {
+          headSha: HEAD,
+          headBranch: 'renovate/github-actions-release',
+          status: 'in_progress',
+          conclusion: null,
+          url: `${REPO}/actions/runs/49173397083`,
+          workflowDatabaseId: 179246935,
+          workflowName: 'Pull Request Checks',
+          jobs: [
+            { databaseId: 1, name: '📦 Dependencies & Setup', status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/49173397083/job/1` },
+            { databaseId: 3, name: '🎯 E2E Shard 1/3', status: 'in_progress', conclusion: null, url: `${REPO}/actions/runs/49173397083/job/3` },
+          ],
+        },
+        workflow: WORKFLOW,
+      });
+
+      const result = run(['--run', '49173397083']);
+
+      expect(result.stdout).toBe(
+        'Run 49173397083 at 0087423: nothing has failed yet; still running: 🎯 E2E Shard 1/3; not started yet: 📘 TypeScript Type Checking, 🧪 Test Suite & Coverage, 🎯 End-to-End Tests, build, ✅ Quality Gate Summary.\n'
+      );
+      expect(result.status).toBe(3);
+    });
+  });
+
+  describe('a run that ended without success with no failed job', () => {
+    const NO_JOB = {
+      headSha: '1d329e57b371',
+      headBranch: 'fix/workflow',
+      status: 'completed',
+      url: `${REPO}/actions/runs/5`,
+      workflowDatabaseId: 179246935,
+      workflowName: '🔍 Pull Request Checks',
+      jobs: [],
+    };
+
+    it.each(['startup_failure', 'action_required'])('is reported as failed, its conclusion %s and no job, not as a run with no check at all', (conclusion) => {
+      fakeGh({ run: { ...NO_JOB, conclusion } });
+
+      const result = run(['--run', '5']);
+
+      expect(result.stdout).toBe(
+        [
+          'Run 5 at 1d329e5: no job ran, and the run did not succeed.',
+          '',
+          '== 🔍 Pull Request Checks',
+          `Run 5 ended ${conclusion} with no failed job. Its page says why: ${REPO}/actions/runs/5`,
+          '',
+        ].join('\n')
+      );
+      expect(result.status).toBe(1);
+    });
+
+    it('counts a job that ended action_required as failed', () => {
+      fakeGh({
+        run: {
+          ...NO_JOB,
+          conclusion: 'action_required',
+          jobs: [{ databaseId: 1, name: 'Deploy', status: 'completed', conclusion: 'action_required', url: `${REPO}/actions/runs/5/job/1` }],
+        },
+      });
+
+      const result = run(['--run', '5']);
+
+      expect(result.stdout).toBe(['Run 5 at 1d329e5: 1 of 1 jobs failed.', '', '== Deploy', `Its log could not be read: ${REPO}/actions/runs/5/job/1`, ''].join('\n'));
+      expect(result.status).toBe(1);
+    });
+
+    const CODEQL = job(90, 9, 'Analyze (actions)', 'SUCCESS', '2026-12-13T20:55:52Z', { workflowName: 'CodeQL' });
+    const startupFailure = [
+      { databaseId: 300, workflowName: '🔍 Pull Request Checks', workflowDatabaseId: 179246935, status: 'completed', conclusion: 'startup_failure', url: `${REPO}/actions/runs/300` },
+      { databaseId: 90, workflowName: 'CodeQL', workflowDatabaseId: 208596672, status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/90` },
+    ];
+    const RUN_300 = ['== 🔍 Pull Request Checks', `Run 300 ended startup_failure with no failed job. Its page says why: ${REPO}/actions/runs/300`, ''];
+
+    it("is named for a PR, from the runs of its commit, when the PR's checks show none of its jobs", () => {
+      fakeGh({ pr: { headRefOid: 'abc1234def', statusCheckRollup: [CODEQL] }, runs: startupFailure });
+
+      const result = run(['5']);
+
+      expect(result.stdout).toBe(['PR #5 at abc1234: none of its 1 checks failed, but a run did not succeed.', '', ...RUN_300].join('\n'));
+      expect(result.status).toBe(1);
+    });
+
+    it('is named for a PR that has no check at all, which does not exit 5', () => {
+      fakeGh({ pr: { headRefOid: 'abc1234def', statusCheckRollup: [] }, runs: startupFailure.slice(0, 1) });
+
+      const result = run(['5']);
+
+      expect(result.stdout).toBe(['PR #5 at abc1234: no check ran, and a run did not succeed.', '', ...RUN_300].join('\n'));
+      expect(result.status).toBe(1);
     });
   });
 
@@ -742,7 +1152,7 @@ esac
       expect(result.stdout).toMatch(/^Run 44901258315 at 1d329e5: 1 of 2 jobs failed\.\n\n== End-to-End Tests\nRun 44901258315, job 136838950235\. /);
       expect(result.stdout).toContain(`FAILED  ${CARET[0]}`);
       expect(result.status).toBe(1);
-      expect(calls()[0]).toEqual(['run', 'view', '44901258315', '--json', 'headSha,headBranch,status,jobs']);
+      expect(calls()[0]).toEqual(['run', 'view', '44901258315', '--json', 'headSha,headBranch,status,conclusion,url,workflowDatabaseId,workflowName,jobs']);
     });
 
     it('says a run still in progress has nothing failed yet, with no hint of another run', () => {
