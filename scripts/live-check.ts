@@ -851,6 +851,8 @@ interface RunningCase {
   progress: CaseProgress;
   /** afterCase, once started: by the case's own end or by an interrupted run, never both */
   cleanUp?: Promise<string>;
+  /** What afterCase returned, once it has */
+  note?: string;
 }
 
 /**
@@ -864,6 +866,8 @@ export class ScriptTabs {
   private readonly pages = new Set<Page>();
   private readonly opening = new Set<Promise<Page>>();
   private current: RunningCase | null = null;
+  /** The case under way when the run was stopped (stop) */
+  private interrupted: RunningCase | null = null;
 
   /** Opens a tab of the script's own. Refused once the run is stopping */
   async open(context: BrowserContext): Promise<Page> {
@@ -909,7 +913,11 @@ export class ScriptTabs {
       return '';
     }
     running.cleanUp ??= (running.progress.keys ?? Promise.resolve()).catch(() => undefined)
-      .then(() => afterCase(running.page, SUPPORTED_PLATFORMS[running.id], running.progress));
+      .then(() => afterCase(running.page, SUPPORTED_PLATFORMS[running.id], running.progress))
+      .then((note) => {
+        running.note = note;
+        return note;
+      });
     const note = await running.cleanUp;
     if (this.current === running) {
       this.current = null;
@@ -928,11 +936,22 @@ export class ScriptTabs {
     const running = this.current;
     if (running) {
       running.progress.stopped = true;
+      this.interrupted = running;
     }
     const note = await this.end();
     await Promise.allSettled([...this.opening]);
     await this.closeAll();
     return running ? interruptedNote(running.id, running.caseId, note) : note;
+  }
+
+  /**
+   * What stop() would return, as it stands when STOP_DEADLINE_MS comes first: the note of the case
+   * under way once its cleanup has ended, else, when the case typed, that its field was not emptied,
+   * as the cleanup may not have reached it. Named by its Platform and case (interruptedNote)
+   */
+  deadlineNote(): string {
+    const running = this.interrupted;
+    return running ? interruptedNote(running.id, running.caseId, running.note ?? cleanUpNote(running.progress.typed, 'not emptied')) : '';
   }
 
   /**
@@ -1074,8 +1093,8 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
  * so one the maintainer makes in another tab meanwhile lands in their download folder. The session
  * that does it stays open until the disconnect. Playwright also answers at once every JavaScript
  * dialog no listener takes, in any tab (a confirm() dismissed, a "Leave site?" accepted): a listener
- * on the context that does nothing leaves the maintainer's to the maintainer. The script's own tabs
- * answer theirs (openPage)
+ * on the context that does nothing leaves the maintainer's to the maintainer, once connectOverCDP
+ * has returned; one that opens before is answered. The script's own tabs answer theirs (openPage)
  */
 async function connectBrowser(url: string): Promise<BrowserSession> {
   const browser = await chromium.connectOverCDP(url);
@@ -1101,16 +1120,58 @@ export const STOP_DEADLINE_MS = 15_000;
 /** How long, past STOP_DEADLINE_MS, the script's tabs may take to close before the exit, in ms */
 export const DEADLINE_CLOSE_MS = 2_000;
 
+/**
+ * How long the last lines written at STOP_DEADLINE_MS may wait for the reader of a full pipe
+ * before the exit, in ms: process.exit drops what a pipe has not taken yet (on macOS)
+ */
+export const DEADLINE_WRITE_MS = 1_000;
+
+/** The signals that end a --cdp run: Ctrl-C, a SIGTERM, and the terminal closing (SIGHUP) */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+type StopSignal = (typeof STOP_SIGNALS)[number];
+
+/**
+ * How an interrupted run's stop ended: in time, or cut short at STOP_DEADLINE_MS, the script's
+ * tabs then closed within DEADLINE_CLOSE_MS or not
+ */
+export type StopEnd = 'in time' | 'deadline, tabs closed' | 'deadline, tabs open';
+
+const STOP_ENDS: Record<StopEnd, string> = {
+  'in time': 'the script\'s tabs are closed',
+  'deadline, tabs closed': `the cleanup took more than ${String(STOP_DEADLINE_MS / 1000)} s; the script's tabs are closed`,
+  'deadline, tabs open': `the cleanup took more than ${String(STOP_DEADLINE_MS / 1000)} s; the browser did not close the script's tabs `
+    + `within ${String(DEADLINE_CLOSE_MS / 1000)} s, so they may still be open`
+};
+
+/**
+ * The last lines of an interrupted run: on stderr the Interrupted line, which ends with the note of
+ * the case the interruption ended (interruptedNote), then on stdout the lines of the Platforms
+ * checked whole before it
+ */
+function interruptedLines(results: readonly CaseResult[], note: string, end: StopEnd): { stderr: string; stdout: string } {
+  const checked = results.length > 0;
+  return {
+    stderr: `Interrupted: ${STOP_ENDS[end]}${note}; the other tabs stay open. ${checked ? 'The Platforms checked before:' : 'Nothing checked.'}\n`,
+    stdout: checked ? formatReport(results) : ''
+  };
+}
+
 /** A run interrupted by a signal, once one came: its case cleaned up and its tabs closed (ScriptTabs.stop) */
 export interface Interruption {
-  signal: 'SIGINT' | 'SIGTERM';
+  /** What the script exits with: 128 plus the signal's number */
+  code: number;
   /** What the case's line would add (cleanUpNote), once the script's tabs are closed */
   stopped: Promise<string>;
+  /**
+   * Writes the run's last lines (interruptedLines) the first time it is called, by main once it has
+   * disconnected or at STOP_DEADLINE_MS, and nothing after. Resolves once the streams took them
+   */
+  report: (note: string, end: StopEnd) => Promise<void>;
 }
 
 /** Where an interrupted run gets its signals, writes, and exits: the process's own, or a test's */
 export interface SignalIo {
-  signals: { on: (signal: 'SIGINT' | 'SIGTERM', listener: () => void) => unknown };
+  signals: { on: (signal: StopSignal, listener: () => void) => unknown };
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
   exit: (code: number) => void;
@@ -1123,37 +1184,63 @@ const PROCESS_IO: SignalIo = {
   exit: (code) => { process.exit(code); }
 };
 
+const delay = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Writes the text, and resolves once the stream took it or failed to: never rejects */
+const written = (stream: NodeJS.WritableStream, text: string): Promise<void> =>
+  text === '' ? Promise.resolve() : new Promise((resolve) => { stream.write(text, () => { resolve(); }); });
+
 /**
- * In a browser the script connected to (--cdp), Ctrl-C or a SIGTERM ends the run as a case ends:
- * the case under way cleaned up, every tab the script opened closed (ScriptTabs.stop), the other
- * tabs and the browser left as they are; main then disconnects and exits 130 (143 on SIGTERM).
+ * In a browser the script connected to (--cdp), Ctrl-C, a SIGTERM or the terminal closing (SIGHUP)
+ * ends the run as a case ends: the case under way cleaned up, every tab the script opened closed
+ * (ScriptTabs.stop), the other tabs and the browser left as they are; main then disconnects, writes
+ * the run's last lines (Interruption.report) and exits 130 (143 on SIGTERM, 129 on SIGHUP).
  * - The stop starts before anything is written, and a write that fails is ignored on both streams:
  *   behind a pipe (`2>&1 | tee run.log`), the same Ctrl-C ends the reader, and the EPIPE of the
- *   next write would end the script with its tabs open.
+ *   next write would end the script with its tabs open. A terminal that closed fails each write too.
  * - One Ctrl-C can reach the script twice under npm run: the terminal sends it to every process
  *   of the job, and npm passes it on. So a signal during the stop is ignored. package.json
  *   runs the script with node --import tsx, not tsx's CLI: that one passes each signal on again,
  *   and SIGKILLs the script when it does not answer within 30 ms, as two signals at once make it.
+ *   The terminal closing sends SIGHUP to every process of the job too: npm, which passes on only
+ *   SIGINT and SIGTERM, ends at once, and the script goes on alone.
  * - STOP_DEADLINE_MS bounds the stop, for a browser that no longer answers: the script's tabs are
- *   then closed if the browser lets them within DEADLINE_CLOSE_MS, and the script exits.
+ *   then closed if the browser lets them within DEADLINE_CLOSE_MS, the run's last lines written,
+ *   with the note of the case cut short (ScriptTabs.deadlineNote), and the script exits.
  * A launched Chromium needs none of it: Playwright closes it on SIGINT
+ *
+ * @param results - The lines of the Platforms checked whole, as main adds them: what the run's last
+ *   lines give after the Interrupted line
  */
-export function stopOnSignals(tabs: ScriptTabs, io: SignalIo = PROCESS_IO): { current: Interruption | null } {
+export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], io: SignalIo = PROCESS_IO): { current: Interruption | null } {
   for (const stream of [io.stdout, io.stderr]) {
     stream.on('error', () => undefined);
   }
   const interruption: { current: Interruption | null } = { current: null };
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  // The first call's writes: a later call waits for them, as the deadline does for main's under way
+  let reporting: Promise<void> | null = null;
+  const report = (note: string, end: StopEnd): Promise<void> => {
+    reporting ??= (async () => {
+      const lines = interruptedLines(results, note, end);
+      await written(io.stderr, lines.stderr);
+      await written(io.stdout, lines.stdout);
+    })();
+    return reporting;
+  };
+  for (const signal of STOP_SIGNALS) {
     io.signals.on(signal, () => {
       if (interruption.current) {
         io.stderr.write(`${signal} again: the cleanup goes on\n`);
         return;
       }
-      interruption.current = { signal, stopped: tabs.stop() };
       const code = 128 + constants.signals[signal];
+      interruption.current = { code, stopped: tabs.stop(), report };
       setTimeout(() => {
-        const closing = Promise.race([tabs.closeAll(), new Promise((resolve) => { setTimeout(resolve, DEADLINE_CLOSE_MS); })]);
-        void closing.finally(() => { io.exit(code); });
+        void (async () => {
+          const closed = await Promise.race([tabs.closeAll().then(() => true), delay(DEADLINE_CLOSE_MS).then(() => false)]);
+          await Promise.race([report(tabs.deadlineNote(), closed ? 'deadline, tabs closed' : 'deadline, tabs open'), delay(DEADLINE_WRITE_MS)]);
+          io.exit(code);
+        })();
       }, STOP_DEADLINE_MS).unref();
       io.stderr.write(`\n${signal}: ending the case under way, then closing the script's tabs\n`);
     });
@@ -1200,8 +1287,8 @@ async function main(): Promise<number> {
   }
 
   const tabs = new ScriptTabs();
-  const interruption = expected === null ? null : stopOnSignals(tabs);
   const results: CaseResult[] = [];
+  const interruption = expected === null ? null : stopOnSignals(tabs, results);
   try {
     if (expected !== null) {
       await requireBuild(context, expected, options.timeout, tabs);
@@ -1225,13 +1312,9 @@ async function main(): Promise<number> {
     await session.close();
   }
   if (interruption?.current) {
-    const { signal, stopped } = interruption.current;
-    process.stderr.write(`Interrupted: the script's tabs are closed${await stopped}; the other tabs stay open. `
-      + `${results.length > 0 ? 'The Platforms checked before:' : 'Nothing checked.'}\n`);
-    if (results.length > 0) {
-      process.stdout.write(formatReport(results));
-    }
-    return 128 + constants.signals[signal];
+    const { code, stopped, report } = interruption.current;
+    await report(await stopped, 'in time');
+    return code;
   }
   process.stdout.write(formatReport(results));
   return liveCheckExitCode(results);
