@@ -8,7 +8,10 @@
  * the Element picker on the Claude tab; a click on the send button stores it as Claude's override
  * and the icon moves before it. When the page renders the toolbar with the test ids the chain
  * knows (a release fixed the chain), the icon goes back to its anchor and the override is dropped.
- * Screenshots of the Settings row light and dark (test-results/icon-placement-repair/).
+ * Place the icon, reached with the keyboard, draws its focus ring whole and 3:1 or more against the
+ * warning notice it sits on, read back from the pixels (My-Prompt-Manager-t4c9), in the popup and a
+ * 320px side panel. Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
+ * row-overlay-focused-<surface>-<theme>.png with the ring.
  */
 
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -17,6 +20,7 @@ import type { IconPlacementRepairs } from '../../../src/services/iconPlacementRe
 import { withoutWritten } from '../../../src/test/helpers/icon-placement-repairs';
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/icon-placement-repair';
@@ -24,9 +28,20 @@ const ICON_ROOT = '[data-prompt-library-icon]';
 const SEND = '[data-e2e="send"]';
 
 const EXPECTED = {
-  light: { warningSubtle: 'rgb(254, 243, 199)', warningBorder: 'rgb(245, 223, 166)', warningText: 'rgb(146, 64, 14)', card: 'rgb(255, 255, 255)', secondary: 'rgb(92, 83, 112)' },
-  dark: { warningSubtle: 'rgb(51, 39, 15)', warningBorder: 'rgb(90, 69, 21)', warningText: 'rgb(252, 211, 77)', card: 'rgb(35, 28, 52)', secondary: 'rgb(188, 179, 208)' }
+  light: { warningSubtle: 'rgb(254, 243, 199)', warningSubtlePixel: '#FEF3C7', warningBorder: 'rgb(245, 223, 166)', warningText: 'rgb(146, 64, 14)', card: 'rgb(255, 255, 255)', secondary: 'rgb(92, 83, 112)' },
+  dark: { warningSubtle: 'rgb(48, 37, 14)', warningSubtlePixel: '#30250E', warningBorder: 'rgb(90, 69, 21)', warningText: 'rgb(252, 211, 77)', card: 'rgb(35, 28, 52)', secondary: 'rgb(188, 179, 208)' }
 } as const;
+
+/** What a focus indicator needs against the colors beside it (WCAG 1.4.11, the project's rule for every ring) */
+const FOCUS_CONTRAST = 3;
+
+/** focus-secondary: a 2px outline, 1px off the button */
+const RING = { width: 2, offset: 1 };
+
+const SURFACES = [
+  { name: 'popup', file: 'popup', width: 400, height: 500 },
+  { name: 'sidepanel-320', file: 'sidepanel', width: 320, height: 600 }
+] as const;
 
 /**
  * Claude's composer (tests/fixtures/composers/claude.html), its toolbar rendered from a template
@@ -166,6 +181,50 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
       await expect.poll(() => repairsOf(storage)).toEqual({});
       await expect(notice).toHaveCount(0);
     });
+
+    for (const surface of SURFACES) {
+      test(`Place the icon, reached with the keyboard, draws its ring whole and 3:1 or more on the warning notice (${surface.name}, ${theme})`, async ({
+        page,
+        storage,
+        extensionId
+      }) => {
+        await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme } });
+        // Claude's Toolbar was not found: the icon is on the Anchored overlay, as the content script reports it
+        await storage.seed({
+          promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] },
+          iconPlacementRepairs: { 'claude.ai': { status: 'overlay' } }
+        });
+        await page.setViewportSize({ width: surface.width, height: surface.height });
+        await page.goto(`chrome-extension://${extensionId}/src/${surface.file}.html`);
+        await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
+        await page.getByTestId('tab-settings').click();
+        const row = claudeRow(page);
+        const notice = row.getByTestId('site-placement');
+        await expect(notice).toHaveAttribute('data-status', 'overlay');
+        await expect(notice.locator('> div')).toHaveCSS('background-color', colors.warningSubtle);
+        const place = row.getByRole('button', { name: 'Place the icon' });
+
+        // Away from the edges of the scroll box, then a keyboard user's Tab from Claude's switch
+        await place.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await row.getByRole('switch', { name: 'Claude', exact: true }).focus();
+        await page.keyboard.press('Tab');
+        await expect(place).toBeFocused();
+        expect(await place.evaluate((element) => element.matches(':focus-visible')), 'focused by the keyboard').toBe(true);
+
+        // Measured first, as the focused element, then shot with its ring
+        const label = `Place the icon (${surface.name}, ${theme})`;
+        const { ring, sides, contrast } = await focusedAsDrawn(page);
+        test.info().annotations.push({ type: 'focus ring', description: JSON.stringify({ label, ring, sides, contrast }) });
+        await row.screenshot({ path: `${SCREENSHOT_DIR}/row-overlay-focused-${surface.name}-${theme}.png`, animations: 'disabled' });
+
+        expect.soft({ style: ring.style, width: ring.width, reach: ring.reach }, `${label}: its ring`).toEqual({ style: 'solid', width: RING.width, reach: RING.width + RING.offset });
+        expect.soft(contrast.surface, `${label}: the surface beside its ring is the notice's`).toBe(colors.warningSubtlePixel);
+        expect.soft(contrast.lowest, `${label}: its ring ${contrast.ring} against ${contrast.surface}, at its lowest of ${String(contrast.samples)} points`).toBeGreaterThanOrEqual(FOCUS_CONTRAST);
+        for (const side of sides) {
+          expect.soft(side.worst, `${label}: its ring's ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+        }
+      });
+    }
   }
 
   test('a pick holds while another tab of the Platform shows the toolbar the chain knows', async ({ context, storage, extensionId }) => {

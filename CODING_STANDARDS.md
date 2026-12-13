@@ -4,7 +4,7 @@ Conventions the linter and type checker don't enforce. Each section names the do
 
 ## Prompt text is Verbatim
 
-Prompt text is checked once, at Admission (`src/services/promptAdmission.ts`), and is Verbatim from then on: read, show, copy and insert it exactly as stored. Any new route that brings text into the Library goes through Admission. Reasons and edge cases: `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`.
+Prompt text is checked once, at Admission (`src/services/promptAdmission.ts`), and is Verbatim from then on: read, show, copy and insert it exactly as stored. Filling in a Prompt's Variables at Insertion (`fillVariables()`, `src/utils/promptVariables.ts`) is the user's own change; a Prompt inserted as is arrives exactly as saved. Any new route that brings text into the Library goes through Admission. Reasons and edge cases: `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`.
 
 ## Logging
 
