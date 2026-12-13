@@ -274,7 +274,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 disabled={locked}
                 aria-invalid={!!errors?.title}
                 aria-describedby={errors?.title ? titleErrorId : undefined}
-                className="w-full p-0 bg-transparent border-0 outline-none text-2xl font-extrabold tracking-tight text-primary placeholder:text-tertiary"
+                // No ring outside forced colors; in them, the outline in Highlight focus-input draws there (My-Prompt-Manager-uqdb)
+                className="w-full p-0 bg-transparent border-0 outline-none text-2xl font-extrabold tracking-tight text-primary placeholder:text-tertiary forced-colors:focus:outline-solid forced-colors:focus:outline-2 forced-colors:focus:outline-[Highlight]"
               />
               {errors?.title && (
                 <p id={titleErrorId} className="text-sm font-medium text-danger">{errors.title}</p>
