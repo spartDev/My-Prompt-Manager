@@ -485,6 +485,56 @@ describe('AddCustomSiteForm', () => {
       });
     });
 
+    // My-Prompt-Manager-v3hk: an http address asked Chrome for https, and its page never got the Prompts button
+    describe('the permission Chrome is asked for: the address\'s own scheme and hostname, every port', () => {
+      it.each([
+        ['http://localhost:3000/chat', 'http://localhost/*', 'localhost'],
+        ['http://ollama.lan/', 'http://ollama.lan/*', 'ollama.lan'],
+        ['http://Chat.Example.org:8080', 'http://chat.example.org/*', 'chat.example.org'],
+        ['https://newsite.com/c/123?x=1', 'https://newsite.com/*', 'newsite.com'],
+        ['newsite.com', 'https://newsite.com/*', 'newsite.com'],
+        // Review round 1: the scheme is read whatever its case, and a hostname may start with "http"
+        ['Http://ollama.lan', 'http://ollama.lan/*', 'ollama.lan'],
+        ['HTTP://Chat.Example.org:8080/chat', 'http://chat.example.org/*', 'chat.example.org'],
+        ['HTTPS://newsite.com', 'https://newsite.com/*', 'newsite.com'],
+        ['httpbin.org', 'https://httpbin.org/*', 'httpbin.org'],
+        ['localhost:3000', 'https://localhost/*', 'localhost'],
+        // Review round 2: one slash, or a backslash, after the scheme is a typo Chrome reads as `//`
+        ['https:/chat.example.com', 'https://chat.example.com/*', 'chat.example.com'],
+        ['http:/example.com', 'http://example.com/*', 'example.com'],
+        ['http:\\\\example.com', 'http://example.com/*', 'example.com'],
+        // A hostname and a port, with no scheme
+        ['sms:123', 'https://sms/*', 'sms'],
+      ])('%s asks for %s', async (address, origin, hostname) => {
+        const { props } = renderForm();
+
+        await userEvent.type(screen.getByLabelText('Website URL *'), address);
+        fireEvent.click(screen.getByRole('button', { name: /add site/i }));
+
+        await waitFor(() => {
+          expect(props.onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname }));
+        });
+        expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+        expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+        expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_PERMISSION', data: { origins: [origin] } });
+      });
+
+      // Review round 1: ftp://x.com was added as the site "ftp", with https://ftp/* asked for
+      it.each(['httpx://newsite.com', 'ftp://x.com', 'FTP://x.com', 'chrome-extension://abcdefghijklmnop/src/popup.html', 'file:///home/me/chat.html'])(
+        'refuses %s, of a scheme other than http and https, asking Chrome for nothing',
+        async (address) => {
+          const { props } = renderForm();
+
+          await userEvent.type(screen.getByLabelText('Website URL *'), address);
+          fireEvent.click(screen.getByRole('button', { name: /add site/i }));
+
+          expect(await screen.findByText('Please enter a valid URL')).toBeInTheDocument();
+          expect(chrome.permissions.request).not.toHaveBeenCalled();
+          expect(props.onAddCustomSite).not.toHaveBeenCalled();
+        }
+      );
+    });
+
     it('calls onCancel after successful submission', async () => {
       const { props } = renderForm();
 

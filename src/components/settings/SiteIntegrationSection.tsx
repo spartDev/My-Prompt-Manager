@@ -137,7 +137,8 @@ interface SiteIntegrationSectionProps {
   customSites: CustomSite[];
   siteConfigs: Record<string, SiteConfig>;
   onSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
-  onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
+  /** Resolves once the change is saved, with whether it was */
+  onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
   interfaceMode?: 'popup' | 'sidepanel';
@@ -196,8 +197,22 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     siteConfigs,
     customSites,
   });
-  const { requestSitePermission } = useSitePermissions();
+  const { requestSitePermission, requestOpenTabOrigins } = useSitePermissions();
   const { repairs: placementRepairs, placeError, placeIcon } = useIconPlacementRepairs();
+
+  // A Custom site turned on asks Chrome for the origin of each of its open tabs not granted yet:
+  // a site added before My-Prompt-Manager-v3hk holds https only, even for an http address. Only once
+  // the site is saved as on: the tabs injected after the grant start only on a site that is on, and
+  // after a save that fails the site stays off, so Chrome's prompt would be for a site left off
+  const handleCustomSiteToggle = useCallback(
+    async (hostname: string, enabled: boolean) => {
+      const saved = await onCustomSiteToggle(hostname, enabled);
+      if (enabled && saved) {
+        await requestOpenTabOrigins(hostname);
+      }
+    },
+    [onCustomSiteToggle, requestOpenTabOrigins]
+  );
 
   const notify = useCallback(
     (message: string, type: ToastType = 'info', sub?: string) => {
@@ -324,6 +339,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     importDispatch({ type: 'START_CONFIRM' });
 
     try {
+      // https and http: a configuration code names a hostname, not an address (My-Prompt-Manager-v3hk)
       const granted = await requestSitePermission(pendingImport.config.hostname);
 
       if (!granted) {
@@ -426,7 +442,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
         <CustomSitesList
           customSites={customSites}
-          onCustomSiteToggle={onCustomSiteToggle}
+          onCustomSiteToggle={handleCustomSiteToggle}
           onRemoveCustomSite={onRemoveCustomSite}
           onExportCustomSite={handleExportCustomSite}
           exportingHostname={importState.exportingHostname}
