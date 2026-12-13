@@ -36,8 +36,13 @@ const CAP_REFUSAL = 'Storage quota exceeded. Please delete old prompts to free u
 
 const chinese = (length: number): string => '中'.repeat(length);
 
-/** The time set by the tests that fake the clock: a restore stamps a Prompt that replaces another with it (admitRestored) */
-const NOW = new Date('2026-12-08T00:00:00Z').getTime();
+/**
+ * The time set by the tests that fake the clock: a restore stamps a Prompt that replaces another with it
+ * (admitRestored). Chrome writes it in as many bytes as the time buildPrompt gives the Library's Prompts,
+ * 1.7966881e+12 and 1.7356896e+12 (storedSize counts each as Chrome writes it, My-Prompt-Manager-7cnp), so
+ * the stamp changes no Prompt's size and the bytes below are those of the text and the Categories
+ */
+const NOW = new Date('2026-12-08T00:01:40Z').getTime();
 
 /**
  * Restoring a Backup's Prompts in one batch, importPrompts (My-Prompt-Manager-2vxm): the Library is

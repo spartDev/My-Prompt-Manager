@@ -114,19 +114,18 @@ export interface ImportPromptsReport {
 
 /**
  * The Library as a restore holds it from one Prompt to the next: its Prompts and its Categories
- * (raw) as stored, and the bytes the Prompts take, `storedSize(prompts)`. Read and measured once,
- * after the CATEGORIES and PROMPTS locks are taken, and kept up to date with each write, so the
- * Library cap is checked without measuring the whole Library at every Prompt. It lives only
- * inside those locks: no other context can write the Library meanwhile, and the next restore
- * reads and measures the Library again.
+ * (raw, `undefined` when the key is absent) as stored, and the bytes the Prompts take,
+ * `storedSize(prompts)`. Read and measured once, after the CATEGORIES and PROMPTS locks are taken,
+ * and kept up to date with each write, so the Library cap is checked without measuring the whole
+ * Library at every Prompt. It lives only inside those locks: no other context can write the Library
+ * meanwhile, and the next restore reads and measures the Library again.
  */
 interface RestoringLibrary {
   prompts: StoredPrompt[];
-  /**
-   * The stored list of Prompts holds entries that are not readable Prompts. Every write keeps them
-   * after the Prompts (withUnreadable), so the list is not empty even when `prompts` is.
-   */
-  unreadable: boolean;
+  /** The stored list of Prompts holds entries, readable or not (PromptsToWrite) */
+  listed: boolean;
+  /** What the next write adds by putting back the stored Prompts as read: once written, nothing (promptsReadBack) */
+  readBack: number;
   categories: unknown;
   size: number;
 }
@@ -203,6 +202,55 @@ const promptsGrowth = (stored: readonly StoredPrompt[], updated: readonly Stored
   updated.reduce((bytes, prompt, index) =>
     prompt === stored[index] ? bytes : bytes + storedSize(prompt) - storedSize(stored[index]), 0);
 
+/**
+ * The bytes a key takes in Chrome storage, as getBytesInUse counts them: its name and its JSON (storedSize),
+ * and none when it is absent (`undefined`). Chrome stores null as it stores any other value.
+ */
+const keyBytes = (key: string, value: unknown): number => (value === undefined ? 0 : key.length + storedSize(value));
+
+/** A stored entry readPrompt reads with the same fields and values: it is written back as it is, to the byte. */
+const readAsStored = (entry: unknown, prompt: StoredPrompt): boolean => {
+  if (typeof entry !== 'object' || entry === null) {
+    return false;
+  }
+  const stored = Object.entries(entry);
+  const read = new Map<string, unknown>(Object.entries(prompt));
+  return stored.length === read.size && stored.every(([field, value]) => read.has(field) && Object.is(read.get(field), value));
+};
+
+/**
+ * The bytes a write of the Prompts adds to the value stored under the prompts key beside its own change
+ * (My-Prompt-Manager-7cnp). Every write puts back each readable Prompt as readPrompt reads it, and the
+ * entries that are not readable as they are (withUnreadable): a Prompt stored before 1.8.0 gains its
+ * usage fields, one stored without a Category gains the default one. Only the Prompts readPrompt changes
+ * are measured, so a Library stored as read costs no measure. A value that is not a list becomes one,
+ * its brackets less the value, and an absent key (`undefined`: a fresh store, or after Clear All Data)
+ * gains its name and the brackets. Once written, the Prompts are stored as read and add nothing more.
+ */
+const promptsReadBack = (stored: unknown): number => {
+  if (!Array.isArray(stored)) {
+    return keyBytes(STORAGE_KEYS.PROMPTS, []) - keyBytes(STORAGE_KEYS.PROMPTS, stored);
+  }
+  return stored.reduce<number>((bytes, entry: unknown) => {
+    const prompt = readPrompt(entry);
+    return prompt === null || readAsStored(entry, prompt) ? bytes : bytes + storedSize(prompt) - storedSize(entry);
+  }, 0);
+};
+
+/** The stored Prompts as a checked writer reads them, before it writes them back. */
+interface PromptsToWrite {
+  /** The readable Prompts, as readPrompts reads them */
+  readonly prompts: StoredPrompt[];
+  /**
+   * The stored value is a list that holds entries, readable or not: a Prompt added after them takes a
+   * comma before it. A list that holds only entries that are not readable is not empty, as every write
+   * keeps them after the Prompts (withUnreadable).
+   */
+  readonly listed: boolean;
+  /** What the write adds by putting them back as read (promptsReadBack) */
+  readonly readBack: number;
+}
+
 export class StorageManager {
   private static instance: StorageManager | undefined;
   private readonly STORAGE_KEYS = STORAGE_KEYS;
@@ -244,10 +292,7 @@ export class StorageManager {
         }
         const newPrompt = admission.prompt;
 
-        // Raw, as a restore reads it: the stored list can hold entries that are not readable Prompts,
-        // which the write keeps after the Prompts (withUnreadable)
-        const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
-        const existingPrompts = readPrompts(stored);
+        const { prompts: existingPrompts, listed, readBack } = await this.readPromptsToWrite();
 
         // HARD LIMIT: Enforce maximum prompt count
         if (existingPrompts.length >= this.STORAGE_LIMITS.MAX_PROMPTS) {
@@ -264,11 +309,10 @@ export class StorageManager {
         const updatedPrompts = [...existingPrompts, newPrompt];
         this.checkLibraryCap(storedSize(updatedPrompts));
 
-        // The quota counts what the stored list gains (My-Prompt-Manager-mvme): the Prompt, and the
-        // comma before it unless the list is empty. A list that holds only entries that are not
-        // readable is not empty
-        const listed = Array.isArray(stored) && stored.length > 0;
-        await this.checkQuotaBeforeWrite(storedSize(newPrompt) + (listed ? 1 : 0));
+        // The quota counts what the stored list gains (My-Prompt-Manager-mvme): the Prompt, the comma
+        // before it unless the list is empty, and what putting back the others as read adds
+        // (My-Prompt-Manager-7cnp)
+        await this.checkQuotaForGrowth(readBack + storedSize(newPrompt) + (listed ? 1 : 0));
 
         await this.writePrompts(updatedPrompts);
         return newPrompt;
@@ -291,7 +335,7 @@ export class StorageManager {
   updatePrompt(id: string, updates: PromptTextPatch): Promise<Prompt> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
-        const existingPrompts = await this.getPrompts();
+        const { prompts: existingPrompts, readBack } = await this.readPromptsToWrite();
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
@@ -305,15 +349,18 @@ export class StorageManager {
         }
         const updatedPrompt = admission.prompt;
 
-        // Check if update would increase size (content/title getting longer)
+        // Check if update would increase size (content/title getting longer, or a later time stamped
+        // that Chrome writes longer)
         const sizeDelta = storedSize(updatedPrompt) - storedSize(existingPrompts[promptIndex]);
         existingPrompts[promptIndex] = updatedPrompt;
 
-        // Only check the cap and the quota if size is increasing
+        // Only check the cap if the Prompt grows
         if (sizeDelta > 0) {
           this.checkLibraryCap(storedSize(existingPrompts));
-          await this.checkQuotaBeforeWrite(sizeDelta);
         }
+        // The quota counts the edit and what putting back the others as read adds: next to a Prompt
+        // stored before 1.8.0, an edit that shortens its Prompt can still add bytes (My-Prompt-Manager-7cnp)
+        await this.checkQuotaForGrowth(readBack + sizeDelta);
 
         await this.writePrompts(existingPrompts);
 
@@ -334,6 +381,9 @@ export class StorageManager {
           throw refusal(`Prompt with id ${id} not found`);
         }
 
+        // Not checked against the quota: a deletion is how the user makes room, though its write, as
+        // every write of the Prompts, gives the Prompts stored before 1.8.0 their usage fields
+        // (docs/SERVICES_AND_HOOKS.md, quota)
         await this.writePrompts(filteredPrompts);
       } catch (error) {
         throw this.handleStorageError(error);
@@ -379,7 +429,7 @@ export class StorageManager {
 
         const updatedPrompt = togglePin(existingPrompts[promptIndex]);
 
-        // Not checked against the quota: a pin takes 15 bytes of a Prompt at most
+        // Not checked against the quota: a pin adds 14 bytes to a Prompt at most, `,"pinned":true`
         // (docs/SERVICES_AND_HOOKS.md, quota)
         existingPrompts[promptIndex] = updatedPrompt;
         await this.writePrompts(existingPrompts);
@@ -452,17 +502,11 @@ export class StorageManager {
 
   /** The Library a restore starts from (RestoringLibrary), read and measured once. Caller holds CATEGORIES and PROMPTS. */
   private async readRestoringLibrary(): Promise<RestoringLibrary> {
-    const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
-    const prompts = readPrompts(stored);
+    const { prompts, listed, readBack } = await this.readPromptsToWrite();
     // Raw: the upgrade pass keeps malformed entries (null, no name), which a restore skips and
     // writes back as they are
-    const categories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
-    return {
-      prompts,
-      unreadable: Array.isArray(stored) && stored.length > prompts.length,
-      categories,
-      size: storedSize(prompts)
-    };
+    const categories = await this.readStored(this.STORAGE_KEYS.CATEGORIES);
+    return { prompts, listed, readBack, categories, size: storedSize(prompts) };
   }
 
   /**
@@ -508,44 +552,49 @@ export class StorageManager {
     const created: Category | undefined = categories.some(named)
       ? undefined
       : { id: uuidv4(), name: admitted.category };
-    // The quota counts what each stored list gains (My-Prompt-Manager-0trg). The list of Categories
-    // gains the Category, and the comma that separates it from the others when it has any
-    const createdSize = created ? storedSize(created) + (categories.length > 0 ? 1 : 0) : 0;
+    // The default Category stays first, as readCategoriesWithDefault writes it
+    const withCreated = created && (created.name === DEFAULT_CATEGORY ? [created, ...categories] : [...categories, created]);
+    // The quota counts what each stored key gains (My-Prompt-Manager-0trg, My-Prompt-Manager-7cnp). The
+    // list of Categories, measured whole as it is short, gains the Category and the comma before it when
+    // it holds entries, Categories or not; a value that is not a list, or no key, becomes the list
+    const createdSize = withCreated
+      ? keyBytes(this.STORAGE_KEYS.CATEGORIES, withCreated) - keyBytes(this.STORAGE_KEYS.CATEGORIES, library.categories)
+      : 0;
     const admittedSize = storedSize(admitted);
 
     let prompts: StoredPrompt[];
     let size: number;
+    let added: number;
     if (replacing) {
-      // Update existing prompt - check the cap and the quota if size is increasing
+      // Update existing prompt - check the cap if size is increasing
       const sizeDelta = admittedSize - storedSize(library.prompts[existingIndex]);
       prompts = library.prompts.map((stored, index) => (index === existingIndex ? admitted : stored));
       size = library.size + sizeDelta;
       if (sizeDelta > 0) {
         this.checkLibraryCap(size);
       }
-      if (sizeDelta + createdSize > 0) {
-        await this.checkQuotaBeforeWrite(sizeDelta + createdSize);
-      }
+      added = sizeDelta;
     } else {
-      // Add new prompt - check the cap for the Library with it, and the quota for what the stored list
-      // of Prompts gains: the Prompt, and a comma unless the list is empty. Besides the Library's
-      // Prompts, it can hold entries that are not readable, which the write keeps after the Prompt
+      // Add new prompt - check the cap for the Library with it. The stored list of Prompts gains the
+      // Prompt, and a comma unless the list is empty. Besides the Library's Prompts, it can hold
+      // entries that are not readable, which the write keeps after the Prompt
       prompts = [...library.prompts, admitted];
       size = storedSizeWithEntry(library.size, library.prompts.length, admittedSize);
       this.checkLibraryCap(size);
-      const listed = library.prompts.length > 0 || library.unreadable;
-      await this.checkQuotaBeforeWrite(admittedSize + (listed ? 1 : 0) + createdSize);
+      added = admittedSize + (library.listed ? 1 : 0);
     }
+    // The batch's first write also puts back the stored Prompts as read (promptsReadBack)
+    await this.checkQuotaForGrowth(library.readBack + added + createdSize);
 
-    if (created) {
-      // The default Category stays first, as readCategoriesWithDefault writes it
-      const withCreated = created.name === DEFAULT_CATEGORY ? [created, ...categories] : [...categories, created];
+    if (withCreated) {
       await this.writeCategoriesAndPrompts(withCreated, prompts);
       library.categories = withCreated;
     } else {
       await this.writePrompts(prompts);
     }
     library.prompts = prompts;
+    library.listed = true;
+    library.readBack = 0;
     library.size = size;
     return admitted;
   }
@@ -587,13 +636,13 @@ export class StorageManager {
           }
 
           return await this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
-            const prompts = await this.getPrompts();
+            const { prompts, readBack } = await this.readPromptsToWrite();
             // Re-pointing is not an edit: timestamps and usage stay
             const movedPrompts = prompts.map(prompt =>
               prompt.category === existing.name ? repointPrompt(prompt, updatedCategory.name) : prompt
             );
             await this.checkQuotaForGrowth(
-              categoriesGrowth(storedCategories, updatedCategories) + promptsGrowth(prompts, movedPrompts)
+              categoriesGrowth(storedCategories, updatedCategories) + promptsGrowth(prompts, movedPrompts) + readBack
             );
             await this.writeCategoriesAndPrompts(updatedCategories, movedPrompts);
             return updatedCategory;
@@ -702,12 +751,13 @@ export class StorageManager {
         // If the category name changed, also lock PROMPTS to update references
         if (name !== undefined && name !== oldCategory.name) {
           return await this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
-            const prompts = await this.getPrompts();
+            const { prompts, readBack } = await this.readPromptsToWrite();
             const updatedPrompts = this.moveCategoryPrompts(prompts, oldCategory.name, name);
 
-            // A longer name lengthens the Category and each of its Prompts
+            // A longer name lengthens the Category and each of its Prompts, which also take the time of
+            // the rename, counted as Chrome writes it. The write puts back the other Prompts as read
             await this.checkQuotaForGrowth(
-              categoriesGrowth(storedCategories, updatedCategories) + promptsGrowth(prompts, updatedPrompts)
+              categoriesGrowth(storedCategories, updatedCategories) + promptsGrowth(prompts, updatedPrompts) + readBack
             );
             // Update both categories and prompts atomically with both locks held
             await this.writeCategoriesAndPrompts(updatedCategories, updatedPrompts);
@@ -820,9 +870,10 @@ export class StorageManager {
             : repointPrompt(prompt, name);
         });
 
-        // Not checked against the quota: the Undo adds back at most what the deletion freed moments
-        // before, and a refusal would lose the Category, which past 98% the user could not create
-        // again (docs/SERVICES_AND_HOOKS.md, quota)
+        // Not checked against the quota: the Undo adds back what the deletion freed moments before (more
+        // only if a Prompt it moved left the default Category meanwhile, from another window), and a
+        // refusal would lose the Category: past 98% creating it is refused, so no Prompt could go back to
+        // it (docs/SERVICES_AND_HOOKS.md, quota)
         if (returned === 0) {
           await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
         } else {
@@ -851,8 +902,8 @@ export class StorageManager {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         // Raw, as importPrompts reads them: an entry that is not a Category is written back as it is
-        const storedCategories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
-        const existingPrompts = await this.getPrompts();
+        const storedCategories = await this.readStored(this.STORAGE_KEYS.CATEGORIES);
+        const { prompts: existingPrompts, listed, readBack } = await this.readPromptsToWrite();
         const plan = this.planPacks(packs, Array.isArray(storedCategories) ? storedCategories : [], existingPrompts);
         const result: AddPacksResult = {
           added: plan.prompts.length,
@@ -876,7 +927,14 @@ export class StorageManager {
             });
           }
           this.checkLibraryCap(storedSize(updatedPrompts));
-          await this.checkQuotaBeforeWrite(storedSize([...plan.prompts, ...plan.created]));
+          // The quota counts what each stored key gains (My-Prompt-Manager-7cnp). The list of Prompts gains
+          // the new ones, stored as one list less its brackets, and a comma before the first unless it is
+          // empty, and the write puts back the others as read. The list of Categories, short, is measured
+          // whole, the default Category in it when it is missing
+          const promptsAdded = readBack + storedSize(plan.prompts) - '[]'.length + (listed ? 1 : 0);
+          const categoriesAdded =
+            keyBytes(this.STORAGE_KEYS.CATEGORIES, plan.categories) - keyBytes(this.STORAGE_KEYS.CATEGORIES, storedCategories);
+          await this.checkQuotaForGrowth(promptsAdded + categoriesAdded);
 
           await this.writeCategoriesAndPrompts(plan.categories, updatedPrompts);
         }
@@ -1150,10 +1208,28 @@ export class StorageManager {
   // Private helper methods
 
   private async getStorageData<T>(key: string): Promise<T | null> {
+    const value = await this.readStored(key);
+    return value !== undefined ? (value as T) : null;
+  }
+
+  /** The value stored under `key`, as it is: `undefined` when the key is absent, `null` when it holds null. */
+  private async readStored(key: string): Promise<unknown> {
     await ensureStorageAvailable();
     const result = await chrome.storage.local.get([key]);
-    const value = result[key] as T;
-    return value !== undefined ? value : null;
+    return result[key];
+  }
+
+  /**
+   * The stored Prompts as a checked writer reads them (PromptsToWrite): raw, so its quota check counts
+   * what its write puts back besides its own change (promptsReadBack). Caller holds PROMPTS.
+   */
+  private async readPromptsToWrite(): Promise<PromptsToWrite> {
+    const stored = await this.readStored(this.STORAGE_KEYS.PROMPTS);
+    return {
+      prompts: readPrompts(stored),
+      listed: Array.isArray(stored) && stored.length > 0,
+      readBack: promptsReadBack(stored)
+    };
   }
 
   /**
