@@ -51,7 +51,8 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
   return (
     <div
       className={cn(
-        'relative rounded-2xl border bg-subtle transition-colors focus-within:ring-2 focus-within:ring-accent',
+        // focus-input's ring, on the box around the field; in forced colors, which drop a box-shadow, a 2px outline in Highlight
+        'relative rounded-2xl border bg-subtle transition-colors focus-within:ring-2 focus-within:ring-accent forced-colors:focus-within:outline-2 forced-colors:focus-within:outline-[Highlight]',
         invalid ? 'border-error' : 'border-input focus-within:border-focus',
         disabled && 'opacity-60'
       )}

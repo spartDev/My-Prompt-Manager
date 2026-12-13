@@ -178,7 +178,8 @@ const CategoryChips: FC<CategoryChipsProps> = ({
       {onCreateCategory && adding && (
         // Escape here closes the row, not the editor. The row pops in from the top left, where its button was
         <div className="flex flex-col gap-1 origin-top-left animate-pop-check" data-keeps-escape>
-          <div className="flex items-center gap-2 p-1.5 rounded-2xl border-[1.5px] border-accent bg-card">
+          {/* In forced colors the row draws the focus of its name, an outline in Highlight, as the Library search's pill does */}
+          <div className="flex items-center gap-2 p-1.5 rounded-2xl border-[1.5px] border-accent bg-card forced-colors:has-[input:focus]:outline-2 forced-colors:has-[input:focus]:outline-[Highlight]">
             <button
               type="button"
               onClick={() => { setColorIndex(index => (index + 1) % PRESET_COLORS.length); }}

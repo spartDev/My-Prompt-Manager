@@ -30,6 +30,8 @@ import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { animationsDone, focusedAsDrawn, pixelsOf, RING_TOLERANCE } from '../utils/focusRing';
+import type { SystemColors } from '../utils/forcedColors';
+import { systemColors } from '../utils/forcedColors';
 import { readWhileHovering } from '../utils/hover';
 import { seedLibrary } from '../utils/storage';
 
@@ -59,24 +61,7 @@ const COLORS = {
 const CATEGORIES: Category[] = [{ id: 'writing', name: 'Writing', color: '#2563EB' }];
 
 /** The palette's colors that a button's label takes, as Chrome computes them ("rgb(r, g, b)") */
-interface Palette {
-  grayText: string;
-  buttonText: string;
-}
-
-/** The palette in force, read from a probe that sets each system color: forced colors keep a system color */
-const systemColors = (page: Page): Promise<Palette> =>
-  page.evaluate(() => {
-    const computed = (name: string): string => {
-      const probe = document.createElement('span');
-      probe.style.color = name;
-      document.body.append(probe);
-      const color = getComputedStyle(probe).color;
-      probe.remove();
-      return color;
-    };
-    return { grayText: computed('GrayText'), buttonText: computed('ButtonText') };
-  });
+type Palette = Pick<SystemColors, 'grayText' | 'buttonText'>;
 
 /**
  * The label of a pill-shaped `button` as drawn: of the pixels of its straight part, between its rounded

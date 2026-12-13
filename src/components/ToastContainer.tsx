@@ -197,7 +197,9 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
             toast.action?.onClick();
             onDismiss(toast.id);
           }}
-          className="flex-none h-7 px-[11px] rounded-full bg-inverse-action text-on-inverse-strong text-[12.5px] font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-current"
+          // Its ring is a box-shadow, which forced colors drop: there, a 2px outline in Highlight. The outline
+          // is cleared on :focus-visible only: focused without the keyboard, it keeps its edge (src/popup.css)
+          className="flex-none h-7 px-[11px] rounded-full bg-inverse-action text-on-inverse-strong text-[12.5px] font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current forced-colors:focus-visible:outline-solid forced-colors:focus-visible:outline-2 forced-colors:focus-visible:outline-[Highlight]"
         >
           {toast.action.label}
         </button>

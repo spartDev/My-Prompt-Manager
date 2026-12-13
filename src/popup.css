@@ -205,6 +205,38 @@ body {
   }
 }
 
+/* Forced colors: the edge of a filled button (My-Prompt-Manager-uqdb). A button drawn by its fill alone,
+   with no border, loses its shape there: its fill is forced to ButtonFace, Canvas in Chrome's palettes,
+   and it reads as a bare word. It takes a 1px edge in its label's color (ButtonText; GrayText when
+   unavailable, busy or disabled), drawn as an outline inside its box, which takes no room: nothing moves.
+   The fills are those of the buttons with no border: primary, unavailable, danger, the tonal ones
+   (Copy, Share, Clear search), Tidy up's Review, Save once saved, a Notification's action and the
+   Welcome's primary. A switch's fill is its state, not its shape: left out. In the base layer, so the
+   ring a focus class or utility draws on a focused button wins over it; and left to a button with the
+   keyboard (:focus-visible), which draws its ring or, with no focus class, Chrome's own. A ring drawn
+   as a box-shadow, which forced colors drop, needs an outline in Highlight there (the Notification's
+   action: forced-colors:focus-visible:outline-*); and an outline cleared on any focus
+   (focus:outline-none) would take the edge off a button focused without the keyboard: clear it on
+   :focus-visible only, as that action does */
+@layer base {
+  @media (forced-colors: active) {
+    button:is(
+        .bg-accent,
+        .bg-accent-unavailable,
+        .bg-danger,
+        .bg-accent-subtle,
+        .bg-subtle,
+        .bg-card,
+        .bg-success-subtle,
+        .bg-inverse-action,
+        .bg-welcome-primary
+      ):not([role='switch'], :focus-visible) {
+      outline: 1px solid currentColor;
+      outline-offset: -1px;
+    }
+  }
+}
+
 /* Thinner scrollbar for specific scrollable areas */
 .custom-scrollbar {
   scrollbar-width: thin;
