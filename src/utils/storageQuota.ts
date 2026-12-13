@@ -82,6 +82,26 @@ export function checkQuotaAvailability(
   };
 }
 
+// Chrome builds its refusal from "%s quota exceeded", the quota passed first: "Resource::kQuotaBytes quota
+// exceeded" on Chrome 141 and later, "QUOTA_BYTES quota exceeded" on Chrome 136 and before. QUOTA_EXCEEDED
+// is the text read before them. The words must end the message: inside it, they can be a name the user
+// typed, as in "Category with name "quota exceeded" already exists"
+const QUOTA_REFUSAL = /quota[ _]exceeded$/i;
+
+/**
+ * Whether `error` is chrome.storage.local refusing a write past its quota, QUOTA_BYTES. Recorded from an
+ * extension page (tests/e2e/storage/chrome-quota-refusal.spec.ts, My-Prompt-Manager-khzm), Chrome rejects
+ * it with "Resource::kQuotaBytes quota exceeded" on Google Chrome 158 and Chromium 141, and with
+ * "QUOTA_BYTES quota exceeded" on Chromium 133 and 136. StorageManager and UsageTracker give it the type
+ * STORAGE_QUOTA_EXCEEDED, for which App opens the storage warning. Only a message that ends with the
+ * words is one: StorageManager's own refusals are typed before any text is read, and still, a message
+ * that goes on past them is not Chrome's.
+ */
+export function isQuotaRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return QUOTA_REFUSAL.test(message);
+}
+
 const utf8 = new TextEncoder();
 
 // Chrome writes these characters as 6-byte \uXXXX escapes in the JSON it stores

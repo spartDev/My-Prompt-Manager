@@ -18,6 +18,7 @@ import { toError } from '../utils/error';
 import * as Logger from '../utils/logger';
 import {
   checkQuotaAvailability,
+  isQuotaRefusal,
   type StorageWarningLevel,
   storageWarningLevel,
   storedSize,
@@ -61,6 +62,13 @@ class StorageError extends Error implements AppError {
     this.details = appError.details;
   }
 }
+
+/**
+ * A refusal of StorageManager's own: a name taken, an id missing, the default Category kept. Typed, so
+ * handleStorageError returns it as it is and never reads its text, which can carry a name the user typed
+ * that holds Chrome's words, "quota exceeded" or "storage API" (review round 1 of My-Prompt-Manager-khzm)
+ */
+const refusal = (message: string): StorageError => new StorageError({ type: 'VALIDATION_ERROR', message });
 
 /** The `chrome.storage.local` keys of the Library and the settings; the Library's Prompts are under PROMPTS */
 export const STORAGE_KEYS = {
@@ -177,6 +185,24 @@ const categoryNamed = (entries: readonly unknown[], name: string, except?: numbe
 const replacedAt = (entries: readonly unknown[], index: number, category: Category): unknown[] =>
   entries.map((entry, at) => (at === index ? category : entry));
 
+/**
+ * The bytes the stored list of Categories gains when `updated` is written over `stored`, as Chrome
+ * stores both (storedSize): its brackets and the comma before an entry added included, negative when
+ * it shrinks. A list of Categories is short, so it is measured whole.
+ */
+const categoriesGrowth = (stored: readonly unknown[], updated: readonly unknown[]): number =>
+  storedSize(updated) - storedSize(stored);
+
+/**
+ * The bytes the stored list of Prompts gains when `updated`, the same Prompts in the same order,
+ * some of them changed, is written over `stored`: each changed Prompt's bytes less those of the one
+ * it replaces. The list's brackets and commas stay, so only the Prompts that changed (another
+ * object) are measured, not the whole Library.
+ */
+const promptsGrowth = (stored: readonly StoredPrompt[], updated: readonly StoredPrompt[]): number =>
+  updated.reduce((bytes, prompt, index) =>
+    prompt === stored[index] ? bytes : bytes + storedSize(prompt) - storedSize(stored[index]), 0);
+
 export class StorageManager {
   private static instance: StorageManager | undefined;
   private readonly STORAGE_KEYS = STORAGE_KEYS;
@@ -218,7 +244,10 @@ export class StorageManager {
         }
         const newPrompt = admission.prompt;
 
-        const existingPrompts = await this.getPrompts();
+        // Raw, as a restore reads it: the stored list can hold entries that are not readable Prompts,
+        // which the write keeps after the Prompts (withUnreadable)
+        const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
+        const existingPrompts = readPrompts(stored);
 
         // HARD LIMIT: Enforce maximum prompt count
         if (existingPrompts.length >= this.STORAGE_LIMITS.MAX_PROMPTS) {
@@ -235,8 +264,11 @@ export class StorageManager {
         const updatedPrompts = [...existingPrompts, newPrompt];
         this.checkLibraryCap(storedSize(updatedPrompts));
 
-        // Proactive quota check BEFORE attempting write (Chrome API check)
-        await this.checkQuotaBeforeWrite(storedSize(newPrompt));
+        // The quota counts what the stored list gains (My-Prompt-Manager-mvme): the Prompt, and the
+        // comma before it unless the list is empty. A list that holds only entries that are not
+        // readable is not empty
+        const listed = Array.isArray(stored) && stored.length > 0;
+        await this.checkQuotaBeforeWrite(storedSize(newPrompt) + (listed ? 1 : 0));
 
         await this.writePrompts(updatedPrompts);
         return newPrompt;
@@ -263,7 +295,7 @@ export class StorageManager {
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         // Admission: only the fields in the patch are checked; the rest is carried over.
@@ -299,7 +331,7 @@ export class StorageManager {
         const filteredPrompts = existingPrompts.filter(p => p.id !== id);
         
         if (filteredPrompts.length === existingPrompts.length) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         await this.writePrompts(filteredPrompts);
@@ -316,11 +348,13 @@ export class StorageManager {
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         const updatedPrompt = recordUse(existingPrompts[promptIndex], Date.now());
 
+        // Not checked against the quota: a count adds a byte when it gains a digit, and the Prompt is
+        // already inserted (docs/SERVICES_AND_HOOKS.md, quota)
         existingPrompts[promptIndex] = updatedPrompt;
         await this.writePrompts(existingPrompts);
 
@@ -340,11 +374,13 @@ export class StorageManager {
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         const updatedPrompt = togglePin(existingPrompts[promptIndex]);
 
+        // Not checked against the quota: a pin takes 15 bytes of a Prompt at most
+        // (docs/SERVICES_AND_HOOKS.md, quota)
         existingPrompts[promptIndex] = updatedPrompt;
         await this.writePrompts(existingPrompts);
 
@@ -369,10 +405,11 @@ export class StorageManager {
 
         // Check for duplicate names (on the admitted name, so invisible differences cannot hide one)
         if (categoryNamed(storedCategories, newCategory.name)) {
-          throw new Error(`Category with name "${newCategory.name}" already exists`);
+          throw refusal(`Category with name "${newCategory.name}" already exists`);
         }
 
         const updatedCategories = [...storedCategories, newCategory];
+        await this.checkQuotaForGrowth(categoriesGrowth(storedCategories, updatedCategories));
         await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
 
         return newCategory;
@@ -449,7 +486,7 @@ export class StorageManager {
         : merged
     );
     if (!incoming) {
-      throw new Error('Cannot import: the Prompt is missing its id, title or content');
+      throw refusal('Cannot import: the Prompt is missing its id, title or content');
     }
 
     const existingIndex = library.prompts.findIndex(p => p.id === incoming.id);
@@ -544,6 +581,7 @@ export class StorageManager {
           const updatedCategories = replacedAt(storedCategories, existingIndex, updatedCategory);
 
           if (updatedCategory.name === existing.name) {
+            await this.checkQuotaForGrowth(categoriesGrowth(storedCategories, updatedCategories));
             await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
             return updatedCategory;
           }
@@ -553,6 +591,9 @@ export class StorageManager {
             // Re-pointing is not an edit: timestamps and usage stay
             const movedPrompts = prompts.map(prompt =>
               prompt.category === existing.name ? repointPrompt(prompt, updatedCategory.name) : prompt
+            );
+            await this.checkQuotaForGrowth(
+              categoriesGrowth(storedCategories, updatedCategories) + promptsGrowth(prompts, movedPrompts)
             );
             await this.writeCategoriesAndPrompts(updatedCategories, movedPrompts);
             return updatedCategory;
@@ -567,11 +608,14 @@ export class StorageManager {
             // (colour) from the Backup. importPrompts snaps the Backup's Prompts to the stored spelling.
             const { index, category: existing } = byName;
             const updatedCategory: Category = { ...category, id: existing.id, name: existing.name };
-            await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, replacedAt(storedCategories, index, updatedCategory));
+            const updatedCategories = replacedAt(storedCategories, index, updatedCategory);
+            await this.checkQuotaForGrowth(categoriesGrowth(storedCategories, updatedCategories));
+            await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
             return updatedCategory;
           } else {
             // Add new category
             const updatedCategories = [...storedCategories, category];
+            await this.checkQuotaForGrowth(categoriesGrowth(storedCategories, updatedCategories));
             await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
             return category;
           }
@@ -609,7 +653,10 @@ export class StorageManager {
    * the default Category before them: an entry that is not a Category is kept, as the upgrade pass,
    * addPacks and importPrompts keep one; a stored value that is not a list holds none, and is written
    * over. The writers find and compare among them only the Categories (categoryWithId,
-   * categoryNamed) and write the other entries back as they are, in their place.
+   * categoryNamed) and write the other entries back as they are, in their place. The default
+   * Category is written without a quota check: it is one entry, and a read must not fail
+   * (docs/SERVICES_AND_HOOKS.md, quota). A writer measures what it adds from the list returned,
+   * which is the one stored.
    */
   private async readCategoriesWithDefault(): Promise<unknown[]> {
     const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
@@ -631,7 +678,7 @@ export class StorageManager {
         const byId = categoryWithId(storedCategories, id);
 
         if (!byId) {
-          throw new Error(`Category with id ${id} not found`);
+          throw refusal(`Category with id ${id} not found`);
         }
 
         const { index: categoryIndex, category: oldCategory } = byId;
@@ -641,7 +688,7 @@ export class StorageManager {
 
         // Check for duplicate names (excluding current category), on the admitted name
         if (name !== undefined && categoryNamed(storedCategories, name, categoryIndex)) {
-          throw new Error(`Category with name "${name}" already exists`);
+          throw refusal(`Category with name "${name}" already exists`);
         }
 
         const updatedCategory: Category = {
@@ -658,6 +705,10 @@ export class StorageManager {
             const prompts = await this.getPrompts();
             const updatedPrompts = this.moveCategoryPrompts(prompts, oldCategory.name, name);
 
+            // A longer name lengthens the Category and each of its Prompts
+            await this.checkQuotaForGrowth(
+              categoriesGrowth(storedCategories, updatedCategories) + promptsGrowth(prompts, updatedPrompts)
+            );
             // Update both categories and prompts atomically with both locks held
             await this.writeCategoriesAndPrompts(updatedCategories, updatedPrompts);
 
@@ -665,6 +716,7 @@ export class StorageManager {
           });
         } else {
           // Only update categories if name hasn't changed (no need for PROMPTS lock)
+          await this.checkQuotaForGrowth(categoriesGrowth(storedCategories, updatedCategories));
           await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
           return updatedCategory;
         }
@@ -676,7 +728,10 @@ export class StorageManager {
 
   /**
    * Deletes a Category and moves its Prompts to the default Category, in one atomic write. Resolves
-   * to what it changed, which restoreCategory takes to undo the deletion.
+   * to what it changed, which restoreCategory takes to undo the deletion. Not checked against the
+   * quota, even when the Prompts, taking a longer name, add more bytes than the Category frees: a
+   * deletion is how the user makes room, and a Prompt's Category name grows by 12 bytes at most,
+   * Uncategorized over a name of one character (docs/SERVICES_AND_HOOKS.md, quota).
    */
   deleteCategory(id: string): Promise<DeletedCategory> {
     // Lock CATEGORIES first (always modified), then PROMPTS
@@ -686,7 +741,7 @@ export class StorageManager {
         const byId = categoryWithId(storedCategories, id);
 
         if (!byId) {
-          throw new Error(`Category with id ${id} not found`);
+          throw refusal(`Category with id ${id} not found`);
         }
 
         // Its place among the stored entries, where restoreCategory puts it back
@@ -694,7 +749,7 @@ export class StorageManager {
 
         // Prevent deletion of default category
         if (categoryToDelete.name === DEFAULT_CATEGORY) {
-          throw new Error('Cannot delete the default category');
+          throw refusal('Cannot delete the default category');
         }
 
         // That Category alone: every other stored entry stays, an entry that carries the same id included
@@ -741,10 +796,10 @@ export class StorageManager {
         const name = this.admitCategoryName(deleted.category.name);
 
         if (categoryWithId(storedCategories, deleted.category.id)) {
-          throw new Error(`Category "${name}" is already in the Library`);
+          throw refusal(`Category "${name}" is already in the Library`);
         }
         if (categoryNamed(storedCategories, name)) {
-          throw new Error(`Category with name "${name}" already exists`);
+          throw refusal(`Category with name "${name}" already exists`);
         }
 
         const restored: Category = { ...deleted.category, name };
@@ -765,6 +820,9 @@ export class StorageManager {
             : repointPrompt(prompt, name);
         });
 
+        // Not checked against the quota: the Undo adds back at most what the deletion freed moments
+        // before, and a refusal would lose the Category, which past 98% the user could not create
+        // again (docs/SERVICES_AND_HOOKS.md, quota)
         if (returned === 0) {
           await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
         } else {
@@ -1211,6 +1269,19 @@ export class StorageManager {
     }
   }
 
+  /**
+   * checkQuotaBeforeWrite for a write that changes the stored lists by `added` bytes, what they gain
+   * less what they lose (categoriesGrowth, promptsGrowth). Only a write that adds bytes is checked:
+   * one that frees as many as it adds, or more, goes through even past 98% (My-Prompt-Manager-mvme).
+   *
+   * @throws StorageError if the bytes added would take Chrome storage past the threshold
+   */
+  private async checkQuotaForGrowth(added: number): Promise<void> {
+    if (added > 0) {
+      await this.checkQuotaBeforeWrite(added);
+    }
+  }
+
   /** Moves the Prompts of one Category to another (already admitted) name, through Admission. */
   private moveCategoryPrompts(prompts: readonly StoredPrompt[], from: string, to: string): StoredPrompt[] {
     const now = Date.now();
@@ -1250,7 +1321,9 @@ export class StorageManager {
 
     const errorMessage = error instanceof Error ? error.message : String(error);
 
-    if (errorMessage.includes('QUOTA_EXCEEDED')) {
+    // Chrome's own refusal past its quota: a write that goes through unchecked, or one whose room
+    // another context took after the check, meets it (My-Prompt-Manager-khzm)
+    if (isQuotaRefusal(error)) {
       return new StorageError({
         type: 'STORAGE_QUOTA_EXCEEDED',
         message: 'Storage quota exceeded. Please delete some prompts to free up space.',

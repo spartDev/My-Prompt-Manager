@@ -12,7 +12,9 @@ const read = (file: string): string => readFileSync(path.join(ROOT, file), 'utf8
  * The agent docs cite source files by path instead of copying the code (My-Prompt-Manager-uxu.3,
  * xds.4). A path that no longer exists sends an agent nowhere, so every src/ or tests/ path cited by
  * a routing file, or by a doc a routing file routes to, must exist. The list of docs is read from the
- * routing files themselves (My-Prompt-Manager-zgcb): a new route is checked with no edit here.
+ * routing files themselves (My-Prompt-Manager-zgcb): a new route is checked with no edit here. The
+ * routed docs are the docs/ paths the routing files name, the docs at the root AGENTS.md names
+ * (CONTEXT.md), and the .md files a skill links inside its own folder (My-Prompt-Manager-q9p6).
  * Paths from the repository root.
  */
 
@@ -61,8 +63,49 @@ function docsOf(route: string): string[] {
   return route.endsWith('.md') || path.extname(route) === '' ? [route] : [];
 }
 
+/**
+ * CONTEXT.md, `CODING_STANDARDS.md`, ./GLOSSARY.md: a doc at the repository root, named alone; not
+ * .claude/agents/alan.md, docs/TESTING.md nor tests/e2e/README.md, which name a folder
+ */
+const ROOT_DOC = /(?<![\w./-])(?:\.\/)?[\w-]+\.md(?![\w/-])/g;
+
+/** The docs at the repository root a doc names: GLOSSARY.md for ./GLOSSARY.md */
+function rootDocsOf(markdown: string): string[] {
+  return [...new Set((markdown.match(ROOT_DOC) ?? []).map((doc) => path.posix.normalize(doc)))];
+}
+
+/** The docs at the repository root that AGENTS.md routes to by name (My-Prompt-Manager-q9p6) */
+const ROOT_DOCS = rootDocsOf(read('AGENTS.md'));
+
+/**
+ * agent-brief.md, ./references/rules.md, [the brief](agent-brief.md): a path from the skill's folder.
+ * Not .claude/skills/parallel-claude/agent-brief.md nor ../../../docs/RELEASE_WORKFLOW.md, which start
+ * elsewhere.
+ */
+const RELATIVE_DOC = /(?<![\w./-])(?:\.\/)?(?:[\w-]+\/)*[\w-]+\.md(?![\w/-])/g;
+
+/**
+ * The .md files a skill links inside its own folder (My-Prompt-Manager-q9p6). A link written with
+ * ./ is always the skill's own. Any other link is a path from the repository root, README.md or
+ * docs/TESTING.md, only when the whole path exists at the root and not in the skill's folder; else it
+ * is the skill's own, so a reference file that is gone stays and its "exists" case fails.
+ */
+function skillDocsOf(skillFolder: string, markdown: string): string[] {
+  return [...new Set(markdown.match(RELATIVE_DOC) ?? [])]
+    .filter((link) => path.posix.normalize(link) !== 'SKILL.md')
+    .filter(
+      (link) =>
+        link.startsWith('./') ||
+        existsSync(path.join(ROOT, skillFolder, link)) ||
+        !existsSync(path.join(ROOT, link))
+    )
+    .map((link) => `${skillFolder}/${path.posix.normalize(link)}`);
+}
+
+const SKILL_DOCS = SKILLS.flatMap((skill) => skillDocsOf(path.posix.dirname(skill), read(skill)));
+
 const ROUTES = ROUTING_FILES.flatMap((file) => routesOf(read(file)));
-const ROUTED_DOCS = [...new Set(ROUTES.flatMap(docsOf))].sort();
+const ROUTED_DOCS = [...new Set([...ROUTES.flatMap(docsOf), ...ROOT_DOCS, ...SKILL_DOCS])].sort();
 
 /**
  * CODING_STANDARDS.md and the docs it routes to by name each cite at least one path, so a regex that
@@ -113,6 +156,22 @@ describe('Paths cited by the agent docs', () => {
     expect(docsOf('docs/adr')).toEqual(docsOf('docs/adr/'));
     expect(docsOf('docs/no-such-folder')).toEqual(['docs/no-such-folder']);
     expect(existsSync(path.join(ROOT, 'docs/no-such-folder'))).toBe(false);
+  });
+
+  it('finds the docs at the root that AGENTS.md names, and those a skill links inside its folder', () => {
+    const agents = 'Read `CODING_STANDARDS.md`, CONTEXT.md, [the terms](./GLOSSARY.md) and `.claude/skills/design-system/SKILL.md`, then docs/TESTING.md.';
+    const skill = 'Append `agent-brief.md`, [the rules](./notes/rules.md), `gone.md`, [the usage](scripts/USAGE.md) and [the notes](./README.md); see README.md, docs/TESTING.md, tests/e2e/README.md, `.claude/skills/x/brief.md`, [the flow](../../../docs/RELEASE_WORKFLOW.md) and SKILL.md.';
+
+    expect(rootDocsOf(agents)).toEqual(['CODING_STANDARDS.md', 'CONTEXT.md', 'GLOSSARY.md']);
+    expect(skillDocsOf('.claude/skills/parallel-claude', skill)).toEqual([
+      '.claude/skills/parallel-claude/agent-brief.md',
+      '.claude/skills/parallel-claude/notes/rules.md',
+      '.claude/skills/parallel-claude/gone.md',
+      '.claude/skills/parallel-claude/scripts/USAGE.md',
+      '.claude/skills/parallel-claude/README.md'
+    ]);
+    expect(skillDocsOf('tests/e2e', 'see README.md')).toEqual(['tests/e2e/README.md']);
+    expect(ROUTED_DOCS).toEqual(expect.arrayContaining(['CONTEXT.md', '.claude/skills/parallel-claude/agent-brief.md']));
   });
 
   it('finds the paths a doc cites', () => {
