@@ -5,9 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import { AdmissionRefusedError } from '../../services/promptAdmission';
-import { enabledPlatforms, parseSiteSettings } from '../../services/siteSettings';
+import { changeSiteSettings, enabledPlatforms, parseSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import type { ImportPromptsReport } from '../../services/storage';
 import { getChromeMockFunctions, getMockStorageManager, triggerChromeStorageChange } from '../../test/mocks';
+import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_SETTINGS, type Prompt } from '../../types';
 import SettingsView from '../SettingsView';
 
@@ -733,6 +734,45 @@ describe('SettingsView', () => {
         });
         await waitPastTheDebounce();
         expect(myAi).toHaveAttribute('aria-checked', 'false');
+        expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+      });
+
+      // My-Prompt-Manager-yizu (Codex on #686): the change is applied to what storage holds once it
+      // has the Site settings lock. A site another surface removed meanwhile is not turned on, so
+      // Chrome's prompt would be for a site no longer configured
+      it('asks Chrome for nothing when another surface removed the site before the change had the lock', async () => {
+        const chromeMock = getChromeMockFunctions();
+        // Back to the storage fake of setup.ts, which the beforeEach replaced with a fixed answer: this
+        // change must read what the other surface's removal wrote
+        vi.mocked(chrome.storage.local.get).mockReset();
+        vi.mocked(chrome.storage.local.set).mockReset();
+        await chrome.storage.local.set({
+          [SITE_SETTINGS_KEY]: { enabledSites: ['chatgpt.com'], customSites: [MY_AI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+
+        await renderSettings();
+        const myAi = await screen.findByRole('switch', { name: 'My AI' });
+        const chatGpt = screen.getByRole('switch', { name: 'ChatGPT' });
+
+        // The other surface removes My AI, and holds the Site settings lock until its write
+        const theOtherWrite = pauseWrite(SITE_SETTINGS_KEY);
+        const removed = changeSiteSettings({ type: 'removeCustomSite', hostname: MY_AI.hostname });
+        await theOtherWrite.reached;
+        await userEvent.click(myAi);
+        // The switches wait for this change, which waits for the lock
+        expect(chatGpt).toBeDisabled();
+        theOtherWrite.resume();
+        await act(async () => { await removed; });
+
+        await waitFor(() => {
+          expect(chatGpt).toBeEnabled();
+        });
+        await waitPastTheDebounce();
+        expect(screen.queryByRole('switch', { name: 'My AI' })).not.toBeInTheDocument();
+        const stored = await chrome.storage.local.get(SITE_SETTINGS_KEY);
+        expect(parseSiteSettings(stored[SITE_SETTINGS_KEY]).customSites).toEqual([]);
         expect(chromeMock.permissions.request).not.toHaveBeenCalled();
       });
     });

@@ -137,7 +137,10 @@ interface SiteIntegrationSectionProps {
   customSites: CustomSite[];
   siteConfigs: Record<string, SiteConfig>;
   onSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
-  /** Resolves once the change is saved, with whether it was */
+  /**
+   * Resolves once the change is saved, with whether the Custom site is saved as on: false when the
+   * save failed, or when the site was removed before the change was applied
+   */
   onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
@@ -203,11 +206,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // A Custom site turned on asks Chrome for the origin of each of its open tabs not granted yet:
   // a site added before My-Prompt-Manager-v3hk holds https only, even for an http address. Only once
   // the site is saved as on: the tabs injected after the grant start only on a site that is on, and
-  // after a save that fails the site stays off, so Chrome's prompt would be for a site left off
+  // after a save that fails the site stays off, so Chrome's prompt would be for a site left off; a
+  // site another surface removed meanwhile is not configured at all (My-Prompt-Manager-yizu)
   const handleCustomSiteToggle = useCallback(
     async (hostname: string, enabled: boolean) => {
-      const saved = await onCustomSiteToggle(hostname, enabled);
-      if (enabled && saved) {
+      const savedOn = await onCustomSiteToggle(hostname, enabled);
+      if (enabled && savedOn) {
         await requestOpenTabOrigins(hostname);
       }
     },
