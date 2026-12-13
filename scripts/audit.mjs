@@ -15,15 +15,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 /** @type {{ id: string; reason: string; until: string; devOnly?: boolean }[]} */
-export const WAIVERS = [
-  {
-    id: 'GHSA-fc5q-39xc-vjpf',
-    reason:
-      'picomatch <=4.0.7 ReDoS, no patched release. Dev dependency only (vite, vitest, lint-staged, @crxjs): it runs on our own globs at build and test time and does not ship in the extension.',
-    until: '2027-02-17',
-    devOnly: true
-  }
-];
+export const WAIVERS = [];
 
 const SEVERITY_RANK = { info: 0, low: 1, moderate: 2, high: 3, critical: 4 };
 const MIN_RANK = SEVERITY_RANK.moderate;

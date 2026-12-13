@@ -48,7 +48,7 @@ Each line is one branch, so one PR. Renovate automerges a branch only when every
 
 Renovate PRs pass the same gate as any PR: `✅ Quality Gate Summary`, the only required check of `main` (`.github/workflows/README.md`). Automerge waits for it. An unresolved review thread (Codex included) also blocks the merge, even on a green, automerge PR.
 
-The CI `Security & Dependencies` job runs `npm audit --audit-level=moderate` on the whole tree. A new transitive advisory therefore fails every Renovate PR at once: fix it on `main`, not PR by PR.
+The CI `Security & Dependencies` job runs `node scripts/audit.mjs` on the whole tree: `npm audit`, failing on an advisory of moderate severity or higher unless the script waives it (`.github/workflows/README.md`, Security audit). A new transitive advisory therefore fails every Renovate PR at once: fix it on `main`, not PR by PR.
 
 ## Resources
 
