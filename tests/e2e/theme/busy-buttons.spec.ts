@@ -18,11 +18,18 @@
  * write, the save of "Open in" frees the control with its Notification and the mode storage holds
  * (My-Prompt-Manager-y563).
  *
+ * While the sheet's Save runs, Cancel and Close wait with it (My-Prompt-Manager-shn5): aria-disabled and
+ * never disabled, the keyboard kept on them at full strength, their rings whole and 3:1 or more, the busy
+ * cursor, no hover or press change, and in forced colors their label and border in GrayText; the
+ * backdrop takes the busy cursor; a press on any of them does nothing. Refused, the save frees them,
+ * and Cancel closes the sheet.
+ *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
  * starter-busy-<surface>-<theme>.png, open-in-busy-<surface>-<theme>.png,
- * open-in-failed-<surface>-<theme>.png, and sheet-create-busy-<surface>-<theme>.png,
- * sheet-save-busy-<surface>-<theme>.png and sheet-delete-busy-<surface>-<theme>.png.
+ * open-in-failed-<surface>-<theme>.png, sheet-create-busy-<surface>-<theme>.png,
+ * sheet-save-busy-<surface>-<theme>.png, sheet-delete-busy-<surface>-<theme>.png, and
+ * sheet-cancel-busy-<surface>-<theme>.png and sheet-cancel-busy-forced-colors-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -32,7 +39,7 @@ import type { Locator, Page } from '@playwright/test';
 import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
-import { type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
+import { animationsDone, type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -603,6 +610,102 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await view.expectCategoryNotExists('Writing');
         await expect(view.getEditButton('Research')).toBeFocused();
         expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Research', 'Uncategorized']);
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Cancel, Close and the backdrop of the Category sheet while the Category is saved (${surface.name}, ${theme}): Cancel and Close aria-disabled, the keyboard on them at full strength, their rings whole and 3:1 or more, the busy cursor, no hover or press change, in GrayText in forced colors; the backdrop's cursor busy too; a press does nothing; refused, they are free again and Cancel closes the sheet`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        const view = new CategoryManagerPage(page);
+        await view.openFromLibrary();
+        await view.openEditSheet('Writing');
+        await view.fillSheetName('Writing notes');
+
+        // A keyboard user on Save, Enter, then Shift+Tab to Cancel while the Category is saved
+        const sheet = view.getSheet();
+        const cancel = sheet.getByRole('button', { name: 'Cancel', exact: true });
+        const close = sheet.getByRole('button', { name: 'Close', exact: true });
+        const backdrop = view.getSheetBackdrop();
+        await sheet.getByRole('button', { name: 'Save', exact: true }).focus();
+        await holdNextWriteOf(page, 'categories');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+        await expect(sheet.getByRole('button', { name: 'Saving...', exact: true })).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+
+        // Each measured first, as the focused element: a dimmed build reports its ratio here
+        const cancelLabel = `Cancel waiting (${surface.name}, ${theme})`;
+        const cancelMeasured = await measureFocused(page, cancelLabel);
+        await expect(cancel).toBeFocused();
+        expectFullStrength(cancelMeasured, cancelLabel);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `sheet-cancel-busy-${surface.name}-${theme}.png`) });
+        await close.focus();
+        const closeLabel = `Close waiting (${surface.name}, ${theme})`;
+        const closeMeasured = await measureFocused(page, closeLabel);
+        expectFullStrength(closeMeasured, closeLabel);
+        for (const [name, dismissal] of [['Cancel', cancel], ['Close', close]] as const) {
+          await expect(dismissal, name).toHaveAttribute('aria-disabled', 'true');
+          expect(await dismissal.evaluate((element) => (element as HTMLButtonElement).disabled), name).toBe(false);
+          await expect(dismissal.locator('.animate-spin'), name).toHaveCount(0);
+        }
+
+        // No hover or press change on either, the backdrop's cursor busy, and a press on any of them does nothing
+        for (const [name, dismissal] of [['Cancel', cancel], ['Close', close]] as const) {
+          await readWhileHovering(dismissal, underThePointer(dismissal, 'background-color')).toEqual({ hovered: true, color: COLORS[theme].card });
+          expect(await whilePressed(dismissal), `${name} waiting (${surface.name}, ${theme}): pressed`).toEqual({ active: true, scale: 'none', fill: COLORS[theme].card });
+        }
+        await expect(backdrop).toHaveCSS('cursor', 'wait');
+        // Near its top-left corner, clear of the panel and of the Notification at the top center
+        const backdropBox = await backdrop.boundingBox();
+        if (!backdropBox) {
+          throw new Error('The backdrop is not on the screen');
+        }
+        await page.mouse.click(backdropBox.x + 8, backdropBox.y + 8);
+        // The keyboard kept: Enter on each does nothing
+        await close.focus();
+        await page.keyboard.press('Enter');
+        await expect(close).toBeFocused();
+        await cancel.focus();
+        await page.keyboard.press('Enter');
+        await expect(cancel).toBeFocused();
+        await expect(sheet).toHaveClass(/animate-category-sheet-in/);
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        // In forced colors, Cancel and Close draw their label and border in GrayText, as a disabled button
+        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
+        const grayText = await page.evaluate(() => {
+          const probe = document.createElement('span');
+          probe.style.color = 'GrayText';
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        });
+        for (const [name, dismissal] of [['Cancel', cancel], ['Close', close]] as const) {
+          await expect.soft(dismissal, `${name} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
+          await expect.soft(dismissal, `${name}'s border in forced colors (${surface.name}, ${theme})`).toHaveCSS('border-top-color', grayText);
+        }
+        // The color transitions still run there: shot once they have ended (Saving...'s lasts 200 ms)
+        await animationsDone(page);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `sheet-cancel-busy-forced-colors-${surface.name}-${theme}.png`) });
+        await page.emulateMedia({ forcedColors: 'none' });
+
+        await refuseTheHeldWrite(page);
+
+        // Refused: the reason under the name with the idle Save, Cancel and Close free again, the keyboard still on Cancel
+        await expect(sheet.getByRole('alert')).toBeVisible();
+        await expect(sheet.getByRole('button', { name: 'Save', exact: true })).not.toHaveAttribute('aria-disabled');
+        for (const [name, dismissal] of [['Cancel', cancel], ['Close', close]] as const) {
+          await expect(dismissal, name).not.toHaveAttribute('aria-disabled');
+          await expect(dismissal, name).not.toHaveCSS('cursor', 'wait');
+        }
+        await expect(backdrop).not.toHaveCSS('cursor', 'wait');
+        await expect(cancel).toBeFocused();
+        await page.keyboard.press('Enter');
+
+        await view.expectSheetClosed();
+        await expect(view.getEditButton('Writing')).toBeFocused();
+        expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Research', 'Uncategorized', 'Writing']);
         expect((await heldWrites(page))?.writes).toBe(1);
       });
     }
