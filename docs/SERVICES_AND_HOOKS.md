@@ -154,7 +154,7 @@ A refusal keeps its type through `StorageManager` and `PromptManager`, so a call
 | `src/hooks/useExtensionContext.ts` | Popup or side panel, detected once | `ViewHeader` |
 | `src/hooks/useDropdownClose.ts` | Close a menu on outside click or Escape | `Dropdown` |
 | `src/hooks/useEnhancedFloatingPosition.ts` | Keep a menu in the viewport (flip, shift) | `Dropdown` |
-| `src/hooks/useSitePermissions.ts` | Check and request host permissions for a site | site integration Settings, `usePickerWindow` |
+| `src/hooks/useSitePermissions.ts` | Check and request host permissions for a site, by the scheme rule of `docs/PROGRAMMATIC_INJECTION.md` (My-Prompt-Manager-v3hk): an address's own scheme and hostname, every port (`originPatternOf`); https and http of a configuration code's hostname (`hostnameOriginPatterns`); and `requestOpenTabOrigins`, the origins of a hostname's open tabs not granted yet, then `REQUEST_INJECTION` for those tabs once granted | site integration Settings, `usePickerWindow` |
 | `src/hooks/usePickerWindow.ts` | The element picker flow for a custom site | `SiteIntegrationSection` |
 | `src/hooks/useIconPlacementRepairs.ts` | The icon placement repairs, kept up to date from storage, and `placeIcon`: the Element picker on a tab of the Platform, the pick kept by the service worker; in the action popup (popup.html in no tab, not the picker window), the popup then closes so it does not cover the page | `SiteIntegrationSection` (Place the icon) |
 | `src/hooks/useUsageStats.ts` | Usage history, Prompts and Categories, loaded once, with the Insertions per day and per time of day for the charts | Analytics, its full-page view |

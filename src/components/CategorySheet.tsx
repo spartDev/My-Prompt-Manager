@@ -155,7 +155,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
   // A create, save or deletion runs: it holds the draft, so the sheet is frozen until it ends
   const busy = submitting || deletionBusy;
 
-  // While one runs, closing would look like cancelling it: the sheet waits for it to end
+  // While one runs, closing would look like cancelling it: the sheet waits for it to end, and Cancel,
+  // Close and the backdrop say so, waiting with the busy button (Loading State, My-Prompt-Manager-shn5)
   const dismiss = () => {
     if (!busy) {
       onClose();
@@ -184,7 +185,7 @@ const CategorySheet: FC<CategorySheetProps> = ({
       <div
         aria-hidden="true"
         data-testid="category-sheet-backdrop"
-        className={cn('absolute inset-0 bg-backdrop', open ? 'animate-backdrop-in' : 'animate-backdrop-out')}
+        className={cn('absolute inset-0 bg-backdrop', open ? 'animate-backdrop-in' : 'animate-backdrop-out', busy && 'cursor-wait')}
         onClick={dismiss}
       />
       <div
@@ -221,7 +222,11 @@ const CategorySheet: FC<CategorySheetProps> = ({
             onClick={dismiss}
             aria-label="Close"
             title="Close (Esc)"
-            className="grid size-[34px] flex-none place-items-center rounded-full border border-default bg-card text-secondary hover:bg-muted transition-colors focus-interactive active:scale-90"
+            aria-disabled={busy ? true : undefined}
+            className={cn(
+              'grid size-[34px] flex-none place-items-center rounded-full border border-default bg-card text-secondary transition-colors focus-interactive',
+              busy ? 'cursor-wait' : 'hover:bg-muted active:scale-90'
+            )}
           >
             {CloseIcon}
           </button>
@@ -281,9 +286,9 @@ const CategorySheet: FC<CategorySheetProps> = ({
             })}
           </div>
 
-          {/* Busy, Delete and Create/Save keep the keyboard at full strength, the busy cursor and no hover
-              or press change (Loading State); the one pressed shows the spinner and its busy name. At 320 px
-              the row stays within the sheet's content box: Cancel is pushed right by its margin, not a
+          {/* Busy, Delete, Cancel and Create/Save keep the keyboard at full strength, the busy cursor and no
+              hover or press change (Loading State); the one pressed shows the spinner and its busy name. At
+              320 px the row stays within the sheet's content box: Cancel is pushed right by its margin, not a
               spacer and its gap, and the busy button gives 4px a side of its padding to the spinner */}
           <div className="flex items-center gap-2">
             {isEdit && onDelete && (
@@ -303,7 +308,11 @@ const CategorySheet: FC<CategorySheetProps> = ({
             <button
               type="button"
               onClick={dismiss}
-              className="ms-auto h-11 px-[18px] rounded-full border border-strong bg-card text-sm font-bold text-secondary hover:bg-muted transition-colors focus-secondary"
+              aria-disabled={busy ? true : undefined}
+              className={cn(
+                'ms-auto h-11 px-[18px] rounded-full border border-strong bg-card text-sm font-bold text-secondary transition-colors focus-secondary',
+                busy ? 'cursor-wait' : 'hover:bg-muted'
+              )}
             >
               Cancel
             </button>

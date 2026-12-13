@@ -1,7 +1,7 @@
 import { type FC, useCallback, useEffect, useState } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
-import { useSitePermissions } from '../../hooks/useSitePermissions';
+import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
 import type { CustomSite, ElementFingerprint } from '../../types';
 
 interface AddCustomSiteFormProps {
@@ -30,6 +30,13 @@ interface AddCustomSiteFormProps {
     isCurrentSiteIntegrated: boolean;
   };
 }
+
+/**
+ * An address that starts with a scheme and a slash or a backslash, as `ftp://x.com`, `HTTP://x.com`
+ * or the typos `https:/x.com` and `http:\\x.com`, which Chrome reads as `//`. `localhost:3000` and
+ * `sms:123` stay a hostname and a port
+ */
+const HAS_SCHEME = /^[a-z][a-z\d+.-]*:[/\\]/i;
 
 const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   siteConfigs,
@@ -112,8 +119,17 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     }
 
     try {
-      const url = new URL(newSiteUrl.startsWith('http') ? newSiteUrl : `https://${newSiteUrl}`);
+      // An address that names a scheme, in any case (Http://, FTP://), is read with it; one that does
+      // not, such as httpbin.org or localhost:3000, is https
+      const address = newSiteUrl.trim();
+      const url = new URL(HAS_SCHEME.test(address) ? address : `https://${address}`);
       const hostname = url.hostname;
+
+      // The scheme goes into the permission request, where Chrome takes http and https only
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+        setUrlError('Please enter a valid URL');
+        return;
+      }
 
       // Check if already exists
       if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
@@ -123,9 +139,9 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
       setAdding(true);
 
-      // Request permission for the new site
-      const origin = `https://${hostname}/*`;
-      const granted = await requestPermissionForOrigin(origin);
+      // The address's own scheme: an http address granted https only gets no Prompts button
+      // (My-Prompt-Manager-v3hk). Every port: see originPatternOf
+      const granted = await requestPermissionForOrigin(originPatternOf(url));
 
       if (!granted) {
         setUrlError('Permission denied. Cannot add custom site without permission.');
