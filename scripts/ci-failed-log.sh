@@ -11,22 +11,34 @@
 #   - a Playwright job: the counts of its last line ("20 failed, 7 skipped, 659 passed") and each
 #     failed or flaky test: file:line:column, title, the error lines of its first attempt and where
 #     each error was thrown. The code frames, call logs and attachments stay in the full log.
-#   - any other job (type check, lint, unit tests, the Quality Gate): the last lines of each step
-#     that reported an error, the error lines included, the runner's post-job cleanup left out.
+#   - the Quality Gate (a job whose name ends in "Quality Gate Summary"): one line naming the jobs it
+#     needs that did not succeed, read from its log, as those that failed have their own blocks
+#     above it; then any other step of it that reported an error.
+#   - any other job (type check, lint, unit tests): the last lines of each step that reported an
+#     error, the error lines included, the runner's post-job cleanup left out.
 # A pull request's run tests the merge of its head into its base as the base was when the run was
 # triggered, and a re-run tests that same merge: when the tip of the base branch has moved since,
 # it says so, since the failure may come from the old base. A cancelled job gets one line,
 # "(cancelled)". A check that is not a GitHub Actions job (CodeRabbit, a code scanning result) is
-# named with its link.
+# named with its link. A run that ended without success while none of its jobs failed (a
+# startup_failure or an action_required run has no job at all) is named with its conclusion.
+#
+# A skipped job has not passed: it is counted apart, and a draft PR says it is one, since Pull
+# Request Checks skips every job of a draft. While a run goes on, a job that waits on others (its
+# needs) has no check yet: such jobs are named "not started yet", read from the run's workflow file
+# at the commit.
 #
 # Exit status:
 #   0  every check passed
-#   1  it printed failed or cancelled jobs
+#   1  it printed failed or cancelled jobs, or a run that did not succeed
 #   2  usage error
-#   3  nothing has failed, but checks are still running or queued: run it again later. It names
-#      them and, for a PR, a failed run that is the last completed run of its workflow on the commit
+#   3  nothing has failed, but checks are still running or queued, or a run goes on whose next
+#      jobs have not started: run it again later. It names them and, for a PR, a failed run that
+#      is the last completed run of its workflow on the commit
 #   4  GitHub could not be read (no such PR or run, no network, gh not signed in)
 #   5  the commit has no check at all, and none is running (a PR pushed seconds ago may get some)
+#   6  nothing failed or runs, but checks were skipped: on a draft PR, every job of Pull Request
+#      Checks
 #
 # The logs go to $CI_FAILED_LOG_DIR, by default $TMPDIR/ci-failed-log, one file per job, named
 # after its id. Runs under macOS's bash 3.2. Run from a checkout of the repository: gh fills
@@ -42,19 +54,21 @@ usage() {
 TMP=${TMPDIR:-/tmp}
 LOG_DIR=${CI_FAILED_LOG_DIR:-${TMP%/}/ci-failed-log}
 
-# One line per check, tab-separated: state (failed, cancelled, pending or ok), name, run id, job id,
-# link. A check that is not an Actions job has "-" for its run and job. First a line "head<TAB><sha>"
-# and, for an open PR, "base<TAB><branch>": the base of a closed PR no longer moves.
+# One line per check, tab-separated: state (failed, cancelled, pending, skipped or ok), name, run id,
+# job id, link. A check that is not an Actions job has "-" for its run and job. First a line
+# "head<TAB><sha>", for an open PR "base<TAB><branch>" (the base of a closed PR no longer moves),
+# and "draft<TAB>true" for a draft.
 #
 # A PR's rollup holds the check runs of every run on its head commit: after a re-run, the failed
 # jobs of the earlier run are still there, next to the new run's. Of each workflow only the latest
 # run counts (run ids grow), and of each name its latest attempt; in the order they started, which
 # puts the Quality Gate after the jobs it sums up.
 pr_checks() {
-  gh pr view "$1" --json headRefOid,state,baseRefName,statusCheckRollup | jq -r '
+  gh pr view "$1" --json headRefOid,state,isDraft,baseRefName,statusCheckRollup | jq -r '
     def started: if . == null or startswith("0001") then "9999" else . end;
     "head\t\(.headRefOid)",
     (select(.state == "OPEN") | "base\t\(.baseRefName)"),
+    (select(.isDraft == true) | "draft\ttrue"),
     (.statusCheckRollup
       | map(. + {url: (.detailsUrl // .targetUrl // "")}
           | . + (.url | capture("/actions/runs/(?<run>[0-9]+)/job/(?<job>[0-9]+)") // {run: "-", job: "-"}))
@@ -70,46 +84,105 @@ pr_checks() {
            elif .state == "PENDING" or .state == "EXPECTED" then "pending" else "ok" end)
         elif .status != "COMPLETED" then "pending"
         elif .conclusion == "CANCELLED" then "cancelled"
+        elif .conclusion == "SKIPPED" then "skipped"
         elif (.conclusion | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")) then "failed"
         else "ok" end) as $state
       | [$state, (.name // .context // "?"), .run, .job, .url] | @tsv)'
 }
 
-# The same lines for the jobs of one run, its latest attempt, and "status<TAB><status>": a queued
-# run has no job yet. Its base is the base of the PR of its branch, when there is one.
+# jq's run_line: a line per run, tab-separated, each field "-" when GitHub gives none (bash's read
+# would merge two tabs): "run", run id, workflow id, status, conclusion, workflow name, link. It
+# reads an object with gh's field names.
+RUN_LINE='def v: if . == null or . == "" then "-" else tostring end;
+  def run_line: ["run", (.databaseId | v), (.workflowDatabaseId | v), (.status | v), (.conclusion | v),
+    (.workflowName | v), (.url | v)] | @tsv;'
+
+# The same lines for the jobs of one run, its latest attempt, "status<TAB><status>" (a queued run
+# has no job yet) and the run's own line. Its base is the base of the PR of its branch, when there
+# is one.
 run_checks() {
-  gh run view "$1" --json headSha,headBranch,status,jobs | jq -r --arg run "$1" '
+  gh run view "$1" --json headSha,headBranch,status,conclusion,url,workflowDatabaseId,workflowName,jobs | jq -r --arg run "$1" "$RUN_LINE"'
     "head\t\(.headSha)",
     "branch\t\(.headBranch)",
     "status\t\(.status)",
+    (. + {databaseId: $run} | run_line),
     (.jobs[]
       | (if .status != "completed" then "pending"
          elif .conclusion == "cancelled" then "cancelled"
-         elif (.conclusion | IN("failure", "timed_out", "startup_failure")) then "failed"
+         elif .conclusion == "skipped" then "skipped"
+         elif (.conclusion | IN("failure", "timed_out", "startup_failure", "action_required")) then "failed"
          else "ok" end) as $state
       | [$state, .name, $run, (.databaseId | tostring), .url] | @tsv)'
 }
 
-# "base<TAB><branch>" of the open PR of a branch; nothing when there is none.
+# Of each workflow that ran on the commit, the line of its latest run; nothing when the runs cannot
+# be listed. Then, of each workflow, its last completed run, when that run failed: the run to read
+# while a newer one is still going, "failedrun<TAB><run id><TAB><workflow>".
+commit_runs() {
+  gh run list --commit "$1" --limit 100 --json databaseId,workflowDatabaseId,workflowName,status,conclusion,url \
+    --jq "$RUN_LINE"'
+          (group_by(.workflowName) | map(max_by(.databaseId)) | .[] | run_line),
+          (map(select(.status == "completed")) | group_by(.workflowName) | map(max_by(.databaseId))
+            | .[] | select(.conclusion == "failure") | "failedrun\t\(.databaseId)\t\(.workflowName)")' \
+    </dev/null 2>/dev/null || true
+}
+
+# "base<TAB><branch>" of the open PR of a branch, and "draft<TAB>true" when it is a draft; nothing
+# when there is none.
 branch_base() {
-  gh pr view "$1" --json state,baseRefName \
-    --jq 'select(.state == "OPEN") | "base\t\(.baseRefName)"' </dev/null 2>/dev/null || true
+  gh pr view "$1" --json state,isDraft,baseRefName \
+    --jq 'select(.state == "OPEN") | "base\t\(.baseRefName)", (select(.isDraft == true) | "draft\ttrue")' \
+    </dev/null 2>/dev/null || true
+}
+
+# The name of each job of a workflow file read on stdin, in its order; its id when it has none. The
+# jobs are the keys under the top-level "jobs:", their name the "name:" key at their own first
+# level, its quotes and comment taken off: a step's name, a "with:" name or a script's line are
+# deeper, so left out.
+workflow_jobs() {
+  LC_ALL=C awk -v q="'" '
+    function value(s) {
+      sub(/^[ \t]+/, "", s)
+      if (substr(s, 1, 1) == "\"") { s = substr(s, 2); sub(/"[ \t]*(#.*)?$/, "", s); return s }
+      if (substr(s, 1, 1) == q) { s = substr(s, 2); sub(q "[ \t]*(#.*)?$", "", s); gsub(q q, q, s); return s }
+      sub(/[ \t]+#.*$/, "", s); sub(/[ \t]+$/, "", s)
+      return s
+    }
+    function flush() { if (id != "") print (name != "" ? name : id); id = ""; name = "" }
+    /^[ \t]*(#.*)?$/ { next }
+    /^[^ ]/ { flush(); injobs = ($0 ~ /^jobs:[ \t]*(#.*)?$/); jobindent = 0; next }
+    !injobs { next }
+    {
+      match($0, /^ */); indent = RLENGTH
+      if (!jobindent) jobindent = indent
+      if (indent <= jobindent) {
+        flush(); id = substr($0, indent + 1); sub(/[ \t]*:.*$/, "", id); propindent = 0
+      } else {
+        if (!propindent) propindent = indent
+        if (indent == propindent && substr($0, indent + 1, 5) == "name:") name = value(substr($0, indent + 6))
+      }
+    }
+    END { flush() }'
+}
+
+# Whether the check named $1 stands for the job named $2 in its workflow file: the same name, the
+# name followed by its matrix values ("🧪 Test Suite & Coverage (22.x)") or by a job of a workflow
+# it calls (" / build"), or, for a name with expressions ("🎯 E2E Shard ${{ matrix.shard }}/3"),
+# any text in their place.
+stands_for() {
+  case $1 in "$2" | "$2 ("* | "$2 / "*) return 0 ;; esac
+  # shellcheck disable=SC2016 # ${{ is the workflow's expression, not the shell's
+  case $2 in *'${{'*) ;; *) return 1 ;; esac
+  local pattern
+  pattern=$(printf '%s\n' "$2" | sed -e 's/[][\\*?]/\\&/g' -e 's/\${{[^}]*}}/*/g')
+  # shellcheck disable=SC2053 # a pattern on purpose: its other characters are escaped
+  [[ $1 == $pattern ]]
 }
 
 # The commit at the tip of a branch now; nothing when it cannot be read. Not the PR's baseRefOid:
 # that is the base of GitHub's last test merge, which lags behind the branch.
 branch_tip() {
   gh api "repos/{owner}/{repo}/branches/$1" --jq .commit.sha </dev/null 2>/dev/null || true
-}
-
-# Of each workflow that ran on the commit, its last completed run, when that run failed: the run to
-# read while a newer one is still going. "<run id><TAB><workflow>" per line, nothing when the runs
-# cannot be listed.
-last_failed_runs() {
-  gh run list --commit "$1" --limit 100 --json databaseId,workflowName,status,conclusion \
-    --jq 'map(select(.status == "completed")) | group_by(.workflowName) | map(max_by(.databaseId))
-          | .[] | select(.conclusion == "failure") | "\(.databaseId)\t\(.workflowName)"' \
-    </dev/null 2>/dev/null || true
 }
 
 # The job's raw log. The REST endpoint serves a finished job of a run still in progress, which
@@ -144,20 +217,23 @@ clean() {
 # What failed in one cleaned job log. A Playwright run ends with its list reporter's epilogue: one
 # numbered block per failed or flaky test ("  1) [project] › file:line:col › title"), then the counts,
 # each followed by its tests. Without such a block, the job failed elsewhere: print the steps that
-# reported an error.
+# reported an error. With "gate", the log of the Quality Gate, whose step prints "<job>: <result>"
+# for each job it needs: the jobs whose result is not success, in one line, in place of that step.
 summarize() {
-  LC_ALL=C awk '
+  LC_ALL=C awk -v gate="${1:-}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
     # Paths of the runner workspace, relative to the repository.
     function rel(s) { gsub(/\/home\/runner\/work\/[^\/]+\/[^\/]+\//, "", s); return s }
     function flush_step(   from, i, out) {
-      if (!steperr) return
-      from = nbuf > TAIL ? nbuf - TAIL + 1 : 1
-      out = "Step: " step "\n"
-      if (from > 1) out = out "  (" from - 1 " lines above it in the full log)\n"
-      for (i = from; i <= nbuf; i++) out = out "  " buf[i] "\n"
-      steps[++nsteps] = out
-      steperr = 0
+      if (steperr) {
+        from = nbuf > TAIL ? nbuf - TAIL + 1 : 1
+        out = "Step: " step "\n"
+        if (from > 1) out = out "  (" from - 1 " lines above it in the full log)\n"
+        for (i = from; i <= nbuf; i++) out = out "  " buf[i] "\n"
+        steps[++nsteps] = out
+        ofresults[nsteps] = results
+      }
+      steperr = 0; results = 0
     }
     function add(t) {
       if (++lines[nt] <= MAX) body[nt] = body[nt] "    " t "\n"
@@ -196,6 +272,13 @@ summarize() {
         buf[++nbuf] = "warning: " rel(substr(line, 12))
       } else if (trim(line) != "") {
         buf[++nbuf] = rel(line)
+        if (gate && line ~ /^[^ \t].*: (success|failure|cancelled|skipped)$/) {
+          results = 1
+          if (line !~ /: success$/) {
+            p = length(line); while (substr(line, p, 2) != ": ") p--
+            needs = needs (needs ? ", " : "") substr(line, 1, p - 1) " (" substr(line, p + 2) ")"
+          }
+        }
       }
 
       # The Playwright epilogue.
@@ -244,6 +327,9 @@ summarize() {
         print "Playwright: " (counts ? counts : "no summary line")
         for (i = 1; i <= nt; i++) if (category[key[i]] != "flaky") show(i, category[key[i]] == "interrupted" ? "INTERRUPTED" : "FAILED")
         for (i = 1; i <= nt; i++) if (category[key[i]] == "flaky") show(i, "FLAKY (passed on a retry)")
+      } else if (needs != "") {
+        print "Jobs it needs that did not succeed: " needs "."
+        for (i = 1; i <= nsteps; i++) if (!ofresults[i]) printf "%s", steps[i]
       } else if (nsteps) {
         for (i = 1; i <= nsteps; i++) printf "%s", steps[i]
       } else {
@@ -259,61 +345,138 @@ unreadable() {
   exit 4
 }
 
+# The value of field $2 of the line whose first field is $1, "null" read as nothing.
+field() {
+  printf '%s\n' "$checks" | awk -F'\t' -v key="$1" -v n="$2" '$1 == key && $n != "null" { print $n; exit }'
+}
+
 if [ "${1:-}" = --run ]; then
   { [ "$#" -eq 2 ] && [[ $2 =~ ^[0-9]+$ ]]; } || usage
-  subject="Run $2" unit=jobs
+  subject="Run $2" unit=jobs which="the run"
   checks=$(run_checks "$2") || unreadable "run $2"
-  branch=$(printf '%s\n' "$checks" | awk -F'\t' '$1 == "branch" { print $2; exit }')
+  branch=$(field branch 2)
   if [ -n "$branch" ]; then
     checks=$(printf '%s\n%s\n' "$checks" "$(branch_base "$branch")")
   fi
 else
   { [ "$#" -eq 1 ] && [[ $1 =~ ^[0-9]+$ ]]; } || usage
-  subject="PR #$1" unit=checks
+  subject="PR #$1" unit=checks which="a run"
   checks=$(pr_checks "$1") || unreadable "PR #$1"
+  checks=$(printf '%s\n%s\n' "$checks" "$(commit_runs "$(field head 2)")")
 fi
 
-# The value of field $2 of the line whose first field is $1, "null" read as nothing.
-field() {
-  printf '%s\n' "$checks" | awk -F'\t' -v key="$1" -v n="$2" '$1 == key && $n != "null" { print $n; exit }'
-}
 sha=$(field head 2)
 head=${sha:0:7}
 base_name=$(field base 2)
 status=$(field status 2)
-jobs=$(printf '%s\n' "$checks" | awk -F'\t' '$1 == "failed" || $1 == "cancelled" || $1 == "pending" || $1 == "ok"')
+draft=$(field draft 2)
+jobs=$(printf '%s\n' "$checks" | awk -F'\t' '$1 ~ /^(failed|cancelled|pending|skipped|ok)$/')
 total=$(printf '%s\n' "$jobs" | awk 'NF { n++ } END { print n + 0 }')
-failed=$(printf '%s\n' "$jobs" | awk -F'\t' '$1 == "failed" || $1 == "cancelled"')
 count() { printf '%s\n' "$jobs" | awk -F'\t' -v state="$1" '$1 == state { n++ } END { print n + 0 }'; }
-pending=$(printf '%s\n' "$jobs" | awk -F'\t' '$1 == "pending" { printf "%s%s", sep, $2; sep = ", " }')
+names() { printf '%s\n' "$jobs" | awk -F'\t' -v state="$1" '$1 == state { printf "%s%s", sep, $2; sep = ", " }'; }
+pending=$(names pending)
 
-if [ -z "$failed" ]; then
-  if [ "$total" -eq 0 ]; then
-    if [ -n "$status" ] && [ "$status" != completed ]; then
-      echo "$subject at $head: $status, no job has started yet."
-      exit 3
-    fi
-    echo "$subject at $head: no check at all."
-    exit 5
-  fi
-  if [ -z "$pending" ]; then
-    echo "$subject at $head: all $total $unit passed."
-    exit 0
-  fi
-  echo "$subject at $head: nothing has failed yet; still running: $pending."
-  if [ "${1:-}" != --run ]; then
-    while IFS=$'\t' read -r run workflow; do
-      if [ -n "$run" ]; then echo "The last completed run of $workflow on this commit failed: $0 --run $run"; fi
-    done <<<"$(last_failed_runs "$sha")"
-  fi
+# The runs that ended without success while none of their jobs failed or was cancelled, in the
+# checks' form, "runfailed", the run's conclusion in place of a job id. A run given by its id that
+# has no job is one, whatever its conclusion; a run of a PR's commit whose jobs the PR's checks do
+# not show is one when its conclusion says so: startup_failure and action_required runs have no job.
+runfailed=$(printf '%s\n' "$checks" | awk -F'\t' -v byid="${1:-}" '
+  $1 == "run" { n++; id[n] = $2; status[n] = $4; conclusion[n] = $5; workflow[n] = $6; url[n] = $7; next }
+  $1 == "failed" || $1 == "cancelled" { bad[$3] = 1 }
+  $1 ~ /^(failed|cancelled|pending|skipped|ok)$/ { has[$3] = 1 }
+  END {
+    for (i = 1; i <= n; i++) {
+      if (status[i] != "completed" || bad[id[i]]) continue
+      if (conclusion[i] ~ /^(success|neutral|skipped|-)$/ && (has[id[i]] || byid != "--run")) continue
+      printf "runfailed\t%s\t%s\t%s\t%s\n", workflow[i], id[i], conclusion[i], url[i]
+    }
+  }')
+failed=$(printf '%s\n%s\n' "$(printf '%s\n' "$jobs" | awk -F'\t' '$1 == "failed" || $1 == "cancelled"')" "$runfailed" | awk 'NF')
+
+if [ -z "$failed" ] && [ "$total" -eq 0 ] && [ -n "$status" ] && [ "$status" != completed ]; then
+  echo "$subject at $head: $status, no job has started yet."
   exit 3
 fi
 
-summary="$(count failed) of $total $unit failed"
-if [ "$(count cancelled)" -gt 0 ]; then
-  summary="$summary, $(count cancelled) cancelled"
+# The jobs of the runs still going on that have no check yet, ", "-separated. A job gets its check
+# once it is queued, so one that waits on others (its needs) has none: of each such run, the jobs of
+# its workflow file at the commit that none of its checks stands for, in the file's order. The file
+# at the head commit, which GitHub links the run to: a pull_request run reads it from the merge
+# with the base, which differs only when the base has changed the file. When the file cannot be read
+# and none of the run's checks is running, "the next jobs of <workflow>", for the run goes on all
+# the same.
+not_started() {
+  local kind run workflow_id run_status workflow own jobnames name check found list=''
+  while IFS=$'\t' read -r kind run workflow_id run_status _ workflow _; do
+    if [ "$kind" != run ] || [ "$run_status" = completed ] || [ "$run_status" = - ]; then continue; fi
+    own=$(printf '%s\n' "$jobs" | awk -F'\t' -v run="$run" '$3 == run')
+    jobnames=
+    if [ "$workflow_id" != - ]; then
+      jobnames=$(gh workflow view "$workflow_id" --yaml --ref "$sha" </dev/null 2>/dev/null | workflow_jobs) || jobnames=
+    fi
+    if [ -z "$jobnames" ]; then
+      if ! printf '%s\n' "$own" | awk -F'\t' '$1 == "pending" { found = 1 } END { exit !found }'; then
+        list="${list:+$list, }the next jobs of $workflow"
+      fi
+      continue
+    fi
+    while IFS= read -r name; do
+      found=
+      while IFS=$'\t' read -r _ check _; do
+        if [ -n "$check" ] && stands_for "$check" "$name"; then
+          found=1
+          break
+        fi
+      done <<<"$own"
+      if [ -z "$found" ]; then list="${list:+$list, }$name"; fi
+    done <<<"$jobnames"
+  done <<<"$checks"
+  printf '%s' "$list"
+}
+notstarted=$(not_started)
+going=$pending
+if [ -n "$going" ]; then going="still running: $going"; fi
+if [ -n "$notstarted" ]; then going="${going:+$going; }not started yet: $notstarted"; fi
+
+# Says the PR is a draft when checks were skipped.
+draft_line() {
+  if [ -n "$draft" ] && [ "$(count skipped)" -gt 0 ]; then
+    echo "The PR is a draft: jobs that skip drafts run once it is marked ready for review."
+  fi
+}
+
+if [ -z "$failed" ]; then
+  if [ -z "$going" ]; then
+    if [ "$total" -eq 0 ]; then
+      echo "$subject at $head: no check at all."
+      exit 5
+    fi
+    if [ "$(count skipped)" -gt 0 ]; then
+      echo "$subject at $head: $(count ok) of $total $unit passed, $(count skipped) skipped: $(names skipped)."
+      draft_line
+      exit 6
+    fi
+    echo "$subject at $head: all $total $unit passed."
+    exit 0
+  fi
+  echo "$subject at $head: nothing has failed yet; $going."
+  while IFS=$'\t' read -r kind run workflow; do
+    if [ "$kind" = failedrun ]; then echo "The last completed run of $workflow on this commit failed: $0 --run $run"; fi
+  done <<<"$checks"
+  exit 3
+fi
+
+if [ $(($(count failed) + $(count cancelled))) -gt 0 ]; then
+  summary="$(count failed) of $total $unit failed"
+  if [ "$(count cancelled)" -gt 0 ]; then summary="$summary, $(count cancelled) cancelled"; fi
+  if [ "$(count skipped)" -gt 0 ]; then summary="$summary, $(count skipped) skipped"; fi
+elif [ "$total" -eq 0 ]; then
+  summary="no ${unit%s} ran, and $which did not succeed"
+else
+  summary="none of its $total $unit failed, but $which did not succeed"
 fi
 echo "$subject at $head: $summary."
+draft_line
 mkdir -p "$LOG_DIR"
 case "$(gh api --help 2>&1 </dev/null)" in
   *--allow-escape-sequences*) ESCAPES=--allow-escape-sequences ;;
@@ -326,6 +489,14 @@ while IFS=$'\t' read -r state name run job url; do
     continue
   fi
   echo "== $name"
+  if [ "$state" = runfailed ]; then
+    if [ "$job" = - ]; then
+      echo "Run $run ended with no conclusion and no failed job. Its page says why: $url"
+    else
+      echo "Run $run ended $job with no failed job. Its page says why: $url"
+    fi
+    continue
+  fi
   if [ "$job" = - ]; then
     echo "Not a GitHub Actions job, so no log here: $url"
     continue
@@ -351,11 +522,14 @@ while IFS=$'\t' read -r state name run job url; do
         ;;
     esac
   fi
-  summarize <"$log"
+  case $name in
+    *"Quality Gate Summary") summarize gate <"$log" ;;
+    *) summarize <"$log" ;;
+  esac
 done <<<"$failed"
 
-if [ -n "$pending" ]; then
+if [ -n "$going" ]; then
   echo
-  echo "Still running: $pending."
+  echo "$(printf '%s' "${going:0:1}" | tr '[:lower:]' '[:upper:]')${going:1}."
 fi
 exit 1
