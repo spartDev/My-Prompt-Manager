@@ -18,6 +18,7 @@ import { toError } from '../utils/error';
 import * as Logger from '../utils/logger';
 import {
   checkQuotaAvailability,
+  isQuotaRefusal,
   type StorageWarningLevel,
   storageWarningLevel,
   storedSize,
@@ -61,6 +62,13 @@ class StorageError extends Error implements AppError {
     this.details = appError.details;
   }
 }
+
+/**
+ * A refusal of StorageManager's own: a name taken, an id missing, the default Category kept. Typed, so
+ * handleStorageError returns it as it is and never reads its text, which can carry a name the user typed
+ * that holds Chrome's words, "quota exceeded" or "storage API" (review round 1 of My-Prompt-Manager-khzm)
+ */
+const refusal = (message: string): StorageError => new StorageError({ type: 'VALIDATION_ERROR', message });
 
 /** The `chrome.storage.local` keys of the Library and the settings; the Library's Prompts are under PROMPTS */
 export const STORAGE_KEYS = {
@@ -287,7 +295,7 @@ export class StorageManager {
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         // Admission: only the fields in the patch are checked; the rest is carried over.
@@ -323,7 +331,7 @@ export class StorageManager {
         const filteredPrompts = existingPrompts.filter(p => p.id !== id);
         
         if (filteredPrompts.length === existingPrompts.length) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         await this.writePrompts(filteredPrompts);
@@ -340,7 +348,7 @@ export class StorageManager {
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         const updatedPrompt = recordUse(existingPrompts[promptIndex], Date.now());
@@ -366,7 +374,7 @@ export class StorageManager {
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
-          throw new Error(`Prompt with id ${id} not found`);
+          throw refusal(`Prompt with id ${id} not found`);
         }
 
         const updatedPrompt = togglePin(existingPrompts[promptIndex]);
@@ -397,7 +405,7 @@ export class StorageManager {
 
         // Check for duplicate names (on the admitted name, so invisible differences cannot hide one)
         if (categoryNamed(storedCategories, newCategory.name)) {
-          throw new Error(`Category with name "${newCategory.name}" already exists`);
+          throw refusal(`Category with name "${newCategory.name}" already exists`);
         }
 
         const updatedCategories = [...storedCategories, newCategory];
@@ -478,7 +486,7 @@ export class StorageManager {
         : merged
     );
     if (!incoming) {
-      throw new Error('Cannot import: the Prompt is missing its id, title or content');
+      throw refusal('Cannot import: the Prompt is missing its id, title or content');
     }
 
     const existingIndex = library.prompts.findIndex(p => p.id === incoming.id);
@@ -670,7 +678,7 @@ export class StorageManager {
         const byId = categoryWithId(storedCategories, id);
 
         if (!byId) {
-          throw new Error(`Category with id ${id} not found`);
+          throw refusal(`Category with id ${id} not found`);
         }
 
         const { index: categoryIndex, category: oldCategory } = byId;
@@ -680,7 +688,7 @@ export class StorageManager {
 
         // Check for duplicate names (excluding current category), on the admitted name
         if (name !== undefined && categoryNamed(storedCategories, name, categoryIndex)) {
-          throw new Error(`Category with name "${name}" already exists`);
+          throw refusal(`Category with name "${name}" already exists`);
         }
 
         const updatedCategory: Category = {
@@ -733,7 +741,7 @@ export class StorageManager {
         const byId = categoryWithId(storedCategories, id);
 
         if (!byId) {
-          throw new Error(`Category with id ${id} not found`);
+          throw refusal(`Category with id ${id} not found`);
         }
 
         // Its place among the stored entries, where restoreCategory puts it back
@@ -741,7 +749,7 @@ export class StorageManager {
 
         // Prevent deletion of default category
         if (categoryToDelete.name === DEFAULT_CATEGORY) {
-          throw new Error('Cannot delete the default category');
+          throw refusal('Cannot delete the default category');
         }
 
         // That Category alone: every other stored entry stays, an entry that carries the same id included
@@ -788,10 +796,10 @@ export class StorageManager {
         const name = this.admitCategoryName(deleted.category.name);
 
         if (categoryWithId(storedCategories, deleted.category.id)) {
-          throw new Error(`Category "${name}" is already in the Library`);
+          throw refusal(`Category "${name}" is already in the Library`);
         }
         if (categoryNamed(storedCategories, name)) {
-          throw new Error(`Category with name "${name}" already exists`);
+          throw refusal(`Category with name "${name}" already exists`);
         }
 
         const restored: Category = { ...deleted.category, name };
@@ -1313,7 +1321,9 @@ export class StorageManager {
 
     const errorMessage = error instanceof Error ? error.message : String(error);
 
-    if (errorMessage.includes('QUOTA_EXCEEDED')) {
+    // Chrome's own refusal past its quota: a write that goes through unchecked, or one whose room
+    // another context took after the check, meets it (My-Prompt-Manager-khzm)
+    if (isQuotaRefusal(error)) {
       return new StorageError({
         type: 'STORAGE_QUOTA_EXCEEDED',
         message: 'Storage quota exceeded. Please delete some prompts to free up space.',

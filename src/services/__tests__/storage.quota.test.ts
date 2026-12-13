@@ -318,4 +318,138 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect((await storedBytes()) - before).toBe(storedSize(categories[0]) + 1);
     });
   });
+
+  // My-Prompt-Manager-khzm: the writes above that go through, and a checked write whose room another
+  // context took after the check, meet Chrome's own refusal. It must reach the user as a full storage
+  // (the StorageWarning), not as a generic failure that shows Chrome's message
+  describe("Chrome's own refusal of a write past its quota", () => {
+    /**
+     * What chrome.storage.local.set rejects with past QUOTA_BYTES, recorded from an extension page of
+     * the built extension (tests/e2e/storage/chrome-quota-refusal.spec.ts): Google Chrome 158 and
+     * Chromium 141, then Chromium 133 and 136. 'QUOTA_EXCEEDED' is the text read before them
+     */
+    const refusals = [
+      'Resource::kQuotaBytes quota exceeded',
+      'QUOTA_BYTES quota exceeded',
+      'QUOTA_EXCEEDED'
+    ];
+
+    /** Chrome refuses the next write with `message`, as it does past its quota */
+    const chromeRefusesTheNextWrite = (message: string): Error => {
+      const refusal = new Error(message);
+      vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(refusal);
+      return refusal;
+    };
+
+    /** The rejection a full storage gives: StorageWarning opens for its type */
+    const fullStorage = (refusal: Error) => ({
+      type: 'STORAGE_QUOTA_EXCEEDED',
+      message: 'Storage quota exceeded. Please delete some prompts to free up space.',
+      details: refusal
+    });
+
+    describe.each(refusals)('refused with "%s"', (message) => {
+      it('rejects a pin as a full storage, the Prompt left unpinned', async () => {
+        await chrome.storage.local.set({ prompts: [buildPrompt({ id: 'pin-me', title: 'Pin me' })] });
+        const before = await stored();
+        const refusal = chromeRefusesTheNextWrite(message);
+
+        await expect(storage.togglePinned('pin-me')).rejects.toMatchObject(fullStorage(refusal));
+
+        expect(await stored()).toEqual(before);
+      });
+
+      it('rejects a use counted as a full storage, the count left as it was', async () => {
+        await chrome.storage.local.set({ prompts: [buildPrompt({ id: 'used', title: 'Used', usageCount: 9 })] });
+        const before = await stored();
+        const refusal = chromeRefusesTheNextWrite(message);
+
+        await expect(storage.incrementUsageCount('used')).rejects.toMatchObject(fullStorage(refusal));
+
+        expect(await stored()).toEqual(before);
+      });
+
+      it('rejects a Category deletion as a full storage, the Category and its Prompts left as they were', async () => {
+        await chrome.storage.local.set({ prompts: library(), categories: [defaultCategory, work] });
+        const before = await stored();
+        const refusal = chromeRefusesTheNextWrite(message);
+
+        await expect(storage.deleteCategory('work')).rejects.toMatchObject(fullStorage(refusal));
+
+        expect(await stored()).toEqual(before);
+      });
+
+      // The quota check passed: another context (the service worker, another popup) filled Chrome
+      // storage between the check and the write
+      it('rejects a save that passed the quota check as a full storage, nothing written', async () => {
+        roomFor(10_000);
+        const before = await stored();
+        const refusal = chromeRefusesTheNextWrite(message);
+
+        await expect(storage.savePrompt({ title: 'Newcomer', content: 'Body', category: DEFAULT_CATEGORY }))
+          .rejects.toMatchObject(fullStorage(refusal));
+
+        expect(await stored()).toEqual(before);
+      });
+    });
+
+    // Review round 1 of My-Prompt-Manager-khzm: a refusal of the extension's own carries the user's
+    // Category name, which can hold Chrome's words. It stays the refusal it is, its message intact,
+    // never a full storage, nor a storage that is unavailable
+    describe("a refusal of the extension's own whose Category name holds Chrome's words", () => {
+      const named = (id: string, name: string): Category => ({ id, name });
+      const taken = (name: string) => ({
+        type: 'VALIDATION_ERROR',
+        message: `Category with name "${name}" already exists`
+      });
+
+      it.each(['quota exceeded', 'QUOTA_EXCEEDED', 'Api Quota Exceeded'])('refuses creating "%s", a name the Library holds in another case, as taken', async (name) => {
+        await chrome.storage.local.set({ categories: [defaultCategory, named('taken', name.toUpperCase())] });
+        const before = await stored();
+
+        await expect(storage.saveCategory({ name })).rejects.toMatchObject(taken(name));
+
+        expect(await stored()).toEqual(before);
+      });
+
+      it('refuses renaming Work to "Api quota exceeded", a name the Library holds, as taken', async () => {
+        await chrome.storage.local.set({ prompts: library(), categories: [defaultCategory, work, named('api', 'Api quota exceeded')] });
+        const before = await stored();
+
+        await expect(storage.updateCategory('work', { name: 'API QUOTA EXCEEDED' })).rejects.toMatchObject(taken('API QUOTA EXCEEDED'));
+
+        expect(await stored()).toEqual(before);
+      });
+
+      it('refuses the Undo of a deleted "Quota exceeded" when the Library holds that name again, as taken', async () => {
+        await chrome.storage.local.set({ categories: [defaultCategory, named('again', 'quota exceeded')] });
+        const deleted: DeletedCategory = { category: named('gone', 'Quota exceeded'), index: 1, movedPrompts: [] };
+        const before = await stored();
+
+        await expect(storage.restoreCategory(deleted)).rejects.toMatchObject(taken('Quota exceeded'));
+
+        expect(await stored()).toEqual(before);
+      });
+
+      it('refuses the Undo of a "Quota exceeded" still in the Library as already there', async () => {
+        const still = named('still', 'Quota exceeded');
+        await chrome.storage.local.set({ categories: [defaultCategory, still] });
+        const before = await stored();
+
+        await expect(storage.restoreCategory({ category: still, index: 1, movedPrompts: [] })).rejects.toMatchObject({
+          type: 'VALIDATION_ERROR',
+          message: 'Category "Quota exceeded" is already in the Library'
+        });
+
+        expect(await stored()).toEqual(before);
+      });
+
+      // The same misreading, by the other words handleStorageError looks for
+      it('refuses creating "storage API", a name the Library holds, as taken', async () => {
+        await chrome.storage.local.set({ categories: [defaultCategory, named('api', 'Storage API')] });
+
+        await expect(storage.saveCategory({ name: 'storage API' })).rejects.toMatchObject(taken('storage API'));
+      });
+    });
+  });
 });

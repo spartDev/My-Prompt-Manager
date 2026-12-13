@@ -5,12 +5,54 @@ import {
   checkQuotaAvailability,
   describeStorageUsage,
   formatBytes,
+  isQuotaRefusal,
   QUOTA_THRESHOLDS,
   storedSize,
   storedSizeWithEntry
 } from '../storageQuota';
 
 describe('StorageQuota Utils', () => {
+  // My-Prompt-Manager-khzm: what chrome.storage.local.set rejects with past QUOTA_BYTES, recorded from an
+  // extension page of the built extension (tests/e2e/storage/chrome-quota-refusal.spec.ts)
+  describe('isQuotaRefusal', () => {
+    it.each([
+      ['Chrome 141 and later (recorded on Google Chrome 158 and Chromium 141)', 'Resource::kQuotaBytes quota exceeded'],
+      ['Chrome 136 and before (recorded on Chromium 133 and 136)', 'QUOTA_BYTES quota exceeded'],
+      // Chrome builds each from "%s quota exceeded": this one is chrome.storage.sync's, never local's
+      ['the quota of one item, in the same form', 'Resource::kQuotaBytesPerItem quota exceeded'],
+      ['the text read before them', 'QUOTA_EXCEEDED'],
+      ['the text read before them, with a reason', 'QUOTA_EXCEEDED: Storage quota exceeded']
+    ])('reads the refusal of %s as a quota refusal', (_from, message) => {
+      expect(isQuotaRefusal(new Error(message))).toBe(true);
+      expect(isQuotaRefusal(message)).toBe(true);
+    });
+
+    it.each([
+      'storage API unavailable',
+      'IO error: 000003.log: Unable to create writable file (ChromeMethodBFE: 9::NewWritableFile::8)',
+      'Prompt with id 1 not found',
+      ''
+    ])('does not read "%s" as a quota refusal', (message) => {
+      expect(isQuotaRefusal(new Error(message))).toBe(false);
+    });
+
+    // Review round 1: Chrome's words inside a message that goes on, as a Category name the user typed
+    it.each([
+      'Category with name "quota exceeded" already exists',
+      'Category with name "QUOTA_EXCEEDED" already exists',
+      'Category "Api Quota Exceeded" is already in the Library',
+      'Resource::kQuotaBytes quota exceeded, then something else'
+    ])('does not read "%s", where Chrome\'s words do not end the message, as a quota refusal', (message) => {
+      expect(isQuotaRefusal(new Error(message))).toBe(false);
+    });
+
+    it('does not read an error with no message as a quota refusal', () => {
+      expect(isQuotaRefusal(undefined)).toBe(false);
+      expect(isQuotaRefusal(null)).toBe(false);
+      expect(isQuotaRefusal({})).toBe(false);
+    });
+  });
+
   describe('checkQuotaAvailability', () => {
     const totalQuota = 5 * 1024 * 1024; // 5MB
 
