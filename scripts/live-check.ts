@@ -864,23 +864,34 @@ interface RunningCase {
 export class ScriptTabs {
   private stopping = false;
   private readonly pages = new Set<Page>();
-  private readonly opening = new Set<Promise<Page>>();
+  /**
+   * The tabs the browser has not given yet, each until it is in pages, or closed when it came once
+   * the run was stopping (null)
+   */
+  private readonly opening = new Set<Promise<Page | null>>();
+  /** The closes of tabs no longer in pages that the browser has not ended yet */
+  private readonly closing = new Set<Promise<void>>();
   private current: RunningCase | null = null;
   /** The case under way when the run was stopped (stop) */
   private interrupted: RunningCase | null = null;
 
-  /** Opens a tab of the script's own. Refused once the run is stopping */
+  /** Opens a tab of the script's own. Refused once the run is stopping, and a tab that comes after is closed */
   async open(context: BrowserContext): Promise<Page> {
     if (this.stopping) {
       throw new Error('interrupted: no tab opened');
     }
-    const opening = context.newPage();
+    const opening = context.newPage().then(async (page) => {
+      this.pages.add(page);
+      if (!this.stopping) {
+        return page;
+      }
+      await this.close(page);
+      return null;
+    });
     this.opening.add(opening);
     try {
       const page = await opening;
-      this.pages.add(page);
-      if (this.stopping) {
-        await this.close(page);
+      if (!page) {
         throw new Error('interrupted: no tab opened');
       }
       return page;
@@ -889,10 +900,16 @@ export class ScriptTabs {
     }
   }
 
-  /** Closes a tab of the script's own */
+  /** Closes a tab of the script's own. Kept in closing until the browser has closed it, or refused to */
   async close(page: Page): Promise<void> {
     this.pages.delete(page);
-    await page.close().catch(() => undefined);
+    const closing = page.close().catch(() => undefined);
+    this.closing.add(closing);
+    try {
+      await closing;
+    } finally {
+      this.closing.delete(closing);
+    }
   }
 
   /** Records the case about to run in one of these tabs, on the Platform of this id. Refused once the run is stopping */
@@ -939,7 +956,6 @@ export class ScriptTabs {
       this.interrupted = running;
     }
     const note = await this.end();
-    await Promise.allSettled([...this.opening]);
     await this.closeAll();
     return running ? interruptedNote(running.id, running.caseId, note) : note;
   }
@@ -957,11 +973,14 @@ export class ScriptTabs {
   /**
    * Closes every tab the script opened, the case's included, whatever its cleanup is doing, and
    * opens none after it: the end of stop(), and what an interrupted run does when its cleanup
-   * outlives STOP_DEADLINE_MS
+   * outlives STOP_DEADLINE_MS. Ends once the browser has closed them all, the closes begun before
+   * included (a case's own, the stop's), and the tabs still opening once each has come and been
+   * closed (open): until then, a tab may still be open
    */
   async closeAll(): Promise<void> {
     this.stopping = true;
-    await Promise.allSettled([...this.pages].map((page) => this.close(page)));
+    const closes = [...this.pages].map((page) => this.close(page));
+    await Promise.allSettled([...closes, ...this.closing, ...this.opening]);
   }
 }
 
@@ -1220,11 +1239,11 @@ export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], 
   // The first call's writes: a later call waits for them, as the deadline does for main's under way
   let reporting: Promise<void> | null = null;
   const report = (note: string, end: StopEnd): Promise<void> => {
-    reporting ??= (async () => {
+    if (!reporting) {
       const lines = interruptedLines(results, note, end);
-      await written(io.stderr, lines.stderr);
-      await written(io.stdout, lines.stdout);
-    })();
+      // Both started at once, the Interrupted line first: a stderr that takes nothing holds back no stdout line
+      reporting = Promise.all([written(io.stderr, lines.stderr), written(io.stdout, lines.stdout)]).then(() => undefined);
+    }
     return reporting;
   };
   for (const signal of STOP_SIGNALS) {

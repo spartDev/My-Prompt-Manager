@@ -616,6 +616,85 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     await vi.advanceTimersByTimeAsync(1);
     expect(exit).toHaveBeenCalledWith(130);
   });
+
+  it.each([
+    ['the stop\'s own', false],
+    ['the case\'s own, begun once the case ended', true]
+  ] as const)('says at the deadline that the script\'s tabs may still be open while %s close of a tab has not ended', async (_origin, closedByCase) => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    // The keys end and the field is emptied, but the browser never closes the tab
+    const { tabs, tab } = await caseCutShort([], { answers: false });
+    if (closedByCase) {
+      // As checkPlatform ends a case: its cleanup, then its tab's close
+      await tabs.end();
+      void tabs.close(tab);
+    }
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+  });
+
+  it('writes the lines of the Platforms checked whole to stdout at the deadline while stderr takes nothing, the Interrupted line first', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort([], { keysEnd: false });
+    const signals = new EventEmitter();
+    // A stderr whose reader never reads: each write is kept, and none ends
+    const stderr = { on: () => stderr, write: (text: string) => { events.push(`stderr: ${text}`); return false; } } as unknown as NodeJS.WritableStream;
+    const exit = vi.fn((code: number) => { events.push(`exit ${String(code)}`); });
+    stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr, exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_WRITE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the cleanup took more than 15 s; the script's tabs are closed${FROZEN_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`,
+      'exit 130'
+    ]);
+  });
+
+  it('waits at the deadline, DEADLINE_CLOSE_MS at most, for a tab still opening: says it may still be open, and closes it once it opens', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    let answer = (_page: Page): void => undefined;
+    const late = { close: vi.fn(() => Promise.resolve()) } as unknown as Page;
+    // A browser that gives the new tab only after the deadline
+    const context = { newPage: () => new Promise<Page>((resolve) => { answer = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    const opened = tabs.open(context).then(() => 'opened', (err: unknown) => (err instanceof Error ? err.message : String(err)));
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS - 1);
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+
+    // The tab comes at last: closed, never given to a case
+    answer(late);
+    await expect(opened).resolves.toBe('interrupted: no tab opened');
+    expect(late.close).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('requireBuild', () => {
