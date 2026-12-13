@@ -179,18 +179,26 @@ describe('DataStorageSection Import busy', () => {
 // My-Prompt-Manager-c6ao: the browser fires no change event when the file chosen is the one the input
 // already holds, so the input is emptied as soon as a file is chosen, and the same file chosen again
 // after a failure is read and checked again. user-event's upload skips the change event as the browser
-// does. Real timers: under Vitest's fake timers, Testing Library's async wrapper never resolves an upload
+// does
 describe('DataStorageSection Import, the same file chosen again', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it('an invalid file chosen twice in a row: "Import failed" both times, then the idle Import', async () => {
-    const user = userEvent.setup();
+    // The failure's hold runs on Vitest's clock, which the test moves by exactly RETRY_FAILURE_HOLD_MS: a
+    // loaded machine cannot make it late (My-Prompt-Manager-qxwm). shouldAdvanceTime: the clock follows
+    // real time as well, or Testing Library's async wrapper, which ends each user-event action on a
+    // setTimeout of 0, never resolves the upload
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: (ms) => { vi.advanceTimersByTime(ms); } });
     const onImport = vi.fn(() => Promise.resolve<BusyResult>(undefined));
     const { fileInput, importButton, onShowToast } = renderImport(onImport);
     const invalid = backupFile('not a backup');
 
     for (const attempt of [1, 2]) {
       await user.upload(fileInput, invalid);
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
 
-      await waitFor(() => { expect(onShowToast, `attempt ${String(attempt)}`).toHaveBeenCalledTimes(attempt); });
+      expect(onShowToast, `attempt ${String(attempt)}`).toHaveBeenCalledTimes(attempt);
       expect(onShowToast).toHaveBeenLastCalledWith('Import failed', 'error', { sub: 'Invalid JSON format. Please select a valid backup file.' });
       expect(importButton).toHaveAccessibleName('Import');
     }

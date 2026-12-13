@@ -68,9 +68,9 @@ describe('Content Script Compatibility Tests', () => {
     (chromeMock.storage.local.get as Mock).mockResolvedValue({ prompts: defaultCompatibilityPrompts });
     (chromeMock.storage.local.set as Mock).mockResolvedValue(undefined);
     (globalThis as any).chrome = chromeMock;
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
@@ -447,24 +447,8 @@ describe('Content Script Compatibility Tests', () => {
     });
   });
 
+  // What the start costs a page is measured against a baseline of the same run, in performance.test.ts (Cost)
   describe('Performance Regression Tests', () => {
-    it('should not significantly impact page load time', async () => {
-      setupDOMForPlatform('https://example.com/');
-
-      const startTime = performance.now();
-
-      injectCSS();
-      injector = new PromptLibraryInjector();
-
-      await new Promise(resolve => setTimeout(resolve, 100));
-
-      const endTime = performance.now();
-      const loadTime = endTime - startTime;
-
-      // Should load quickly (less than 200ms for basic initialization)
-      expect(loadTime).toBeLessThan(200);
-    });
-
     it('should have minimal memory footprint', async () => {
       setupDOMForPlatform('https://example.com/');
 

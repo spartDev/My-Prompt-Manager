@@ -10,8 +10,7 @@ describe('PromptManager - Working Tests', () => {
   let storageManagerMock: StorageManagerMock;
 
   const mockCategories = [
-    { id: '1', name: DEFAULT_CATEGORY },
-    { id: '2', name: 'Test Category', color: '#FF0000' }
+    { id: '1', name: DEFAULT_CATEGORY }
   ];
 
   // The Prompt the edit tests change: StorageManager.updatePrompt looks it up through getPrompts
