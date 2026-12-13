@@ -371,10 +371,10 @@ describe('scrubStored (the upgrade pass)', () => {
     });
 
     it('only cleans a name that merely resembles a merged one', () => {
-      const lookalike = { ...entry, category: 'wo\u{200B}rk' };
+      const resembling = { ...entry, category: 'wo\u{200B}rk' };
       const clean = { ...entry, category: 'work' };
 
-      expect(scrubStored([lookalike], renames)).toEqual({ changed: true, entries: [clean] });
+      expect(scrubStored([resembling], renames)).toEqual({ changed: true, entries: [clean] });
       expect(scrubStored([clean], renames)).toEqual({ changed: false, entries: [clean] });
     });
   });

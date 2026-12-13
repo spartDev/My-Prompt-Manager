@@ -1,9 +1,9 @@
 # Privacy Policy for My Prompt Manager
 
 **Effective Date:** 24/08/2025  
-**Last Updated:** 26/11/2026
+**Last Updated:** 08/12/2026
 
-This policy describes My Prompt Manager 2.0.0: what the extension stores, where, for how long, and what can leave your device. Every statement in it can be checked in the source code (see [Check it yourself](#check-it-yourself)).
+This policy describes My Prompt Manager 2.0.0 and 2.0.1: what the extension stores, where, for how long, and what can leave your device. Every statement in it can be checked in the source code (see [Check it yourself](#check-it-yourself)).
 
 ## In short
 
@@ -42,7 +42,7 @@ Analytics counts only the entries of the last 30 days. It is computed on your de
 
 ### How long the usage history is kept
 
-Entries older than 30 days stay in storage until an insertion made while the history holds 9,000 entries or more removes them; older entries then pile up again until the history holds 9,000 once more. From the version after 2.0.0, entries older than 30 days are removed at each insertion, at each Chrome start and on each update; between those moments an entry can stay past 30 days. The history never holds more than 10,000 entries: when it would, the oldest go first. Deleting a Prompt does not remove its entries. **Clear history** in Analytics removes the whole history at once, older entries included, but Analytics offers it only while the last 30 days have entries; **Clear All Data** in Settings, which deletes your Library too, always removes it.
+Up to 2.0.0, entries older than 30 days stay in storage until an insertion made while the history holds 9,000 entries or more removes them; older entries then pile up again until the history holds 9,000 once more. From 2.0.1, entries older than 30 days are removed at each insertion, at each Chrome start and on each update; between those moments an entry can stay past 30 days. The history never holds more than 10,000 entries: when it would, the oldest go first. Deleting a Prompt does not remove its entries. **Clear history** in Analytics removes the whole history at once, older entries included, but Analytics offers it only while the last 30 days have entries; **Clear All Data** in Settings, which deletes your Library too, always removes it.
 
 ## Element picker
 
@@ -100,7 +100,7 @@ My Prompt Manager applies these requirements to all the data it handles, whether
   - It reads the addresses of your tabs, through the `tabs` permission: each time a tab loads a page, to decide whether to add the extension's script to it, and for the other uses that `tabs` lists under [Permissions](#permissions), such as sending a change of theme to the tabs that show a Platform or a site you added. To offer the site you are on when you add one, it also reads the title of the tab you are on.
   - It reads the structure of the pages it works on, to find the chat box and place the Prompts button; the text in the chat box and the keys you press in it, to notice `//`, to check that an Insertion went in and to put your earlier text back on Undo; and, when you use the Element picker, what it describes of the element you click.
   - It keeps, in Chrome's local storage, the addresses of your Custom sites and of the sites you allowed; the Element picker's description of the element you picked, with the full address of the page; the usage history, which holds for each insertion the Prompt's ID (not its text), its Category, the Platform or the Custom site's address, and the time, and which Analytics reads; and each Prompt's use count and last use, which Most Used and Recent show you. In Chrome's session storage, until Chrome closes, it keeps short-lived state, such as where the Prompts button was placed in each open tab of a Platform (see [Chrome's session storage](#chromes-session-storage)).
-  - When an error happens on a site, the extension's script writes it in the browser's console on your device, with the address of the page and the first 100 characters of your browser's user agent, so that you can see what went wrong. In Debug mode it writes more messages there, with the address of the page. In this version, as in the earlier ones, a site can also turn Debug mode on, by setting `prompt-library-debug` to `true` in its own localStorage, and Debug mode is always on at `localhost`. From the version after 2.0.0, only the Debug mode switch in Settings turns it on, and no site can.
+  - When an error happens on a site, the extension's script writes it in the browser's console on your device, with the address of the page and the first 100 characters of your browser's user agent, so that you can see what went wrong. In Debug mode it writes more messages there, with the address of the page. Up to 2.0.0, a site can also turn Debug mode on, by setting `prompt-library-debug` to `true` in its own localStorage, and Debug mode is always on at `localhost`. From 2.0.1, only the Debug mode switch in Settings turns Debug mode on, and no site can.
 - **Allowed transfer.** The extension transfers no data to the developer: it has no account and no server, and makes no network request of its own (see [Network](#network)). Apart from what you export yourself, and from the fact that the extension is installed, which any website can detect (see [Any site you visit](#any-site-you-visit)), data reaches a third party only on a site where you use the extension, and only for its single purpose: a Prompt you insert goes into that site's chat box, where the site handles it as anything you type there. Because the extension works inside the site's page, that site's own scripts can also read what the extension shows or keeps there, such as the titles and Categories of your Prompts while the Prompt selector is open, what you type in its search field, a Prompt's whole text while you fill in its Variables, and the Element picker's log in that page's session storage (see [The chat sites](#the-chat-sites) and [The page's own session storage](#the-pages-own-session-storage)); the extension does not send it to them. A Prompt you copy, a Share code, a configuration code or a Backup file goes only where you put it (see [Share codes, configuration codes and Backup files](#share-codes-configuration-codes-and-backup-files)).
 - **No advertising.** The extension does not use or transfer your data for personalized, re-targeted or interest-based advertising, and shows no ads.
 - **No human reading.** The developer receives no data from the extension, so no one at the developer reads your data.
@@ -179,9 +179,9 @@ The extension's source code is public: https://github.com/spartDev/My-Prompt-Man
 | The Prompt selector, drawn inside the site's page | `src/content/selector/controller.ts` |
 | The Library and preferences in `chrome.storage.local` | `src/services/storage.ts` |
 | The Site settings and Custom sites | `src/services/siteSettings.ts` |
-| What the script writes to the browser's console, and what turns Debug mode on (`isDebugMode`) | `src/content/utils/logger.ts` (for 2.0.0, at the `v2.0.0` tag) |
+| What the script writes to the browser's console, and what turns Debug mode on (`isDebugMode`) | `src/content/utils/logger.ts` (for 2.0.1, at the `v2.0.1` tag; for 2.0.0, at the `v2.0.0` tag) |
 | The Prompts button's placement on the Platforms | `src/services/iconPlacementRepairs.ts` |
-| The usage history, and how long it is kept | `src/services/UsageTracker.ts` (for 2.0.0, at the `v2.0.0` tag) |
+| The usage history, and how long it is kept | `src/services/UsageTracker.ts`, `src/background/background.ts` (`removeExpiredUsage`) (for 2.0.1, at the `v2.0.1` tag; for 2.0.0, `UsageTracker.ts` at the `v2.0.0` tag) |
 | The Element picker and its description of an element | `src/content/modules/element-picker.ts`, `src/content/utils/element-fingerprint.ts` |
 | Share codes and configuration codes | `src/services/promptEncoder.ts`, `src/services/configurationEncoder.ts` |
 | Backup files | `src/components/settings/DataStorageSection.tsx` |

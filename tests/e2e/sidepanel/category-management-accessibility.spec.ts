@@ -157,11 +157,13 @@ test.describe('Category Manager - Keyboard Navigation and Accessibility', () => 
 
       await categories.fillSheetName('Test Category');
       await expect(create).not.toHaveAttribute('aria-disabled');
-      await expect(create).toHaveCSS('opacity', '1');
+      await expect(create).toHaveClass(/(^|\s)bg-accent(\s|$)/);
 
+      // Unavailable by its colors, never an opacity, which would dim its focus ring (DESIGN_GUIDELINES, Unavailable State)
       await categories.fillSheetName('');
       await expect(create).toHaveAttribute('aria-disabled', 'true');
-      await expect(create).toHaveCSS('opacity', '0.45');
+      await expect(create).toHaveClass(/(^|\s)bg-accent-unavailable(\s|$)/);
+      await expect(create).toHaveCSS('opacity', '1');
     });
 
     test('should preserve category manager state during operations', async ({ page, storage, extensionId }) => {

@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 
-import { promptsOf, tabsOf, variableCount } from '../selectorData';
+import { NEAR_MISS_CATEGORY_NAMES } from '../../../test/helpers/category-names';
+import { categoryTabKey, promptsOf, tabsOf, variableCount } from '../selectorData';
 
 import { ids, library, prompt } from './selector.fixtures';
 
@@ -52,6 +53,16 @@ describe('Prompts of a tab', () => {
   it('a Category lists its Prompts, Pinned first', () => {
     expect(ids(promptsOf(library, 'category:Home', ''))).toEqual(['p2', 'p4']);
     expect(promptsOf(library, 'category:Empty', '')).toEqual([]);
+  });
+
+  it('each tab of the near-miss Category names lists only its own Prompt, by exact name', () => {
+    const nearMissLibrary = {
+      prompts: NEAR_MISS_CATEGORY_NAMES.map((name, i) => prompt(`p-${String(i)}`, { category: name })),
+      categories: NEAR_MISS_CATEGORY_NAMES.map(name => ({ name }))
+    };
+
+    expect(NEAR_MISS_CATEGORY_NAMES.map(name => ids(promptsOf(nearMissLibrary, categoryTabKey(name), ''))))
+      .toEqual(NEAR_MISS_CATEGORY_NAMES.map((_, i) => [`p-${String(i)}`]));
   });
 
   it('a search looks in the whole Library, whatever the tab, in title, content and Category', () => {

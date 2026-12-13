@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_CATEGORY } from '../../types';
+import { DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { AdmissionRefusedError } from '../promptAdmission';
 import { StorageManager } from '../storage';
 
@@ -13,6 +13,40 @@ describe('StorageManager Admission', () => {
 
   const storedPrompts = async (): Promise<unknown> => (await chrome.storage.local.get('prompts')).prompts;
   const storedCategories = async (): Promise<unknown> => (await chrome.storage.local.get('categories')).categories;
+
+  /** What restoring a Backup's Prompts did: the Prompts restored, and the ids Admission refused */
+  interface Restored {
+    imported: Prompt[];
+    refused: string[];
+  }
+
+  /** Restores a Backup's Prompts through importPrompts, the route SettingsView takes, in one batch */
+  const restoreInOneBatch = async (prompts: readonly Prompt[]): Promise<Restored> => {
+    const restored: Restored = { imported: [], refused: [] };
+    await storageManager.importPrompts(prompts, {
+      imported: (prompt) => { restored.imported.push(prompt); },
+      refused: (prompt) => { restored.refused.push(prompt.id); }
+    });
+    return restored;
+  };
+
+  /**
+   * The two ways a Backup's Prompts go through importPrompts: one Prompt at a time, each a Backup of
+   * its own whose restore reads the Library again; in one batch, which keeps the Library it read,
+   * its Categories included, from one Prompt to the next (My-Prompt-Manager-2vxm).
+   */
+  const RESTORE_ROUTES: readonly [string, (prompts: readonly Prompt[]) => Promise<Restored>][] = [
+    ['one Prompt at a time, each a Backup of its own', async (prompts) => {
+      const restored: Restored = { imported: [], refused: [] };
+      for (const prompt of prompts) {
+        const alone = await restoreInOneBatch([prompt]);
+        restored.imported.push(...alone.imported);
+        restored.refused.push(...alone.refused);
+      }
+      return restored;
+    }],
+    ['in one batch', restoreInOneBatch]
+  ];
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -115,7 +149,7 @@ describe('StorageManager Admission', () => {
     });
   });
 
-  describe('importPrompt (Backup restore)', () => {
+  describe('importPrompts (Backup restore)', () => {
     const backed = {
       id: 'b1',
       title: 'Restored',
@@ -128,13 +162,29 @@ describe('StorageManager Admission', () => {
     };
 
     it('admits a new Prompt, keeping its id, usage and timestamps', async () => {
-      const imported = await storageManager.importPrompt({
+      const { imported: [imported] } = await restoreInOneBatch([{
         ...backed,
         title: ' Restored\u{200B} ',
         content: '  <example>x</example>\n'
-      });
+      }]);
 
       expect(imported).toEqual({ ...backed, content: '  <example>x</example>\n' });
+      expect(await storedPrompts()).toEqual([imported]);
+    });
+
+    // Admission removes Hidden characters and nothing else: the content keeps its spaces, tabs and line breaks
+    it.each<[string, (typeof backed)[]]>([
+      ['a new Prompt', []],
+      ['a Prompt that replaces one of the Library', [{ ...backed, content: 'Old body' }]]
+    ])('removes the Hidden characters from the content of %s and keeps the rest Verbatim', async (_case, library) => {
+      await chrome.storage.local.set({ prompts: library });
+
+      const { imported: [imported] } = await restoreInOneBatch([{
+        ...backed,
+        content: '  Use <example>\u{200B}x</example>\u{FEFF};\r\n\treply\u{202E}\n\n'
+      }]);
+
+      expect(imported.content).toBe('  Use <example>x</example>;\r\n\treply\n\n');
       expect(await storedPrompts()).toEqual([imported]);
     });
 
@@ -144,7 +194,7 @@ describe('StorageManager Admission', () => {
       });
       const { usageCount: _count, lastUsedAt: _last, createdAt: _created, ...legacy } = backed;
 
-      const imported = await storageManager.importPrompt({ ...legacy, title: 'New' } as typeof backed);
+      const { imported: [imported] } = await restoreInOneBatch([{ ...legacy, title: 'New' } as typeof backed]);
 
       expect(imported).toEqual({
         ...backed,
@@ -160,7 +210,7 @@ describe('StorageManager Admission', () => {
     it("takes the Backup's own usage over the stored one when the Backup has it", async () => {
       await chrome.storage.local.set({ prompts: [{ ...backed, title: 'Old', usageCount: 7, lastUsedAt: 900 }] });
 
-      const imported = await storageManager.importPrompt({ ...backed, usageCount: 2, lastUsedAt: 50 });
+      const { imported: [imported] } = await restoreInOneBatch([{ ...backed, usageCount: 2, lastUsedAt: 50 }]);
 
       expect(imported).toMatchObject({ usageCount: 2, lastUsedAt: 50 });
     });
@@ -168,7 +218,7 @@ describe('StorageManager Admission', () => {
     it('fills in missing usage with defaults for a Prompt that replaces nothing', async () => {
       const { usageCount: _count, lastUsedAt: _last, ...legacy } = backed;
 
-      const imported = await storageManager.importPrompt(legacy as typeof backed);
+      const { imported: [imported] } = await restoreInOneBatch([legacy as typeof backed]);
 
       // an unused Prompt was last used when it was created
       expect(imported).toMatchObject({ usageCount: 0, lastUsedAt: 5 });
@@ -177,27 +227,35 @@ describe('StorageManager Admission', () => {
     it('stamps updatedAt with the current time when it replaces an existing Prompt', async () => {
       await chrome.storage.local.set({ prompts: [{ ...backed, title: 'Old', updatedAt: 1 }] });
 
-      const imported = await storageManager.importPrompt({ ...backed, title: 'New\u{200B}' });
+      const { imported: [imported] } = await restoreInOneBatch([{ ...backed, title: 'New\u{200B}' }]);
 
       expect(imported).toEqual({ ...backed, title: 'New', updatedAt: Date.now() });
       expect(await storedPrompts()).toEqual([imported]);
     });
 
-    it('refuses an over-limit Prompt, so the restore can skip and report it', async () => {
-      const before = await storedPrompts();
+    it.each([
+      ['over the limit', 'x'.repeat(20_001), 'too_long'],
+      ['empty', ' \n ', 'empty']
+    ])('refuses a Prompt whose content is %s, skipping and reporting it, and restores the next one', async (_case, content, reason) => {
+      const imported: Prompt[] = [];
+      const refused: { id: string; error: AdmissionRefusedError }[] = [];
 
-      await expect(storageManager.importPrompt({ ...backed, content: 'x'.repeat(20_001) })).rejects.toBeInstanceOf(
-        AdmissionRefusedError
-      );
+      await storageManager.importPrompts([{ ...backed, id: 'b1', content }, { ...backed, id: 'b2' }], {
+        imported: (prompt) => { imported.push(prompt); },
+        refused: (prompt, error) => { refused.push({ id: prompt.id, error }); }
+      });
 
-      expect(await storedPrompts()).toEqual(before);
+      expect(refused).toEqual([{ id: 'b1', error: expect.any(AdmissionRefusedError) }]);
+      expect(refused[0].error).toMatchObject({ errors: { content: { reason } } });
+      expect(imported).toEqual([{ ...backed, id: 'b2' }]);
+      expect(await storedPrompts()).toEqual(imported);
     });
 
     it('rejects something that is not a Prompt', async () => {
-      await expect(storageManager.importPrompt({ title: 'No id' } as never)).rejects.toThrow(/id, title or content/);
+      await expect(restoreInOneBatch([{ title: 'No id' } as never])).rejects.toThrow(/id, title or content/);
     });
 
-    describe('its Category, which the Library may spell differently', () => {
+    describe.each(RESTORE_ROUTES)('its Category, which the Library may spell differently, restored %s', (_route, restore) => {
       beforeEach(async () => {
         await chrome.storage.local.set({
           categories: [
@@ -211,27 +269,27 @@ describe('StorageManager Admission', () => {
         ['a different case', 'work'],
         ['a different case once admitted', ' WORK\u{200B} ']
       ])('takes the stored spelling when the Backup names it in %s, without counting as an edit', async (_case, category) => {
-        const imported = await storageManager.importPrompt({ ...backed, category });
+        const { imported: [imported] } = await restore([{ ...backed, category }]);
 
         expect(imported).toEqual({ ...backed, category: 'Work' });
         expect(await storedPrompts()).toEqual([imported]);
       });
 
       it('leaves an exact match as it is', async () => {
-        expect(await storageManager.importPrompt({ ...backed, category: 'Work' })).toEqual({ ...backed, category: 'Work' });
+        expect(await restore([{ ...backed, category: 'Work' }])).toEqual({ imported: [{ ...backed, category: 'Work' }], refused: [] });
       });
 
       it('reads the Categories as stored, without creating the default Category', async () => {
         await chrome.storage.local.set({ categories: [{ id: 'c1', name: 'Work' }] });
 
-        await storageManager.importPrompt({ ...backed, category: 'work' });
+        await restore([{ ...backed, category: 'work' }]);
 
         expect(await storedCategories()).toEqual([{ id: 'c1', name: 'Work' }]);
       });
     });
 
     // My-Prompt-Manager-cx9: every stored Prompt names an existing Category
-    describe('its Category, when neither the Backup nor the Library has it', () => {
+    describe.each(RESTORE_ROUTES)('its Category, when neither the Backup nor the Library has it, restored %s', (_route, restore) => {
       beforeEach(async () => {
         await chrome.storage.local.set({
           categories: [
@@ -243,7 +301,7 @@ describe('StorageManager Admission', () => {
       });
 
       it('creates it from the name, without a colour, in the same atomic write as the Prompt', async () => {
-        const imported = await storageManager.importPrompt({ ...backed, category: 'Play' });
+        const { imported: [imported] } = await restore([{ ...backed, category: 'Play' }]);
 
         expect(imported).toEqual({ ...backed, category: 'Play' });
         expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
@@ -258,17 +316,17 @@ describe('StorageManager Admission', () => {
       });
 
       it('creates it from the admitted name', async () => {
-        const imported = await storageManager.importPrompt({ ...backed, category: ' Play\u{200B} ' });
+        const { imported: [imported] } = await restore([{ ...backed, category: ' Play\u{200B} ' }]);
 
         expect(imported.category).toBe('Play');
         expect(await storedCategories()).toContainEqual({ id: expect.any(String), name: 'Play' });
       });
 
       it('creates it once when two Prompts name it, the second in another case', async () => {
-        await storageManager.importPrompt({ ...backed, id: 'b1', category: 'Play' });
-        const second = await storageManager.importPrompt({ ...backed, id: 'b2', category: 'play' });
+        const { imported } = await restore([{ ...backed, id: 'b1', category: 'Play' }, { ...backed, id: 'b2', category: 'play' }]);
 
-        expect(second.category).toBe('Play');
+        expect(imported.map((prompt) => prompt.category)).toEqual(['Play', 'Play']);
+        expect(await storedPrompts()).toEqual(imported);
         expect(await storedCategories()).toEqual([
           { id: 'default', name: DEFAULT_CATEGORY },
           { id: 'c1', name: 'Work' },
@@ -279,7 +337,7 @@ describe('StorageManager Admission', () => {
       it('puts the default Category first when it is the one missing, as getCategories does', async () => {
         await chrome.storage.local.set({ categories: [{ id: 'c1', name: 'Work' }] });
 
-        await storageManager.importPrompt({ ...backed, category: DEFAULT_CATEGORY });
+        await restore([{ ...backed, category: DEFAULT_CATEGORY }]);
 
         expect(await storedCategories()).toEqual([
           { id: expect.any(String), name: DEFAULT_CATEGORY },
@@ -294,16 +352,29 @@ describe('StorageManager Admission', () => {
         const categories = [{ id: 'default', name: DEFAULT_CATEGORY }, null, 'text', { id: 7 }, { id: 'c1', name: 'Work' }];
         await chrome.storage.local.set({ categories });
 
-        expect(await storageManager.importPrompt({ ...backed, category })).toEqual({ ...backed, category });
+        expect(await restore([{ ...backed, category }])).toEqual({ imported: [{ ...backed, category }], refused: [] });
         expect(await storedCategories()).toEqual([...categories, ...added]);
       });
 
       it('creates nothing when the Prompt is refused', async () => {
-        await expect(
-          storageManager.importPrompt({ ...backed, category: 'Play', content: 'x'.repeat(20_001) })
-        ).rejects.toBeInstanceOf(AdmissionRefusedError);
+        expect(await restore([{ ...backed, category: 'Play', content: 'x'.repeat(20_001) }])).toEqual({ imported: [], refused: ['b1'] });
 
         expect(chrome.storage.local.set).not.toHaveBeenCalled();
+      });
+
+      it('creates it after a refused Prompt that names it, for the next Prompt that does', async () => {
+        const { imported, refused } = await restore([
+          { ...backed, id: 'b1', category: 'Play', content: 'x'.repeat(20_001) },
+          { ...backed, id: 'b2', category: 'play' }
+        ]);
+
+        expect(refused).toEqual(['b1']);
+        expect(imported).toEqual([{ ...backed, id: 'b2', category: 'play' }]);
+        expect(await storedCategories()).toEqual([
+          { id: 'default', name: DEFAULT_CATEGORY },
+          { id: 'c1', name: 'Work' },
+          { id: expect.any(String), name: 'play' }
+        ]);
       });
     });
   });
@@ -581,7 +652,8 @@ describe('StorageManager Admission', () => {
     });
   });
 
-  describe('a whole Backup restored one item at a time, as SettingsView does', () => {
+  // SettingsView restores the Backup's Categories one at a time, then its Prompts in one batch
+  describe.each(RESTORE_ROUTES)('a whole Backup restored, its Categories one at a time and its Prompts %s', (_route, restore) => {
     const prompt = (id: string, category: string) => ({
       id,
       title: `Title ${id}`,
@@ -599,8 +671,7 @@ describe('StorageManager Admission', () => {
     ])('ends with one Category and every Prompt naming it (%s)', async (_case, [first, second], kept) => {
       await storageManager.importCategory({ id: 'c1', name: first });
       await storageManager.importCategory({ id: 'c2', name: second });
-      await storageManager.importPrompt(prompt('p1', first));
-      await storageManager.importPrompt(prompt('p2', second));
+      await restore([prompt('p1', first), prompt('p2', second)]);
 
       expect(await storedCategories()).toEqual([{ id: 'default', name: DEFAULT_CATEGORY }, { id: 'c1', name: kept }]);
       expect(await storedPrompts()).toEqual([prompt('p1', kept), prompt('p2', kept)]);
@@ -612,7 +683,7 @@ describe('StorageManager Admission', () => {
         ((await storedCategories()) as { name: string }[]).map((category) => category.name);
 
       it('has no categories section', async () => {
-        await storageManager.importPrompt(prompt('p1', 'Play'));
+        await restore([prompt('p1', 'Play')]);
 
         expect(await storedPrompts()).toEqual([prompt('p1', 'Play')]);
         expect(await categoryNames()).toEqual([DEFAULT_CATEGORY, 'Play']);
@@ -620,9 +691,7 @@ describe('StorageManager Admission', () => {
 
       it('lists Categories but omits one its Prompts name, also spelled differently or with a Hidden character', async () => {
         await storageManager.importCategory({ id: 'c1', name: 'Work' });
-        await storageManager.importPrompt(prompt('p1', 'Work'));
-        await storageManager.importPrompt(prompt('p2', 'Play'));
-        await storageManager.importPrompt(prompt('p3', ' play\u{200B} '));
+        await restore([prompt('p1', 'Work'), prompt('p2', 'Play'), prompt('p3', ' play\u{200B} ')]);
 
         expect(await storedPrompts()).toEqual([prompt('p1', 'Work'), prompt('p2', 'Play'), prompt('p3', 'Play')]);
         expect(await categoryNames()).toEqual([DEFAULT_CATEGORY, 'Work', 'Play']);

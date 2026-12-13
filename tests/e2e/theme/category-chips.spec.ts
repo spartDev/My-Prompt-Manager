@@ -13,6 +13,7 @@ import { PRESET_COLORS } from '../../../src/constants/colors';
 import type { Category, Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
+import { animationsDone } from '../utils/animations';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SIDEPANEL_URL = 'src/sidepanel.html';
@@ -119,7 +120,9 @@ test.describe('Category chips follow the chip rule', () => {
       await openLibrary(page, storage, extensionId, theme);
       // Tall enough to show all six cards, the former preset (Navy) included
       await page.setViewportSize({ width: 400, height: 1450 });
-      await page.screenshot({ path: `${SCREENSHOT_DIR}/library-chips-${theme}.png` });
+      // The cards rise in one after the other: every one at rest, not caught mid-entrance
+      await animationsDone(page);
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/library-chips-${theme}.png`, animations: 'disabled' });
 
       await page.setViewportSize({ width: 400, height: 600 });
       const categoriesView = new CategoryManagerPage(page);

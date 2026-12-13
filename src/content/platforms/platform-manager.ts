@@ -296,7 +296,7 @@ export class PlatformManager {
     }
 
     const allSelectors: string[] = [];
-    // On a built-in Platform, the composer is a textarea or an editable element: a catch-all
+    // On a built-in Platform, the input field is a textarea or an editable element: a catch-all
     // selector (`input[type="text"]`, `[class*="input"]`) matched a search box or a sidebar row on
     // its pages without a composer (seen on 2026-11-18). A custom site keeps every catch-all
     const fieldOfPlatform = getPlatformByHostname(this.hostname)

@@ -4,12 +4,17 @@ This directory contains comprehensive CI/CD workflows for the Chrome Extension p
 
 ## 🚨 Quality Gate Enforcement
 
-All workflows enforce the **MANDATORY** requirements from `CLAUDE.md`:
+The pull request checks (`pr-checks.yml`) run:
+- ✅ **TypeScript strict type checking** (`npm run typecheck`)
 - ✅ **Zero tolerance** for linting errors (`npm run lint`)
-- ✅ **All tests must pass** (`npm test`)
-- ✅ **Build verification** for Chrome extension
-- ✅ **Security scanning** with `npm audit`
+- ✅ **All tests must pass** (on each Node version of the job graph below: `npm run test:coverage` on 22.x, `npm test` on the others, so Vitest runs once per version)
+- ✅ **Coverage threshold** (`npm run test:coverage`, on the one Node version the job graph below gives it)
+- ✅ **Build verification** for Chrome extension (`npm run build`, `npm run package`)
+- ✅ **Playwright end-to-end suite** must pass (`npm run test:e2e`)
+- ✅ **Security scanning** with `npm audit` (`node scripts/audit.mjs`), dependency review and the manifest check
 - ✅ **Workflow files pass zizmor** (`uvx zizmor .github/workflows`)
+
+Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not run them: `npm run lint:changed`, and `npm run live:check` for a change to `src/content`.
 
 ## 📋 Available Workflows
 
@@ -23,17 +28,25 @@ All workflows enforce the **MANDATORY** requirements from `CLAUDE.md`:
 📦 Dependencies & Setup (setup)
 ├── 📘 TypeScript Type Checking (type-check)          npm run typecheck
 │   ├── 🧹 Code Quality & Linting (lint)              npm run lint
-│   └── 🧪 Test Suite & Coverage (test)               npm test, Node 22.x and 24.x
-│       │                                             (coverage on 22.x)
+│   └── 🧪 Test Suite & Coverage (test)               Node 22.x: npm run test:coverage
+│       │                                             Node 24.x: npm test
 │       └── after type-check, lint and test:
-│           ├── 🏗️ Build Verification (build)         npm run build, npm run package
-│           └── 🎯 End-to-End Tests (e2e)             npm run test:e2e (Playwright, ~10 min)
+│           └── 🏗️ Build Verification (build)         npm run build, npm run package
+├── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard)            npm run test:e2e -- --shard=i/3, side by
+│   │                                                 side (~5 min each), each uploads its
+│   │                                                 blob report; needs only Setup, so they
+│   │                                                 run beside type check, lint and the
+│   │                                                 unit tests
+│   └── 🎯 End-to-End Tests (e2e)                     merges the 3 blob reports into one HTML
+│                                                     report (playwright-report artifact), fails
+│                                                     unless every shard passed
 └── 🔒 Security & Dependencies (security)             node scripts/audit.mjs (npm audit,
                                                       moderate, minus waivers),
                                                       dependency review, manifest check
 🌈 Workflow Lint (workflow-lint)                      zizmor over .github/workflows; needs
                                                       no Setup, fails on any finding
-✅ Quality Gate Summary (quality-gate)                needs all eight jobs, always runs,
+✅ Quality Gate Summary (quality-gate)                needs every job above but the
+                                                      shards, always runs,
                                                       comments the results on the PR
 ```
 
@@ -84,7 +97,7 @@ Job-level permissions throughout, and no read of the Actions cache (a release ne
 
 **Triggers**: `workflow_run`, when 🔍 Pull Request Checks completes, whatever its conclusion. It runs the workflow file of the default branch, so a change to it takes effect once merged.
 
-**What it does**: downloads the `coverage-summary` artifact that the `test` job uploads (Node 22.x) into `runner.temp`, and runs `.github/scripts/generate-coverage-comment.cjs`, which keeps one coverage comment on the pull request current: the report, or a notice when the run left no summary. It posts nothing on a draft, or for a run whose commit is no longer the head of the pull request. The artifact comes from the pull request's own code, so the script validates every value before it reaches the comment. Details and the security model: `docs/PR_COVERAGE_REPORTING.md`.
+**What it does**: downloads the `coverage-summary` artifact that the `test` job uploads (from its coverage run) into `runner.temp`, and runs `.github/scripts/generate-coverage-comment.cjs`, which keeps one coverage comment on the pull request current: the report, or a notice when the run left no summary. It posts nothing on a draft, or for a run whose commit is no longer the head of the pull request. The artifact comes from the pull request's own code, so the script validates every value before it reaches the comment. Details and the security model: `docs/PR_COVERAGE_REPORTING.md`.
 
 It is not part of the Quality Gate and is not a required check.
 
@@ -92,7 +105,7 @@ It is not part of the Quality Gate and is not a required check.
 
 ### For Pull Requests
 
-1. **Create PR**: All quality gates run automatically
+1. **Create PR**: All CI checks run automatically
 2. **Review Results**: Check the automated PR comment for status
 3. **Fix Issues**: Address any failing quality gates
 4. **Merge**: Only possible when all gates pass
@@ -110,13 +123,14 @@ To try a change to `release.yml`: `gh workflow run release.yml --ref <branch>` (
 
 ```bash
 # Test all commands used in workflows
+npm run typecheck     # Must pass - TypeScript strict mode
 npm run lint          # Must pass with zero errors
 npm test             # All tests must pass
-npm run test:coverage # Generate coverage reports
+npm run test:coverage # Generate coverage reports; fails under the coverage threshold
 npm run build        # Production build
 npm run package      # Chrome extension packaging
+npm run test:e2e     # Playwright end-to-end suite (its time in CI: the job graph above)
 node scripts/audit.mjs # Security check: npm audit at moderate, minus the waivers
-npm run lint:renovate # Validate renovate.json (pinned Renovate, via npx)
 uvx zizmor .github/workflows # Workflow lint (zizmor, via uv)
 ```
 
@@ -188,15 +202,14 @@ gh api repos/spartDev/My-Prompt-Manager/branches/main/protection \
 ## 📝 Maintenance
 
 **Regular Updates**:
-- Node.js version updates in `env.NODE_VERSION` (currently 22.x LTS)
-- Matrix testing versions (currently 22.x LTS + 24.x latest)
-- Action version updates (`@v4`, `@v3`)
+- Node.js versions: `env.NODE_VERSION` of `pr-checks.yml`, `main-deploy.yml` and `release.yml`, and the `test` job's `matrix.node-version` in `pr-checks.yml` (the job graph above shows the versions the pull request checks use)
+- Renovate bumps each action's commit SHA (its release in the comment)
 - Security policy adjustments
 - Performance optimizations
 
 **Troubleshooting**:
 - Check workflow logs in GitHub Actions tab
-- Verify local commands work: `npm test && npm run lint`
+- Verify local commands work: `npm run typecheck && npm run lint && npm test`, then the command of the job that failed (`npm run test:coverage`, `npm run build`, `npm run test:e2e`, `node scripts/audit.mjs`)
 - Ensure `package.json` version consistency for releases
 - Review artifact uploads for size/content issues
 

@@ -32,6 +32,11 @@
   --text-color-accent: #5b21b6;
   --text-color-accent-strong: #4c1d95;
   --border-color-accent: #c4b5fd;
+  /* An unavailable primary button that keeps the keyboard (My-Prompt-Manager-bbit): bg-accent and
+     text-on-accent at 45% on bg-card, as opaque colors, so the focus ring it draws keeps its full
+     strength (an opacity dims it). Under 3:1 by design: an inactive control's colors */
+  --background-color-accent-unavailable: #bd9eee;
+  --text-color-on-accent-unavailable: #ffffff;
 
   /* Brand gradient: the logo only, the same in both modes */
   --background-image-brand: linear-gradient(135deg, #6d28d9 0%, #4c1d95 100%);
@@ -71,7 +76,9 @@
   /* Search match in a Prompt title or preview (Atelier 1C), under text-primary: 14:1 */
   --background-color-highlight: #fde68a;
 
-  /* Idle scrollbar thumb on a transparent track: 3:1 on every surface, in both modes */
+  /* Idle scrollbar thumb on a transparent track: 3:1 on every surface something scrolls on, in both modes
+     (tokens.test.ts lists them); under it in dark on bg-inverse, bg-highlight and bg-accent-selected, where nothing
+     scrolls */
   --scrollbar-color-thumb: #8b5cf6;
 
   /* Notification pill on bg-inverse (Atelier 1C), the same colors in both modes: a white message, a violet
@@ -395,13 +402,17 @@
     --text-color-accent: #c4b5fd;
     --text-color-accent-strong: #ddd3fe;
     --border-color-accent: #6d4fc4;
+    --background-color-accent-unavailable: #4f318a;
+    --text-color-on-accent-unavailable: #86828f;
 
     /* States */
     --background-color-success: #10b981;
     --background-color-success-subtle: #0f2d22;
     --text-color-success: #6ee7b7;
     --background-color-warning: #fbbf24;
-    --background-color-warning-subtle: #33270f;
+    /* Dark enough for the accent focus ring of a control in a warning banner, 3:1 (#33270f held it to 2.97:1,
+       My-Prompt-Manager-t4c9): the same hue, one step darker */
+    --background-color-warning-subtle: #30250e;
     --border-color-warning: #5a4515;
     --text-color-warning: #fcd34d;
     --background-color-danger: #dc2626;

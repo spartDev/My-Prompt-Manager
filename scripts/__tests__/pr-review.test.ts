@@ -1,11 +1,26 @@
-import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 const SCRIPT = path.resolve(__dirname, '..', 'pr-review.sh');
+// /bin/bash is bash 3.2 on macOS, the oldest bash the script must run under
+const BASH = existsSync('/bin/bash') ? '/bin/bash' : 'bash';
+
+/**
+ * A run of the script starts bash, jq and the fake gh, itself bash, find and jq: a test took 0.4 to 0.5 s (median)
+ * and 1.3 s at most at loads of 51 to 190 on 10 cores. Three ran past Vitest's 5 s in two suite runs of the night of
+ * 2026-12-07, a day of loads of 236 to 575 (My-Prompt-Manager-locq). A run past SCRIPT_LIMIT_MS, 12 times that, is
+ * taken for hung: spawnSync holds the worker, so Vitest cannot stop the script, the run's own limit does. A test runs
+ * the script twice at most; Vitest's limit comes after both.
+ */
+const SCRIPT_LIMIT_MS = 60_000;
+
+/** CodeRabbit comment 4529158771 on PR #547, its body as `gh api` returns it: a Minor finding with its static analysis folded ahead of the title. */
+const REAL_CODERABBIT = readFileSync(path.resolve(__dirname, '..', '..', 'tests', 'fixtures', 'pr-review', 'coderabbit-4529158771.md'), 'utf8');
+const REAL_CODERABBIT_TITLE = 'Compare against the normalized post-deletion text.';
 
 const CODEX = { __typename: 'Bot', login: 'chatgpt-codex-connector' };
 const CODERABBIT = { __typename: 'Bot', login: 'coderabbitai' };
@@ -18,11 +33,11 @@ const codexBody = (priority: string, title: string) =>
 const CODERABBIT_ICON =
   '<picture><img src="https://storage.googleapis.com/coderabbit_public_assets/review-comment-icons-v1/amber-16.svg" width="16" height="16" align="absmiddle" alt=""></picture>';
 
-/** A CodeRabbit finding as it posts one: the badge line, `before` (what some findings put ahead of the title), the title, the text, then the folded prompt for agents. */
+/** A CodeRabbit finding as it posts one: the badge line, `before` (what some findings put ahead of the title), the title, `after`, the text, then the folded prompt for agents. */
 const coderabbitBody = (
   severity: string,
   title: string,
-  { badges = `**${CODERABBIT_ICON} ${severity}** · **Functional Correctness** · **Quick win**`, before = [] as string[] } = {}
+  { badges = `**${CODERABBIT_ICON} ${severity}** · **Functional Correctness** · **Quick win**`, before = [] as string[], after = [] as string[] } = {}
 ) =>
   [
     '<!-- coderabbit-ai-generated:v1 -->',
@@ -32,6 +47,7 @@ const coderabbitBody = (
     ...before,
     `**${title}**`,
     '',
+    ...after,
     'If the field is empty, the check passes. Reject it.',
     '',
     '<!-- ai-agent-prompt:start -->',
@@ -56,8 +72,10 @@ interface Thread {
   path: string;
   line: number | null;
   originalLine: number;
-  /** The thread's first comment: the finding. */
-  first: { databaseId: number; author: { __typename: string; login: string }; body: string };
+  /** LINE for a comment on lines of the diff, FILE for one on the whole file. */
+  subjectType: 'LINE' | 'FILE';
+  /** The thread's first comment: the finding. null for a thread GitHub returns with no comment. */
+  first: { databaseId: number; author: { __typename: string; login: string }; body: string } | null;
 }
 
 /** One GraphQL response page of `reviewThreads`, as `gh api graphql --paginate --slurp` puts it in its array. */
@@ -66,7 +84,7 @@ const page = (threads: Thread[]) => ({
     repository: {
       pullRequest: {
         reviewThreads: {
-          nodes: threads.map(({ first, ...thread }) => ({ ...thread, comments: { nodes: [first] } })),
+          nodes: threads.map(({ first, ...thread }) => ({ ...thread, comments: { nodes: first ? [first] : [] } })),
         },
       },
     },
@@ -79,18 +97,26 @@ const thread = (id: number, over: Partial<Thread> = {}): Thread => ({
   path: 'src/a.ts',
   line: 12,
   originalLine: 12,
+  subjectType: 'LINE',
   first: { databaseId: id, author: CODEX, body: codexBody('P2', `Finding ${id}`) },
   ...over,
 });
 
-describe('pr-review.sh', () => {
+/** A thread a person started, with that body. */
+const personThread = (id: number, body: string, over: Partial<Thread> = {}) => thread(id, { first: { databaseId: id, author: OWNER, body }, ...over });
+
+/** A CodeRabbit thread whose finding is titled "Fold the analysis.", with `before` ahead of the title. */
+const foldedThread = (id: number, before: string[]) =>
+  thread(id, { first: { databaseId: id, author: CODERABBIT, body: coderabbitBody('Minor', 'Fold the analysis.', { before }) } });
+
+describe('pr-review.sh', { timeout: 2 * SCRIPT_LIMIT_MS + 10_000 }, () => {
   let bin: string;
 
   /**
    * Puts a fake `gh` first on PATH. Each call records its arguments in `call-<n>`, NUL-separated since a query
    * spans lines, then answers from the response file its endpoint names: `pages` for the review threads,
    * `resolve` for the mutation, `comment` for a review comment, `reply` for a new reply. Like gh, it applies
-   * the call's `--jq` to the response and prints strings raw.
+   * the call's `--jq` to the response, prints strings raw and a null as an empty line (gh 2.103.3).
    */
   const fakeGh = (responses: { pages?: Thread[][]; comment?: object; reply?: object; resolve?: object }) => {
     const { pages = [[]], ...others } = responses;
@@ -109,7 +135,7 @@ for arg; do case $arg in query=*mutation*) response=resolve ;; esac; done
 case $2 in */replies) response=reply ;; repos/*) response=comment ;; esac
 filter= prev=
 for arg; do [ "$prev" = --jq ] && filter=$arg; prev=$arg; done
-if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/$response.json"; fi
+if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end" "$bin/$response.json"; else cat "$bin/$response.json"; fi
 `
     );
     chmodSync(path.join(bin, 'gh'), 0o755);
@@ -122,12 +148,23 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))
       .map((name) => readFileSync(path.join(bin, name), 'utf8').split('\0').slice(0, -1));
 
-  const run = (args: string[], input?: string) =>
-    spawnSync('bash', [SCRIPT, ...args], {
+  const run = (args: string[], input?: string) => {
+    const result = spawnSync(BASH, [SCRIPT, ...args], {
       encoding: 'utf8',
       input,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      timeout: SCRIPT_LIMIT_MS,
     });
+    // The error of a script that could not start or overflowed its buffer, or one that says it ran past its limit
+    const error: NodeJS.ErrnoException | undefined = result.error;
+    if (error?.code === 'ETIMEDOUT') {
+      throw new Error(`pr-review.sh ${args.join(' ')} did not run to its end within ${SCRIPT_LIMIT_MS / 1000} s`, { cause: error });
+    }
+    if (error) {
+      throw error;
+    }
+    return result;
+  };
 
   beforeEach(() => {
     bin = mkdtempSync(path.join(tmpdir(), 'pr-review-'));
@@ -169,6 +206,93 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       );
     });
 
+    it('with --all, lists the unresolved threads a person started beside the bots\', the person as author and the first line of their text as title', () => {
+      fakeGh({
+        pages: [
+          [
+            thread(1),
+            thread(4, {
+              path: 'src/c.ts',
+              line: 7,
+              first: { databaseId: 4, author: OWNER, body: '<!-- a note -->\n**Rename** this to `promptCount`.\n\nIt reads better next to `categoryCount`.' },
+            }),
+            thread(5, { isResolved: true, first: { databaseId: 5, author: OWNER, body: 'Answered already.' } }),
+          ],
+        ],
+      });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(
+        ['1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 1', '4\tPRRT_4\tspartDev\tsrc/c.ts:7\t-\tRename this to `promptCount`.', ''].join('\n')
+      );
+      expect(calls()[0]).toEqual(expect.arrayContaining(['number=606']));
+    });
+
+    it('with --all, gives a person\'s thread "-" as priority and its first line of text as title, even a line that reads like a bot\'s', () => {
+      fakeGh({
+        pages: [
+          [
+            thread(4, { first: { databaseId: 4, author: OWNER, body: '**Nit** · **naming**\n\n**Call it `promptCount`.**\n\nIt reads better.' } }),
+            thread(5, { first: { databaseId: 5, author: OWNER, body: '![P1 Badge](https://img.shields.io/badge/P1-red?style=flat) Codex was right here.' } }),
+          ],
+        ],
+      });
+
+      expect(run(['--all', '606']).stdout).toBe(
+        ['4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tNit · naming', '5\tPRRT_5\tspartDev\tsrc/a.ts:12\t-\tCodex was right here.', ''].join('\n')
+      );
+    });
+
+    it.each([
+      { start: 'a suggestion block', body: '```suggestion\nconst promptCount = prompts.length;\n```\n\nRename it: it reads better.', title: 'Rename it: it reads better.' },
+      { start: 'an image alone on its line', body: '![The overlap](https://example.com/overlap.png)\n\nThe button covers the field.', title: 'The button covers the field.' },
+      { start: 'a quote', body: '> The field is never empty.\n\nIt is, after a paste.', title: 'The field is never empty.' },
+      { start: 'a suggestion and holds nothing else', body: '```suggestion\nconst promptCount = prompts.length;\n```', title: '(suggestion)' },
+      { start: 'other code and holds nothing else', body: '```ts\nconst promptCount = prompts.length;\n```', title: '(code)' },
+    ])('with --all, titles a person\'s thread that starts with $start by its first line of text, or by its first code block when it has none', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it.each([
+      { alone: 'an image', body: '![The overlap](https://example.com/overlap.png)' },
+      { alone: 'a folded block', body: '<details><summary>Log</summary>\n\nThe failing run.\n\n</details>' },
+    ])('with --all, gives an empty title to a person\'s thread whose comment is $alone alone, as the header says', ({ body }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t\n');
+    });
+
+    it('with --all, lists a thread GitHub returns with no comment, since it still holds the merge, and the bot listing leaves it out', () => {
+      fakeGh({ pages: [[thread(1), thread(8, { first: null })]] });
+
+      const all = run(['--all', '606']);
+      const bots = run(['606']);
+
+      expect(all.status).toBe(0);
+      expect(all.stdout).toBe(['1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 1', '-\tPRRT_8\t-\tsrc/a.ts:12\t-\t-', ''].join('\n'));
+      expect(bots.status).toBe(0);
+      expect(bots.stdout).toBe('1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 1\n');
+    });
+
+    it('with --all, prints nothing once every thread is resolved, a person\'s included', () => {
+      fakeGh({ pages: [[thread(1, { isResolved: true }), thread(4, { isResolved: true, first: { databaseId: 4, author: OWNER, body: 'A note of my own.' } })]] });
+
+      const result = run(['--all', '606']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('');
+    });
+
     it('reads the severity and the title of a CodeRabbit finding past its comments and its folded analysis', () => {
       const analysis = [
         '<details>',
@@ -207,7 +331,143 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(run(['571']).stdout).toBe('6\tPRRT_6\tcoderabbitai\tsrc/a.ts:12\tMajor\tRedact the URL before printing it.\n');
     });
 
-    it('reads a title that names <details> in backticks as a title, not as a folded block', () => {
+    it('reads the title of a CodeRabbit finding that a code block follows, not a bold line after the block', () => {
+      const after = ['```diff', '- if (field) {', '+ if (field.trim()) {', '```', '', '**Apply the same check to the name.**', ''];
+      fakeGh({ pages: [[thread(13, { first: { databaseId: 13, author: CODERABBIT, body: coderabbitBody('Major', 'Reject an empty field.', { after }) } })]] });
+
+      expect(run(['547']).stdout).toBe('13\tPRRT_13\tcoderabbitai\tsrc/a.ts:12\tMajor\tReject an empty field.\n');
+    });
+
+    it('reads the title of a real CodeRabbit finding past the static analysis folded ahead of it', () => {
+      fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body: REAL_CODERABBIT } })]] });
+
+      const result = run(['547']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
+    });
+
+    it('keeps the analysis folded past a </details> on a line of its fenced code', () => {
+      const script = "```bash\nsed -n '37,88p;95,112p;127,197p' src/content/selector/inputText.ts";
+      expect(REAL_CODERABBIT).toContain(script);
+      const body = REAL_CODERABBIT.replace(script, script.split('\n').join("\nrg -n '</details>' scripts/pr-review.sh\n"));
+      fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body } })]] });
+
+      expect(run(['547']).stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
+    });
+
+    it('keeps the analysis folded past a <details> opened mid-line inside it and the </details> that closes that one', () => {
+      expect(REAL_CODERABBIT).toContain('\n<br>\n');
+      expect(REAL_CODERABBIT).toContain('\n---\n');
+      const body = REAL_CODERABBIT.replace('\n<br>\n', '\n<br><details><summary>Earlier runs</summary>\n').replace('\n---\n', '\n</details>\n');
+      fakeGh({ pages: [[thread(11, { first: { databaseId: 4529158771, author: CODERABBIT, body } })]] });
+
+      expect(run(['547']).stdout).toBe(`4529158771\tPRRT_11\tcoderabbitai\tsrc/a.ts:12\tMinor\t${REAL_CODERABBIT_TITLE}\n`);
+    });
+
+    it.each([
+      { text: 'a code span', lines: ['The summary sits before `</details>` here.'] },
+      { text: 'a fenced line of ~~~', lines: ['~~~', '</details>', '~~~'] },
+      { text: 'a ``` line inside a fence of four backticks', lines: ['````', '```', '</details>', '```', '````'] },
+      { text: 'a fence in a quote', lines: ['> ```', '> </details>', '> ```'] },
+      { text: 'an HTML comment', lines: ['<!-- </details> -->'] },
+      { text: 'an HTML comment over three lines', lines: ['<!--', '</details>', '-->'] },
+      { text: 'a code span of three backticks around single ones', lines: ['A ```x` </details> `y``` here.'] },
+      { text: 'a backslash before its <', lines: ['An escaped \\</details> here.'] },
+    ])('keeps a folded block folded past a </details> in $text, where it is no tag', ({ lines }) => {
+      const analysis = ['<details>', '<summary>Supported by static analysis</summary>', '', ...lines, '', 'Text inside the fold.', '', '</details>', ''];
+      fakeGh({ pages: [[foldedThread(8, analysis)]] });
+
+      expect(run(['547']).stdout).toBe('8\tPRRT_8\tcoderabbitai\tsrc/a.ts:12\tMinor\tFold the analysis.\n');
+    });
+
+    it('with --all, reads the text after a </details> that closes a fold mid-line', () => {
+      fakeGh({ pages: [[personThread(4, '<details><summary>Log</summary>\n\nThe failing run.\n\n</details> Rename this to `promptCount`.')]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
+    // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <details>, though a Unicode case folding reads one
+    it('with --all, reads a person\'s text past a <detailſ>, which GitHub shows as text and does not fold', () => {
+      fakeGh({ pages: [[personThread(4, '<detailſ>\n\nRename this to `promptCount`.\n\n</detailſ>')]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
+    it.each([
+      { block: 'a block a <summary> line opens after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<summary>Why</summary>', '`</details><!-- ` -->'] },
+      { block: 'a lone <picture> line after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '`</details><!-- ` -->'] },
+      { block: 'nothing: the <picture> line continues a paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '<picture>', '`</details>` is code here.', '', '</details>'] },
+      // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <section>, though a Unicode case folding reads one
+      { block: 'nothing: <ſection> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<ſection>', '`</details>` is code here.', '', '</details>'] },
+      // Nor does the Kelvin sign (U+212A), which folds to a k, make a <blockquote>, or the sharp s, which folds to ss, an <address>
+      { block: 'nothing: <bloc\u212Aquote> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<bloc\u212Aquote>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: <addreß> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<addreß>', '`</details>` is code here.', '', '</details>'] },
+      // GitHub reads only ASCII whitespace around a tag and in a blank line, though the \s of jq matches a Unicode space too:
+      // U+00A0 (no-break space), U+2003 (em space) or U+3000 (ideographic space). A line of one alone ends no block. Each
+      // rendered through POST /markdown
+      { block: 'a lone <picture>, then a U+3000 line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '\u3000', '`</details><!-- ` -->'] },
+      { block: 'nothing: a U+00A0 before <div>', lines: ['<details>', '<summary>Log</summary>', '', '\u00a0<div> x', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+3000 after <div', lines: ['<details>', '<summary>Log</summary>', '', '<div\u3000> x', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+00A0 before <picture>', lines: ['<details>', '<summary>Log</summary>', '', '\u00a0<picture>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+00A0 after <picture', lines: ['<details>', '<summary>Log</summary>', '', '<picture\u00a0x>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+2003 after </picture', lines: ['<details>', '<summary>Log</summary>', '', '</picture\u2003>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+3000 after <picture>', lines: ['<details>', '<summary>Log</summary>', '', '<picture>\u3000', '`</details>` is code here.', '', '</details>'] },
+    ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
+      fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
+    it.each([
+      { comment: 'opens in a paragraph and is never closed, so GitHub shows it', body: 'Note: <!-- this is not closed\n\nReal text.', title: 'Note: <!-- this is not closed' },
+      { comment: 'opens in a paragraph and closes on its next line', body: 'Rename this. <!-- a note\nto myself --> Now.\n\nMore.', title: 'Rename this.' },
+      { comment: 'opens a line and closes past a blank line', body: '<!-- a draft\n\nnot sent\n-->\nRename this.', title: 'Rename this.' },
+    ])('with --all, reads a person\'s title around an HTML comment that $comment', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it.each([
+      { fold: 'a <details open> block, which GitHub shows expanded', body: '<details open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>', title: 'Repro' },
+      { fold: 'a folded block inside a <details open> one', body: '<details open>\n\n<details>\n<summary>Log</summary>\n\nThe failing run.\n\n</details>\n\nPaste twice, then save.\n\n</details>', title: 'Paste twice, then save.' },
+      { fold: 'a <details open> block inside a folded one', body: '<details>\n<summary>Log</summary>\n\n<details open>\n\nThe failing run.\n\n</details>\n\n</details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+      // GitHub reads a tag's name in ASCII letters of any case
+      { fold: 'a folded block opened by <DETAILS> and closed by </Details>', body: '<DETAILS>\n<summary>Log</summary>\n\nThe failing run.\n\n</Details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+    ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // GitHub reads only ASCII whitespace in a tag, before a comment, around a fence and in a blank line, though the \s of jq
+    // matches a Unicode space too: U+00A0 (no-break space), U+2003 (em space) or U+3000 (ideographic space). Each body
+    // rendered through POST /markdown; of a fence, GitHub gives the whole info string as the language, "suggestion" and
+    // its space
+    it.each([
+      // The </details> closes no fold, and the <details> opens none
+      { where: 'before the > of a </details>', body: '<details>\n<summary>Log</summary>\n\nHidden. </details\u00a0> Not closed.\n\n</details>\n\nRename this.', title: 'Rename this.' },
+      { where: 'after <details', body: '<details\u00a0>\n\nHidden or not.\n\n</details>\n\nAfter.', title: 'Hidden or not.' },
+      // The <details> stays folded
+      { where: 'before the open of a <details>', body: '<details x\u00a0open>\n<summary>Log</summary>\n\nShown or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      { where: 'after the open of a <details>', body: '<details open\u3000>\n<summary>Log</summary>\n\nShown or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      // The <!-- opens in a paragraph, which a line of a Unicode space alone does not end
+      { where: 'before a <!-- that opens a line', body: '\u00a0<!-- a draft\n\nnot sent\n-->\nRename this.', title: '<!-- a draft' },
+      { where: 'alone on a line in a paragraph', body: 'Rename this. <!-- a note\n\u3000\nto myself --> Now.\n\nMore.', title: 'Rename this.' },
+      // The fence opens no code block, closes none, and makes no suggestion
+      { where: 'before a fence', body: '\u00a0``` is text here.\n\nRename this.', title: '``` is text here.' },
+      { where: 'before a closing fence', body: '```\nconst a = 1;\n\u00a0```\n\nRename this.', title: '(code)' },
+      { where: 'after a closing fence', body: '```\nconst a = 1;\n```\u2003\n\nRename this.', title: '(code)' },
+      { where: 'between a fence and suggestion', body: '```\u00a0suggestion\nconst a = 1;\n```', title: '(code)' },
+      { where: 'after the suggestion of a fence', body: '```suggestion\u00a0\nconst a = 1;\n```', title: '(code)' },
+    ])('with --all, reads a Unicode space $where as GitHub does, as text', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    it('keeps the <details> a code span names in the title', () => {
       fakeGh({
         pages: [
           [
@@ -220,18 +480,18 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
 
       expect(run(['612']).stdout).toBe(
         [
-          '1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tKeep the `` disclosure open on Enter',
-          '2\tPRRT_2\tcoderabbitai\tsrc/a.ts:12\tMinor\tClose the `` block before its summary.',
+          '1\tPRRT_1\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tKeep the `<details>` disclosure open on Enter',
+          '2\tPRRT_2\tcoderabbitai\tsrc/a.ts:12\tMinor\tClose the `<details >` block before its summary.',
           '3\tPRRT_3\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tFinding 3',
           '',
         ].join('\n')
       );
     });
 
-    it('reads a title that names a raw <details> tag mid-line, since a block opens only at the start of a line', () => {
+    it('reads a title up to a raw <details> tag mid-line, where GitHub folds the rest of the comment', () => {
       fakeGh({ pages: [[thread(9, { first: { databaseId: 9, author: CODEX, body: codexBody('P2', 'Close the <details> element on Escape') } })]] });
 
-      expect(run(['612']).stdout).toBe('9\tPRRT_9\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tClose the  element on Escape\n');
+      expect(run(['612']).stdout).toBe('9\tPRRT_9\tchatgpt-codex-connector\tsrc/a.ts:12\tP2\tClose the\n');
     });
 
     it('shows the lines after a folded block that closes one tag too many', () => {
@@ -239,20 +499,6 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       fakeGh({ pages: [[thread(10, { first: { databaseId: 10, author: CODERABBIT, body: coderabbitBody('Minor', 'Keep the depth at zero.', { before: analysis }) } })]] });
 
       expect(run(['547']).stdout).toBe('10\tPRRT_10\tcoderabbitai\tsrc/a.ts:12\tMinor\tKeep the depth at zero.\n');
-    });
-
-    it('keeps a folded block folded past a `</details>` named in backticks inside it', () => {
-      const analysis = [
-        '<details>',
-        '<summary>Supported by static analysis</summary>',
-        'The summary sits before `</details>` here.',
-        '**A bold line in the folded block.**',
-        '</details>',
-        '',
-      ];
-      fakeGh({ pages: [[thread(8, { first: { databaseId: 8, author: CODERABBIT, body: coderabbitBody('Minor', 'Fold the analysis.', { before: analysis }) } })]] });
-
-      expect(run(['547']).stdout).toBe('8\tPRRT_8\tcoderabbitai\tsrc/a.ts:12\tMinor\tFold the analysis.\n');
     });
 
     it('leaves out a resolved thread, even one nobody replied to', () => {
@@ -281,6 +527,15 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(run(['505']).stdout).toBe('7\tPRRT_7\tchatgpt-codex-connector\tscripts/x.mjs:55 (outdated)\tP2\tFinding 7\n');
     });
 
+    it('shows the path alone for a thread on the whole file, which GitHub places at line 1', () => {
+      fakeGh({ pages: [[thread(12, { path: 'pkg/cmd/auth/login/login.go', line: 1, originalLine: 1, subjectType: 'FILE' })]] });
+
+      const result = run(['505']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('12\tPRRT_12\tchatgpt-codex-connector\tpkg/cmd/auth/login/login.go\tP2\tFinding 12\n');
+    });
+
     it('asks gh for every page of the review threads of the current repository', () => {
       fakeGh({});
 
@@ -293,7 +548,123 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(query).toMatch(/^query=/);
       expect(query).toContain('$endCursor');
       expect(query).toContain('pageInfo');
+      expect(query).toContain('subjectType');
     });
+  });
+
+  /**
+   * A listing's time is a ratio to a baseline timed in the same run, never a time in milliseconds: a busy machine
+   * slows both sides alike (docs/TESTING.md). Each side is the fastest of 3 listings, the two taken in turns; a ratio
+   * over its limit is measured again, up to three times in all, and the lowest counts. A listing of the measured
+   * side still running at the limit times the baseline is stopped there, which ends that attempt.
+   */
+  describe('time', () => {
+    /**
+     * Each test below takes 4 to 7 s at loads of 171 to 183. Run on the script of main before My-Prompt-Manager-kfni,
+     * where they fail on their three attempts, they took 96 s and 216 s at loads of 153 to 163.
+     */
+    const TIME_TEST_LIMIT_MS = 400_000;
+
+    /** A person's comment of `count` lines, each `line`: what --all lists it as, and the comment. */
+    const lines = (line: string, count: number) => ({ title: line, body: Array.from({ length: count }, () => line).join('\n') });
+
+    /**
+     * Times the listings of the test that calls it. Each runs in a process group of its own, killed whole: bash killed alone would leave
+     * its jq running. That group is in a session of its own, which outlives the Vitest worker, so when the test ends, passed, failed or
+     * timed out, the listing still running is killed. A test that timed out runs on: no listing starts once it has ended.
+     */
+    const listingTimer = () => {
+      let ended = false;
+      let group: number | undefined;
+      const stop = () => {
+        if (group === undefined) {
+          return;
+        }
+        try {
+          process.kill(-group, 'SIGKILL');
+        } catch {
+          // It ended meanwhile
+        }
+      };
+      onTestFinished(() => {
+        ended = true;
+        stop();
+      });
+      /** How long --all takes to list `comment`, in ms, or Infinity when it is stopped at `limitMs` or by the end of the test. */
+      return ({ title, body }: ReturnType<typeof lines>, limitMs?: number) =>
+        new Promise<number>((resolve, reject) => {
+          if (ended) {
+            reject(new Error('The test has ended: no listing starts after it'));
+            return;
+          }
+          fakeGh({ pages: [[personThread(4, body)]] });
+          const start = performance.now();
+          const child = spawn(BASH, [SCRIPT, '--all', '606'], {
+            detached: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          });
+          group = child.pid;
+          let stdout = '';
+          child.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString();
+          });
+          const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
+          child.on('error', reject);
+          child.on('close', (status) => {
+            const elapsed = performance.now() - start;
+            clearTimeout(timer);
+            group = undefined;
+            if (status === null) {
+              resolve(Infinity);
+            } else if (status === 0 && stdout === `4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`) {
+              resolve(elapsed);
+            } else {
+              reject(new Error(`--all exited ${status} and printed ${JSON.stringify(stdout)}`));
+            }
+          });
+        });
+    };
+
+    const expectListingRatioUnder = async (limit: number, measured: ReturnType<typeof lines>, baseline: ReturnType<typeof lines>) => {
+      const timeListing = listingTimer();
+      let lowest = Infinity;
+      for (let attempt = 0; attempt < 3 && lowest >= limit; attempt++) {
+        const fastest = { measured: Infinity, baseline: Infinity };
+        for (let round = 0; round < 3; round++) {
+          fastest.baseline = Math.min(fastest.baseline, await timeListing(baseline));
+          const time = await timeListing(measured, limit * fastest.baseline);
+          fastest.measured = Math.min(fastest.measured, time);
+          if (time === Infinity) {
+            break;
+          }
+        }
+        lowest = Math.min(lowest, fastest.measured / fastest.baseline);
+      }
+      expect(lowest).toBeLessThan(limit);
+    };
+
+    // 10,000 lines of 'a<!--' are 59,999 characters, within the 65,536 GitHub allows a comment. Each <!-- opens in
+    // the paragraph and is never closed, so GitHub shows it as text and the script looks for its --> to the end.
+
+    it('lists 10,000 lines that each open an HTML comment in about the time of 10,000 lines that open none', async () => {
+      // 0.93 to 1.36 at loads of 171 to 183 (0.75 to 0.98 s, and 0.55 to 0.88 s). On main before
+      // My-Prompt-Manager-kfni, each <!-- looked for its --> to the end of the comment: the lines without one took
+      // 4.5 to 8.9 s at loads of 153 to 163, and the lines with one ran past 4 times that at each attempt
+      await expectListingRatioUnder(4, lines('a<!--', 10_000), lines('a<!-a', 10_000));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('lists 10,000 lines in under 25 times the time of 1,000: a time that grows with the lines, not with their square', async () => {
+      // A time that grows with the lines makes 10 at most here, less the more the start of bash and jq, the same on both
+      // sides, weighs; a time in their square makes 100. On macOS, 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s,
+      // and 0.10 to 0.28 s, mostly that start). CI runs Ubuntu 26.04, bash 5.3.9 and jq 1.8.1, where that start weighs
+      // little: in an ubuntu:26.04 container (arm64, 2 CPUs) the fastest of 5 took 50 to 52 ms for 1,000 lines and 407
+      // to 427 ms for 10,000. So the ratio is 8 to 9, under the bound of 10, and noise takes it past that bound: the
+      // lowest of each run was 6.7 to 18.7 over 30 runs at host loads of 36 to 98, and 4.7 to 23.5 over 10 runs with two
+      // busy loops on those CPUs. One first attempt reached 26.5; its second gave 17.3. On main before
+      // My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
+      await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
+    }, TIME_TEST_LIMIT_MS);
   });
 
   describe('reply', () => {
@@ -315,8 +686,10 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
     it('answers in the thread when given the id of a reply, since GitHub takes only the first comment', () => {
       fakeGh({ comment: { id: 901, in_reply_to_id: 4621007600, pull_request_url: 'https://api.github.com/repos/o/r/pulls/606' }, reply: { html_url: REPLY_LINK } });
 
-      run(['reply', '901', 'Done.']);
+      const result = run(['reply', '901', 'Done.']);
 
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${REPLY_LINK}\n`);
       expect(calls()[1][1]).toBe('repos/{owner}/{repo}/pulls/606/comments/4621007600/replies');
     });
 
@@ -324,8 +697,10 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       fakeGh({ comment: { id: 7, pull_request_url: 'https://api.github.com/repos/o/r/pulls/606' }, reply: { html_url: REPLY_LINK } });
       const body = "Not reproduced: `npm test` passes.\n\nThe field isn't empty there.";
 
-      run(['reply', '7', '-'], body);
+      const result = run(['reply', '7', '-'], body);
 
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${REPLY_LINK}\n`);
       expect(calls()[1]).toEqual(expect.arrayContaining([`body=${body}`]));
     });
   });
@@ -353,13 +728,37 @@ if [ -n "$filter" ]; then jq -r "$filter" "$bin/$response.json"; else cat "$bin/
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('PRRT_1 is still unresolved');
     });
+
+    it('resolves a thread GitHub returns with no comment and prints its thread id, having no link to print', () => {
+      fakeGh({ resolve: { data: { resolveReviewThread: { thread: { isResolved: true, comments: { nodes: [] } } } } } });
+
+      const result = run(['resolve', 'PRRT_8']);
+
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('PRRT_8\n');
+      expect(result.stderr).toBe('');
+    });
+
+    it('fails when GitHub answers that a thread with no comment is still unresolved', () => {
+      fakeGh({ resolve: { data: { resolveReviewThread: { thread: { isResolved: false, comments: { nodes: [] } } } } } });
+
+      const result = run(['resolve', 'PRRT_8']);
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('PRRT_8 is still unresolved');
+    });
   });
 
   it.each([
     { refused: 'no argument', args: [] },
     { refused: 'a PR that is not a number', args: ['abc'] },
     { refused: 'two PR numbers', args: ['12', '13'] },
+    { refused: '--all without a PR', args: ['--all'] },
+    { refused: '--all with a PR that is not a number', args: ['--all', 'abc'] },
+    { refused: '--all after the PR number', args: ['12', '--all'] },
     { refused: 'a reply to an id that is not a number', args: ['reply', 'abc', 'body'] },
+    { refused: 'a reply to the "-" that --all prints for a thread with no comment', args: ['reply', '-', 'body'] },
     { refused: 'a reply without a body', args: ['reply', '12'] },
     { refused: 'a reply with an empty body', args: ['reply', '12', ''] },
     { refused: 'a resolve without a thread id', args: ['resolve'] },

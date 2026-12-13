@@ -86,26 +86,6 @@ export const usePrompts = (): UsePromptsReturn => {
     );
   }, []);
 
-  const searchPrompts = useCallback((query: string): Prompt[] => {
-    if (!query.trim()) {
-      return prompts;
-    }
-
-    const searchTerm = query.toLowerCase().trim();
-    return prompts.filter(prompt => 
-      prompt.title.toLowerCase().includes(searchTerm) ||
-      prompt.content.toLowerCase().includes(searchTerm) ||
-      prompt.category.toLowerCase().includes(searchTerm)
-    );
-  }, [prompts]);
-
-  const filterByCategory = useCallback((category: string | null): Prompt[] => {
-    if (!category) {
-      return prompts;
-    }
-    return prompts.filter(prompt => prompt.category === category);
-  }, [prompts]);
-
   // Initial load
   useEffect(() => {
     void refreshPrompts();
@@ -119,8 +99,6 @@ export const usePrompts = (): UsePromptsReturn => {
     updatePrompt,
     deletePrompt,
     togglePin,
-    searchPrompts,
-    filterByCategory,
     refreshPrompts
   };
 };

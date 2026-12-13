@@ -6,6 +6,31 @@ import type { ExampleSegment, ReleaseNotes } from './types';
  */
 export const RELEASE_NOTES: readonly ReleaseNotes[] = [
   {
+    version: '2.0.1',
+    items: [
+      {
+        kind: 'critical-fix',
+        title: 'Backups restored safely',
+        description: 'A Backup restore measures exactly the room each Prompt needs before writing it.'
+      },
+      {
+        kind: 'critical-fix',
+        title: 'Undo puts it back in place',
+        description: 'Undo brings a deleted Category back to its place, even next to a damaged entry.'
+      },
+      {
+        kind: 'critical-fix',
+        title: "Buttons show they're working",
+        description: 'Create, Save and Delete in the Category sheet show they are working.'
+      },
+      {
+        kind: 'critical-fix',
+        title: 'Usage history kept 30 days',
+        description: 'Usage history older than 30 days is deleted.'
+      }
+    ]
+  },
+  {
     version: '2.0.0',
     items: [
       {

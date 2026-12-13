@@ -2,7 +2,7 @@ import type { FC, ReactElement, ReactNode } from 'react';
 import { Children, isValidElement } from 'react';
 
 import { useExtensionContext } from '../hooks/useExtensionContext';
-import { Logger } from '../utils';
+import { cn, Logger } from '../utils';
 
 import { AddIcon, AnalyticsIcon, EditIcon, LogoIcon, SettingsIcon } from './icons/HeaderIcons';
 
@@ -364,7 +364,12 @@ const CloseButton: FC<CloseButtonProps> = ({ onClick, context = 'popup', disable
       onClick={onClick}
       onKeyDown={handleKeyDown}
       disabled={disabled}
-      className="p-2 text-tertiary hover:text-accent hover:bg-muted rounded-lg transition-colors focus-interactive disabled:opacity-50 disabled:cursor-not-allowed"
+      className={cn(
+        'p-2 text-tertiary hover:text-accent hover:bg-muted rounded-lg transition-colors focus-interactive disabled:opacity-50 disabled:cursor-not-allowed',
+        // The side panel's: it holds still while its Section slides in from the left, under a wide
+        // Notification's right end (src/sidepanel.css, My-Prompt-Manager-dclj)
+        context === 'sidepanel' && 'side-panel-close'
+      )}
       title={context === 'sidepanel' ? 'Close side panel' : 'Close'}
       aria-label={context === 'sidepanel' ? 'Close side panel' : 'Close'}
       data-testid="close-modal"

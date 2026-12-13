@@ -12,8 +12,8 @@ This skill guides you through adding support for new AI platforms (like Gemini, 
 Adding a new platform is a **10-step workflow** built on the centralized configuration in `src/config/platforms.ts`.
 
 **Architecture Pattern:** Strategy Pattern + Centralized Configuration
-- Each platform has a strategy class extending `PlatformStrategy`
-- All platforms are registered in `src/config/platforms.ts`
+- Each platform has a strategy class extending one of three base classes, chosen in this order: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) for a Lexical editor, even on a React page; `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) for a textarea that React controls; `PlatformStrategy` (`src/content/platforms/base-strategy.ts`) otherwise. It implements `canHandle()`, `insert()` and `getSelectors()`; a `LexicalStrategy` subclass gets `insert()` from its base class
+- The strategy is registered in `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`), and the Platform in `SUPPORTED_PLATFORMS` (`src/config/platforms.ts`)
 - Platform detection, injection, and insertion are handled automatically
 
 ## Prerequisites
@@ -40,12 +40,13 @@ document.querySelectorAll('[role="textbox"]')
 **What to find:**
 - CSS selector for the text input element
 - The composer around the input element, and the elements of its Toolbar the icon can sit next to, by what they are for: a `data-testid`, a custom element, an ARIA label, a button `type`
-- Input element type: a `textarea` or a `contenteditable` element. The input field of a built-in Platform must be one of the two: `PlatformManager.getAllSelectors()` narrows every selector with `platformFieldSelector()` (`src/content/platforms/platform-field.ts`) to the textareas and editable elements it names, so a selector that only finds an `<input>`, a `[role="textbox"]` div without `contenteditable`, or an editor inside a shadow root or an iframe matches nothing, and the extension silently shows no Prompts button. `npm run live:check` and `npm run composers:capture` narrow the Platform's `selectors` with the same helper, so they never find an element this rule rejects. An input field of another kind needs a change to that rule first, not a selector
+- Input element type: a `textarea` or a `contenteditable` element. The input field of a built-in Platform must be one of the two: `PlatformManager.getAllSelectors()` narrows every selector with `platformFieldSelector()` (`src/content/platforms/platform-field.ts`) to the textareas and editable elements it names, so a selector that only finds an `<input>` or a `[role="textbox"]` div without `contenteditable` matches nothing, and the extension silently shows no Prompts button. `npm run live:check` and `npm run composers:capture` look for the editor with the selectors the extension uses, those of the Platform's strategy then `DefaultStrategy`'s, narrowed with the same helper (`editorSelectorsOf()` in `scripts/capture-composers.ts`), so they never find an element this rule rejects. An input field of another kind needs a change to that rule first, not a selector
+- Where the input field is: in the page's own document. The injector looks for it with `document.querySelectorAll()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`), which never enters a shadow root, and the content script runs in the top frame alone (`"all_frames": false` in `manifest.json`), so it never reads an iframe's document. The Prompts button never reaches a field inside a shadow root or an iframe, whatever its selector and its strategy; `//` can, in a textarea of an open shadow root while no other field is detected (`triggerField()` follows `event.composedPath()`), and that is not something to build on. The injector's lookup needs a change first (for a cross-origin iframe, the content script would also have to run in that frame). Until then the Platform gets no Prompts button, or `DefaultStrategy`'s generic selectors put it on another visible field of the page: `textarea`, `div[contenteditable="true"]`, and `[role="textbox"]`, which on a built-in Platform keeps any element of that role with a `contenteditable` other than `false` (a `<div contenteditable="plaintext-only" role="textbox">` too)
 
 **Common patterns:**
 - ChatGPT: `textarea[data-testid="chat-input"]`
 - Claude: `div[contenteditable="true"][role="textbox"]`
-- Perplexity: `textarea[placeholder*="Ask"]`
+- Perplexity: `div[contenteditable="true"][role="textbox"]#ask-input`
 
 ### Step 2: Add Platform Configuration
 
@@ -111,11 +112,17 @@ Add the platform's row to the AI sites group of Settings, so users can turn the 
 2. Add the platform to `siteConfigs` with its name and icon. `src/components/settings/SupportedSitesList.tsx` renders one `SiteRow` (`src/components/settings/SiteRow.tsx`) per entry, with the domain under the name, its linked Platforms' included.
 3. The row's logo takes `getBrandColors(hostname)`; adjust `brandColors` if the logo does not read on it.
 
-**Tip:** The label for the platform name comes from `displayName` in `SUPPORTED_PLATFORMS`. Keep them in sync.
+**Tip:** The row's label is the entry's `name` in `siteConfigs` (`SupportedSitesList` passes `config.name`), not `displayName` in `SUPPORTED_PLATFORMS`. Give both the same name.
 
 ### Step 3: Create the Platform Strategy
 
 **File:** `src/content/platforms/yourplatform-strategy.ts`
+
+**Choose the base class first**, asking in this order (`docs/PLATFORM_INTEGRATION.md`, Step 1: Choose Your Base Class):
+
+1. **A Lexical editor** (`data-lexical-editor` on the field), even on a React page → extend `LexicalStrategy`. It does the Insertion and Undo as a paste; give only the constructor, `canHandle()`, `getSelectors()` and `createIcon()`, as `src/content/platforms/perplexity-strategy.ts` does (Perplexity and M365 Copilot use it). Of Step 6's tests, the textarea one changes: `LexicalStrategy` reports a textarea Insertion as the strategy's name followed by `-value`, so it expects `yourplatform-value`, not `yourplatform-textarea`; test the paste into the editor the way `src/content/platforms/__tests__/perplexity-strategy.test.ts` does (`perplexity-paste`, and `perplexity-value` for a textarea). Never override `insert()` to make Step 6 pass.
+2. **A textarea that React controls** → extend `ReactPlatformStrategy`: see Pattern 1 (React-Based Platforms) under Advanced Patterns.
+3. **Neither** → extend `PlatformStrategy`, with the template below.
 
 **Action:** Create a new strategy class:
 
@@ -178,26 +185,25 @@ export class YourPlatformStrategy extends PlatformStrategy {
   }
 
   /**
-   * Creates platform-specific icon using the UI factory
+   * The Prompts button: the shared pill, placed by the Platform's iconPlacement (Step 9)
    */
   createIcon(uiFactory: UIElementFactory): HTMLElement | null {
-    return uiFactory.createFloatingIcon(); // Use generic icon
-    // OR: return uiFactory.createYourPlatformIcon(); // Custom icon
+    return uiFactory.createYourPlatformIcon();
   }
 }
 ```
 
-**Reference Example:** See `src/content/platforms/perplexity-strategy.ts` for a complete implementation with multiple fallback methods.
-
-### Step 4: Register the Strategy
-
-**File:** `src/content/platforms/index.ts`
-
-**Action:** Add export for your strategy:
+**Action:** Add the method `createIcon()` returns to `UIElementFactory` (`src/content/ui/element-factory.ts`), beside `createClaudeIcon()`. It returns the shared pill, with the class the e2e tests and `npm run live:check` find the button by; never `createFloatingIcon()`, the badge laid over the page that `DefaultStrategy` and Custom sites use (Step 9):
 
 ```typescript
-export { YourPlatformStrategy } from './yourplatform-strategy';
+createYourPlatformIcon(): HTMLElement {
+  return this.createPill('prompt-library-integrated-icon');
+}
 ```
+
+**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`.
+
+### Step 4: Register the Strategy
 
 **File:** `src/content/platforms/strategy-constructors.ts`
 
@@ -212,6 +218,16 @@ export const STRATEGY_CONSTRUCTORS: Record<string, new (hostname?: string) => Pl
   'DefaultStrategy': DefaultStrategy
 };
 ```
+
+**File:** `src/content/platforms/index.ts`
+
+**Action:** Re-export it beside the other strategies:
+
+```typescript
+export { YourPlatformStrategy } from './yourplatform-strategy';
+```
+
+The registration is `STRATEGY_CONSTRUCTORS` alone: nothing in `src/` imports the strategies through this index.
 
 ### Step 5: Update Manifest Permissions
 
@@ -228,7 +244,7 @@ export const STRATEGY_CONSTRUCTORS: Record<string, new (hostname?: string) => Pl
 **Action:** Create comprehensive tests:
 
 ```typescript
-import { describe, it, expect, beforeEach } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { YourPlatformStrategy } from '../yourplatform-strategy';
 
 describe('YourPlatformStrategy', () => {
@@ -331,10 +347,13 @@ npm run build
 localStorage.setItem('prompt-library-debug', 'true');
 // Then reload the page
 
-// Check debug interface:
-console.log(window.__promptLibraryDebug?.strategies);
-console.log(window.__promptLibraryDebug?.activeStrategy);
-console.log(window.__promptLibraryDebug?.foundElements);
+// The debug interface (src/content/index.ts) lives in the content script's isolated world:
+// pick the extension's context in the console's menu of contexts first
+window.__promptLibraryDebug?.isInitialized(); // is the content script running?
+window.__promptLibraryDebug?.getInstance();   // the injector, and through it the platform manager and its strategies
+window.__promptLibraryDebug?.reinitialize();  // clean up, then start again
+window.__promptLibraryDebug?.cleanup();       // remove the button and stop
+window.__promptLibraryDebug?.getLogger();     // error, warn, info, debug
 ```
 
 ### Step 8: Run Automated Tests
@@ -358,14 +377,14 @@ Before moving on, `npm test && npm run lint && npm run lint:changed && npm run t
 
 The button that opens the Prompt selector is the same on every Platform: a pill with the extension's badge and the label "Prompts", built by the private `createPill()` of `src/content/ui/element-factory.ts` and styled by `src/content/utils/styles.ts`. It follows the extension's theme, not the Platform's. A Platform chooses where the button goes, never how it looks or what wraps it: do not copy the Platform's native button classes onto it, and add no icon or label of your own.
 
-- **In the Platform's Toolbar (recommended for a built-in Platform).** Give the Platform an `iconPlacement` in `platforms.ts`: a `composer` selector, found with `editor.closest()`, and `anchors` tried in order inside it, each with a `relation` (`before`, `after`, `inside-start`, `inside-end`). The first anchor found wins; the icon gets `data-mpm-placement="toolbar"` and `data-mpm-anchor="<index>"`. Name anchors by what the elements are for (`data-testid`, custom elements, ARIA labels, `button[type="submit"]`, semantic class names such as `.input-buttons-wrapper-bottom` or Fluent's `.fai-ChatInput__actions`), never by Tailwind utility chains, hashed CSS-in-JS classes or SVG path data: the guard "Icon placement selectors" in `src/config/__tests__/platforms.test.ts` fails on those. Prefer anchors that do not depend on the language (test ids, custom elements) over ARIA labels, which follow the user's locale. If the Platform needs its own icon method in `UIElementFactory`, it returns `this.createPill('prompt-library-integrated-icon')` (see `createChatGPTIcon()`), with no wrapper. Keep the class `prompt-library-integrated-icon`: the injector and the e2e tests find the button by it.
-- **Laid over the page.** `uiFactory.createFloatingIcon()` needs nothing else. Laid over the page, the button is its badge alone, 32px wide, because the place it takes was chosen for a 32px button.
+- **In the Platform's Toolbar (recommended for a built-in Platform).** Give the Platform an `iconPlacement` in `platforms.ts`: a `composer` selector, found with `editor.closest()`, and `anchors` tried in order inside it, each with a `relation` (`before`, `after`, `inside-start`, `inside-end`). The first anchor found wins; the icon gets `data-mpm-placement="toolbar"` and `data-mpm-anchor="<index>"`. Name anchors by what the elements are for (`data-testid`, custom elements, ARIA labels, `button[type="submit"]`, semantic class names such as `.input-buttons-wrapper-bottom` or Fluent's `.fai-ChatInput__actions`), never by Tailwind utility chains, hashed CSS-in-JS classes or SVG path data: the guard "Icon placement selectors" in `src/config/__tests__/platforms.test.ts` fails on those. Prefer anchors that do not depend on the language (test ids, custom elements) over ARIA labels, which follow the user's locale. The button itself is the Platform's own icon method in `UIElementFactory`, `createYourPlatformIcon()` of Step 3, which returns `this.createPill('prompt-library-integrated-icon')` (see `createChatGPTIcon()`), with no wrapper; the strategy's `createIcon()` returns it, and the entry sets no `iconMethod`. The Mistral, Gemini, Copilot and M365 Copilot entries set `iconMethod`, which `PlatformManager.createIcon()` reads before any strategy and which takes only the names of the `PlatformIconMethod` union in `platforms.ts`; its floating helpers (`createFloatingIcon`, `createAbsoluteIcon`, `createRelativeIcon`) are the badge of `DefaultStrategy` and Custom sites, not for a built-in Platform. Keep the class `prompt-library-integrated-icon`: the e2e tests and `npm run live:check` find the button by it.
+- **Laid over the page.** `uiFactory.createFloatingIcon()` needs nothing else: it is what `DefaultStrategy` and Custom sites use. Laid over the page, the button is its badge alone, 32px wide, because the place it takes was chosen for a 32px button, and it has no `prompt-library-integrated-icon` class, so the e2e tests and `npm run live:check` do not find it: not for a built-in Platform.
 
 When a Platform's bar has no room for the label, `fitPromptsPill()` shrinks the button to its badge on its own.
 
 Save a sanitized copy of the Platform's live composer in `tests/fixtures/composers/`, named after the Platform id, as `tests/fixtures/composers/claude.html` is (strip user content and tokens), and add `'yourplatform'` to the `it.each` list of `src/content/core/__tests__/icon-placement-chains.test.ts`, which checks that the chain resolves its first anchor on that fixture.
 
-Add a stand-in page for the Platform to `tests/e2e/fixtures/platform-pages.ts` (its input field and its action bar), so `tests/e2e/content/prompt-selector.spec.ts` and `tests/e2e/content/prompt-insertion.spec.ts` (the `//` trigger, the confirmation, Undo) run the whole flow on it. An Insertion goes where the caret is: add the Platform to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and its stand-in page to `PLATFORM_FIXTURES`, which `tests/e2e/content/caret-insertion.spec.ts` runs on, to prove the text before and after the caret stays. Undo goes through `restore()` of the base strategy, which replaces the whole field; override it when the Platform's editor does not take `execCommand`, or takes it without putting the whole draft back (Perplexity's Lexical editor drops the line breaks, so `PerplexityStrategy.restore()` pastes the draft instead).
+Add a stand-in page for the Platform to `tests/e2e/fixtures/platform-pages.ts` (its input field and its action bar), so `tests/e2e/content/prompt-selector.spec.ts` and `tests/e2e/content/prompt-insertion.spec.ts` (the `//` trigger, the confirmation, Undo) run the whole flow on it. An Insertion goes where the caret is: add the Platform to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and its stand-in page to `PLATFORM_FIXTURES`, which `tests/e2e/content/caret-insertion.spec.ts` runs on, to prove the text before and after the caret stays. Undo goes through `restore()` of the base strategy, which replaces the whole field; override it when the Platform's editor does not take `execCommand`, or takes it without putting the whole draft back (a Lexical editor drops the line breaks, so `LexicalStrategy.restore()`, which Perplexity and M365 Copilot inherit, pastes the draft instead).
 
 #### The Platform's icon in Settings (React component)
 
@@ -411,17 +430,23 @@ export const YourPlatformIcon: React.FC<{ className?: string; disabled?: boolean
 **Symptoms:** Icon doesn't show up on the platform
 
 **Solutions:**
-1. Check `canHandle()` returns true for your domain
-2. Verify selectors match actual DOM elements using DevTools
+1. `canHandle()` does not decide whether the button shows: it only picks the strategy that inserts and undoes (`PlatformManager.findBestStrategy()`). The button shows when the host is in `manifest.json`, the Platform is on in Settings, the page is not one of its `pagesWithoutComposer`, and a selector of `getAllSelectors()` finds a visible field (item 2). `createIcon()` only chooses the icon: a strategy that returns null gets DefaultStrategy's floating one; only one that throws stops the button. To show no button on a page, use `pagesWithoutComposer`
+2. Verify selectors match actual DOM elements using DevTools, and that the element they find is a textarea or an editable element in the page's own document: `getAllSelectors()` drops any other element, and the injector never looks inside a shadow root or an iframe (Step 1). A selector DevTools finds on an `<input>` or a `[role="textbox"]` div without `contenteditable` still gives no button
 3. Ensure strategy is registered in `strategy-constructors.ts`
 4. Check browser console for injection errors
 5. Verify hostname in `platforms.ts` matches exactly
 
 **Debug:**
 ```javascript
-// In browser console:
+// In the browser console, on the top frame:
 document.querySelectorAll('your-selector-here')
-window.__promptLibraryDebug?.strategies
+// The elements the extension can take, with its own rule (platformFieldSelector()) inside the selector.
+// It takes the first visible one, in the order of getAllSelectors() (the strategy's selectors, then
+// DefaultStrategy's); visible is a nonzero box and not display: none (isElementVisible() in
+// src/content/core/injector.ts), so a display:none textarea this lists is skipped:
+document.querySelectorAll(':is(your-selector-here):is(textarea, [contenteditable]:not([contenteditable="false"]))')
+// From the extension's context of the console (its menu of contexts): is the content script running?
+window.__promptLibraryDebug?.isInitialized()
 ```
 
 ### Pitfall 2: Button Appears in Wrong Location
@@ -450,52 +475,27 @@ iconPlacement: {
 
 **Solutions:**
 1. Verify correct element type (textarea vs contenteditable)
-2. Try multiple insertion methods (execCommand, textContent, value)
-3. Add comprehensive event triggering
+2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
+3. The helpers already tell the page of the change, as typing would; when the Platform still does not see the text, see Pitfall 4, which adds events that carry no content
 4. Wait for platform initialization (50-100ms delay)
-
-**Pattern - Multiple Fallback Methods:**
-```typescript
-async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
-  // Method 1: execCommand
-  const execResult = await this._tryExecCommand(element, content);
-  if (execResult.success) return execResult;
-
-  // Method 2: Direct assignment
-  const directResult = this._tryDirectAssignment(element, content);
-  if (directResult.success) return directResult;
-
-  // Method 3: DOM manipulation
-  return this._tryDOMManipulation(element, content);
-}
-```
 
 ### Pitfall 4: Platform Doesn't Recognize Content
 
 **Symptoms:** Text appears but submit button stays disabled
 
 **Solutions:**
-1. Add platform-specific events (input, change, keyup)
-2. Trigger composition events (compositionstart, compositionend)
-3. Set focus properly before insertion
-4. Check if platform uses React/Vue (may need special handling)
+1. Check what the helper already sent: `insertIntoTextControl()` sends `input` and `change`; `insertEditableText()` runs the editing command, which sends its own `input`, and sends one more `input` when it writes the text itself (`docs/ARCHITECTURE.md`, step 3a)
+2. Add the events the Platform listens to that the helper did not send (`keyup`, `compositionend`, and `change` for a contenteditable), with no content: never another `input` event carrying the Prompt. On Perplexity such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`); `writeEditableText()` in `base-strategy.ts` puts the inserted text alone in the one `input` event it sends, so that such an editor does not take the whole draft in again
+3. Send no `blur` or `focus`: the field keeps the focus and the caret, right after the Prompt (CONTEXT.md, Insertion)
+4. A textarea that React controls: Pattern 1 (React-Based Platforms)
 
-**Comprehensive Event Triggering:**
+**Events that carry no content**, sent after the helper returned:
 ```typescript
-private _triggerEvents(element: HTMLElement, content: string): void {
-  // Primary input event
-  element.dispatchEvent(new InputEvent('input', {
-    bubbles: true,
-    cancelable: true,
-    inputType: 'insertText',
-    data: content
-  }));
-
-  // Secondary events
-  const events = ['change', 'keyup', 'compositionend', 'blur', 'focus'];
-  events.forEach(eventType => {
-    element.dispatchEvent(new Event(eventType, { bubbles: true }));
-  });
+private _notifyPlatform(element: HTMLElement): void {
+  // No `input` event here: the helper sent it, and one carrying the Prompt can insert it twice
+  for (const type of ['change', 'keyup', 'compositionend']) {
+    element.dispatchEvent(new Event(type, { bubbles: true }));
+  }
 }
 ```
 
@@ -529,39 +529,38 @@ describe('insert', () => {
 
 ### Pattern 1: React-Based Platforms
 
-For platforms using React, you may need to trigger React's internal event system:
+When the input field is a textarea that React controls, extend `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) and insert with its `insertIntoReactTextarea()`. It puts the Prompt where the caret is, in place of the text selected there (`insertIntoTextControl()`), through the native value setter so React sees the change, then dispatches `input` and `change`. Never write the whole value of the field yourself: the text around the caret would be lost (CONTEXT.md, Insertion). `canHandle()` checks `element.tagName === 'TEXTAREA'`, unlike Step 3's, so a contenteditable falls to `DefaultStrategy` rather than to this `insert()`, which refuses it. `src/content/platforms/copilot-strategy.ts` is the real one. Of Step 6's tests, the contenteditable one changes with this pattern: `canHandle()` returns false for the div and `insert()` returns `success: false`, so test those two instead of the inserted text; the others hold as written.
 
 ```typescript
-private _setReactValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
-  const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
-    window.HTMLTextAreaElement.prototype,
-    'value'
-  )?.set;
+import { getPlatformById } from '../../config/platforms';
+import type { InsertionResult } from '../types/index';
+import type { UIElementFactory } from '../ui/element-factory';
+import { ReactPlatformStrategy } from './react-platform-strategy';
 
-  if (nativeInputValueSetter) {
-    nativeInputValueSetter.call(element, value);
-    element.dispatchEvent(new Event('input', { bubbles: true }));
+export class YourPlatformStrategy extends ReactPlatformStrategy {
+  // constructor, getSelectors() and createIcon() as in Step 3
+
+  // The textarea alone: another element falls to DefaultStrategy instead of being refused below
+  canHandle(element: HTMLElement): boolean {
+    return this.hostname === getPlatformById('yourplatform')?.hostname && element.tagName === 'TEXTAREA';
   }
-}
-```
 
-### Pattern 2: Shadow DOM Elements
-
-For platforms using Shadow DOM:
-
-```typescript
-getSelectors(): string[] {
-  // Check for shadow DOM
-  const shadowHost = document.querySelector('your-shadow-host');
-  if (shadowHost?.shadowRoot) {
-    const shadowInput = shadowHost.shadowRoot.querySelector('textarea');
-    if (shadowInput) {
-      return []; // Handle separately
+  insert(element: HTMLElement, content: string): Promise<InsertionResult> {
+    const validation = this.validateContent(content);
+    if (!validation.valid) {
+      return Promise.resolve({ success: false, error: validation.error });
     }
+    if (!(element instanceof HTMLTextAreaElement)) {
+      return Promise.resolve({ success: false, error: 'Unsupported element type' });
+    }
+    return this.insertIntoReactTextarea(element, content, 'YourPlatform React', 'yourplatform-textarea');
   }
-  return this.config?.selectors || [];
 }
 ```
+
+### Pattern 2: An Input Field in a Shadow Root or an Iframe
+
+No selector brings such a field into the injector's lookup today. The injector finds the input field with `document.querySelectorAll()` over the selectors of `PlatformManager.getAllSelectors()` (`findTextareaWithCaching()` in `src/content/core/injector.ts`): that never enters a shadow root, and the content script does not run in iframes (`"all_frames": false` in `manifest.json`). The Prompts button never reaches such a field; `//` can, in a textarea of an open shadow root while no other field is detected (`triggerField()` follows `event.composedPath()`), and that is not something to build on. A `getSelectors()` that returns `[]` hands the field to nothing: the Platform is left with `DefaultStrategy`'s selectors, which find no field, and no button shows, or find another visible field of the page and put the button there. The injector's lookup has to change first, a change to `src/content/core` with its own ticket, not to a strategy (Step 1).
 
 ### Pattern 3: Dynamic Input Elements
 

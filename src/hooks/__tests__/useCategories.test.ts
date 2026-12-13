@@ -599,6 +599,30 @@ describe('useCategories', () => {
       expect(names(await StorageManager.getInstance().getCategories())).toEqual(afterTheUndo);
     });
 
+    // A Category given the deleted one's name during the Undo's 6 s refuses the restore. Still loading,
+    // the Library would stay on Loading your prompts... with New disabled (My-Prompt-Manager-nj6u).
+    // The name is taken in another popup or side panel: a creation in this one would show Category
+    // created, which replaces the Undo. This one reads the Categories again when the user leaves
+    // Settings, which leaves the Undo shown
+    it('refused, a Category of that name created meanwhile elsewhere: it rejects, and the hook stops loading, with no error, its list as it was and no read of the Categories', async () => {
+      const { result, deleted } = await workDeleted();
+      await StorageManager.getInstance().saveCategory({ name: 'Work', color: '#10B981' });
+      await act(async () => { await result.current.refreshCategories(); });
+      const listBeforeTheUndo = result.current.categories;
+      expect(names(listBeforeTheUndo)).toEqual([...beforeTheUndo, 'Work']);
+      const reads = getMockStorageManager().getCategories;
+      const readsBeforeTheUndo = reads.mock.calls.length;
+
+      await act(async () => {
+        await expect(result.current.restoreCategory(deleted)).rejects.toThrow('already exists');
+      });
+
+      expect(result.current.loading).toBe(false);
+      expect(result.current.error).toBeNull();
+      expect(result.current.categories).toEqual(listBeforeTheUndo);
+      expect(reads).toHaveBeenCalledTimes(readsBeforeTheUndo);
+    });
+
     it('a read started before the Undo that ends after it does not bring back the list from before the Undo', async () => {
       const { result, deleted } = await workDeleted();
       let endTheEarlierRead: (categories: Category[]) => void = () => undefined;

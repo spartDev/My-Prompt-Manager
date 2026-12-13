@@ -11,8 +11,9 @@ interface SwitchProps {
 }
 
 /**
- * A setting that is on or off (Atelier 1C). On: the accent track; off: the field-outline track, 3:1 on
- * every surface. The knob slides with the spring curve; both durations are motion tokens.
+ * A setting that is on or off (Atelier 1C). On: the accent track; off: the field-outline track, 3:1 on the
+ * bg-card of the Settings card it sits on, not on every surface (the Color Contrast section of DESIGN_GUIDELINES lists
+ * where it falls under). The knob slides with the spring curve; both durations are motion tokens.
  */
 const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel }) => (
   <button

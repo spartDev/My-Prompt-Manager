@@ -9,7 +9,10 @@
  * context. A mutex given a `scope` is shared by every context of the extension (popup, side
  * panel, service worker) through the Web Locks API, under the lock name `${scope}:${key}`.
  * Where the API is missing, or refuses the request without running the operation, it falls back
- * to the in-memory queue, which is what tests and old browsers get.
+ * to the in-memory queue. Every Chrome the extension supports (minimum_chrome_version in
+ * manifest.json) has the API, so the queue runs for a mutex without a scope, for a request the API
+ * refuses (a SecurityError in an opaque origin), and in a unit test that takes away the fake
+ * navigator.locks src/test/setup.ts gives each test.
  */
 export interface AsyncMutexOptions {
   /** Share the locks with the other contexts of the same origin, under this name. */
@@ -93,7 +96,7 @@ export class AsyncMutex {
     // Chain this operation after the existing lock (or resolve immediately if none)
     const existingLock = this.locks.get(lockKey);
     const chainedPromise = existingLock
-      ? existingLock.then(() => {}, () => {}) // Wait for previous, ignore its result/error
+      ? existingLock.then(() => undefined, () => undefined) // Wait for previous, ignore its result/error
       : Promise.resolve();
 
     // Set our queue promise as the new lock BEFORE awaiting the chain

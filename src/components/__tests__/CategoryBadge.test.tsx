@@ -1,7 +1,7 @@
 /**
  * CategoryBadge Component Tests
  *
- * The Category chip of a Library card: its colors in both modes, its sizes, and that it is display only.
+ * The Category chip of a Library card: its colors in both modes, its size, and that it is display only.
  */
 
 import { render, screen } from '@testing-library/react';
@@ -47,19 +47,12 @@ describe('CategoryBadge', () => {
     });
   });
 
-  describe('Sizes', () => {
-    const category: Category = { id: '1', name: 'Test', color: '#3B82F6' };
+  describe('Size', () => {
+    // One size, the card footer's: the chip has no size to choose
+    it('should render the small chip of a card footer', () => {
+      render(<CategoryBadge category={{ id: '1', name: 'Test', color: '#3B82F6' }} />);
 
-    it('should render small by default', () => {
-      render(<CategoryBadge category={category} />);
-
-      expect(screen.getByText('Test')).toHaveClass('text-xs');
-    });
-
-    it('should render with medium size', () => {
-      render(<CategoryBadge category={category} size="md" />);
-
-      expect(screen.getByText('Test')).toHaveClass('text-sm');
+      expect(screen.getByText('Test')).toHaveClass('px-2.5', 'py-1', 'text-xs');
     });
   });
 

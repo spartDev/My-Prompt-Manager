@@ -12,7 +12,7 @@ interface NotificationSectionProps {
   onEnabledChange: (enabled: boolean) => void;
 }
 
-/** One switch for every Notification: no position (always the top center) and no type left to pick */
+/** One switch for every Notification: no position (always at the top) and no type left to pick */
 const NotificationSection: FC<NotificationSectionProps> = ({ settings, onEnabledChange }) => {
   const labelId = useId();
 
