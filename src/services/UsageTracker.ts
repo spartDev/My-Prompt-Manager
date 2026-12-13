@@ -8,6 +8,7 @@ import {
 } from '../types';
 import { ensureStorageAvailable } from '../utils/chromeStorage';
 import * as Logger from '../utils/logger';
+import { isQuotaRefusal } from '../utils/storageQuota';
 import { withUsageHistoryLock } from './usageHistoryLock';
 
 class UsageTrackerError extends Error implements AppError {
@@ -214,7 +215,8 @@ export class UsageTracker {
 
     const errorMessage = error instanceof Error ? error.message : String(error);
 
-    if (errorMessage.includes('QUOTA_EXCEEDED')) {
+    // Chrome's own refusal past its quota, as StorageManager reads it (My-Prompt-Manager-khzm)
+    if (isQuotaRefusal(error)) {
       return new UsageTrackerError({
         type: 'STORAGE_QUOTA_EXCEEDED',
         message: 'Storage quota exceeded. Usage history may need to be cleared.',

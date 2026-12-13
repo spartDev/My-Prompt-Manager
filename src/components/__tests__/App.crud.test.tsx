@@ -357,6 +357,36 @@ describe('App prompt workflows', () => {
     expect(screen.getByLabelText('Content')).toHaveValue('Some content');
   });
 
+  // My-Prompt-Manager-khzm: the real save, its quota check passed, and Chrome refusing the write itself,
+  // as when another context fills the store between the two, with the message Chrome 158 gives
+  it('opens the storage warning over the Add form when Chrome itself refuses the save past its quota', async () => {
+    const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
+    vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
+      if ('prompts' in items) {
+        throw new Error('Resource::kQuotaBytes quota exceeded');
+      }
+      await write(items);
+    });
+
+    await renderApp();
+
+    const emptyState = await screen.findByTestId('library-empty');
+    await userEvent.click(await within(emptyState).findByRole('button', { name: /write your first prompt/i }));
+    await userEvent.type(screen.getByLabelText('Content'), 'Some content');
+    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+    expect(within(warning).getByText('Storage quota exceeded. Please delete some prompts to free up space.')).toBeInTheDocument();
+    expect(getMockStorageManager().savePrompt).toHaveBeenCalledTimes(1);
+    expect(await chrome.storage.local.get('prompts')).toEqual({});
+
+    await userEvent.click(within(warning).getByRole('button', { name: 'Continue' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Storage quota exceeded. Please delete some prompts to free up space.');
+    expect(screen.getByLabelText('Content')).toHaveValue('Some content');
+  });
+
   it('gives the keyboard back to Save when the storage warning closes', async () => {
     const promptMock = getMockPromptManager();
     const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
