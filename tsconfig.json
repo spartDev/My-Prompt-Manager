@@ -19,8 +19,7 @@
     "types": ["chrome", "vite/client", "vitest/globals", "jsdom", "@types/node"]
   },
   "include": [
-    "src/**/*.ts",
-    "src/**/*.tsx",
+    "src",
     "manifest.json"
   ],
   "exclude": [

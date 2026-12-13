@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildCategory } from '../../test/builders/buildCategory';
 import { buildPrompt } from '../../test/builders/buildPrompt';
+import { NEAR_MISS_CATEGORY_NAMES } from '../../test/helpers/category-names';
 import type { LibraryFilter, Prompt } from '../../types';
 import {
   ALL_PROMPTS,
@@ -219,6 +220,14 @@ describe('applyLibraryFilter', () => {
   it('a Category lists only its Prompts, pinned first', () => {
     expect(titles(applyLibraryFilter(prompts, { kind: 'category', categoryId: work.id }, categories, 'title')))
       .toEqual(['Delta', 'Alpha', 'Charlie']);
+  });
+
+  it('each of the near-miss Category names lists only its own Prompt, by exact name', () => {
+    const nearMisses = NEAR_MISS_CATEGORY_NAMES.map((name, i) => buildCategory({ id: `cat-${String(i)}`, name }));
+    const nearMissPrompts = NEAR_MISS_CATEGORY_NAMES.map((name, i) => buildPrompt({ id: `p-${String(i)}`, title: `Prompt ${String(i)}`, category: name }));
+
+    expect(nearMisses.map(c => titles(applyLibraryFilter(nearMissPrompts, { kind: 'category', categoryId: c.id }, nearMisses, 'title'))))
+      .toEqual(NEAR_MISS_CATEGORY_NAMES.map((_, i) => [`Prompt ${String(i)}`]));
   });
 
   it('a Category follows its current name, so a renamed Category keeps its Prompts', () => {

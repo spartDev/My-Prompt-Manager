@@ -13,7 +13,11 @@ interface SegmentedControlProps<T extends string> {
   onChange: (value: T) => void;
   /** Id of the visible label that names the group */
   labelledBy: string;
-  /** Shown dimmed and does not change while true (a save in progress) */
+  /**
+   * Busy while true (a save in progress), as the Loading State of docs/DESIGN_GUIDELINES.md says: every
+   * radio aria-disabled and at full strength, its focus ring whole, with the busy cursor and no hover
+   * change; a click or a key changes nothing
+   */
   locked?: boolean;
 }
 
@@ -42,7 +46,7 @@ const SegmentedControl = <T extends string>({
       role="radiogroup"
       aria-labelledby={labelledBy}
       aria-disabled={locked || undefined}
-      className={`relative grid shrink-0 w-[186px] h-[34px] p-[3px] rounded-full bg-subtle ${locked ? 'opacity-50' : ''}`}
+      className="relative grid shrink-0 w-[186px] h-[34px] p-[3px] rounded-full bg-subtle"
       style={{ gridTemplateColumns: `repeat(${String(options.length)}, minmax(0, 1fr))` }}
     >
       {selectedIndex >= 0 && (
@@ -68,8 +72,8 @@ const SegmentedControl = <T extends string>({
             aria-disabled={locked || undefined}
             className={`
               relative rounded-full text-[12.5px] font-bold transition-colors duration-(--duration-color) focus-interactive
-              ${chosen ? 'text-primary' : 'text-tertiary hover:text-secondary'}
-              ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}
+              cursor-pointer aria-disabled:cursor-wait
+              ${chosen ? 'text-primary' : 'text-tertiary hover:text-secondary aria-disabled:hover:text-tertiary'}
             `}
           >
             {option.label}

@@ -155,7 +155,8 @@ body {
   position: relative;
 }
 
-/* Scrollbars: a violet thumb (3:1 on every surface) on a transparent track.
+/* Scrollbars: a violet thumb on a transparent track, 3:1 on every surface something scrolls on (the Color Contrast
+   table of DESIGN_GUIDELINES names them).
    Chrome uses scrollbar-color when it is set; the ::-webkit-scrollbar rules serve older engines */
 ::-webkit-scrollbar {
   width: 8px;
@@ -190,6 +191,18 @@ body {
 
 .scrollbar-hidden::-webkit-scrollbar {
   display: none;
+}
+
+/* Forced colors (My-Prompt-Manager-sm68). Chrome draws every color of an HTML element from the user's
+   palette there but a system color an author sets, so an unavailable or busy button (aria-disabled,
+   never disabled: see Unavailable State in DESIGN_GUIDELINES) would look like an available one. It
+   takes GrayText, as Chrome draws a disabled button. Unlayered, so it wins over every Tailwind utility
+   that is not important */
+@media (forced-colors: active) {
+  button[aria-disabled='true'] {
+    color: GrayText;
+    border-color: GrayText;
+  }
 }
 
 /* Thinner scrollbar for specific scrollable areas */

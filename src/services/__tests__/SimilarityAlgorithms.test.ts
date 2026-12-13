@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { expectCostRatioUnder } from '../../test/utils/costRatio';
 import {
   calculateSimilarityOptimized, 
   levenshteinDistanceOptimized
@@ -52,18 +53,11 @@ describe('SimilarityAlgorithms', () => {
       expect(distance).toBe(Infinity);
     });
 
-    it('should handle 20K character strings efficiently', () => {
-      const str1 = 'a'.repeat(20000);
-      const str2 = 'b'.repeat(20000);
+    it('should exceed the threshold on two 20,000-character strings, the longest a Prompt can be', () => {
+      // How soon it gives up is timed under Cost below
+      const distance = levenshteinDistanceOptimized('a'.repeat(20000), 'b'.repeat(20000), 100);
 
-      const startTime = performance.now();
-      const distance = levenshteinDistanceOptimized(str1, str2, 100);
-      const duration = performance.now() - startTime;
-
-      expect(distance).toBe(Infinity); // Should terminate early
-      // CI environments are slower - allow reasonable margin
-      const maxDuration = process.env.CI ? 500 : 400;
-      expect(duration).toBeLessThan(maxDuration);
+      expect(distance).toBe(Infinity);
     });
 
     it('should use O(min(m,n)) space', () => {
@@ -170,52 +164,52 @@ describe('SimilarityAlgorithms', () => {
     });
   });
 
-  describe('Performance Benchmarks', () => {
-    it('should handle 100 comparisons of 1K strings efficiently', { timeout: 10000 }, () => {
-      const str1 = 'word '.repeat(200);  // ~1K chars
-      const str2 = 'word '.repeat(200);
+  /** A cost here is a ratio to a baseline timed in the same run, as `expectCostRatioUnder` measures it. */
+  describe('Cost', () => {
+    it('gives up as soon as no alignment can stay within the distance allowed, not at the end', async () => {
+      // Within 20 edits, every row's minimum passes 20 at row 21: 42,000 cells, as many as a full comparison
+      // of two 205-character strings (42,025). Compared to the end, as a threshold checked only on the
+      // result would, it is 4,000,000 cells, 95 times as many.
+      const apart = ['a'.repeat(2000), 'b'.repeat(2000)] as const;
+      const full = ['a'.repeat(205), 'b'.repeat(205)] as const;
+      expect(levenshteinDistanceOptimized(...apart, 20)).toBe(Infinity);
+      expect(levenshteinDistanceOptimized(...full)).toBe(205);
 
-      const startTime = performance.now();
-      for (let i = 0; i < 100; i++) {
-        calculateSimilarityOptimized(str1, str2);
-      }
-      const duration = performance.now() - startTime;
-
-      // Performance benchmark: Should complete batch operations in reasonable time
-      // Non-CI: ~800ms typical, allow 2.5x margin for system load
-      // CI: Can be 10x+ slower due to shared resources and variability
-      const maxDuration = process.env.CI ? 12000 : 2000;
-      expect(duration).toBeLessThan(maxDuration);
+      // 0.96 to 1.03 at loads of 54 to 370 on 10 cores, under coverage too. Over 2 when the threshold is
+      // checked every 64 rows (3.0), every 256 rows (12) or on the result only (91), or when the whole
+      // matrix is allocated first (17); a check every 32 rows passes (1.5)
+      await expectCostRatioUnder(
+        2,
+        () => levenshteinDistanceOptimized(...apart, 20),
+        () => levenshteinDistanceOptimized(...full)
+      );
     });
 
-    it('should handle comparisons of 20K strings', { timeout: 45000 }, () => {
-      const str1 = 'content '.repeat(2500);
-      const str2 = 'content '.repeat(2500);
+    it('costs per cell what the textbook two-row comparison costs', async () => {
+      const textbook = (a: string, b: string): number => {
+        let previous = Array.from({ length: a.length + 1 }, (_, i) => i);
+        let current = new Array<number>(a.length + 1).fill(0);
+        for (let j = 1; j <= b.length; j++) {
+          current[0] = j;
+          for (let i = 1; i <= a.length; i++) {
+            current[i] = Math.min(previous[i] + 1, current[i - 1] + 1, previous[i - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+          }
+          [previous, current] = [current, previous];
+        }
+        return previous[a.length];
+      };
+      // 300 characters each, a full comparison of 90,000 cells
+      const one = 'word '.repeat(60);
+      const other = 'ward '.repeat(60);
+      expect(levenshteinDistanceOptimized(one, other)).toBe(textbook(one, other));
 
-      // Test just one comparison - verifies it works with large strings
-      const startTime = performance.now();
-      const result = calculateSimilarityOptimized(str1, str2);
-      const duration = performance.now() - startTime;
-
-      expect(result).toBe(1.0);
-      // CI environments are slower - extremely heavy computation for full 20K comparison (O(20K×20K))
-      // Typical: 3-5 seconds local, CI can be 10x+ slower due to resource variability
-      const maxDuration = process.env.CI ? 50000 : 10000;
-      expect(duration).toBeLessThan(maxDuration); // Single comparison should complete
-    });
-
-    it('should early terminate for very different long strings', () => {
-      const str1 = 'a'.repeat(20000);
-      const str2 = 'b'.repeat(20000);
-
-      const startTime = performance.now();
-      const result = levenshteinDistanceOptimized(str1, str2, 100);
-      const duration = performance.now() - startTime;
-
-      expect(result).toBe(Infinity);
-      // CI environments are slower - allow reasonable margin while still validating optimization
-      const maxDuration = process.env.CI ? 400 : 200;
-      expect(duration).toBeLessThan(maxDuration);
+      // 1.14 to 1.23 at loads of 54 to 370 on 10 cores, under coverage too; 10 with Intl.Collator comparing
+      // each pair of characters. A smaller slowdown passes: 2.2 with toLowerCase on both characters
+      await expectCostRatioUnder(
+        3,
+        () => levenshteinDistanceOptimized(one, other),
+        () => textbook(one, other)
+      );
     });
   });
 

@@ -7,12 +7,9 @@ import {
   type SortOrder,
   VALIDATION_LIMITS
 } from '../types';
-import type { HighlightedPrompt } from '../types/hooks';
-import { findTextHighlights } from '../utils/textHighlight';
 import { cutWithoutSplittingPairs } from '../utils/truncate';
 
 import { type Admission, admit, type PromptTextPatch } from './promptAdmission';
-import { getSearchIndex } from './SearchIndex';
 import { calculateSimilarityOptimized } from './SimilarityAlgorithms';
 import { StorageManager } from './storage';
 
@@ -107,64 +104,6 @@ export class PromptManager {
     }
   }
 
-  // Search functionality
-  async searchPrompts(query: string, categoryFilter?: string): Promise<Prompt[]> {
-    try {
-      // Empty query returns all prompts
-      if (!query.trim()) {
-        const prompts = await this.storageManager.getPrompts();
-        return categoryFilter
-          ? prompts.filter(p => p.category === categoryFilter)
-          : prompts;
-      }
-
-      // Get all prompts and build/update index
-      const allPrompts = await this.storageManager.getPrompts();
-      const searchIndex = getSearchIndex();
-
-      // Rebuild index if needed (first search or prompts changed)
-      if (searchIndex.needsRebuild(allPrompts)) {
-        searchIndex.buildIndex(allPrompts);
-      }
-
-      // Use indexed search for fast O(t + k) performance
-      const searchResults = searchIndex.search(query, {
-        maxResults: 1000,
-        minRelevance: 0.1,
-        categoryFilter
-      });
-
-      // Return prompts ordered by relevance
-      return searchResults.map(result => result.prompt);
-    } catch (error) {
-      throw this.handleError(error);
-    }
-  }
-
-  async searchPromptsWithHighlights(query: string): Promise<HighlightedPrompt[]> {
-    try {
-      const searchResults = await this.searchPrompts(query);
-
-      if (!query.trim()) {
-        return searchResults.map(prompt => ({
-          ...prompt,
-          titleHighlights: [],
-          contentHighlights: []
-        }));
-      }
-
-      const searchTerm = query.toLowerCase().trim();
-
-      return searchResults.map(prompt => ({
-        ...prompt,
-        titleHighlights: findTextHighlights(prompt.title, searchTerm),
-        contentHighlights: findTextHighlights(prompt.content, searchTerm)
-      }));
-    } catch (error) {
-      throw this.handleError(error);
-    }
-  }
-
   /**
    * Sorts prompts based on specified order and direction
    * @param prompts - Array of prompts to sort
@@ -227,32 +166,6 @@ export class PromptManager {
     });
 
     return sorted;
-  }
-
-  // Filtering functionality
-  async filterByCategory(category: string | null): Promise<Prompt[]> {
-    try {
-      const allPrompts = await this.storageManager.getPrompts();
-      
-      if (!category) {
-        return allPrompts;
-      }
-
-      return allPrompts.filter(prompt => prompt.category === category);
-    } catch (error) {
-      throw this.handleError(error);
-    }
-  }
-
-  // Sorting functionality
-  async getSortedPrompts(sortBy: SortOrder, order: SortDirection = 'desc'): Promise<Prompt[]> {
-    try {
-      const allPrompts = await this.storageManager.getPrompts();
-
-      return this.sortPrompts(allPrompts, sortBy, order);
-    } catch (error) {
-      throw this.handleError(error);
-    }
   }
 
   // Title generation
@@ -321,58 +234,6 @@ export class PromptManager {
     return refusal
       ? new PromptManagerError({ type: 'VALIDATION_ERROR', message: refusal.message, details: admission.errors })
       : null;
-  }
-
-  // Statistics and analytics
-  async getPromptStatistics(): Promise<{
-    totalPrompts: number;
-    categoryCounts: Record<string, number>;
-    averageContentLength: number;
-    recentActivity: { date: string; count: number }[];
-  }> {
-    try {
-      const allPrompts = await this.storageManager.getPrompts();
-      
-      const categoryCounts: Record<string, number> = {};
-      let totalContentLength = 0;
-      
-      allPrompts.forEach(prompt => {
-        categoryCounts[prompt.category] = (categoryCounts[prompt.category] || 0) + 1;
-        totalContentLength += prompt.content.length;
-      });
-
-      // Calculate recent activity (last 7 days)
-      const now = Date.now();
-      const recentActivity: { date: string; count: number }[] = [];
-      
-      for (let i = 6; i >= 0; i--) {
-        const date = new Date(now - (i * 24 * 60 * 60 * 1000));
-        // Use local time consistently for both dateString and filtering
-        const year = date.getFullYear();
-        const month = String(date.getMonth() + 1).padStart(2, '0');
-        const day = String(date.getDate()).padStart(2, '0');
-        const dateString = `${String(year)}-${month}-${day}`;
-
-        // Create separate Date objects for start/end to avoid mutation issues
-        const dayStart = new Date(year, date.getMonth(), date.getDate(), 0, 0, 0, 0).getTime();
-        const dayEnd = new Date(year, date.getMonth(), date.getDate(), 23, 59, 59, 999).getTime();
-
-        const count = allPrompts.filter(prompt =>
-          prompt.createdAt >= dayStart && prompt.createdAt <= dayEnd
-        ).length;
-
-        recentActivity.push({ date: dateString, count });
-      }
-
-      return {
-        totalPrompts: allPrompts.length,
-        categoryCounts,
-        averageContentLength: allPrompts.length > 0 ? Math.round(totalContentLength / allPrompts.length) : 0,
-        recentActivity
-      };
-    } catch (error) {
-      throw this.handleError(error);
-    }
   }
 
   // Duplicate detection constants

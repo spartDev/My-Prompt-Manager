@@ -188,24 +188,52 @@ describe('ToastContainer', () => {
       expect(sub).toHaveClass('min-w-0', 'text-on-inverse');
     });
 
-    // My-Prompt-Manager-h1dh: two lines high, it reached the side panel's close button. The class moves
-    // it off the button in the side panel only (src/sidepanel.css; the move itself is proven in
-    // tests/e2e/welcome/welcome-exit.spec.ts), and no other pill carries it, so none other moves
-    it('only the Notification read whole and floating keeps clear of the side panel\'s close button', () => {
+    // My-Prompt-Manager-h1dh, then My-Prompt-Manager-dclj: in the side panel a floating pill came down
+    // over the close button, the one read whole by its two lines, a one-line one as wide as its room by
+    // its width. Every floating pill moves left by what keeps it off the button (toast-clear-close), and
+    // every one whose text is cut where it runs out of room has a room that ends short of the button
+    // (toast-room-clear-close), both in the side panel only (src/sidepanel.css; the layout itself is
+    // proven in tests/e2e/sidepanel/notification-close-button.spec.ts and
+    // tests/e2e/welcome/welcome-exit.spec.ts)
+    it('every floating Notification keeps clear of the side panel\'s close button; only the one read whole keeps its width', () => {
       const exit = createToast({ id: 'exit', message: '9 prompts added', sub: 'Open your AI chat and type //', whole: true });
       const { rerender } = render(<ToastContainer toast={exit} onDismiss={onDismiss} />);
       const pill = () => screen.getByTestId('toast');
-      expect(pill()).toHaveClass('toast-clear-close', 'fixed', 'left-1/2', '[transform:translateX(-50%)]');
+      // Read whole, never cut: it moves, and keeps the width of its two lines
+      expect(pill()).toHaveClass('toast-clear-close', 'fixed', 'left-1/2', '[transform:translateX(-50%)]', 'max-w-[calc(100%-32px)]');
+      expect(pill()).not.toHaveClass('toast-room-clear-close');
 
+      // One line, its text cut where it runs out of room: it moves, and its room ends short of the button
       rerender(<ToastContainer toast={createToast({ id: 'saved', sub: 'Weekly status update' })} onDismiss={onDismiss} />);
-      expect(pill()).not.toHaveClass('toast-clear-close');
+      expect(pill()).toHaveClass('toast-clear-close', 'toast-room-clear-close', 'fixed', 'h-10', 'max-w-[calc(100%-32px)]');
+      rerender(<ToastContainer toast={failure} onDismiss={onDismiss} />);
+      expect(pill()).toHaveClass('toast-clear-close', 'toast-room-clear-close');
+      // Wrapped and floating, its message goes on to the next line where the room ends
       rerender(<ToastContainer toast={failure} onDismiss={onDismiss} wrap />);
-      expect(pill()).not.toHaveClass('toast-clear-close');
+      expect(pill()).toHaveClass('toast-clear-close', 'toast-room-clear-close');
+
+      // In the flow of a screen (the Welcome's), it covers nothing to keep clear of
       rerender(<ToastContainer toast={failure} onDismiss={onDismiss} wrap inFlow />);
       expect(pill()).not.toHaveClass('toast-clear-close');
-      // In the flow of a screen, it covers nothing to keep clear of
+      expect(pill()).not.toHaveClass('toast-room-clear-close');
       rerender(<ToastContainer toast={{ ...exit, id: 'exit-in-flow' }} onDismiss={onDismiss} wrap inFlow />);
       expect(pill()).not.toHaveClass('toast-clear-close');
+      expect(pill()).not.toHaveClass('toast-room-clear-close');
+    });
+
+    // Code review of My-Prompt-Manager-dclj: Error Loading Data has no close button, so its Notification
+    // has nothing to keep clear of: it stays centered, with the popup's room, in the side panel too
+    it('centered (a screen with no close button): the floating pill keeps clear of nothing, one line or read whole', () => {
+      const { rerender } = render(<ToastContainer toast={createToast({ id: 'deleted', sub: 'Work', action: { label: 'Undo', onClick: vi.fn() } })} onDismiss={onDismiss} centered />);
+      const pill = () => screen.getByTestId('toast');
+      expect(pill()).toHaveClass('fixed', 'top-3', 'left-1/2', '[transform:translateX(-50%)]', 'h-10', 'max-w-[calc(100%-32px)]');
+      expect(pill()).not.toHaveClass('toast-clear-close');
+      expect(pill()).not.toHaveClass('toast-room-clear-close');
+
+      rerender(<ToastContainer toast={createToast({ id: 'exit', message: '9 prompts added', sub: 'Open your AI chat and type //', whole: true })} onDismiss={onDismiss} centered />);
+      expect(pill()).toHaveClass('fixed', 'w-max', 'max-w-[calc(100%-32px)]');
+      expect(pill()).not.toHaveClass('toast-clear-close');
+      expect(pill()).not.toHaveClass('toast-room-clear-close');
     });
 
     it('the next Notification, not read whole, is one line again with its sub cut', () => {
