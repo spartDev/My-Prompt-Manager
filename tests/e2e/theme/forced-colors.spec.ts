@@ -30,8 +30,14 @@
  *   Highlight on the button, where its ring-2 is outside forced colors; the import's Preview
  *   Configuration, which has no focus class, Chrome's own ring (outline-style auto), 2px across its
  *   edge in Highlight. At rest, Preview Configuration shows its edge.
+ * - With the keyboard but without :focus-visible, a Notification's action shows its edge, as at rest:
+ *   the Welcome's Try again, clicked with the store full and refused again, the next Notification's Try
+ *   again, which the app gives the keyboard after that click; and Undo, pressed with the mouse and let
+ *   go off it, which is no click. Its ring is drawn on :focus-visible only, and an outline cleared on any
+ *   focus (focus:outline-none) would take its edge away there.
  *
- * Each screen of the first two groups is shot outside forced colors and in them; the third, in them only.
+ * Each screen of the first two groups and the fourth is shot outside forced colors and in them; the
+ * third, in them only.
  * Screenshots in FORCED_COLORS_SCREENSHOTS (test-results/forced-colors when unset):
  * <screen>-<surface>-<theme>.png outside forced colors, <screen>-forced-colors-<surface>-<theme>.png
  * in them.
@@ -54,6 +60,7 @@ import { animationsDone, focusRingOf, RING_TOLERANCE, ringContrast, ringSides } 
 import type { SystemColors } from '../utils/forcedColors';
 import { drawnOver, edgeAsDrawn, systemColors } from '../utils/forcedColors';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { backgroundWorker, fillStorage } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.FORCED_COLORS_SCREENSHOTS ?? 'test-results/forced-colors';
 
@@ -389,12 +396,27 @@ const expectEdgesOn = async (page: Page, screen: string, surface: Surface, theme
 
 /**
  * Stops the page's timers, on the clock installed before it opened, so that a state a timer ends stays
- * while it is read: Saved, 620 ms before the editor closes, and a Notification, 2.7 s. pauseAt jumps to
- * a time to come: a second past the page's now, which runs on in between
+ * while it is read: Saved, 620 ms before the editor closes, and a Notification, 6 s for the Undo of a
+ * deleted Category. pauseAt jumps to a time to come, and fires what falls due before it: 50 ms past
+ * the page's now, which runs on meanwhile, so the jump takes little of a Notification's time. On a
+ * machine so slow that this time is past when pauseAt runs, it throws: again from the page's new now,
+ * with a longer lead
  */
 const stopTimers = async (page: Page): Promise<void> => {
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.pauseAt(now + 1000);
+  let past: unknown;
+  for (const lead of [50, 200, 800]) {
+    const now = await page.evaluate(() => Date.now());
+    try {
+      await page.clock.pauseAt(now + lead);
+      return;
+    } catch (error) {
+      if (!String(error).includes('Cannot fast-forward to the past')) {
+        throw error;
+      }
+      past = error;
+    }
+  }
+  throw past;
 };
 
 test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-uqdb)', () => {
@@ -574,6 +596,100 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
           expect.soft(side.least, `${previewLabel} at rest: its edge's ${side.side} side`).toBeGreaterThanOrEqual(EDGE_INK);
         }
         await shoot(page, 'preview-rest', surface, theme, true);
+      });
+    }
+  }
+});
+
+/**
+ * A Notification's action that has the keyboard without :focus-visible (focused by a press of the mouse,
+ * or by the app after one) shows its edge in forced colors, as at rest: the edge's rule leaves out a
+ * button on :focus-visible only, and the action clears its outline there only (focus-visible:outline-none);
+ * a focus:outline-none would take the edge away. Shot outside forced colors and in them
+ */
+const expectEdgeWithoutFocusVisible = async (page: Page, action: Locator, screen: string, surface: Surface, theme: Theme): Promise<void> => {
+  const label = `${screen} (${surface.name}, ${theme} palette)`;
+  await forcedColors(page, theme, false);
+  await shoot(page, screen, surface, theme, false);
+  await forcedColors(page, theme, true);
+  const palette = await systemColors(page);
+  const computed = await action.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      focused: element === document.activeElement,
+      focusVisible: element.matches(':focus-visible'),
+      color: style.color,
+      outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor} ${style.outlineOffset}`
+    };
+  });
+  const sides = await edgeAsDrawn(page, action, { color: computed.color, surface: palette.canvas });
+  test.info().annotations.push({ type: 'button-edge', description: JSON.stringify({ label, computed, sides }) });
+  expect(computed.focused, `${label}: it has the keyboard`).toBe(true);
+  expect(computed.focusVisible, `${label}: it matches :focus-visible`).toBe(false);
+  for (const side of sides) {
+    expect.soft(side.least, `${label}: its edge's ${side.side} side, in its label's color ${computed.color} on Canvas ${palette.canvas}, outline ${computed.outline}`).toBeGreaterThanOrEqual(EDGE_INK);
+  }
+  await shoot(page, screen, surface, theme, true);
+};
+
+test.describe("Forced colors: a Notification's action with the keyboard, without :focus-visible, keeps its edge (My-Prompt-Manager-uqdb)", () => {
+  test.beforeAll(async () => {
+    await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of SURFACES) {
+      test(`the Welcome's Try again, clicked with the store full and refused again: the next Notification's Try again, which the app gives the keyboard (${surface.name}, ${theme} palette)`, async ({ context, page, storage, extensionId }) => {
+        await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
+        await open(page, extensionId, surface);
+        await expect(page.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+        // The store full, so the extension's own quota check refuses the Packs (tests/e2e/utils/storageFiller.ts)
+        await fillStorage(await backgroundWorker(context));
+        await page.getByTestId('welcome-primary').click();
+        const failure = page.getByRole('alert');
+        await expect(failure).toContainText("Couldn't add the prompts");
+        // Marked, so that the Notification of the second refusal is known to be another one
+        await page.getByTestId('toast').evaluate((pill) => { pill.setAttribute('data-e2e-first', 'true'); });
+
+        // Try again clicked: its Notification leaves with it, the keyboard on the document while the add
+        // runs; refused again, the next Notification's Try again takes it (focusAction), after a click
+        const tryAgain = failure.getByRole('button', { name: 'Try again', exact: true });
+        await tryAgain.click();
+        await expect(page.locator('[data-testid="toast"][data-e2e-first]')).toHaveCount(0);
+        await expect(failure).toContainText("Couldn't add the prompts");
+        await expect(tryAgain).toBeFocused();
+        await expectEdgeWithoutFocusVisible(page, tryAgain, 'try-again-clicked', surface, theme);
+      });
+
+      test(`Undo, pressed with the mouse and let go off it, which is no click (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        await page.clock.install();
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface);
+        const categories = new CategoryManagerPage(page);
+        await categories.openFromLibrary();
+        await categories.openEditSheet('Writing');
+        await categories.getSheetDeleteButton().click();
+        await categories.expectSheetClosed();
+        const pill = categories.getNotification();
+        const undo = pill.getByRole('button', { name: 'Undo', exact: true });
+        await expect(undo).toBeVisible();
+        // The Notification's time stopped, and its entrance over, so that Undo is where it rests
+        await stopTimers(page);
+        await animationsDone(page);
+
+        // Pressed, which focuses it, and let go on the Notification's mark: the click goes to the pill,
+        // not to Undo, which keeps the keyboard and its Notification
+        const [button, mark] = await Promise.all([undo.boundingBox(), pill.getByTestId('toast-mark').boundingBox()]);
+        if (!button || !mark) {
+          throw new Error('Undo or the Notification\'s mark has no box');
+        }
+        await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(mark.x + mark.width / 2, mark.y + mark.height / 2);
+        await page.mouse.up();
+        await expect(undo).toBeVisible();
+        await expect(undo).toBeFocused();
+        await expectEdgeWithoutFocusVisible(page, undo, 'undo-pressed', surface, theme);
       });
     }
   }
