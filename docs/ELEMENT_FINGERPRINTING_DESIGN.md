@@ -78,7 +78,7 @@ Instead of relying on brittle CSS selectors, we create a **unique fingerprint** 
 9. **Parent context** (parent ID, parent `data-testid`)
 10. **Sibling context** (position among same-type siblings)
 
-A value is kept only as `src/utils/pickedValues.ts` says: an id shaped as an identifier, never a UUID or an e-mail address, nor a token unless it has the identifier's shape, each of its parts, between `-` or `_`, a lowercase word, words in camelCase or two to five capitals, with up to three digits after it, or a number of up to three digits (`deadbeef123` and `cafe-123` are kept; [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3), and the other attributes from an allow-list. The list, and what happens to a fingerprint stored before it: [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3.
+A value is kept only as `src/utils/pickedValues.ts` says: an id shaped as an identifier, never a UUID or an e-mail address, nor a token unless it has the identifier's shape, up to 48 characters, each of its parts, between `-` or `_`, up to 24 characters and a lowercase word, words in camelCase or two to five capitals, with up to three digits after it, or a number of up to three digits (`deadbeef123` and `cafe-123` are kept; [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3), and the other attributes from an allow-list. The list, and what happens to a fingerprint stored before it: [ELEMENT_PICKER_SECURITY.md](./ELEMENT_PICKER_SECURITY.md), section 3.
 
 ### 2. Fingerprint Structure
 

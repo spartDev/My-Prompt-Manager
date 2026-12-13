@@ -278,3 +278,67 @@ describe('Element picker: a pick keeps nothing of the page address nor of what t
     expect(placedBy(decoded.positioning?.fingerprint, decoded.positioning?.selector)).toBe(element);
   });
 });
+
+// CodeRabbit on PR #639: a pick keeps no text, so two elements that share an id fit its fingerprint
+// as well, findElement finds neither, and the content script places the button by the selector. An
+// id that another element of the page also has names both: the selector must tell the pick apart
+describe('Element picker: the selector of an element whose id another element has', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  /** The elements the selector matches, and the one the content script places the button by */
+  const expectSelectorNamesOnly = (data: { fingerprint: ElementFingerprint; selector: string }, element: HTMLElement) => {
+    expect(Array.from(document.querySelectorAll(data.selector)), data.selector).toEqual([element]);
+    expect(placedBy(data.fingerprint, data.selector)).toBe(element);
+  };
+
+  it('names Send, not Attach, of two sibling buttons with the same id, name and type', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="actions">
+          <button type="button" id="action" name="action">Attach</button>
+          <button type="button" id="action" name="action">Send</button>
+        </div>
+      </main>`;
+    const [, send] = Array.from(document.querySelectorAll('button'));
+
+    const data = pick(send);
+
+    // The fingerprint fits both, its place among siblings set aside: it finds neither
+    expect(data.fingerprint.primary).toEqual({ id: 'action', name: 'action' });
+    expect(getElementFingerprintGenerator().findElement(data.fingerprint)).toBeNull();
+    expect(data.selector).not.toBe('#action');
+    expectSelectorNamesOnly(data, send);
+  });
+
+  it('does not stop its path at an ancestor whose id another element has', () => {
+    document.body.innerHTML = `
+      <section id="thread"><div><div><textarea class="box"></textarea></div></div></section>
+      <section id="thread"><div><div><textarea class="box"></textarea></div></div></section>`;
+    const [, second] = Array.from(document.querySelectorAll('textarea'));
+
+    const data = pick(second);
+
+    expect(data.selector).not.toContain('#thread');
+    expectSelectorNamesOnly(data, second);
+  });
+
+  it('keeps the id of the element when no other element has it', () => {
+    document.body.innerHTML = `
+      <div class="actions">
+        <button type="button" id="attach-button">Attach</button>
+        <button type="button" id="send-button">Send</button>
+      </div>`;
+
+    expect(pick(document.getElementById('send-button') as HTMLElement).selector).toBe('#send-button');
+  });
+
+  it('stops its path at an ancestor whose id no other element has', () => {
+    document.body.innerHTML = `
+      <section id="dm-jane-doe"><div><div><textarea class="box"></textarea></div></div></section>
+      <section><div><div><textarea class="box"></textarea></div></div></section>`;
+
+    expect(pick(document.querySelector('#dm-jane-doe textarea') as HTMLElement).selector).toBe('#dm-jane-doe > div > div > textarea');
+  });
+});
