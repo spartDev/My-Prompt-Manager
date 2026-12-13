@@ -32,8 +32,6 @@ export interface UsePromptsReturn {
   updatePrompt: (id: string, updates: Partial<Prompt>) => Promise<void>;
   deletePrompt: (id: string) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
-  searchPrompts: (query: string) => Prompt[];
-  filterByCategory: (category: string | null) => Prompt[];
   /** Never rejects: true once the Prompts are read, false when the read failed (its error in `error`) */
   refreshPrompts: () => Promise<boolean>;
 }

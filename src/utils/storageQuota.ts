@@ -110,6 +110,22 @@ export function storedSize(value: unknown): number {
 }
 
 /**
+ * storedSize of a list with one entry added at its end, from the list's storedSize and length and the
+ * entry's storedSize, without measuring the list again. A list is stored as its two brackets, its
+ * entries and a comma between two entries, and storedSize counts an entry that is an object, as a
+ * Prompt is, alone as it counts it in the list (its escapes and its integers past 32 bits included),
+ * so this is `storedSize([...list, entry])` to the byte. Replacing an entry is the list's size less the old
+ * entry's plus the new one's.
+ *
+ * @param listSize storedSize(list)
+ * @param listLength list.length
+ * @param entrySize storedSize(entry)
+ */
+export function storedSizeWithEntry(listSize: number, listLength: number, entrySize: number): number {
+  return listSize + entrySize + (listLength > 0 ? 1 : 0);
+}
+
+/**
  * A size as every storage display shows it, the refusal reasons included: "0 Bytes", "1.5 KB", "10 MB"
  *
  * @param bytes Number of bytes

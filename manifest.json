@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "My Prompt Manager",
-  "version": "2.0.0",
-  "description": "Personal prompt library for AI platforms. Store, organize, and instantly insert your best prompts with one click.",
+  "version": "2.0.1",
+  "description": "Write a prompt once, then type // to insert it in Claude, ChatGPT, Gemini, Mistral or Perplexity. Stays on your device.",
   "homepage_url": "https://github.com/spartDev/My-Prompt-Manager",
   "background": {
     "service_worker": "src/background/background.ts",

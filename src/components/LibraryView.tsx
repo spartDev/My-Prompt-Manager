@@ -15,6 +15,7 @@ import type { LibraryViewProps } from '../types/components';
 import { Logger, toError } from '../utils';
 import { cn } from '../utils/cn';
 import { isLibraryEmpty } from '../utils/emptyStates';
+import { keyboardOnAnElement } from '../utils/keyboard';
 
 import LibraryEmpty from './emptyStates/LibraryEmpty';
 import { CheckIcon, StarIcon, UsageIcon } from './icons/UIIcons';
@@ -78,6 +79,24 @@ const LibraryView: FC<LibraryViewProps> = ({
       onLibraryFilterFocused?.();
     }
   }, [libraryEmpty, focusLibraryFilter, onLibraryFilterFocused]);
+
+  // The search, New and the Library filter leave with the last Prompt. When the Library is found empty
+  // while a control has the keyboard (the review filter's pill, which takes it while Review's read runs,
+  // that read finding every Prompt deleted from another surface), the main action of the empty state
+  // takes it, in the commit that shows it, if the control has left (My-Prompt-Manager-xhtx). Read while
+  // rendering the change, before its commit removes that control, as App reads it for Error Loading
+  // Data. With the keyboard on no element, as at an opening, it stays there
+  const [emptyShown, setEmptyShown] = useState(libraryEmpty);
+  const [writeFirstTakesKeyboard, setWriteFirstTakesKeyboard] = useState(false);
+  if (libraryEmpty !== emptyShown) {
+    setEmptyShown(libraryEmpty);
+    setWriteFirstTakesKeyboard(libraryEmpty && keyboardOnAnElement());
+  }
+  useLayoutEffect(() => {
+    if (writeFirstTakesKeyboard && !keyboardOnAnElement()) {
+      writeFirstRef.current?.focus();
+    }
+  }, [writeFirstTakesKeyboard]);
 
   // The search shortcut moves the keyboard into the field, also when it has just brought the Library
   // back. An empty Library has no field: the shortcut then only brings the Library back
@@ -226,7 +245,6 @@ const LibraryView: FC<LibraryViewProps> = ({
             categories={filterableCategories}
             activeFilter={activeFilter}
             onChange={onLibraryFilterChange}
-            disabled={loading}
             focusActive={focusLibraryFilter === true || focusAll}
             onFocusActiveDone={handleFilterFocused}
           />

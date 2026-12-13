@@ -18,6 +18,8 @@ type ExtensionOptions = {
 
 type ExtensionFixtures = {
   context: BrowserContext;
+  /** The extension's background (service worker), looked up once per test and shared by `storage` and `extensionId` */
+  background: BackgroundTarget;
   page: Page;
   extensionId: string;
   storage: ExtensionStorage;
@@ -52,13 +54,9 @@ export const waitForBackgroundTarget = async (context: BrowserContext): Promise<
       .backgroundPages()
       .find((page) => page.url().startsWith('chrome-extension://'));
 
-  // In CI, we need to be more patient and try different approaches
-  if (isCI) {
-    // Wait for the extension to fully load first
-    await new Promise(resolve => setTimeout(resolve, 3000));
-
-    console.log('[CI] Waiting for extension background target...');
-  }
+  // No fixed pause before the first look: the worker is returned as soon as it is registered, or awaited
+  // through the 'serviceworker' event below, and callers wait on chrome.storage and the first-install
+  // records themselves (ensureStorageReady, waitForFirstInstallRecords) before they read or write
 
   let attemptCount = 0;
   while (Date.now() < deadline) {
@@ -359,8 +357,11 @@ export const test = base.extend<ExtensionOptions & ExtensionFixtures>({
     }
   },
 
-  storage: async ({ context }, use) => {
-    const background = await waitForBackgroundTarget(context);
+  background: async ({ context }, use) => {
+    await use(await waitForBackgroundTarget(context));
+  },
+
+  storage: async ({ background }, use) => {
     const controller = createStorageController(background);
 
     // Every test starts on a first install: reset only once its records are written, or one lands after the reset
@@ -374,8 +375,7 @@ export const test = base.extend<ExtensionOptions & ExtensionFixtures>({
     }
   },
 
-  extensionId: async ({ context }, use) => {
-    const background = await waitForBackgroundTarget(context);
+  extensionId: async ({ background }, use) => {
     const extensionId = new URL(background.url()).host;
     await use(extensionId);
   },

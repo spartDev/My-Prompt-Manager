@@ -265,7 +265,8 @@ describe('SiteIntegrationSection - importing a configuration', () => {
 
     await user.click(getAddButton());
     await user.click(screen.getByText('Import Configuration'));
-    await user.type(screen.getByLabelText('Encoded configuration string'), code);
+    await user.click(screen.getByLabelText('Encoded configuration string'));
+    await user.paste(code);
     await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
 
     expect(await screen.findByText('This hostname already has a built-in integration and cannot be imported as custom.')).toBeInTheDocument();

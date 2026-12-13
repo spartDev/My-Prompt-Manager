@@ -28,6 +28,7 @@ import { MOTION } from './theme/motion';
 import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt } from './types';
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
+import { keyboardOnAnElement } from './utils/keyboard';
 import type { WhatsNewDestination } from './whatsNew/types';
 
 /** The editor, open over the Library: writing a new Prompt, or editing one */
@@ -52,12 +53,6 @@ const LOAD_STATUS = {
 
 /** A Category name refused (by Admission, or taken): the Category sheet shows why, so no failure Notification */
 const isRefusal = (error: AppError): boolean => error.type === 'VALIDATION_ERROR';
-
-/** Whether the keyboard is on an element of the page, not on the document (on the body, or on an element removed) */
-const keyboardOnAnElement = (): boolean => {
-  const active = document.activeElement;
-  return active !== null && active !== document.body && active.isConnected;
-};
 
 /**
  * A held Enter presses Try again once: it takes the keyboard while the Enter that brought Error Loading
@@ -452,7 +447,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   // Tidy up in Analytics: the Library on the Prompts to review, with no search hiding any of them
-  // Review's button leaves with Analytics, so focus lands on the review filter's pill
+  // Review's button leaves with Analytics, so focus lands on the review filter's pill, in the commit
+  // that shows it, while the read below runs (My-Prompt-Manager-xhtx)
   const { clearSearch } = searchWithDebounce;
   const handleLibraryFilterFocused = useCallback(() => { setFocusLibraryFilter(false); }, []);
   // The Library is read again first: Analytics counts Insertions stored since this surface opened
@@ -597,13 +593,12 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // Error Loading Data on screen, in place of the Section or of the Welcome, as the returns below decide
   const errorScreenShown = !launch.loading && !welcomeShown && shownLoadError !== null;
   // When Error Loading Data takes the place of a screen while a control of it has the keyboard (the
-  // Welcome's exit with Packs, a Category deleted, then a read of the Library that fails), that control
-  // leaves with the screen: Try again takes the keyboard, so it is not left on the document
-  // (My-Prompt-Manager-648m). When no control has it as the screen changes, nothing moves: at a plain
-  // opening it stays where a normal opening leaves it, on no element; after Review in Analytics' Tidy
-  // up, whose Library filter is disabled while its read runs, it is on the document, unless the user
-  // has moved it, and stays there. Read while rendering the change of screen, before its commit removes that control; set
-  // while rendering, as the status above
+  // Welcome's exit with Packs, a Category deleted, Review in Analytics' Tidy up whose review filter's
+  // pill took it, then a read of the Library that fails), that control leaves with the screen: Try again
+  // takes the keyboard, so it is not left on the document (My-Prompt-Manager-648m,
+  // My-Prompt-Manager-xhtx). When no control has it as the screen changes, as at a plain opening, nothing
+  // moves: it stays where a normal opening leaves it, on no element. Read while rendering the change of
+  // screen, before its commit removes that control; set while rendering, as the status above
   const [errorScreenOn, setErrorScreenOn] = useState(false);
   const [tryAgainTakesKeyboard, setTryAgainTakesKeyboard] = useState(false);
   if (errorScreenShown !== errorScreenOn) {

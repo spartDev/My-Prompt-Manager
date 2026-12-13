@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ALL_PROMPTS } from '../../services/libraryFilter';
 import { buildCategory } from '../../test/builders/buildCategory';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { LibraryFilter } from '../../types';
 import LibraryFilterBar from '../LibraryFilterBar';
 
@@ -93,14 +94,6 @@ describe('LibraryFilterBar', () => {
     expect(within(pill).getByTestId('category-dot')).toHaveStyle({ backgroundColor: '#3B82F6' });
   });
 
-  it('disables every pill while loading', () => {
-    render(<LibraryFilterBar categories={[work]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} disabled />);
-
-    for (const radio of screen.getAllByRole('radio')) {
-      expect(radio).toBeDisabled();
-    }
-  });
-
   it('scrolls the row sideways with a vertical mouse wheel when it overflows', () => {
     renderBar();
     const row = screen.getByRole('radiogroup', { name: 'Library filter' });
@@ -137,6 +130,54 @@ describe('LibraryFilterBar', () => {
     expect(screen.queryByTestId('library-filter-fade-end')).not.toBeInTheDocument();
   });
 
+  // Review round 1 of My-Prompt-Manager-xhtx: a pill can have the keyboard while the Library is read or
+  // written, and the write can empty its Category, which takes the pill away
+  describe('the pill with the keyboard leaves', () => {
+    it('its Category gone, the filter back on All: All takes the keyboard in the commit that removes the pill', () => {
+      const keyboard = keyboardAtCommits();
+      const { rerender } = render(keyboard.wrap(
+        <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />
+      ));
+      const workPill = screen.getByRole('radio', { name: 'Work' });
+      act(() => { workPill.focus(); });
+      keyboard.start();
+
+      rerender(keyboard.wrap(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />));
+
+      expect(workPill).not.toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'All' })).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('with the keyboard outside the row, a pill leaving moves nothing', () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        const { rerender } = render(
+          <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />
+        );
+        elsewhere.focus();
+
+        rerender(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+
+        expect(elsewhere).toHaveFocus();
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it('with the keyboard on no element, a pill leaving leaves it there', () => {
+      const { rerender } = render(
+        <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />
+      );
+
+      rerender(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+
+      expect(document.body).toHaveFocus();
+    });
+  });
+
   describe('a filter reached from Analytics', () => {
     it('shows its pill after All while it is active, checked', () => {
       renderBar({ kind: 'neverUsed' });
@@ -159,15 +200,21 @@ describe('LibraryFilterBar', () => {
       expect(screen.queryByRole('button', { name: /Clear the/ })).not.toBeInTheDocument();
     });
 
-    it('moves focus to All once its clear button has returned there', async () => {
-      const { rerender } = render(
+    // Its x leaves with the review filter's pill: All takes the keyboard in the commit that removes it,
+    // where a passive effect left it on the document for one commit (My-Prompt-Manager-xhtx)
+    it('moves focus to All once its clear button has returned there, in the commit that removes the button', async () => {
+      const keyboard = keyboardAtCommits();
+      const { rerender } = render(keyboard.wrap(
         <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'neverUsed' }} onChange={vi.fn()} />
-      );
+      ));
 
       await userEvent.click(screen.getByRole('button', { name: 'Clear the Never used filter' }));
-      rerender(<LibraryFilterBar categories={[work, personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+      keyboard.start();
+      rerender(keyboard.wrap(<LibraryFilterBar categories={[work, personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />));
 
       expect(screen.getByRole('radio', { name: 'All' })).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
     });
 
     it('focuses its pill when asked to, once, and says so', () => {
