@@ -26,7 +26,8 @@
 # A skipped job has not passed: it is counted apart, and a draft PR says it is one, since Pull
 # Request Checks skips every job of a draft. While a run goes on, a job that waits on others (its
 # needs) has no check yet: such jobs are named "not started yet", read from the run's workflow file
-# at the commit.
+# at the commit. A re-run is a new attempt of the run: until it queues a job again, the check of
+# that job's earlier attempt is left out, and the job is named "not started yet".
 #
 # Exit status:
 #   0  every check passed
@@ -54,28 +55,48 @@ usage() {
 TMP=${TMPDIR:-/tmp}
 LOG_DIR=${CI_FAILED_LOG_DIR:-${TMP%/}/ci-failed-log}
 
+# jq's functions. tsv: an array as one line of tab-separated fields, a tab or a line break in a field
+# turned into a space; jq's @tsv would write a backslash, which a job's name may hold, as two.
+# run_line: a line per run, each field "-" when GitHub gives none (bash's read would merge two
+# tabs): "run", run id, workflow id, status, conclusion, workflow name, link. It reads an object
+# with gh's field names.
+JQ_DEFS='def tsv: map(. // "" | tostring | gsub("[\t\n\r]"; " ")) | join("\t");
+  def v: if . == null or . == "" then "-" else tostring end;
+  def run_line: ["run", (.databaseId | v), (.workflowDatabaseId | v), (.status | v), (.conclusion | v),
+    (.workflowName | v), (.url | v)] | tsv;'
+
 # One line per check, tab-separated: state (failed, cancelled, pending, skipped or ok), name, run id,
 # job id, link. A check that is not an Actions job has "-" for its run and job. First a line
 # "head<TAB><sha>", for an open PR "base<TAB><branch>" (the base of a closed PR no longer moves),
-# and "draft<TAB>true" for a draft.
+# and "draft<TAB>true" for a draft. It reads the PR's JSON on stdin and, in $1, what commit_runs
+# printed of its head commit.
 #
-# A PR's rollup holds the check runs of every run on its head commit: after a re-run, the failed
-# jobs of the earlier run are still there, next to the new run's. Of each workflow only the latest
-# run counts (run ids grow), and of each name its latest attempt; in the order they started, which
-# puts the Quality Gate after the jobs it sums up.
+# A PR's rollup holds, of each name, the latest check run of each run on its head commit: after a
+# new run, the jobs of the earlier run are still there, next to the new run's. Of each workflow only
+# its latest run counts, the one the runs of the commit name: a newer run still queued has no check,
+# and hides the checks of the older one all the same. When the runs cannot be listed, the run with
+# the highest id among the checks of the workflow (run ids grow). A re-run is a new attempt of the
+# same run, and the rollup keeps the check of a job's earlier attempt until the new attempt queues
+# the job: of a run re-run, only the checks of the jobs of its latest attempt count. Then of each
+# name in each workflow, its latest check; in the order they started, which puts the Quality Gate
+# after the jobs it sums up.
 pr_checks() {
-  gh pr view "$1" --json headRefOid,state,isDraft,baseRefName,statusCheckRollup | jq -r '
+  jq -r --arg runs "$1" "$JQ_DEFS"'
     def started: if . == null or startswith("0001") then "9999" else . end;
-    "head\t\(.headRefOid)",
+    ($runs | split("\n") | map(split("\t"))) as $lines
+    | ($lines | map(select(.[0] == "superseded") | .[1])) as $superseded
+    | ($lines | map(select(.[0] == "attempt") | {key: .[1], value: (.[2] // "" | split(","))}) | from_entries) as $attempt
+    | "head\t\(.headRefOid)",
     (select(.state == "OPEN") | "base\t\(.baseRefName)"),
     (select(.isDraft == true) | "draft\ttrue"),
     (.statusCheckRollup
       | map(. + {url: (.detailsUrl // .targetUrl // "")}
           | . + (.url | capture("/actions/runs/(?<run>[0-9]+)/job/(?<job>[0-9]+)") // {run: "-", job: "-"}))
+      | map(select(.run as $run | ($run | IN($superseded[]) | not) and ($attempt[$run] == null or (.job | IN($attempt[$run][])))))
       | (map(select(.run != "-")) | group_by(.workflowName)
           | map({key: .[0].workflowName, value: (map(.run | tonumber) | max | tostring)}) | from_entries) as $latest
       | map(select(.run == "-" or .run == $latest[.workflowName]))
-      | group_by(.name // .context) | map(max_by(.startedAt | started))
+      | group_by([.workflowName, (.name // .context)]) | map(max_by(.startedAt | started))
       | sort_by(.startedAt | started)
       | .[]
       | (if .state then
@@ -87,21 +108,14 @@ pr_checks() {
         elif .conclusion == "SKIPPED" then "skipped"
         elif (.conclusion | IN("FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")) then "failed"
         else "ok" end) as $state
-      | [$state, (.name // .context // "?"), .run, .job, .url] | @tsv)'
+      | [$state, (.name // .context // "?"), .run, .job, .url] | tsv)'
 }
-
-# jq's run_line: a line per run, tab-separated, each field "-" when GitHub gives none (bash's read
-# would merge two tabs): "run", run id, workflow id, status, conclusion, workflow name, link. It
-# reads an object with gh's field names.
-RUN_LINE='def v: if . == null or . == "" then "-" else tostring end;
-  def run_line: ["run", (.databaseId | v), (.workflowDatabaseId | v), (.status | v), (.conclusion | v),
-    (.workflowName | v), (.url | v)] | @tsv;'
 
 # The same lines for the jobs of one run, its latest attempt, "status<TAB><status>" (a queued run
 # has no job yet) and the run's own line. Its base is the base of the PR of its branch, when there
 # is one.
 run_checks() {
-  gh run view "$1" --json headSha,headBranch,status,conclusion,url,workflowDatabaseId,workflowName,jobs | jq -r --arg run "$1" "$RUN_LINE"'
+  gh run view "$1" --json headSha,headBranch,status,conclusion,url,workflowDatabaseId,workflowName,jobs | jq -r --arg run "$1" "$JQ_DEFS"'
     "head\t\(.headSha)",
     "branch\t\(.headBranch)",
     "status\t\(.status)",
@@ -112,19 +126,34 @@ run_checks() {
          elif .conclusion == "skipped" then "skipped"
          elif (.conclusion | IN("failure", "timed_out", "startup_failure", "action_required")) then "failed"
          else "ok" end) as $state
-      | [$state, .name, $run, (.databaseId | tostring), .url] | @tsv)'
+      | [$state, .name, $run, (.databaseId | tostring), .url] | tsv)'
 }
 
-# Of each workflow that ran on the commit, the line of its latest run; nothing when the runs cannot
-# be listed. Then, of each workflow, its last completed run, when that run failed: the run to read
-# while a newer one is still going, "failedrun<TAB><run id><TAB><workflow>".
+# Of each workflow that ran on the commit, the line of its latest run and "superseded<TAB><run id>"
+# for each of its older runs; nothing when the runs cannot be listed. Then, of each workflow, its
+# last completed run, when that run failed: the run to read while a newer one is still going,
+# "failedrun<TAB><run id><TAB><workflow>". Then, of a latest run that was re-run,
+# "rerun<TAB><run id><TAB><attempt>" and, when they can be read, the ids of the jobs of that
+# attempt, ","-separated: "attempt<TAB><run id><TAB><job ids>".
 commit_runs() {
-  gh run list --commit "$1" --limit 100 --json databaseId,workflowDatabaseId,workflowName,status,conclusion,url \
-    --jq "$RUN_LINE"'
-          (group_by(.workflowName) | map(max_by(.databaseId)) | .[] | run_line),
-          (map(select(.status == "completed")) | group_by(.workflowName) | map(max_by(.databaseId))
-            | .[] | select(.conclusion == "failure") | "failedrun\t\(.databaseId)\t\(.workflowName)")' \
-    </dev/null 2>/dev/null || true
+  local list kind run attempt ids
+  list=$(gh run list --commit "$1" --limit 100 --json databaseId,attempt,workflowDatabaseId,workflowName,status,conclusion,url \
+    --jq "$JQ_DEFS"'
+          def workflows: group_by(.workflowDatabaseId // .workflowName);
+          def latest: workflows | map(max_by(.databaseId)) | .[];
+          (latest | run_line),
+          (workflows | map(sort_by(.databaseId) | .[:-1][]) | .[] | "superseded\t\(.databaseId)"),
+          (map(select(.status == "completed")) | latest | select(.conclusion == "failure")
+            | "failedrun\t\(.databaseId)\t\(.workflowName)"),
+          (latest | select((.attempt // 1) > 1) | "rerun\t\(.databaseId)\t\(.attempt)")' \
+    </dev/null 2>/dev/null) || return 0
+  printf '%s\n' "$list"
+  while IFS=$'\t' read -r kind run attempt; do
+    if [ "$kind" != rerun ]; then continue; fi
+    ids=$(gh api --paginate "repos/{owner}/{repo}/actions/runs/$run/attempts/$attempt/jobs?per_page=100" --jq '.jobs[].id' \
+      </dev/null 2>/dev/null) || continue
+    printf 'attempt\t%s\t%s\n' "$run" "$(printf '%s' "$ids" | tr '\n' ',')"
+  done <<<"$list"
 }
 
 # "base<TAB><branch>" of the open PR of a branch, and "draft<TAB>true" when it is a draft; nothing
@@ -135,20 +164,48 @@ branch_base() {
     </dev/null 2>/dev/null || true
 }
 
-# The name of each job of a workflow file read on stdin, in its order; its id when it has none. The
-# jobs are the keys under the top-level "jobs:", their name the "name:" key at their own first
-# level, its quotes and comment taken off: a step's name, a "with:" name or a script's line are
-# deeper, so left out.
+# The jobs of a workflow file read on stdin, in its order, a line each: its kind, a tab, its name,
+# or its id when it has none. Its kind holds "m" when the job has a strategy, so a matrix, whose
+# values GitHub appends to the name of each of its checks, "c" when it calls a workflow, whose jobs'
+# checks are named "<job> / <called job>", or is "-". The jobs are the keys under the top-level
+# "jobs:", their name, strategy and uses the keys at their own first level: a step's name, a
+# "with:" name or a script's line are deeper, so left out. A quoted key or value reads as YAML
+# reads it ('' a quote in single quotes; \", \\ and \/ in double quotes), its comment left out.
 workflow_jobs() {
   LC_ALL=C awk -v q="'" '
-    function value(s) {
+    # The scalar at the start of s, a key when iskey; what follows it in rest, the ":" of a key
+    # taken off. A job id has no ":", nor have the keys read here.
+    function scalar(s, iskey,   c, d, i, n, out) {
       sub(/^[ \t]+/, "", s)
-      if (substr(s, 1, 1) == "\"") { s = substr(s, 2); sub(/"[ \t]*(#.*)?$/, "", s); return s }
-      if (substr(s, 1, 1) == q) { s = substr(s, 2); sub(q "[ \t]*(#.*)?$", "", s); gsub(q q, q, s); return s }
+      c = substr(s, 1, 1)
+      if (c == "\"" || c == q) {
+        n = length(s); out = ""
+        for (i = 2; i <= n; i++) {
+          d = substr(s, i, 1)
+          if (c == q && d == q && substr(s, i + 1, 1) == q) { out = out q; i++; continue }
+          if (d == c) break
+          if (c == "\"" && d == "\\" && i < n && index("\"\\/", substr(s, i + 1, 1))) d = substr(s, ++i, 1)
+          out = out d
+        }
+        rest = substr(s, i + 1)
+        if (iskey) sub(/^[ \t]*:/, "", rest)
+        return out
+      }
+      if (iskey) {
+        i = index(s, ":")
+        rest = i ? substr(s, i + 1) : ""
+        out = i ? substr(s, 1, i - 1) : s
+        sub(/[ \t]+$/, "", out)
+        return out
+      }
+      rest = ""
       sub(/[ \t]+#.*$/, "", s); sub(/[ \t]+$/, "", s)
       return s
     }
-    function flush() { if (id != "") print (name != "" ? name : id); id = ""; name = "" }
+    function flush() {
+      if (id != "") print (kind != "" ? kind : "-") "\t" (name != "" ? name : id)
+      id = ""; name = ""; kind = ""
+    }
     /^[ \t]*(#.*)?$/ { next }
     /^[^ ]/ { flush(); injobs = ($0 ~ /^jobs:[ \t]*(#.*)?$/); jobindent = 0; next }
     !injobs { next }
@@ -156,27 +213,74 @@ workflow_jobs() {
       match($0, /^ */); indent = RLENGTH
       if (!jobindent) jobindent = indent
       if (indent <= jobindent) {
-        flush(); id = substr($0, indent + 1); sub(/[ \t]*:.*$/, "", id); propindent = 0
+        flush(); id = scalar(substr($0, indent + 1), 1); propindent = 0
       } else {
         if (!propindent) propindent = indent
-        if (indent == propindent && substr($0, indent + 1, 5) == "name:") name = value(substr($0, indent + 6))
+        if (indent == propindent) {
+          key = scalar(substr($0, indent + 1), 1)
+          if (key == "name") name = scalar(rest)
+          else if (key == "strategy") kind = kind "m"
+          else if (key == "uses") kind = kind "c"
+        }
       }
     }
     END { flush() }'
 }
 
-# Whether the check named $1 stands for the job named $2 in its workflow file: the same name, the
-# name followed by its matrix values ("🧪 Test Suite & Coverage (22.x)") or by a job of a workflow
-# it calls (" / build"), or, for a name with expressions ("🎯 E2E Shard ${{ matrix.shard }}/3"),
-# any text in their place.
-stands_for() {
-  case $1 in "$2" | "$2 ("* | "$2 / "*) return 0 ;; esac
-  # shellcheck disable=SC2016 # ${{ is the workflow's expression, not the shell's
-  case $2 in *'${{'*) ;; *) return 1 ;; esac
-  local pattern
-  pattern=$(printf '%s\n' "$2" | sed -e 's/[][\\*?]/\\&/g' -e 's/\${{[^}]*}}/*/g')
-  # shellcheck disable=SC2053 # a pattern on purpose: its other characters are escaped
-  [[ $1 == $pattern ]]
+# The jobs, as workflow_jobs prints them on stdin, that none of the checks named in $1, one a line,
+# stands for, ", "-separated. A check stands for a job when it bears the job's name, any text in
+# place of each ${{ }} expression of it ("🎯 E2E Shard ${{ matrix.shard }}/3"); for a job with a
+# matrix, the name followed by values in parentheses ("🧪 Test Suite & Coverage (22.x)"); for a job
+# that calls a workflow, the name followed by " / " and a job of that workflow. The other
+# characters of the name are compared as they are, none of them a wildcard.
+unstarted() {
+  CI_FAILED_LOG_CHECKS=$1 LC_ALL=C awk -v q="'" '
+    # The name as a pattern, ANY in place of each expression. As GitHub reads one, an expression
+    # ends at the first "}}" outside a string of it, between single quotes (two of which are one).
+    function pattern(s,   c, i, j, n, str, out) {
+      out = ""
+      while ((i = index(s, "${{")) > 0) {
+        out = out substr(s, 1, i - 1)
+        s = substr(s, i + 3); n = length(s); str = 0
+        for (j = 1; j < n; j++) {
+          c = substr(s, j, 1)
+          if (c == q) str = !str
+          else if (!str && c == "}" && substr(s, j + 1, 1) == "}") break
+        }
+        if (j >= n) return out "${{" s
+        out = out ANY; s = substr(s, j + 2)
+      }
+      return out s
+    }
+    # Whether t matches the pattern p: its first and last pieces at its ends, the others in order.
+    function matches(t, p,   from, i, k, n, piece, to) {
+      if (!index(p, ANY)) return t == p
+      n = split(p, piece, ANY)
+      if (length(t) < length(piece[1]) + length(piece[n])) return 0
+      if (substr(t, 1, length(piece[1])) != piece[1]) return 0
+      if (substr(t, length(t) - length(piece[n]) + 1) != piece[n]) return 0
+      from = length(piece[1]) + 1; to = length(t) - length(piece[n])
+      for (i = 2; i < n; i++) {
+        if (piece[i] == "") continue
+        k = index(substr(t, from, to - from + 1), piece[i])
+        if (!k) return 0
+        from += k - 1 + length(piece[i])
+      }
+      return 1
+    }
+    function stands(t, p, kind) {
+      if (matches(t, p)) return 1
+      if (index(kind, "m") && matches(t, p " (" ANY ")")) return 1
+      if (index(kind, "c") && matches(t, p " / " ANY)) return 1
+      return index(kind, "m") && index(kind, "c") && matches(t, p " (" ANY ") / " ANY)
+    }
+    BEGIN { ANY = "\001"; nchecks = split(ENVIRON["CI_FAILED_LOG_CHECKS"], check, "\n") }
+    {
+      tab = index($0, "\t"); kind = substr($0, 1, tab - 1); name = substr($0, tab + 1)
+      p = pattern(name); found = 0
+      for (i = 1; i <= nchecks && !found; i++) found = check[i] != "" && stands(check[i], p, kind)
+      if (!found) { printf "%s%s", sep, name; sep = ", " }
+    }'
 }
 
 # The commit at the tip of a branch now; nothing when it cannot be read. Not the PR's baseRefOid:
@@ -361,8 +465,10 @@ if [ "${1:-}" = --run ]; then
 else
   { [ "$#" -eq 1 ] && [[ $1 =~ ^[0-9]+$ ]]; } || usage
   subject="PR #$1" unit=checks which="a run"
-  checks=$(pr_checks "$1") || unreadable "PR #$1"
-  checks=$(printf '%s\n%s\n' "$checks" "$(commit_runs "$(field head 2)")")
+  pr=$(gh pr view "$1" --json headRefOid,state,isDraft,baseRefName,statusCheckRollup) || unreadable "PR #$1"
+  runs=$(commit_runs "$(printf '%s\n' "$pr" | jq -r '.headRefOid // empty')")
+  checks=$(printf '%s\n' "$pr" | pr_checks "$runs") || unreadable "PR #$1"
+  checks=$(printf '%s\n%s\n' "$checks" "$runs")
 fi
 
 sha=$(field head 2)
@@ -406,7 +512,7 @@ fi
 # and none of the run's checks is running, "the next jobs of <workflow>", for the run goes on all
 # the same.
 not_started() {
-  local kind run workflow_id run_status workflow own jobnames name check found list=''
+  local kind run workflow_id run_status workflow own jobnames names list=''
   while IFS=$'\t' read -r kind run workflow_id run_status _ workflow _; do
     if [ "$kind" != run ] || [ "$run_status" = completed ] || [ "$run_status" = - ]; then continue; fi
     own=$(printf '%s\n' "$jobs" | awk -F'\t' -v run="$run" '$3 == run')
@@ -420,16 +526,8 @@ not_started() {
       fi
       continue
     fi
-    while IFS= read -r name; do
-      found=
-      while IFS=$'\t' read -r _ check _; do
-        if [ -n "$check" ] && stands_for "$check" "$name"; then
-          found=1
-          break
-        fi
-      done <<<"$own"
-      if [ -z "$found" ]; then list="${list:+$list, }$name"; fi
-    done <<<"$jobnames"
+    names=$(printf '%s\n' "$jobnames" | unstarted "$(printf '%s\n' "$own" | awk -F'\t' '{ print $2 }')")
+    if [ -n "$names" ]; then list="${list:+$list, }$names"; fi
   done <<<"$checks"
   printf '%s' "$list"
 }
