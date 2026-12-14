@@ -41,7 +41,7 @@ const ImportSection: FC<ImportSectionProps> = ({
               type="button"
               onClick={onClear}
               disabled={loading}
-              className="text-xs font-medium text-tertiary hover:text-primary disabled:text-faint transition-colors"
+              className="text-xs font-medium text-tertiary hover:text-primary disabled:text-faint transition-colors focus-interactive"
             >
               Clear
             </button>
@@ -88,7 +88,7 @@ const ImportSection: FC<ImportSectionProps> = ({
           type="button"
           onClick={onPreview}
           disabled={loading || !value.trim()}
-          className="w-full px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          className="w-full px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg hover:bg-accent-hover transition-colors focus-primary disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {loading ? 'Validating...' : 'Preview Configuration'}
         </button>
@@ -96,7 +96,7 @@ const ImportSection: FC<ImportSectionProps> = ({
           type="button"
           onClick={onClear}
           disabled={loading}
-          className="text-sm text-secondary hover:text-primary underline transition-colors"
+          className="text-sm text-secondary hover:text-primary underline transition-colors focus-interactive"
         >
           Cancel
         </button>
