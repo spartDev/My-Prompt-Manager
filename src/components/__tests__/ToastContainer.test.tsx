@@ -144,6 +144,38 @@ describe('ToastContainer', () => {
     expect(onResume).toHaveBeenCalledTimes(1);
   });
 
+  // My-Prompt-Manager-apyz: the Notification on screen moves into the editor's room as it opens and back
+  // to the top as it closes, a new pill each time. One taken away under the pointer or with the focus
+  // fires no leave nor focusout: its time would stay held, the Notification on screen for good
+  it('taken out of the document while held, gives its time back; gone or held by nothing, says nothing', () => {
+    const onPause = vi.fn();
+    const onResume = vi.fn();
+    const toast = createToast({ sub: 'Marketing', action: { label: 'Undo', onClick: vi.fn() } });
+    const { unmount } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} />);
+
+    fireEvent.mouseEnter(screen.getByTestId('toast'));
+    expect(onPause.mock.calls).toEqual([['toast-1']]);
+    // The editor opens: App shows the same Notification in its room, a pill of its own
+    unmount();
+    expect(onResume.mock.calls).toEqual([['toast-1']]);
+
+    // Shown anew, focused, then hidden with its action (Undo pressed): taken out while held too, and the
+    // hook ignores the time given back by a Notification no longer shown
+    onPause.mockClear();
+    onResume.mockClear();
+    const { rerender } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    act(() => { screen.getByRole('button', { name: 'Undo' }).focus(); });
+    expect(onPause.mock.calls).toEqual([['toast-1']]);
+    rerender(<ToastContainer toast={null} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    expect(onResume.mock.calls).toEqual([['toast-1']]);
+
+    // Held by nothing, it says nothing as it goes
+    onResume.mockClear();
+    rerender(<ToastContainer toast={createToast({ id: 'toast-2' })} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    rerender(<ToastContainer toast={null} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    expect(onResume).not.toHaveBeenCalled();
+  });
+
   it('mounts a new pill for a new Notification, so the entrance plays again', () => {
     const { rerender } = render(<ToastContainer toast={createToast()} onDismiss={onDismiss} />);
     const first = screen.getByTestId('toast');
@@ -191,6 +223,21 @@ describe('ToastContainer', () => {
       expect(pill).not.toHaveClass('top-3');
       expect(pill).not.toHaveClass('max-w-[calc(100%-32px)]');
       expect(pill.getAttribute('style')).toBeNull();
+    });
+
+    // My-Prompt-Manager-apyz: in the editor's room under its bar, which passes inFlow alone. Block-level in
+    // the flow, the pill would fill its room; it is as wide as its text, one line high, its sub cut, as
+    // a floating pill is from 360px
+    it('inFlow without wrap: as wide as its text and never wider than its parent, one line high, its sub cut', () => {
+      render(<ToastContainer toast={createToast({ message: 'Category created', sub: 'Customer research interviews' })} onDismiss={onDismiss} inFlow />);
+
+      const pill = screen.getByTestId('toast');
+      expect(pill).toHaveClass('relative', 'w-max', 'max-w-full', 'left-1/2', 'h-10', 'rounded-full');
+      expect(pill).not.toHaveClass('fixed');
+      expect(pill).not.toHaveClass('toast-clear-close');
+      expect(pill).not.toHaveClass('toast-room-clear-close');
+      expect(screen.getByTestId('toast-message')).toHaveClass('shrink-0', 'truncate');
+      expect(screen.getByTestId('toast-sub')).toHaveClass('truncate');
     });
 
     // My-Prompt-Manager-ojz.19: the exit of the Welcome, shown on the Library, which passes neither opt-in

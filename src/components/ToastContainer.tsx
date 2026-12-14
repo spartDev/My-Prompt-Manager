@@ -57,10 +57,12 @@ interface ToastContainerProps {
    */
   wrap?: boolean;
   /**
-   * Opt-in, for a screen that makes room for the Notification in its own layout (the Welcome, under
-   * its header, My-Prompt-Manager-5lf): the pill takes its place in the flow of its parent, centered
-   * in it and never wider, instead of floating at the top of the screen, so it covers nothing of the
-   * screen. Left out, the pill floats at the top of the screen
+   * Opt-in, for a screen that makes room for the Notification in its own layout, under a header that
+   * has no room for a floating pill clear of its controls (NotificationSlot: the Welcome,
+   * My-Prompt-Manager-5lf; the Prompt editor, under its bar, My-Prompt-Manager-apyz): the pill takes its
+   * place in the flow of its parent, as wide as its text, centered in it and never wider, instead of
+   * floating at the top of the screen, so it covers nothing of the screen. Left out, the pill floats at
+   * the top of the screen
    */
   inFlow?: boolean;
   /**
@@ -75,8 +77,9 @@ interface ToastContainerProps {
  * The Notification pill of the Atelier 1C design, at the top of the screen, one at a time: centered,
  * but in the side panel moved left by what keeps it off the close button. A new Notification has a new
  * key, so it mounts again and replays its entrance; it leaves at once.
- * `wrap` and `inFlow` are opt-ins for one screen (the Welcome), `centered` for another (Error Loading
- * Data); without them nothing changes.
+ * `wrap` is an opt-in for one screen (the Welcome), `inFlow` for the screens that make room for the
+ * Notification under their header (the Welcome, the Prompt editor), `centered` for one more (Error
+ * Loading Data); without them nothing changes.
  * One Notification can ask to be read whole wherever it shows (`Toast.whole`, the exit of the Welcome
  * on the Library): the pill grows as with `wrap`, and the sub takes a line of its own, never cut.
  * Floating, every pill keeps clear of the side panel's close button, in its band: moved left by what
@@ -148,6 +151,13 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       pill.removeEventListener('mouseleave', handleLeave);
       pill.removeEventListener('focusin', handleFocusIn);
       pill.removeEventListener('focusout', handleFocusOut);
+      // Taken out of the document while held, the pill fires no leave nor focusout: a Notification still
+      // on screen shows anew elsewhere (into the editor's room as it opens, back to the top as it closes)
+      // unheld, so its time runs on. Gone or replaced, it is no longer the one shown, and this changes
+      // nothing. A pill still in the document (StrictMode's second run of the effects) holds on
+      if ((hovered || focused) && !pill.isConnected) {
+        onResume?.(toastId);
+      }
     };
   }, [toastId, onPause, onResume]);
 
@@ -193,9 +203,9 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       className={cn(
         'animate-toast-in left-1/2 [transform:translateX(-50%)] z-50 flex items-center gap-[9px] pl-3.5 pr-1.5',
         'bg-inverse text-on-inverse-strong shadow-toast leading-[1.4] antialiased',
-        // In the flow, it is centered in its parent as toast-in centers it on the screen: half its room
-        // to the right, then half its own width back
-        inFlow ? 'relative max-w-full' : 'fixed top-3 max-w-[calc(100%-32px)]',
+        // In the flow, it is as wide as its text, as a floating pill is, and centered in its parent as
+        // toast-in centers it on the screen: half its room to the right, then half its own width back
+        inFlow ? 'relative w-max max-w-full' : 'fixed top-3 max-w-[calc(100%-32px)]',
         // Wrapped, the pill grows a line at a time: 40px for one line, as the default one, rounded the same
         grows ? 'w-max min-h-10 py-1.5 rounded-[20px]' : 'h-10 rounded-full',
         // Floating, it is in the band of the side panel's close button: there it moves left by what it

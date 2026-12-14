@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AnalyticsTab } from './components/analytics';
 import CategoryManager from './components/CategoryManager';
 import LibraryView from './components/LibraryView';
+import { NOTIFICATION_SLOT } from './components/NotificationSlot';
 import PromptEditor from './components/PromptEditor';
 import SettingsView from './components/SettingsView';
 import StorageWarning from './components/StorageWarning';
@@ -171,8 +172,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     editorTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // In the side panel the exit Notification of the Welcome (`whole`) leaves as the editor opens: it is
     // about the Library the user has moved on from, and its 6 s, over twice a confirmation's, would keep
-    // it over the editor's bar (Cancel, Save) long after. Every other Notification, and the popup, keep
-    // theirs (My-Prompt-Manager-h1dh)
+    // it in the editor long after (My-Prompt-Manager-h1dh). Every other Notification, and the popup, keep
+    // theirs: they move into the editor's room under its bar (My-Prompt-Manager-apyz)
     if (context === 'sidepanel' && toast?.whole === true) {
       hideToast(toast.id);
     }
@@ -711,7 +712,12 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const watchEditorFocus = useCallback((sheet: HTMLDivElement | null) => {
     editorSheetRef.current = sheet;
     if (sheet === null) { return; }
-    const note = (event: FocusEvent): void => { editorFocusRef.current = event.target instanceof HTMLElement ? event.target : null; };
+    // The Notification's Undo, in the editor's room under its bar, is not one of its controls: it leaves
+    // with its Notification, and the keyboard goes back to the control it came from
+    const note = (event: FocusEvent): void => {
+      if (event.target instanceof Element && event.target.closest(NOTIFICATION_SLOT) !== null) { return; }
+      editorFocusRef.current = event.target instanceof HTMLElement ? event.target : null;
+    };
     sheet.addEventListener('focusin', note);
     return () => {
       sheet.removeEventListener('focusin', note);
@@ -907,6 +913,17 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     );
   }
 
+  // A Notification lies over no control (DESIGN_GUIDELINES.md, Notification). Over a Section it floats at
+  // the top, over its header's title, clear of the side panel's close button. The editor's bar has a
+  // control at each end and its heading between, which a floating pill covered at 320px (Cancel, the
+  // heading, Save: My-Prompt-Manager-apyz), so while the editor is open the Notification takes the room
+  // the editor makes under its bar, and its form gives way. Not once the editor is leaving (its sheet is
+  // inert then), nor under the storage warning, which the Notification shows above wherever it is
+  const notificationInEditor = editor !== null && storageRefusal === null;
+  const notificationPill = (inFlow: boolean) => (
+    <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} inFlow={inFlow} />
+  );
+
   return (
     <ThemeProvider>
       <div className={`h-full w-full bg-app section-scroll-scope relative flex flex-col ${context === 'sidepanel' ? 'sidepanel' : ''}`}>
@@ -1035,6 +1052,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
             onClose={handleEditorClose}
             onDelete={editorSheet.shown.mode === 'edit' ? handleDeleteFromEdit : undefined}
             onCreateCategory={handleCreateCategoryFromEditor}
+            notification={notificationInEditor ? notificationPill(true) : null}
           />
         </div>
       )}
@@ -1051,7 +1069,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         onOpen={handleWhatsNewOpen}
       />
 
-      <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} />
+      {!notificationInEditor && notificationPill(false)}
       </div>
       {loadStatusRegion}
     </ThemeProvider>
