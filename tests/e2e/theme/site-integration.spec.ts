@@ -280,8 +280,10 @@ const chromeAccessibilityNodeOf = async (page: Page, selector: string) => {
   }
 };
 
-const storedCustomSites = async (storage: ExtensionStorage): Promise<string[]> =>
-  ((await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings?.customSites ?? []).map(site => site.hostname);
+const storedCustomSites = async (storage: ExtensionStorage, only: { enabled?: boolean } = {}): Promise<string[]> =>
+  ((await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings?.customSites ?? [])
+    .filter(site => only.enabled === undefined || site.enabled === only.enabled)
+    .map(site => site.hostname);
 
 /** The color painted behind an element: its own background, else the first opaque one above it */
 const backdropOf = (locator: Locator) =>
@@ -699,6 +701,42 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(added).toHaveCSS('outline-width', '2px');
         await expect(added).toHaveCSS('outline-color', colors.accent);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-granted-${surface}-${theme}.png` });
+      });
+
+      // PR #815 review: an Enter held on Add Site went on repeating once the switch of the site added had
+      // the keyboard, and its repeats pressed that switch, saving the site off
+      test(`Enter held on Add Site: its repeats press nothing once the switch of the site added has the keyboard, the site stays on; a fresh Enter turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Chat Example');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await page.keyboard.down('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+        await answerPermission(page, true);
+        const added = section.getByRole('switch', { name: 'Chat Example', exact: true });
+        await expect(added).toBeFocused();
+
+        // The key's auto-repeat, on the switch now, then the key let go
+        await page.keyboard.down('Enter');
+        await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter');
+        // Long enough for a save the repeats would have started to be made
+        await page.waitForTimeout(500);
+
+        await expect(added).toHaveAttribute('aria-checked', 'true');
+        await expect(added).toBeFocused();
+        expect(await storedCustomSites(storage, { enabled: true })).toEqual(['chat.example.com']);
+
+        await page.keyboard.press('Enter');
+
+        await expect(added).toHaveAttribute('aria-checked', 'false');
+        await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
       });
 
       // My-Prompt-Manager-tsut: while Add Site waited for Chrome, 'Add a custom site' took the form away and

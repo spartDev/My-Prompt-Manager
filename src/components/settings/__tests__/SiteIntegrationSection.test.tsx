@@ -640,7 +640,7 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
   });
 });
 
-/** Settings as SettingsView holds them: a site added shows in the list once saved */
+/** Settings as SettingsView holds them: a site added shows in the list once saved, a switch turned as saved */
 const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
   const [sites, setSites] = useState<CustomSite[]>(initial);
   return (
@@ -650,6 +650,10 @@ const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
       onAddCustomSite={async (site) => {
         await Promise.resolve();
         setSites((previous) => [...previous, { ...site, dateAdded: 1_760_000_000_000 }]);
+      }}
+      onCustomSiteToggle={(hostname, enabled) => {
+        setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
+        return Promise.resolve(false);
       }}
     />
   );
@@ -698,6 +702,38 @@ describe('SiteIntegrationSection - the keyboard once a custom site is added', ()
     expect(addSite).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Example' })).toHaveFocus();
     expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  // PR #815 review: an Enter held on Add Site through a quick save went on repeating once the switch of
+  // the site added had the keyboard, and its repeats pressed that switch: the site was saved off
+  it('Enter held on Add Site: its repeats that reach the switch of the site added press nothing, the site stays on and the switch keeps the keyboard; a fresh Enter goes through', async () => {
+    render(<SettingsWithItsSites />);
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    await user.type(screen.getByLabelText('Website URL *'), 'chat.example.com');
+    await user.type(screen.getByLabelText('Display Name'), 'Chat');
+    act(() => { screen.getByRole('button', { name: 'Add Site' }).focus(); });
+
+    // Enter down on Add Site, held
+    await user.keyboard('{Enter>}');
+    const added = await screen.findByRole('switch', { name: 'Chat' });
+    await waitFor(() => { expect(added).toHaveFocus(); });
+
+    // The key's auto-repeat, on the switch now, then the key let go. happy-dom makes no click of a
+    // dispatched keydown, so the unit proof is defaultPrevented; the real proof is the e2e held-Enter
+    // test of tests/e2e/theme/site-integration.spec.ts, in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { added.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+
+    expect(added).toHaveAttribute('aria-checked', 'true');
+    expect(added).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(screen.getByRole('switch', { name: 'Chat' })).toHaveAttribute('aria-checked', 'false'); });
   });
 
   it('a keyboard the user moved out of the form stays where it is', async () => {

@@ -11,6 +11,7 @@ import type { CustomSite, CustomSiteConfiguration, SecurityWarning } from '../..
 import type { ToastType } from '../../types/components';
 import type { ShowToast } from '../../types/hooks';
 import { Logger, toError } from '../../utils';
+import { ignoreHeldEnter } from '../../utils/keyboard';
 
 import AddCustomSiteForm from './AddCustomSiteForm';
 import AddMethodChooser from './AddMethodChooser';
@@ -301,7 +302,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     }
     const landing = [customSiteSwitches.current.get(hostname), addRowRef.current]
       .find((control) => control?.isConnected && !control.disabled);
-    landing?.focus();
+    if (landing) {
+      // An Enter held on Add Site through a quick save would press the landing with its repeats: the
+      // switch would save the site off (PR #815 review)
+      ignoreHeldEnter();
+      landing.focus();
+    }
   });
 
   /**
