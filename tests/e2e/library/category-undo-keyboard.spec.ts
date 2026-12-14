@@ -539,7 +539,11 @@ const tabToUndoNotingTheControlBefore = async (page: Page): Promise<Locator> => 
 test.describe('Undo pressed while the editor saves: the keyboard (My-Prompt-Manager-b9y9)', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const outcome of ['works', 'fails'] as const) {
-      test(`the save ${outcome} (${theme}): the editor's control that had the keyboard before Undo takes it back as Undo leaves and keeps it while the save runs; never on the document`, async ({ page, storage, extensionId }) => {
+      test(`the save ${outcome} (${theme}): the editor's control that had the keyboard before Undo takes it back as Undo leaves and keeps it while the save runs; never on the document`, async ({ page, storage, extensionId, extensionErrors }) => {
+        if (outcome === 'fails') {
+          extensionErrors.allow('Failed to save prompt', 'the test refuses the held write of the Prompts');
+          extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
+        }
         await page.addInitScript(holdTheNextPromptsWrite);
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         await openPopup(page, extensionId, theme);
