@@ -17,6 +17,7 @@ import {
   cleanUp,
   cleanUpNote,
   DEADLINE_CLOSE_MS,
+  DEADLINE_WRITE_MS,
   extensionIdFrom,
   extensionIdOf,
   FIELD_CLICK_ATTEMPTS,
@@ -374,17 +375,55 @@ describe('ScriptTabs: an interrupted run (--cdp)', () => {
   });
 });
 
-describe('stopOnSignals: Ctrl-C or SIGTERM during a --cdp run', () => {
+describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cdp run', () => {
   afterEach(() => { vi.useRealTimers(); });
 
-  const epipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
-  /** A pipe whose reader is gone, as `2>&1 | tee run.log` once the same Ctrl-C ended tee: each write fails with EPIPE */
-  const brokenPipe = (onWrite: (text: string) => void = () => undefined) => new Writable({
+  const writeError = (code: 'EPIPE' | 'EIO') => Object.assign(new Error(`write ${code}`), { code });
+  const epipe = () => writeError('EPIPE');
+  /**
+   * A stream whose reader is gone, each write failing: a pipe, as `2>&1 | tee run.log` once the same
+   * Ctrl-C ended tee (EPIPE), or a terminal that closed (EIO)
+   */
+  const brokenPipe = (onWrite: (text: string) => void = () => undefined, code: 'EPIPE' | 'EIO' = 'EPIPE') => new Writable({
     write(chunk: Buffer, _encoding, callback) {
       onWrite(chunk.toString());
-      callback(epipe());
+      callback(writeError(code));
     }
   });
+
+  /** A stream that keeps each write in the run's events, as `stderr: …` or `stdout: …` */
+  const recorded = (name: 'stdout' | 'stderr', events: string[]) => new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      events.push(`${name}: ${chunk.toString()}`);
+      callback();
+    }
+  });
+
+  /** A Platform the run checked whole before the interruption */
+  const CHECKED: CaseResult[] = [{ platform: 'claude', case: 'slash-empty', pass: true, detail: 'selector open, field ""' }];
+
+  /**
+   * The script's tab, with a case under way in it: icon-steady on Perplexity, cut short while typing
+   * `Hello world`, its field holding `Hel`. Its keys end at once, or never, as in a frozen tab; the
+   * tab's close says so in events (a browser that answers) or never ends
+   */
+  async function caseCutShort(events: string[] = [], { keysEnd = true, answers = true } = {}) {
+    const casePage = fakePage({ editor: true, text: 'Hel' });
+    const tab = Object.assign(casePage.page, {
+      close: vi.fn(() => {
+        events.push('tab closed');
+        return answers ? Promise.resolve() : new Promise<void>(() => undefined);
+      })
+    });
+    const tabs = new ScriptTabs();
+    const page = await tabs.open({ newPage: () => Promise.resolve(tab) } as unknown as BrowserContext);
+    const { typed, typing } = CASE_FIELDS['icon-steady'];
+    const progress = { typed: true, owned: [...typed, ...typing], keys: keysEnd ? Promise.resolve() : new Promise<void>(() => undefined) };
+    tabs.begin(page, 'perplexity', 'icon-steady', progress);
+    return { tabs, tab, field: casePage.field };
+  }
+
+  const FROZEN_NOTE = '; perplexity, icon not moving while typing: field NOT emptied after, check for a draft';
 
   /** The script's tabs: one it opened, whose close says so in events (a browser that answers) or never ends */
   async function scriptTabs(events: string[] = [], { answers = true } = {}) {
@@ -413,7 +452,7 @@ describe('stopOnSignals: Ctrl-C or SIGTERM during a --cdp run', () => {
     const stderr = brokenPipe((text) => { events.push(`write ${text.trim().split(':')[0]}`); });
     const stderrClosed = new Promise((resolve) => { stderr.on('close', resolve); });
     const exit = vi.fn();
-    const interruption = stopOnSignals(tabs, { signals, stdout, stderr, exit });
+    const interruption = stopOnSignals(tabs, [], { signals, stdout, stderr, exit });
 
     // The terminal's Ctrl-C, then npm's
     signals.emit('SIGINT');
@@ -432,32 +471,80 @@ describe('stopOnSignals: Ctrl-C or SIGTERM during a --cdp run', () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
-  it('closes the script\'s tabs at the deadline when the cleanup does not end, then exits 143 on SIGTERM', async () => {
+  it('ends the run on SIGHUP, as when the terminal closes: the field emptied, the tab closed, exit 129, the writes to the gone terminal ignored', async () => {
     vi.useFakeTimers();
-    const { tabs, tab, page } = await scriptTabs();
-    // Keys that never end: the cleanup waits for them
-    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: [], keys: new Promise<void>(() => undefined) });
+    const events: string[] = [];
+    const { tabs, tab, field } = await caseCutShort(events);
+    const signals = new EventEmitter();
+    const stdout = brokenPipe(() => undefined, 'EIO');
+    const stderr = brokenPipe((text) => { events.push(`write ${text.trim().split(':')[0]}`); }, 'EIO');
+    const stderrClosed = new Promise((resolve) => { stderr.on('close', resolve); });
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, [], { signals, stdout, stderr, exit });
+
+    signals.emit('SIGHUP');
+    expect(interruption.current?.code).toBe(129);
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    await stderrClosed;
+
+    expect(events).toEqual(['write SIGHUP', 'tab closed']);
+    expect(field()).toBe('');
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(() => stdout.emit('error', writeError('EIO'))).not.toThrow();
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129]
+  ] as const)('closes the script\'s tabs at the deadline when the cleanup does not end, then exits on %s with %i', async (signal, code) => {
+    vi.useFakeTimers();
+    const { tabs, tab } = await caseCutShort([], { keysEnd: false });
     const signals = new EventEmitter();
     const exit = vi.fn();
-    stopOnSignals(tabs, { signals, stdout: new PassThrough(), stderr: new PassThrough(), exit });
+    stopOnSignals(tabs, [], { signals, stdout: new PassThrough(), stderr: new PassThrough(), exit });
 
-    signals.emit('SIGTERM');
+    signals.emit(signal);
     await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS - 1);
     expect(tab.close).not.toHaveBeenCalled();
     expect(exit).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
     expect(tab.close).toHaveBeenCalled();
-    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(code); });
   });
 
-  it('exits once the tabs had DEADLINE_CLOSE_MS to close past the deadline, when the browser no longer answers', async () => {
+  it('writes at the deadline, before it exits, the Interrupted line with the case\'s note, then the lines of the Platforms checked whole', async () => {
     vi.useFakeTimers();
-    const { tabs, tab, page } = await scriptTabs([], { answers: false });
-    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: [], keys: new Promise<void>(() => undefined) });
+    const events: string[] = [];
+    // A frozen tab: the keys under way never end, and the cleanup waits for them
+    const { tabs, field } = await caseCutShort(events, { keysEnd: false });
+    const signals = new EventEmitter();
+    const exit = vi.fn((code: number) => { events.push(`exit ${String(code)}`); });
+    stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalled(); });
+
+    expect(events).toEqual([
+      'stderr: \nSIGINT: ending the case under way, then closing the script\'s tabs\n',
+      'tab closed',
+      `stderr: Interrupted: the cleanup took more than 15 s; the script's tabs are closed${FROZEN_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`,
+      'exit 130'
+    ]);
+    expect(field()).toBe('Hel');
+  });
+
+  it('says at the deadline that the script\'s tabs may still be open when the browser did not close them within DEADLINE_CLOSE_MS, and exits', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs, tab } = await caseCutShort([], { keysEnd: false, answers: false });
     const signals = new EventEmitter();
     const exit = vi.fn();
-    stopOnSignals(tabs, { signals, stdout: new PassThrough(), stderr: new PassThrough(), exit });
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
 
     signals.emit('SIGINT');
     await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS - 1);
@@ -465,7 +552,148 @@ describe('stopOnSignals: Ctrl-C or SIGTERM during a --cdp run', () => {
     expect(exit).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open'
+        + `${FROZEN_NOTE}; the other tabs stay open. Nothing checked.\n`
+    ]);
+  });
+
+  it('says at the deadline what the case\'s own cleanup found once it ended (a field emptied: no note), when the disconnect is what outlives it', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort();
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGTERM');
+    // The field emptied and the tab closed: main then waits on a disconnect that never ends
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
+
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('writes the run\'s last lines once: none at the deadline when main has written them', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort();
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    // As main does once it has disconnected
+    await report(await stopped, 'in time');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('exits DEADLINE_WRITE_MS after it wrote its last lines at the deadline, when the reader of a full pipe does not take them', async () => {
+    vi.useFakeTimers();
+    const { tabs } = await caseCutShort([], { keysEnd: false });
+    const signals = new EventEmitter();
+    // Each write waits for a reader that never reads
+    const stalled = () => new Writable({ write: () => undefined });
+    const exit = vi.fn();
+    stopOnSignals(tabs, CHECKED, { signals, stdout: stalled(), stderr: stalled(), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_WRITE_MS - 1);
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
     expect(exit).toHaveBeenCalledWith(130);
+  });
+
+  it.each([
+    ['the stop\'s own', false],
+    ['the case\'s own, begun once the case ended', true]
+  ] as const)('says at the deadline that the script\'s tabs may still be open while %s close of a tab has not ended', async (_origin, closedByCase) => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    // The keys end and the field is emptied, but the browser never closes the tab
+    const { tabs, tab } = await caseCutShort([], { answers: false });
+    if (closedByCase) {
+      // As checkPlatform ends a case: its cleanup, then its tab's close
+      await tabs.end();
+      void tabs.close(tab);
+    }
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+  });
+
+  it('writes the lines of the Platforms checked whole to stdout at the deadline while stderr takes nothing, the Interrupted line first', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort([], { keysEnd: false });
+    const signals = new EventEmitter();
+    // A stderr whose reader never reads: each write is kept, and none ends
+    const stderr = { on: () => stderr, write: (text: string) => { events.push(`stderr: ${text}`); return false; } } as unknown as NodeJS.WritableStream;
+    const exit = vi.fn((code: number) => { events.push(`exit ${String(code)}`); });
+    stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr, exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_WRITE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the cleanup took more than 15 s; the script's tabs are closed${FROZEN_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`,
+      'exit 130'
+    ]);
+  });
+
+  it('waits at the deadline, DEADLINE_CLOSE_MS at most, for a tab still opening: says it may still be open, and closes it once it opens', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    let answer = (_page: Page): void => undefined;
+    const late = { close: vi.fn(() => Promise.resolve()) } as unknown as Page;
+    // A browser that gives the new tab only after the deadline
+    const context = { newPage: () => new Promise<Page>((resolve) => { answer = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    const opened = tabs.open(context).then(() => 'opened', (err: unknown) => (err instanceof Error ? err.message : String(err)));
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS - 1);
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+
+    // The tab comes at last: closed, never given to a case
+    answer(late);
+    await expect(opened).resolves.toBe('interrupted: no tab opened');
+    expect(late.close).toHaveBeenCalledTimes(1);
   });
 });
 
