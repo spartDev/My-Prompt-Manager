@@ -70,14 +70,10 @@ test.describe('Side panel experience', () => {
     const lightThemeButton = sidepanelPage.getByRole('radio', { name: 'Light' });
     await lightThemeButton.click();
 
-    // Wait for the async storage operation to complete by checking for the visual indicator
-    // The theme button shows a checkmark when selected, indicating the update is complete
-    await sidepanelPage.waitForTimeout(200);
-
-    const storageSnapshot = await context.serviceWorkers()[0].evaluate(() => new Promise<{ settings?: { theme?: string } }>((resolve) => {
-      chrome.storage.local.get('settings', resolve);
-    }));
-
-    expect(storageSnapshot.settings?.theme).toBe('light');
+    // The save is asynchronous: wait on what storage holds, never on a timer (My-Prompt-Manager-tumo)
+    await expect.poll(async () => {
+      const snapshot = await storage.get<{ settings?: { theme?: string } }>('settings');
+      return snapshot.settings?.theme;
+    }).toBe('light');
   });
 });
