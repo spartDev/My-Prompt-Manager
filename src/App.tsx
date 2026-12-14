@@ -1,5 +1,5 @@
-import type { FC, KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useOptimistic, useRef, useState, useTransition } from 'react';
+import type { FC } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { AnalyticsTab } from './components/analytics';
 import CategoryManager from './components/CategoryManager';
@@ -29,7 +29,7 @@ import { MOTION } from './theme/motion';
 import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt } from './types';
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
-import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from './utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, ignoreRepeatedEnter, keyboardOnAnElement } from './utils/keyboard';
 import type { WhatsNewDestination } from './whatsNew/types';
 
 /** The editor, open over the Library: writing a new Prompt, or editing one */
@@ -57,17 +57,6 @@ const EDITOR_FIELDS = 'input:not([type="hidden"]):not(:disabled), textarea:not(:
 
 /** A Category name refused (by Admission, or taken): the Category sheet shows why, so no failure Notification */
 const isRefusal = (error: AppError): boolean => error.type === 'VALIDATION_ERROR';
-
-/**
- * A held Enter presses Try again once: it takes the keyboard while the Enter that brought Error Loading
- * Data (on the Welcome's "Add N prompts", on a Category's Delete) can still be down, and its auto-repeat
- * would read the Library again unasked (My-Prompt-Manager-648m), as the Copy after the Welcome ignores it
- */
-const ignoreRepeatedEnter = (event: ReactKeyboardEvent<HTMLButtonElement>): void => {
-  if (event.key === 'Enter' && event.repeat) {
-    event.preventDefault();
-  }
-};
 
 interface AppProps {
   context?: 'popup' | 'sidepanel';
@@ -139,9 +128,6 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const storageRefusalTriggerRef = useRef<HTMLElement | null>(null);
   const sectionContentRef = useRef<HTMLDivElement>(null);
 
-  // React 19 useTransition for managing optimistic updates
-  const [, startTransition] = useTransition();
-
   const {
     prompts,
     loading: promptsLoading,
@@ -153,10 +139,15 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     refreshPrompts
   } = usePrompts();
 
-  // React 19 useOptimistic for instant UI updates on deletions
-  const [optimisticPrompts, setOptimisticDeletePrompt] = useOptimistic(
-    prompts,
-    (state, deletedId: string) => state.filter(p => p.id !== deletedId)
+  // The Prompts whose deletion is being written: the Library, its search and Analytics leave them out
+  // from the commit that closes the editor until the write ends, and a write that fails brings them back
+  // with its Notification (My-Prompt-Manager-y1k1). Not useOptimistic: in a synchronous transition its
+  // update ends a commit later, and the Prompt came back until the write landed; in an async action it
+  // would hold every other transition until then, the editor's and the Category sheet's actions among them
+  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const shownPrompts = useMemo(
+    () => (deletingIds.size === 0 ? prompts : prompts.filter(prompt => !deletingIds.has(prompt.id))),
+    [prompts, deletingIds]
   );
 
   const {
@@ -173,8 +164,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const { copyToClipboard } = useClipboard();
   const { toast, showToast, hideToast, pauseToast, resumeToast, settings, settingsLoaded, updateSettings } = useToast();
 
-  // Initialize search with debounce functionality using optimistic prompts
-  const searchWithDebounce = useSearchWithDebounce(optimisticPrompts);
+  // The search looks through the Prompts shown, a deleted one left out while its write runs
+  const searchWithDebounce = useSearchWithDebounce(shownPrompts);
 
   const openEditor = (next: EditorState) => {
     editorTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -255,11 +246,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
   const handleDeletePrompt = async (id: string) => {
     const title = prompts.find(p => p.id === id)?.title;
-    // React 19 useOptimistic: Remove from UI immediately for instant feedback
-    // Wrap in startTransition as required by React for optimistic updates
-    startTransition(() => {
-      setOptimisticDeletePrompt(id);
-    });
+    // Left out of the Prompts shown at once, in the render that closes the editor, until the write ends
+    setDeletingIds(ids => new Set(ids).add(id));
 
     try {
       await deletePrompt(id);
@@ -276,8 +264,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         operation: 'deletePrompt'
       });
 
-      // CRITICAL: useOptimistic only reconciles when base state changes
-      // Refresh prompts to update base state, triggering automatic revert
+      // The Library read again, so it shows what the storage holds after the failed write
       try {
         await refreshPrompts();
         Logger.info('Prompts refreshed after delete failure', {
@@ -285,8 +272,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           operation: 'deletePrompt-recovery'
         });
       } catch (refreshErr) {
-        // If refresh fails, log the error - React will still attempt reconciliation
-        // when prompts state eventually updates from other operations
+        // A read that fails shows Error Loading Data (refreshPrompts resolves to false): only what
+        // throws past it is logged here
         Logger.error('Failed to refresh prompts after delete failure', toError(refreshErr), {
           component: 'App',
           operation: 'deletePrompt-recovery',
@@ -295,11 +282,19 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       }
 
       showToast("Couldn't delete Prompt", 'error', { sub: title });
+    } finally {
+      // Once deleted, the Prompt is no longer in `prompts`, which deletePrompt updated before it
+      // resolved; refused, it comes back in the render of the Notification, never before it
+      setDeletingIds(ids => {
+        const left = new Set(ids);
+        left.delete(id);
+        return left;
+      });
     }
   };
 
   // The Prompt's card or Most used row leaves in the commit that closes the editor: the deletion takes it
-  // out of the Prompts shown at once (useOptimistic), and the Library shows its loading state meanwhile
+  // out of the Prompts shown at once (deletingIds), and the Library shows its loading state meanwhile
   const handleDeleteFromEdit = (id: string) => {
     closeEditor(true);
     void handleDeletePrompt(id);
@@ -936,7 +931,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       >
       {currentView === 'library' && (
         <LibraryView
-          prompts={optimisticPrompts}
+          prompts={shownPrompts}
           categories={categories}
           searchWithDebounce={searchWithDebounce}
           libraryFilter={libraryFilter}
@@ -993,7 +988,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         <AnalyticsTab
           onExpandDashboard={handleExpandDashboard}
           context={context}
-          prompts={optimisticPrompts}
+          prompts={shownPrompts}
           onEditPrompt={handleEditPrompt}
           onReviewPrompts={handleReviewPrompts}
           onGoToLibrary={handleGoToLibrary}

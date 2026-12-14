@@ -49,7 +49,7 @@ Linked from nowhere and out of date; kept for history, not as a reference for cu
 
 ### The React 19 migration log (archived 2026-11, My-Prompt-Manager-xds.4)
 
-- `REACT_19_MIGRATION.md`: the log of the move to React 19 (commits, patterns, pitfalls). Its section "Why No Unit Tests for React 19 Hooks?" is wrong: `src/components/__tests__/PromptEditor.test.tsx` unit-tests the `useActionState` editor in happy-dom. The patterns live in the code now, `src/components/PromptEditor.tsx` (`useActionState`) and `src/App.tsx` (`useOptimistic`), and the rule in `CODING_STANDARDS.md`.
+- `REACT_19_MIGRATION.md`: the log of the move to React 19 (commits, patterns, pitfalls). Its section "Why No Unit Tests for React 19 Hooks?" is wrong: `src/components/__tests__/PromptEditor.test.tsx` unit-tests the `useActionState` editor in happy-dom. The patterns live in the code now, `src/components/PromptEditor.tsx` (`useActionState`), and the rule in `CODING_STANDARDS.md`. Its `useOptimistic` pattern for deletions is gone: in a synchronous `startTransition` the optimistic deletion ended a commit later, and the deleted Prompt came back until its write landed, so `src/App.tsx` keeps the ids of the Prompts being deleted in state instead (`deletingIds`, My-Prompt-Manager-y1k1).
 
 ### Reports, plans and generic advice no pointer reached (archived 2026-11, My-Prompt-Manager-zgcb)
 

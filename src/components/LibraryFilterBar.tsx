@@ -129,12 +129,13 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
   });
 
   // A pill or the x with the keyboard can leave with a change of the filter: the x with the review
-  // filter it clears, a Category's pill with its last Prompt (a write that lands while the pill has the
-  // keyboard, as the editor's way back gives it to the active pill while the deletion is written). The
-  // active pill then takes the keyboard, All once the filter is back on it, in the commit that removes
-  // the one that had it, so it is never on the document (My-Prompt-Manager-xhtx). Whether the keyboard
-  // is in the row is read while rendering, before the commit removes anything, through the row's id
-  // as a ref is not read while rendering; with the keyboard elsewhere, or on no element, nothing moves
+  // filter it clears, a Category's pill once a read that lands while the pill has the keyboard leaves its
+  // Category with no Prompt, as the Undo of a deleted Category's, which takes its Prompts back out of the
+  // Default Category (My-Prompt-Manager-y1k1). The active pill then takes the keyboard, All once the
+  // filter is back on it, in the commit that removes the one that had it, so it is never on the document
+  // (My-Prompt-Manager-xhtx). Whether the keyboard is in the row is read while rendering, before the
+  // commit removes anything, through the row's id as a ref is not read while rendering; with the keyboard
+  // elsewhere, or on no element, nothing moves
   const keyboardInRow = document.getElementById(rowId)?.contains(document.activeElement) ?? false;
   useLayoutEffect(() => {
     if (keyboardInRow && !keyboardOnAnElement() && activeIndex >= 0) {
@@ -152,11 +153,11 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
     }
   }, [focusActive, activeIndex, pills, onFocusActiveDone]);
   // The keyboard on the active pill follows the active filter when it changes with no press of the user's,
-  // as a press or an arrow moves the keyboard to the pill it picks first. A Prompt deleted from the editor
-  // leaves the Prompts shown in the commit that closes the editor, and comes back in the next one until its
-  // write lands (the optimistic deletion ends with its transition): with the last Prompt of the active
-  // Category, the way back gives All the keyboard as the Category's pill leaves, and the pill, back and
-  // active, takes it back (My-Prompt-Manager-dfai). In the commit that changes the filter
+  // as a press or an arrow moves the keyboard to the pill it picks first. The last Prompt of the active
+  // Category deleted from the editor takes the Category's pill away in the commit that closes the editor,
+  // where the way back gives All the keyboard; a refused write brings the Prompt back with its
+  // Notification, and the pill, back and active, takes the keyboard back from All (My-Prompt-Manager-dfai,
+  // My-Prompt-Manager-y1k1). In the commit that changes the filter
   const activePillRef = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const before = activePillRef.current;

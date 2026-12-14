@@ -246,6 +246,39 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       expectNeverOnTheDocument(keyboard);
     });
 
+    // My-Prompt-Manager-xhtx, by the way left to it since My-Prompt-Manager-y1k1, where a Prompt deleted
+    // from the editor takes its Category's pill away as the editor closes: the read of the Undo takes the
+    // deleted Category's Prompts back out of the Default Category, whose pill, active, has the keyboard
+    it('in the Library on Uncategorized, which holds only the Prompts of the deleted Category: Uncategorized\'s pill in the commit that removes Undo; the Prompts gone back, that pill leaves and All takes the keyboard in the commit that removes it', async () => {
+      await seed();
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await renderApp(keyboard);
+      const undo = await deleteWork(user);
+      await user.click(screen.getByRole('tab', { name: 'Library' }));
+      const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
+      const uncategorizedPill = (): HTMLElement | null => within(libraryFilter()).queryByRole('radio', { name: 'Uncategorized' });
+      await waitFor(() => { expect(uncategorizedPill()).toBeInTheDocument(); });
+      await user.click(uncategorizedPill() as HTMLElement);
+      expect(uncategorizedPill()).toBeChecked();
+      expect(screen.getByRole('button', { name: 'Edit Draft email' })).toBeInTheDocument();
+      const restore = nextRestore();
+
+      await pressUndo(user, undo, keyboard);
+
+      expect(uncategorizedPill()).toHaveFocus();
+
+      await restore.release();
+
+      await waitFor(() => { expect(uncategorizedPill()).not.toBeInTheDocument(); });
+      const all = within(libraryFilter()).getByRole('radio', { name: 'All' });
+      expect(all).toBeChecked();
+      expect(all).toHaveFocus();
+      expect(within(libraryFilter()).getByRole('radio', { name: 'Work' })).toBeInTheDocument();
+      expectNeverOnTheDocument(keyboard);
+      expect(keyboard.onDisabled()).toEqual([]);
+    });
+
     it('in the Library with no Prompt: the Library filter while the Category comes back, then "Write your first prompt" as the empty Library shows again', async () => {
       await seed({ prompts: [] });
       const user = userEvent.setup();
