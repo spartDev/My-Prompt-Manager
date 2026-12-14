@@ -398,6 +398,12 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { block: 'a block a <summary> line opens after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<summary>Why</summary>', '`</details><!-- ` -->'] },
       { block: 'a lone <picture> line after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '`</details><!-- ` -->'] },
       { block: 'nothing: the <picture> line continues a paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '<picture>', '`</details>` is code here.', '', '</details>'] },
+      // A rule, or the --- under a paragraph that makes it a heading, ends the paragraph. Each rendered through POST /markdown
+      { block: 'a lone <picture> line after a thematic break', lines: ['<details>', '<summary>Log</summary>', '', '***', '<picture>', '`</details><!-- ` -->'] },
+      { block: 'a lone <picture> line after a heading underlined by ---', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '---', '<picture>', '`</details><!-- ` -->'] },
+      { block: 'a lone <picture> line after a heading underlined by ---, in CRLF lines', lines: ['<details>\r', '<summary>Log</summary>\r', '\r', 'Text\r', '---\r', '<picture>\r', '`</details><!-- ` -->\r'] },
+      // Indented by 4, the *** is no rule: GitHub reads it as the text of the paragraph, which goes on
+      { block: 'nothing: a *** indented by 4 continues the paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '    ***', '<picture>', '`</details>` is code here.', '', '</details>'] },
       // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <section>, though a Unicode case folding reads one
       { block: 'nothing: <ſection> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<ſection>', '`</details>` is code here.', '', '</details>'] },
       // Nor does the Kelvin sign (U+212A), which folds to a k, make a <blockquote>, or the sharp s, which folds to ss, an <address>
@@ -435,6 +441,17 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { fold: 'a <details open> block inside a folded one', body: '<details>\n<summary>Log</summary>\n\n<details open>\n\nThe failing run.\n\n</details>\n\n</details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
       // GitHub reads a tag's name in ASCII letters of any case
       { fold: 'a folded block opened by <DETAILS> and closed by </Details>', body: '<DETAILS>\n<summary>Log</summary>\n\nThe failing run.\n\n</Details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+      // A > inside the quotes of a value ends no tag: GitHub renders <details title="a&gt;b" open="">, and the open after it counts
+      { fold: 'a <details open> block whose title holds a > in double quotes', body: '<details title="a>b" open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details open> block with a > in single quotes', body: "<details x='a>b' open>\n\nPaste twice, then save.\n\n</details>\n\nAfter.", title: 'Paste twice, then save.' },
+      { fold: 'a <details open> block with a > in quotes after an = between spaces', body: '<details x = "a>b" open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      // A quote opens a value only after the = that follows a name: elsewhere the tag ends at the > and GitHub renders
+      // <details>" open&gt;, a folded block
+      ...['<details x==">" open>', '<details =">" open>', '<details x=a=">" open>', '<details x="a"=">" open>'].map((tag) => ({
+        fold: `a folded block opened by ${tag}`,
+        body: `${tag}\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.`,
+        title: 'After.',
+      })),
     ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
@@ -462,6 +479,40 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { where: 'between a fence and suggestion', body: '```\u00a0suggestion\nconst a = 1;\n```', title: '(code)' },
       { where: 'after the suggestion of a fence', body: '```suggestion\u00a0\nconst a = 1;\n```', title: '(code)' },
     ])('with --all, reads a Unicode space $where as GitHub does, as text', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // Each body rendered through POST /markdown (mode gfm): an <hr>, a list item holding only a <div>, or an empty one
+    // (<ul><li></li></ul>), then <p>Rename this.</p>
+    it.each([
+      { start: '***, which GitHub draws as a rule', body: '***\n\nRename this.' },
+      { start: '*****, a rule too', body: '*****\n\nRename this.' },
+      { start: '* * * then the text on the next line', body: '* * *\nRename this.' },
+      { start: '---, a rule before any paragraph', body: '---\n\nRename this.' },
+      { start: 'a rule in a quote', body: '> ***\n\nRename this.' },
+      { start: '- <div>, a list item that shows no text', body: '- <div>\n\nRename this.' },
+      { start: '- <div> then the text on the next line', body: '- <div>\nRename this.' },
+      { start: '1. <div>, an ordered list item that shows no text', body: '1. <div>\n\nRename this.' },
+      { start: 'an empty list item', body: '-\n\nRename this.' },
+      { start: '*** in CRLF lines', body: '***\r\n\r\nRename this.' },
+      { start: 'a rule in a quote, in CRLF lines', body: '> ***\r\n\r\nRename this.' },
+    ])('with --all, titles a person\'s thread that opens with $start by the text that follows', ({ body }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this.\n');
+    });
+
+    it.each([
+      // <p><strong>-</strong></p>: no list marker opens the line
+      { start: 'a bold -', body: '**-**\n\nRename this.', title: '-' },
+      // <p>-, the U+00A0, then </p><div>: GitHub reads a list marker only before ASCII whitespace
+      { start: 'a - and a U+00A0 before a <div>', body: '-\u00a0<div>\n\nRename this.', title: '-' },
+      // <p><img> then 2024.</p>, or *: under a line of text, an empty list item, or one numbered past 1, is text
+      { start: 'an image, then 2024. on the next line', body: '![x](https://example.com/x.png)\n2024.\n\nRename this.', title: '2024.' },
+      { start: 'an image, then * on the next line', body: '![x](https://example.com/x.png)\n*\n\nRename this.', title: '*' },
+    ])('with --all, keeps as title the list marker of a person\'s thread that opens with $start, which GitHub shows as text', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
       expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
@@ -664,6 +715,14 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       // busy loops on those CPUs. One first attempt reached 26.5; its second gave 17.3. On main before
       // My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
       await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('titles a line whose 40,000 spaces come before its last character in about the time of one without them', async () => {
+      // 60,005 characters: the < opens no tag, so the title keeps the spaces. On main before My-Prompt-Manager-2gzb, the
+      // title's trailing whitespace was looked for from each of the spaces to the end of the run: 8.1 s under jq 1.8.1
+      // and 4.6 s under jq 1.7.1, against 0.04 s with the fix
+      const words = ' a'.repeat(10_000);
+      await expectListingRatioUnder(4, lines(`<img${words}${' '.repeat(40_000)}x`, 1), lines(`<img${words}${'b'.repeat(40_000)}x`, 1));
     }, TIME_TEST_LIMIT_MS);
   });
 
