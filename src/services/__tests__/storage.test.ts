@@ -455,6 +455,101 @@ describe('StorageManager', () => {
         const result = await chrome.storage.local.get('prompts');
         expect((result.prompts as Prompt[]).find(p => p.id === 'in-work')?.category).toBe(DEFAULT_CATEGORY);
       });
+
+      // My-Prompt-Manager-1d9p: the Undo gives back the name the Library held, as the upgrade pass keeps a
+      // stored name. A name creating a Category refuses, "" or over the limit, can be stored all the same: a
+      // hand edit, or an earlier Release (1.8.2's importCategory stored a Backup's name as given), and the
+      // pass keeps it. Refused at the Undo, the Category was lost and its Prompts stayed in the default
+      // Category. A name that cleaning empties the pass does not keep: it merges that Category into the
+      // default Category, and the Undo refuses it
+      describe('a Category whose name creating one refuses, which a hand edit or an earlier Release left stored', () => {
+        const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
+        const overLimit = 'L'.repeat(PROMPT_LIMITS.category + 10);
+
+        it.each([
+          ['named ""', ''],
+          [`with a name of ${String(overLimit.length)} characters`, overLimit]
+        ])('%s, comes back as it was, at its place, with its colour and its Prompts', async (_, name) => {
+          const legacy: Category = { id: 'legacy', name, color: '#DB2777' };
+          await chrome.storage.local.set({
+            categories: [uncategorized, legacy, notes],
+            prompts: [prompt('legacy-1', name), prompt('in-notes', 'Notes'), prompt('legacy-2', name)]
+          });
+          const deleted = await storageManager.deleteCategory('legacy');
+          vi.setSystemTime(FIXED_TIME.getTime() + 5_000);
+          await storageManager.updatePrompt('legacy-2', { title: 'Edited' });
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(legacy);
+
+          const result = await chrome.storage.local.get(['categories', 'prompts']);
+          expect(result.categories).toEqual([uncategorized, legacy, notes]);
+          expect(result.prompts).toMatchObject([
+            { id: 'legacy-1', category: name, updatedAt: EARLIER },
+            { id: 'in-notes', category: 'Notes', updatedAt: EARLIER },
+            { id: 'legacy-2', category: name, title: 'Edited', updatedAt: FIXED_TIME.getTime() + 5_000 }
+          ]);
+        });
+
+        // The Undo is still a route of Admission: what it changes in a name is what Admission and the
+        // upgrade pass change in a stored one, a Hidden character a hand edit left since the last pass
+        it('comes back cleaned of a Hidden character a hand edit left in its name, as its Prompts do', async () => {
+          const legacy: Category = { id: 'legacy', name: 'Drafts\u{200B}' };
+          await chrome.storage.local.set({
+            categories: [uncategorized, legacy],
+            prompts: [prompt('legacy-1', legacy.name)]
+          });
+          const deleted = await storageManager.deleteCategory('legacy');
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual({ ...legacy, name: 'Drafts' });
+
+          const result = await chrome.storage.local.get(['categories', 'prompts']);
+          expect(result.categories).toEqual([uncategorized, { ...legacy, name: 'Drafts' }]);
+          expect(result.prompts).toMatchObject([{ id: 'legacy-1', category: 'Drafts', updatedAt: EARLIER }]);
+        });
+
+        // A name that cleaning empties is no name the Library keeps: the upgrade pass would merge the
+        // Category into the default Category, its Prompts with it. So the Undo refuses it, as Admission
+        // did before, and the Prompts stay where the pass would put them
+        it.each([
+          ['a space', ' '],
+          ['a zero-width space', '\u{200B}'],
+          ['spaces around a zero-width space', ' \u{200B} ']
+        ])('named only %s, is refused, its Prompts staying in the default Category, and nothing is written', async (_, name) => {
+          const legacy: Category = { id: 'legacy', name, color: '#DB2777' };
+          await chrome.storage.local.set({
+            categories: [uncategorized, legacy, notes],
+            prompts: [prompt('legacy-1', name), prompt('in-notes', 'Notes')]
+          });
+          const deleted = await storageManager.deleteCategory('legacy');
+          const before = await chrome.storage.local.get(['categories', 'prompts']);
+
+          await expect(storageManager.restoreCategory(deleted)).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: 'Category name is required' });
+
+          expect(await chrome.storage.local.get(['categories', 'prompts'])).toEqual(before);
+          expect(before.categories).toEqual([uncategorized, notes]);
+          expect(before.prompts).toMatchObject([
+            { id: 'legacy-1', category: DEFAULT_CATEGORY },
+            { id: 'in-notes', category: 'Notes' }
+          ]);
+        });
+
+        // The Undo alone gives back such a name: creating a Category, renaming one and restoring one from
+        // a Backup still refuse it at Admission, with nothing written. The Category renamed holds no
+        // Prompt, so the refusal is the rename's own, not that of a Prompt moved with it
+        it.each([
+          ['named ""', '', 'Category name is required'],
+          [`with a name of ${String(overLimit.length)} characters`, overLimit, `Category name cannot exceed ${String(PROMPT_LIMITS.category)} characters`]
+        ])('%s, is still refused when a Category is created, renamed or restored from a Backup', async (_, name, reason) => {
+          await chrome.storage.local.set({ categories: [uncategorized, work, notes, { id: 'idle', name: 'Idle' }] });
+          const before = await chrome.storage.local.get(['categories', 'prompts']);
+
+          await expect(storageManager.saveCategory({ name })).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: reason });
+          await expect(storageManager.updateCategory('idle', { name })).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: reason });
+          await expect(storageManager.importCategory({ id: 'backup', name })).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: reason });
+
+          expect(await chrome.storage.local.get(['categories', 'prompts'])).toEqual(before);
+        });
+      });
     });
 
     // My-Prompt-Manager-ou48: a stored entry that is not a Category is skipped, as readPrompts skips

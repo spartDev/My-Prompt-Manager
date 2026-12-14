@@ -1113,7 +1113,7 @@ The terms (Prompt, Admission, Verbatim, Hidden character) are defined in [`CONTE
 
 ```
 Text enters the Library
-(create, edit, Share code, Backup restore, Pack; Category create, rename, restore)
+(create, edit, Share code, Backup restore, Pack; Category create, rename, restore from a Backup)
     ↓
 ┌─────────────────────────────────────┐
 │ Layer 1: Admission (once, on write) │
@@ -1146,14 +1146,14 @@ Prompt selector / chat input (text stays text)
 
 ### Admission (the write path)
 
-`src/services/promptAdmission.ts` is a pure module (no `chrome.*`) shared by the popup, the service worker and the content script. Every route that puts text into the Library is admitted the same way, including text the user typed or pasted: creating or editing a Prompt, opening a Share code, restoring a Backup, adding a Pack, and creating, renaming or restoring a Category. The check runs inside the text-writing methods of `StorageManager` (`savePrompt`, `updatePrompt`, `importPrompts`, `addPacks`, `saveCategory`, `updateCategory`, `importCategory`, `restoreCategory`), so no route can skip it. Callers handle a refusal (`AdmissionRefusedError`); a form can ask the same module whether text would be admitted, without saving, by calling the pure `admit()`.
+`src/services/promptAdmission.ts` is a pure module (no `chrome.*`) shared by the popup, the service worker and the content script. Every route into the Library but the Undo of a deleted Category (below) is admitted the same way, including text the user typed or pasted: creating or editing a Prompt, opening a Share code, restoring a Backup, adding a Pack, and creating, renaming or restoring a Category from a Backup. The check runs inside the text-writing methods of `StorageManager` (`savePrompt`, `updatePrompt`, `importPrompts`, `addPacks`, `saveCategory`, `updateCategory`, `importCategory`, `restoreCategory`), so no route can skip it. The Undo of a deleted Category (`restoreCategory`) admits a name the Library held moments before as the upgrade pass admits a stored name (`readmitCategoryName`, My-Prompt-Manager-1d9p): it cleans it, gives back as it was a name over the limit or one stored as `""`, which a hand edit or an earlier Release can leave, so the Category comes back rather than being lost, and refuses a name that cleaning empties, whose Prompts stay in the default Category, into which the pass would merge that Category. Callers handle a refusal (`AdmissionRefusedError`); a form can ask the same module whether text would be admitted, without saving, by calling the pure `admit()`.
 
 | Rule | Behaviour |
 |------|-----------|
 | **Hidden characters** | Removed, and nothing else is removed: control characters other than newline, carriage return and tab; U+200B; bidirectional embeddings, overrides and isolates; U+2060-U+206F; the byte-order mark; Unicode tag characters (U+E0000-U+E007F) except inside the England, Scotland and Wales flag emoji |
 | **Kept** | U+200C and U+200D (joiners in emoji, Persian and Indic words), U+200E and U+200F (direction marks), variation selectors, and all visible text, including angle-bracket tags such as `<example>` |
 | **Trimming** | Title and Category names are trimmed; content never is. Content that is only whitespace is refused as empty |
-| **Size limits** | `PROMPT_LIMITS`: title 100, content 20,000, Category name 50 characters. Over-limit text is refused, never shortened. A Backup restore skips and reports refused Prompts and restores the rest |
+| **Size limits** | `PROMPT_LIMITS`: title 100, content 20,000, Category name 50 characters. Over-limit text is refused, never shortened, on every route but the Undo of a deleted Category, which gives back as it was a name over the limit that the Library held (above). A Backup restore skips and reports refused Prompts and restores the rest |
 | **Idempotent** | Admitting text that has already been admitted changes nothing |
 
 ### Types and the single typed writer

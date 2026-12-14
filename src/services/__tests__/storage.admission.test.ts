@@ -6,7 +6,10 @@ import { StorageManager } from '../storage';
 
 /**
  * Admission is enforced inside StorageManager's write path (ADR-001): every route that
- * puts Prompt text or a Category name into the Library is admitted the same way.
+ * puts Prompt text or a Category name into the Library is admitted the same way. The one
+ * exception is the Undo of a deleted Category, which admits the name the Library held as
+ * the upgrade pass admits a stored one (readmitCategoryName, tested in
+ * promptAdmission.test.ts; the Undo itself is tested in storage.test.ts).
  */
 describe('StorageManager Admission', () => {
   let storageManager: StorageManager;

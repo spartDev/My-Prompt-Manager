@@ -37,6 +37,7 @@ import {
   identifyStored,
   matchStoredCategory,
   type PromptTextPatch,
+  readmitCategoryName,
   readPrompt,
   readPrompts,
   recordUse,
@@ -409,10 +410,10 @@ export class StorageManager {
 
         // Not checked against the quota: a count adds a byte when it gains a digit below 2,147,483,647, and
         // up to 16 past it, which a Backup can restore and Chrome writes as a double (2147483648.0, 2 bytes
-        // over 2147483647; 1.000000000000001e+15, 16 over 1e+15; from 2^53 a use adds 2 to the count or
-        // nothing, and from 2^54 nothing); lastUsedAt takes the time of the use, which Chrome writes in 18
-        // bytes at most, as many more than the last use as that one is shorter (5 more than a last use at
-        // 1.7356896e+12); the Prompt is already inserted (docs/SERVICES_AND_HOOKS.md, quota)
+        // over 2147483647; 1.000000000000001e+15, 16 over 1e+15; from 2^53 a use raises the count by 2 or
+        // leaves it as it is, and from 2^54 leaves it as it is); lastUsedAt takes the time of the use, which
+        // Chrome writes in 18 bytes at most, as many more than the last use as that one is shorter (5 more
+        // than a last use at 1.7356896e+12); the Prompt is already inserted (docs/SERVICES_AND_HOOKS.md, quota)
         existingPrompts[promptIndex] = updatedPrompt;
         await this.writePrompts(existingPrompts);
 
@@ -846,15 +847,23 @@ export class StorageManager {
   /**
    * Undoes a deletion: puts the Category back at its place, with its id and colour, and moves back
    * the Prompts the deletion moved that are still in the default Category. Restoring is a route of
-   * Admission, so the name is admitted again and refused if another Category took it meanwhile. A
-   * Prompt not edited since the move gets back its last edit from before the move.
+   * Admission, so the name is admitted again, as the upgrade pass admits a stored name
+   * (readmitCategoryName): one over the limit, or one stored as "", which a hand edit or an earlier
+   * Release can leave, comes back as it was (My-Prompt-Manager-1d9p); one that cleaning empties is
+   * refused, its Prompts staying in the default Category. The name is also refused if another
+   * Category holds it, ignoring case. A Prompt not edited since the move gets back its last edit from
+   * before the move.
    */
   restoreCategory(deleted: DeletedCategory): Promise<Category> {
     // CATEGORIES before PROMPTS (lock order)
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const storedCategories = await this.readCategoriesWithDefault();
-        const name = this.admitCategoryName(deleted.category.name);
+        const admission = readmitCategoryName(deleted.category.name);
+        if (!admission.ok) {
+          throw new AdmissionRefusedError(admission.errors);
+        }
+        const name = admission.text;
 
         if (categoryWithId(storedCategories, deleted.category.id)) {
           throw refusal(`Category "${name}" is already in the Library`);
@@ -885,9 +894,9 @@ export class StorageManager {
         // only if a Prompt it moved was moved elsewhere or deleted, or was edited, meanwhile, from another
         // window: the Undo puts back only the Prompts still in the default Category, so what the deletion
         // added to one moved elsewhere or deleted stays, and gives an edited one back its Category name but
-        // not its time, repointPrompt, so what the deletion's time added to it stays), and a
-        // refusal would lose the Category: past 98% creating it is refused, so no Prompt could go back to
-        // it (docs/SERVICES_AND_HOOKS.md, quota)
+        // not its time (repointPrompt), so what the deletion's time added to it stays), and a refusal would
+        // lose the Category: past 98% creating it is refused, so no Prompt could go back to it
+        // (docs/SERVICES_AND_HOOKS.md, quota)
         if (returned === 0) {
           await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
         } else {
