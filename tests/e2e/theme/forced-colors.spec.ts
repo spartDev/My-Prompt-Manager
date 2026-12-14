@@ -1,8 +1,10 @@
 /**
  * E2E: a focused field's ring and a filled button's edge in forced colors (My-Prompt-Manager-uqdb), a
- * switch's state and the active Section tab (My-Prompt-Manager-8r1d), and a keyboard ring drawn as a
- * ring-2 outside them (My-Prompt-Manager-cyom), on the built extension, in Chrome's light and dark
- * palettes (with the app's theme of the same name), in the popup (400 x 500) and a side panel 320 x 600.
+ * switch's state and the active Section tab (My-Prompt-Manager-8r1d), a keyboard ring drawn as a
+ * ring-2 outside them (My-Prompt-Manager-cyom), the active Library filter pill (My-Prompt-Manager-cyuo)
+ * and a Dropdown menu's item with the keyboard (My-Prompt-Manager-rkko), on the built extension, in
+ * Chrome's light and dark palettes (with the app's theme of the same name), in the popup (400 x 500) and
+ * a side panel 320 x 600.
  *
  * Forced colors compute a box-shadow to none, and force every color of an HTML element to the user's
  * palette but a system color the page sets (Forced Colors in docs/DESIGN_GUIDELINES.md):
@@ -46,6 +48,13 @@
  *   Highlight where the ring is (My-Prompt-Manager-cyom): the Library filter's All, the first card's
  *   title (its ring on its ::after, round the card), the Library tab and the editor's chosen Category
  *   chip, each reached with Tab.
+ * - The active Library filter pill, whose fill and border are forced as the others' are, shows the
+ *   active tab's mark, a bar in Highlight under its label (My-Prompt-Manager-cyuo): All at the opening,
+ *   then Writing, chosen with the mouse, the keyboard taken off it; every other pill on screen none.
+ * - A Dropdown menu's item with the keyboard, whose focus outside forced colors is a fill they force to
+ *   Canvas, draws a 2px ring in Highlight 2px inside its box (My-Prompt-Manager-rkko): a custom site's
+ *   menu of actions in Settings, opened with Enter, Export configuration then Remove by ArrowDown; the
+ *   other item none, and each drawn otherwise with the keyboard than without, read from the pixels.
  *
  * Each screen is shot outside forced colors and in them, but the third group's and ChatGPT's switch with
  * the keyboard (switch-keyboard), shot in them only.
@@ -69,7 +78,7 @@ import { SettingsPage } from '../pages/SettingsPage';
 import type { FocusRing, Pixels, RingReading } from '../utils/focusRing';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringContrast, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
-import { drawnOver, edgeAsDrawn, systemColors } from '../utils/forcedColors';
+import { distance, drawnOver, edgeAsDrawn, systemColors } from '../utils/forcedColors';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, fillStorage } from '../utils/storageFiller';
 
@@ -1084,6 +1093,186 @@ test.describe('Forced colors: a keyboard focus drawn as a ring-2 draws a ring in
         await keyTo(page, chip);
         await chip.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
         await expectRingInPlaceOfRing2(page, chip, 'category-chip-keyboard', surface, theme);
+      });
+    }
+  }
+});
+
+/**
+ * What tells the active Library filter pill apart in forced colors (My-Prompt-Manager-cyuo), where its
+ * fill and border are forced as the others' are: the active Section tab's mark, a bar in Highlight
+ * under its label, read as a run along a row of its box of 12px or more ("All", the narrowest label, is
+ * about 17px wide). An inactive pill has none: a run of a few pixels near Highlight is a glyph's
+ * antialiasing at most, as on an inactive tab (INACTIVE_TAB_RUN)
+ */
+const ACTIVE_PILL_MARK = 12;
+
+test.describe('Forced colors: the active Library filter pill shows a mark in Highlight (My-Prompt-Manager-cyuo)', () => {
+  test.beforeAll(async () => {
+    await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of SURFACES) {
+      test(`All active, then the Category Writing, chosen with the mouse (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface);
+        await new LibraryPage(page).expectPromptVisible('Draft email');
+        const filter = page.getByRole('radiogroup', { name: 'Library filter' });
+
+        for (const { name, screen } of [{ name: 'All', screen: 'filter-pill-all-active' }, { name: 'Writing', screen: 'filter-pill-category-active' }]) {
+          const label = `${name} active (${surface.name}, ${theme} palette)`;
+          const chosen = filter.getByRole('radio', { name, exact: true });
+          if (name !== 'All') {
+            await chosen.click();
+            // The keyboard off the pill, as once the user moves on: Chrome draws a focused control's
+            // border in Highlight in forced colors, a run along a row too, and with the keyboard on it,
+            // its ring. What is read is the active pill's own mark
+            await chosen.evaluate((element) => { (element as HTMLElement).blur(); });
+          }
+          await expect(chosen).toHaveAttribute('aria-checked', 'true');
+          await expect(chosen).toBeInViewport({ ratio: 1 });
+          expect(await filter.evaluate((element) => element.contains(document.activeElement)), `${label}: no pill has the keyboard`).toBe(false);
+          await forcedColors(page, theme, false);
+          await shoot(page, screen, surface, theme, false);
+          await forcedColors(page, theme, true);
+          const palette = await systemColors(page);
+          test.info().annotations.push({ type: 'palette', description: JSON.stringify(palette) });
+
+          // Every pill the row shows, whole or in part: the row scrolls sideways, and the last ones are
+          // past the side panel's edge
+          for (const pill of await filter.getByRole('radio').all()) {
+            const pillName = (await pill.textContent())?.trim() ?? '';
+            const active = (await pill.getAttribute('aria-checked')) === 'true';
+            const onScreen = await pill.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              return box.right > 0 && box.left < window.innerWidth;
+            });
+            if (!onScreen) {
+              test.info().annotations.push({ type: 'filter-pill', description: JSON.stringify({ label, pill: pillName, active, onScreen }) });
+              continue;
+            }
+            const longest = await longestHighlightRun(page, pill, palette);
+            const border = await pill.evaluate((element) => getComputedStyle(element).borderTopColor);
+            test.info().annotations.push({ type: 'filter-pill', description: JSON.stringify({ label, pill: pillName, active, border, longest }) });
+            if (active) {
+              expect.soft(longest.run, `${pillName}, the active pill (${label}): its mark in Highlight ${palette.highlightOnCanvas}, the longest run along a row`).toBeGreaterThanOrEqual(ACTIVE_PILL_MARK);
+            } else {
+              expect.soft(longest.run, `${pillName}, an inactive pill (${label}): no mark in Highlight, the longest run along a row`).toBeLessThanOrEqual(INACTIVE_TAB_RUN);
+            }
+          }
+          await shoot(page, screen, surface, theme, true);
+        }
+      });
+    }
+  }
+});
+
+/** A custom site, whose row in Settings' AI sites has a menu of actions: Export configuration and Remove */
+const NOTION = { hostname: 'notion.so', displayName: 'Notion', enabled: true, dateAdded: DAY };
+
+/** The colors of every pixel of `locator`'s box as drawn, by row, "#RRGGBB" */
+const colorsOf = async (page: Page, locator: Locator): Promise<string[][]> => {
+  const box = await locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  });
+  const pixels = await pixelsOf(page, box);
+  const rows: string[][] = [];
+  for (let y = Math.floor(box.y) + 0.5; y < box.y + box.height; y++) {
+    const row: string[] = [];
+    for (let x = Math.floor(box.x) + 0.5; x < box.x + box.width; x++) {
+      row.push(pixels.colorAt(x, y) ?? '');
+    }
+    rows.push(row);
+  }
+  return rows;
+};
+
+/** "#RRGGBB" as "rgb(r, g, b)" */
+const rgbOfHex = (hex: string): string => `rgb(${[1, 3, 5].map((start) => String(parseInt(hex.slice(start, start + 2), 16))).join(', ')})`;
+
+/**
+ * How many pixels of one box differ between two readings by more than RING_TOLERANCE, as a ring drawn
+ * in one and not in the other does: 0 where the two are drawn alike
+ */
+const changedPixels = (before: string[][], after: string[][]): number =>
+  before.reduce((count, row, y) => count + row.filter((color, x) => {
+    const other = after[y]?.[x] ?? '';
+    return color !== '' && other !== '' && distance(rgbOfHex(color), rgbOfHex(other)) > RING_TOLERANCE;
+  }).length, 0);
+
+/**
+ * The ring a Dropdown menu's item draws with the keyboard in forced colors (My-Prompt-Manager-rkko),
+ * where its focus outside them, a bg-muted fill, is forced to Canvas as the menu's is: a 2px outline in
+ * Highlight 2px inside its box, as the menu clips what lies past its edges
+ */
+const MENU_ITEM_RING = { width: 2, reach: -2 };
+
+test.describe("Forced colors: a Dropdown menu's item with the keyboard draws a ring in Highlight (My-Prompt-Manager-rkko)", () => {
+  test.beforeAll(async () => {
+    await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of SURFACES) {
+      test(`a custom site's menu, opened with Enter, then ArrowDown (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { settings: { theme } });
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [NOTION] } });
+        await open(page, extensionId, surface);
+        await new SettingsPage(page).openFromLibrary();
+        const row = page.getByTestId('site-row').filter({ has: page.getByRole('switch', { name: 'Notion', exact: true }) });
+        const trigger = row.getByRole('button', { name: 'More actions for Notion' });
+
+        // The menu's button reached with the keyboard, Shift+Tab from Notion's switch; its row in the
+        // middle of the Section, so the menu opens on screen whole
+        await row.getByRole('switch').focus();
+        await page.keyboard.press('Shift+Tab');
+        await expect(trigger).toBeFocused();
+        await row.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await page.keyboard.press('Enter');
+        const menu = page.getByRole('menu', { name: 'Notion actions' });
+        const items = [menu.getByRole('menuitem', { name: 'Export configuration' }), menu.getByRole('menuitem', { name: 'Remove' })];
+        await expect(items[0]).toBeFocused();
+
+        // Each item with the keyboard in turn, the first as the menu opens, the second by ArrowDown: both
+        // items read in forced colors each time, so each is seen with the keyboard and without it
+        const readings: string[][][][] = [];
+        for (const [index, item] of items.entries()) {
+          if (index > 0) {
+            await page.keyboard.press('ArrowDown');
+          }
+          await expect(item).toBeFocused();
+          const name = (await item.textContent())?.trim() ?? '';
+          const label = `${name} with the keyboard (${surface.name}, ${theme} palette)`;
+          const screen = `menu-item-keyboard-${String(index + 1)}`;
+          expect(await item.evaluate((element) => element.matches(':focus-visible')), `${label}: it matches :focus-visible`).toBe(true);
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          await forcedColors(page, theme, false);
+          await shoot(page, screen, surface, theme, false);
+          await forcedColors(page, theme, true);
+          const palette = await systemColors(page);
+          test.info().annotations.push({ type: 'palette', description: JSON.stringify(palette) });
+          readings.push(await Promise.all(items.map((each) => colorsOf(page, each))));
+
+          await expectHighlightRing(page, item, MENU_ITEM_RING, palette, label);
+          // The other item draws none: the ring tells the item with the keyboard apart
+          for (const other of items.filter((each) => each !== item)) {
+            const ring = await focusRingOf(other);
+            expect.soft(ring.style, `${label}: ${(await other.textContent())?.trim() ?? ''}, without the keyboard, draws no ring`).toBe('none');
+          }
+          await shoot(page, screen, surface, theme, true);
+        }
+
+        // Each item drawn with the keyboard against itself without it, in forced colors: what shows the
+        // keyboard, read from the pixels. With no indicator the two are drawn alike, 0 pixels apart
+        for (const [index, item] of items.entries()) {
+          const name = (await item.textContent())?.trim() ?? '';
+          const width = Math.floor((await item.boundingBox())?.width ?? 0);
+          const changed = changedPixels(readings[index][index], readings[1 - index][index]);
+          test.info().annotations.push({ type: 'menu-item-focus', description: JSON.stringify({ surface: surface.name, theme, item: name, changed, width }) });
+          expect.soft(changed, `${name} (${surface.name}, ${theme} palette): the pixels it draws otherwise with the keyboard than without, in forced colors`).toBeGreaterThanOrEqual(width);
+        }
       });
     }
   }
