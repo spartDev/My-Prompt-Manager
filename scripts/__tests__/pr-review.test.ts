@@ -452,7 +452,61 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
         body: `${tag}\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.`,
         title: 'After.',
       })),
+      // An open in a value is no attribute named open: GitHub renders <details> and <details title="x open/y">, folded
+      { fold: 'a folded block opened by <details x= open>, whose open is a value', body: '<details x= open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: 'a folded block opened by <details title="x open/y">', body: '<details title="x open/y">\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
     ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // A <details> tag that opens an HTML block and whose every > on its line is inside quotes reads on, as the HTML of
+    // GitHub reads it, to a > on a line below or to the blank line that ends the block, and opens a block there. Each
+    // body rendered through POST /markdown: <details><summary>Details</summary>Rename this.<p></p></details>, folded or
+    // open="open", or <details title="a&gt;b"> <summary>Log</summary> <p>Hidden.</p> </details> <p>After.</p>
+    it.each([
+      { tag: 'three <details x=">"', body: '<details x=">" <details x=">" <details x=">"', title: '' },
+      { tag: 'three <details x=">" above a paragraph', body: '<details x=">" <details x=">" <details x=">"\n\nRename this.', title: '' },
+      { tag: '<details title="a>b" above a paragraph', body: '<details title="a>b"\n\nRename this.', title: '' },
+      { tag: '<details title="a>b" and a > on the next line', body: '<details title="a>b"\n>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { tag: '<details title="a>b" open above a paragraph', body: '<details title="a>b" open\n\nRename this.', title: 'Rename this.' },
+      // <details title="a&gt;b" open=""> <summary>Log</summary>: the open of the next line counts
+      { tag: '<details title="a>b" and open> on the next line', body: '<details title="a>b"\nopen>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'Log' },
+    ])('with --all, reads a person\'s title past $tag, a tag its line leaves open', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // Each body rendered through POST /markdown (mode gfm)
+    it.each([
+      // <ul><li><hr></li></ul> <p>Rename this.</p>: a list item that holds a rule shows no text
+      { shape: '- ***, a list item that holds a rule', body: '- ***\n\nRename this.', title: 'Rename this.' },
+      // <p><img></p> <ul><li><hr></li></ul>: a - item interrupts the paragraph above it
+      { shape: 'an image, then - *** on the next line', body: '![x](https://example.com/x.png)\n- ***\n\nRename this.', title: 'Rename this.' },
+      // <ul><li>**</li></ul>: a run of stars with whitespace or the end of the line on both sides is text
+      { shape: '- **', body: '- **\n\nRename this.', title: '- **' },
+      // <ul><li></li></ul> then the <picture> block, where a ` opens no code span: ` shows, then </details> and a comment
+      { shape: 'an empty list item above a lone tag', body: '-\n<picture>\n`</details><!-- ` -->\n\nRename this.', title: '`' },
+      // <table> <thead> <tr> <th>a</th>: the header row of a table shows its cells, not its outer |, and the delimiter
+      // row nothing
+      { shape: 'a table of one column', body: '| a |\n| --- |\n\nRename this.', title: 'a' },
+      { shape: 'a table of two columns', body: '| a | b |\n| --- | --- |\n\nRename this.', title: 'a | b' },
+      // <th></th> then <td>x</td>: the rows under the delimiter row are read as text, | included
+      { shape: 'a table whose header row is empty', body: '|  |\n| --- |\n| x |\n\nRename this.', title: '| x |' },
+      // <blockquote> <p>| a |<br> | --- |</p>: a delimiter row out of the quote of the row above makes no table
+      { shape: 'a header row in a quote, above a delimiter row out of it', body: '> | a |\n| --- |\n\nRename this.', title: '| a |' },
+      // <p>| a |<br> | --- |</p>: a delimiter row indented by 4 spaces is text of the paragraph
+      { shape: 'a header row above a delimiter row indented by 4', body: '| a |\n    | --- |\n\nRename this.', title: '| a |' },
+      // <blockquote> <p><img><br> | a |<br> | --- |</p>: both rows, out of the quote, go on the quoted paragraph
+      { shape: 'a quoted image, then a header row and a delimiter row out of the quote', body: '> ![x](https://example.com/x.png)\n| a |\n| --- |\n\nRename this.', title: '| a |' },
+      // <blockquote> <p><img></p> <table> <thead> <tr> <th>a</th>: the header row goes on the quoted paragraph, and the
+      // delimiter row in the quote makes the table
+      { shape: 'a quoted image, then a header row out of the quote and a delimiter row in it', body: '> ![x](https://example.com/x.png)\n| a |\n> | --- |\n\nRename this.', title: 'a' },
+      // <p><em><strong>Rename this.</strong></em></p>
+      { shape: '***Rename this.***', body: '***Rename this.***', title: 'Rename this.' },
+    ])('with --all, titles a person\'s thread that opens with $shape as GitHub shows it', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
       expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
@@ -717,12 +771,32 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
     }, TIME_TEST_LIMIT_MS);
 
+    it('lists 1,140 lines of 11 list markers each in about the time of 1,140 lines of text', async () => {
+      // 64,979 characters. Each line is read as a list item that may hold a rule, and holds none: 0.10 s, as the text,
+      // under jq 1.7.1 and 1.8.1 at loads of 40 to 50. Before review round 1 of My-Prompt-Manager-7ept, the spaces between
+      // two markers were split in each way they could be: 122 s under jq 1.8.1, against 0.10 s on main
+      const markers = `${'-    '.repeat(11)}x`;
+      await expectListingRatioUnder(4, lines(markers, 1_140), lines('x'.repeat(markers.length), 1_140));
+    }, TIME_TEST_LIMIT_MS);
+
     it('titles a line whose 40,000 spaces come before its last character in about the time of one without them', async () => {
       // 60,005 characters: the < opens no tag, so the title keeps the spaces. On main before My-Prompt-Manager-2gzb, the
       // title's trailing whitespace was looked for from each of the spaces to the end of the run: 8.1 s under jq 1.8.1
       // and 4.6 s under jq 1.7.1, against 0.04 s with the fix
       const words = ' a'.repeat(10_000);
       await expectListingRatioUnder(4, lines(`<img${words}${' '.repeat(40_000)}x`, 1), lines(`<img${words}${'b'.repeat(40_000)}x`, 1));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('lists a line of 5,957 <details/x> in under 25 times the time of a line of text as long: a time that grows with its tags, not with their square', async () => {
+      // 65,527 characters, each tag a folded block that shows nothing. With a fake gh that cats the page, the fastest of
+      // 7 listings in an ubuntu:26.04 container (arm64, 2 CPUs, bash 5.3.9, jq 1.8.1): 0.15 s against 0.015 to 0.018 s
+      // for the text, 8.5 to 10 times; the fastest of 2 on macOS: 0.19 to 0.21 s against 0.035 s, under jq 1.7.1 and
+      // 1.8.1. On main before My-Prompt-Manager-0oci, jq counted the offset of each tag from the start of the line: 0.61 s
+      // in that container, 41 times the text, and 1.9 s on macOS, 54 times. On macOS this test is no proof of that: the
+      // fake gh it writes anew before each listing added 0.2 to 0.85 s to a listing of the text, at loads of 10 to 20,
+      // so that main came under the bound there
+      const tags = '<details/x>'.repeat(5_957);
+      await expectListingRatioUnder(25, { title: '', body: tags }, lines('x'.repeat(tags.length), 1));
     }, TIME_TEST_LIMIT_MS);
   });
 
