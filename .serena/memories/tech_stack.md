@@ -15,7 +15,6 @@ Versions are not listed here: read them from `package.json` (dependencies and de
 - **@types/chrome** (Chrome API TypeScript definitions)
 
 ## Security & Utilities
-- **DOMPurify** (cleans the text fields of custom site configurations in `src/utils/configurationSecurity.ts`; never Prompt text, which is Verbatim per `CODING_STANDARDS.md`)
 - **uuid** (Unique ID generation)
 - **lz-string** (Data compression)
 
