@@ -265,7 +265,8 @@ export function enabledPlatforms(settings: SiteSettings): string[] {
  *   `parseSiteSettings` drops and Settings refuses to add.
  * - at a Custom site's host, the Custom site's own, whatever a Platform choice for the same hostname
  *   says. Such a choice names no Platform: an earlier release kept it on its list, or a Platform a
- *   later release removed left it behind (ticket My-Prompt-Manager-d5dz).
+ *   later release removed left it behind (ticket My-Prompt-Manager-d5dz). Removing the Custom site
+ *   removes that choice with it (`applySiteSettingsChange`), so the host stays off.
  * - at any other host, a Platform choice kept for its hostname in the same way; with none, it is off.
  */
 export function isHostnameEnabled(settings: SiteSettings, hostname: string): boolean {
@@ -342,8 +343,18 @@ export function applySiteSettingsChange(settings: SiteSettings, change: SiteSett
           { ...change.site, dateAdded: now }
         ]
       };
-    case 'removeCustomSite':
-      return { ...settings, customSites: settings.customSites.filter((site) => site.hostname !== change.hostname) };
+    case 'removeCustomSite': {
+      const customSites = settings.customSites.filter((site) => site.hostname !== change.hostname);
+      if (!isCustomSiteHost(settings, change.hostname)) {
+        return { ...settings, customSites };
+      }
+      // A Platform choice for the Custom site's hostname names no Platform (`isHostnameEnabled`): it
+      // goes with the site, or it would turn the host on (ticket My-Prompt-Manager-hg2b)
+      const platformChoices = Object.fromEntries(
+        Object.entries(settings.platformChoices).filter(([hostname]) => hostname !== change.hostname)
+      );
+      return { ...settings, platformChoices, customSites };
+    }
     case 'setCustomSiteEnabled':
       return {
         ...settings,
