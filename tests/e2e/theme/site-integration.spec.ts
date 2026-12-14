@@ -3,6 +3,8 @@
  *
  * One row per site in one card: logo, name, domain and switch. A site switched off keeps its logo, greyed
  * and dimmed. Custom sites follow the Platforms, with Export and Remove in a ⋯ menu; the last row adds one.
+ * The Add a custom site form refuses a scheme typed without its colon, and reads http: and https: with no
+ * slash as Chrome does (My-Prompt-Manager-igta).
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
@@ -104,6 +106,42 @@ const expectInside = async (element: Locator, card: Locator) => {
   expect(inner.x, 'left edge').toBeGreaterThanOrEqual(outer.x);
   expect(inner.x + inner.width, 'right edge').toBeLessThanOrEqual(outer.x + outer.width);
 };
+
+/**
+ * Notes each chrome.permissions.request of the page in `window.__permissionRequests`, and answers no
+ * without asking Chrome: Playwright cannot answer Chrome's prompt, and these tests read what was asked
+ */
+const recordPermissionRequests = (page: Page) =>
+  page.addInitScript(() => {
+    const asked: string[][] = [];
+    (window as unknown as { __permissionRequests: string[][] }).__permissionRequests = asked;
+    Object.defineProperty(chrome.permissions, 'request', {
+      configurable: true,
+      value: (permissions: chrome.permissions.Permissions) => {
+        asked.push(permissions.origins ?? []);
+        return Promise.resolve(false);
+      }
+    });
+  });
+
+const permissionRequests = (page: Page): Promise<string[][]> =>
+  page.evaluate(() => (window as unknown as { __permissionRequests: string[][] }).__permissionRequests);
+
+/**
+ * Types an address in the Website URL field. The form fills that field with the current tab's address
+ * when Chrome gives it, if the field is still empty; under load that lands in the middle of a fill and
+ * leaves the extension page's own address before the one typed. So fill again until the field holds
+ * the address alone: once it does, the form no longer fills it
+ */
+const fillAddress = async (field: Locator, address: string) => {
+  await expect(async () => {
+    await field.fill(address);
+    await expect(field).toHaveValue(address, { timeout: 1000 });
+  }).toPass();
+};
+
+const storedCustomSites = async (storage: ExtensionStorage): Promise<string[]> =>
+  ((await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings?.customSites ?? []).map(site => site.hostname);
 
 /** The color painted behind an element: its own background, else the first opaque one above it */
 const backdropOf = (locator: Locator) =>
@@ -261,6 +299,33 @@ test.describe('Site integration Settings on the tokens', () => {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-form-${theme}.png` });
     });
 
+    // My-Prompt-Manager-igta: https//chat.example.com was read as https://https//chat.example.com, so
+    // Chrome was asked for https://https/* and the site "https" was added and turned on
+    for (const surface of ['popup', 'sidepanel'] as const) {
+      test(`a scheme typed without its colon is refused with the form's error, Chrome asked nothing (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await recordPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'https//chat.example.com');
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+
+        const error = section.getByText('Please enter a valid URL', { exact: true });
+        await expect(error).toBeVisible();
+        await expect(error).toHaveCSS('color', colors.dangerText);
+        await expect(url).toHaveCSS('border-top-color', ERROR_BORDER);
+        await expect(url).toHaveValue('https//chat.example.com');
+        await expect(section.getByRole('button', { name: 'Add Site', exact: true })).toBeEnabled();
+        expect(await permissionRequests(page)).toEqual([]);
+        expect(await storedCustomSites(storage)).toEqual([]);
+
+        await url.evaluate(field => { field.scrollIntoView({ block: 'center' }); });
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/scheme-without-colon-${surface}-${theme}.png` });
+      });
+    }
+
     test(`the import drawer is a dashed panel with the code field on a card, and a bad code shows a danger box (${theme})`, async ({ page, storage, extensionId }) => {
       const section = await openSiteIntegration(page, storage, extensionId, theme);
       await (await openAddMethod(section, 'Import Configuration')).click();
@@ -294,6 +359,26 @@ test.describe('Site integration Settings on the tokens', () => {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/import-drawer-${theme}.png` });
     });
   }
+
+  // My-Prompt-Manager-igta: http: and https: need no slash, as Chrome's own URL parser reads them
+  test('http:chat.example.com and https:chat.example.com ask Chrome for that host, over that scheme', async ({ page, storage, extensionId }) => {
+    await recordPermissionRequests(page);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    await (await openAddMethod(section, 'Manual Configuration')).click();
+
+    const url = section.getByLabel('Website URL *');
+    const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+    const denied = section.getByText('Permission denied. Cannot add custom site without permission.', { exact: true });
+    for (const address of ['http:chat.example.com', 'https:chat.example.com']) {
+      await fillAddress(url, address);
+      await expect(denied).toHaveCount(0);
+      await addSite.click();
+      // The test's answer to the request is no: this reads what was asked, the add is custom-site-http.spec.ts's
+      await expect(denied).toBeVisible();
+    }
+    expect(await permissionRequests(page)).toEqual([['http://chat.example.com/*'], ['https://chat.example.com/*']]);
+    expect(await storedCustomSites(storage)).toEqual([]);
+  });
 
   test('in a 320 px side panel, a custom site row and the Add Custom Site form stay inside their cards', async ({ page, storage, extensionId }) => {
     const section = await openSiteIntegration(page, storage, extensionId, 'light', { customSites }, 'sidepanel');

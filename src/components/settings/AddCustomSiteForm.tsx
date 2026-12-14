@@ -32,11 +32,26 @@ interface AddCustomSiteFormProps {
 }
 
 /**
- * An address that starts with a scheme and a slash or a backslash, as `ftp://x.com`, `HTTP://x.com`
- * or the typos `https:/x.com` and `http:\\x.com`, which Chrome reads as `//`. `localhost:3000` and
- * `sms:123` stay a hostname and a port
+ * An address that starts with a scheme: `http:` or `https:`, which Chrome reads with or without the
+ * slashes (`http:example.com` is http://example.com/), or any scheme followed by a slash or a
+ * backslash, as `ftp://x.com`, `HTTP://x.com` or the typos `https:/x.com` and `http:\\x.com`, which
+ * Chrome reads as `//`. `localhost:3000`, `httpbin.org` and `sms:123` stay a hostname and a port
  */
-const HAS_SCHEME = /^[a-z][a-z\d+.-]*:[/\\]/i;
+const HAS_SCHEME = /^(?:https?:|[a-z][a-z\d+.-]*:[/\\])/i;
+
+/**
+ * Hostnames that are only a scheme's name: a scheme typed without its colon, `https//x.com`, is read
+ * as https://https//x.com, and would add the site "https" (My-Prompt-Manager-igta). Compared with a
+ * trailing dot dropped, for a colon typed as `.` (`https.//x.com`, the site "https.")
+ */
+const SCHEME_NAMES = new Set(['http', 'https']);
+
+/**
+ * What a hostname holds once parsed: letters, digits, `-`, `.` and `_` (an IDN comes as `xn--`), or a
+ * bracketed IPv6 address. A colon typed as `;` or `,` (`https;//x.com`, the site "https;") leaves a
+ * character no site's hostname has
+ */
+const HOSTNAME_CHARACTERS = /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/;
 
 const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   siteConfigs,
@@ -125,8 +140,14 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       const url = new URL(HAS_SCHEME.test(address) ? address : `https://${address}`);
       const hostname = url.hostname;
 
-      // The scheme goes into the permission request, where Chrome takes http and https only
-      if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+      // The scheme goes into the permission request, where Chrome takes http and https only; a hostname
+      // that is a scheme's name, or holds another character, comes from a typo (SCHEME_NAMES,
+      // HOSTNAME_CHARACTERS)
+      if (
+        (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+        !HOSTNAME_CHARACTERS.test(hostname) ||
+        SCHEME_NAMES.has(hostname.replace(/\.$/, ''))
+      ) {
         setUrlError('Please enter a valid URL');
         return;
       }

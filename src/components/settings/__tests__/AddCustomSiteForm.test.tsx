@@ -503,6 +503,12 @@ describe('AddCustomSiteForm', () => {
         ['https:/chat.example.com', 'https://chat.example.com/*', 'chat.example.com'],
         ['http:/example.com', 'http://example.com/*', 'example.com'],
         ['http:\\\\example.com', 'http://example.com/*', 'example.com'],
+        // My-Prompt-Manager-igta: http and https need no slash after their colon, as Chrome and main read them
+        ['http:example.com', 'http://example.com/*', 'example.com'],
+        ['https:example.com', 'https://example.com/*', 'example.com'],
+        ['HTTPS:Chat.Example.org/chat', 'https://chat.example.org/*', 'chat.example.org'],
+        ['http:localhost:3000', 'http://localhost/*', 'localhost'],
+        ['http:127.0.0.1:8080/chat', 'http://127.0.0.1/*', '127.0.0.1'],
         // A hostname and a port, with no scheme
         ['sms:123', 'https://sms/*', 'sms'],
       ])('%s asks for %s', async (address, origin, hostname) => {
@@ -533,6 +539,55 @@ describe('AddCustomSiteForm', () => {
           expect(props.onAddCustomSite).not.toHaveBeenCalled();
         }
       );
+
+      // My-Prompt-Manager-igta: https//chat.example.com was read as https://https//chat.example.com, and
+      // the site "https" was added and turned on, with https://https/* asked for
+      it.each([
+        'https//chat.example.com',
+        'http//localhost:3000/chat',
+        'HTTPS//Chat.Example.com',
+        'http:',
+        'https://http/chat',
+        'http://https:8080/',
+        // Review round 1: a colon typed as `;` (the colon key without Shift), `.` or `,`, which Chrome refuses
+        'https;//chat.example.com',
+        'http;//localhost:3000/chat',
+        'https.//chat.example.com',
+        'https,//chat.example.com',
+        'https://https./chat',
+        'https:;//x.com',
+      ])('refuses %s, whose hostname would be a scheme\'s name or hold a character no hostname has, asking Chrome for nothing', async (address) => {
+        const { props } = renderForm();
+
+        await userEvent.type(screen.getByLabelText('Website URL *'), address);
+        fireEvent.click(screen.getByRole('button', { name: /add site/i }));
+
+        expect(await screen.findByText('Please enter a valid URL')).toBeInTheDocument();
+        expect(chrome.permissions.request).not.toHaveBeenCalled();
+        expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+        expect(props.onAddCustomSite).not.toHaveBeenCalled();
+        expect(props.onCancel).not.toHaveBeenCalled();
+      });
+
+      // Review round 1: what a hostname may hold, so the refusal above leaves these alone. Pasted, as
+      // userEvent.type reads `[` as a key
+      it.each([
+        ['http://my_host.lan:8080/chat', 'http://my_host.lan/*', 'my_host.lan'],
+        ['https://chat.example.com./', 'https://chat.example.com./*', 'chat.example.com.'],
+        ['http://[::1]:3000/chat', 'http://[::1]/*', '[::1]'],
+        ['https://bücher.example', 'https://xn--bcher-kva.example/*', 'xn--bcher-kva.example'],
+      ])('%s asks for %s', async (address, origin, hostname) => {
+        const { props } = renderForm();
+
+        await userEvent.click(screen.getByLabelText('Website URL *'));
+        await userEvent.paste(address);
+        fireEvent.click(screen.getByRole('button', { name: /add site/i }));
+
+        await waitFor(() => {
+          expect(props.onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname }));
+        });
+        expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+      });
     });
 
     it('calls onCancel after successful submission', async () => {
