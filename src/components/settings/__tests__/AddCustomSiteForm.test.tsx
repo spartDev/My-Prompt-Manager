@@ -425,6 +425,76 @@ describe('AddCustomSiteForm', () => {
         ).toBeInTheDocument();
       });
     });
+
+    // My-Prompt-Manager-v4yo: the error was a plain paragraph, so a screen reader said nothing on a
+    // refused Add Site, and the field was not marked invalid
+    describe('the URL error, for a screen reader', () => {
+      const existingSite: CustomSite = { hostname: 'mysite.com', displayName: 'My Site', enabled: true, dateAdded: 0 };
+
+      it.each([
+        ['no address', '', 'Please enter a URL', false],
+        ['a scheme typed without its colon', 'https//chat.example.com', 'Please enter a valid URL', false],
+        ['a site already added', 'https://mysite.com', 'This site is already added', false],
+        ['a permission Chrome refuses', 'https://newsite.com', 'Permission denied. Cannot add custom site without permission.', true],
+      ])('after %s, the field is invalid, described by the error, and the error is an alert', async (_case, address, message, permissionRefused) => {
+        if (permissionRefused) {
+          (chrome.permissions.request as unknown as Mock).mockResolvedValue(false);
+        }
+        renderForm({ customSites: [existingSite] });
+
+        const urlInput = screen.getByLabelText('Website URL *');
+        if (address) {
+          await userEvent.type(urlInput, address);
+        }
+        fireEvent.click(screen.getByRole('button', { name: /add site/i }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent(message);
+        expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+        expect(alert.id).not.toBe('');
+        expect(urlInput).toHaveAttribute('aria-describedby', alert.id);
+        expect(urlInput).toHaveAccessibleDescription(message);
+      });
+
+      it('marks nothing before a refusal, and nothing once the address is edited', async () => {
+        renderForm();
+
+        const urlInput = screen.getByLabelText('Website URL *');
+        expect(urlInput).not.toHaveAttribute('aria-invalid');
+        expect(urlInput).not.toHaveAttribute('aria-describedby');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        await userEvent.type(urlInput, 'https//chat.example.com');
+        fireEvent.click(screen.getByRole('button', { name: /add site/i }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Please enter a valid URL');
+
+        await userEvent.type(urlInput, 'x');
+
+        expect(urlInput).not.toHaveAttribute('aria-invalid');
+        expect(urlInput).not.toHaveAttribute('aria-describedby');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      });
+
+      // A screen reader announces an alert as it enters the page: the same text left in place says nothing
+      it('announces the refusal again when Add Site is pressed again on the same address', async () => {
+        renderForm();
+
+        await userEvent.type(screen.getByLabelText('Website URL *'), 'https//chat.example.com');
+        const addSite = screen.getByRole('button', { name: /add site/i });
+        fireEvent.click(addSite);
+        const first = await screen.findByRole('alert');
+
+        fireEvent.click(addSite);
+
+        await waitFor(() => {
+          expect(screen.getByRole('alert')).not.toBe(first);
+        });
+        expect(first).not.toBeInTheDocument();
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(screen.getByRole('alert')).toHaveTextContent('Please enter a valid URL');
+        expect(screen.getByLabelText('Website URL *')).toHaveAttribute('aria-describedby', screen.getByRole('alert').id);
+      });
+    });
   });
 
   describe('Successful Submission', () => {
@@ -509,6 +579,16 @@ describe('AddCustomSiteForm', () => {
         ['HTTPS:Chat.Example.org/chat', 'https://chat.example.org/*', 'chat.example.org'],
         ['http:localhost:3000', 'http://localhost/*', 'localhost'],
         ['http:127.0.0.1:8080/chat', 'http://127.0.0.1/*', '127.0.0.1'],
+        // My-Prompt-Manager-3kcv: a hostname that only starts with a scheme's name is a site
+        ['ftp.example.com', 'https://ftp.example.com/*', 'ftp.example.com'],
+        ['ws.example.com/chat', 'https://ws.example.com/*', 'ws.example.com'],
+        ['http://files.lan:8080', 'http://files.lan/*', 'files.lan'],
+        ['wss-chat.lan', 'https://wss-chat.lan/*', 'wss-chat.lan'],
+        // Review round 1: in an address with a scheme of its own, a host named as a common scheme other
+        // than http and https is a site, as ws., Samoa's top-level domain
+        ['https://ws/chat', 'https://ws/*', 'ws'],
+        ['http://file:8080/', 'http://file/*', 'file'],
+        ['https://ws./', 'https://ws./*', 'ws.'],
         // A hostname and a port, with no scheme
         ['sms:123', 'https://sms/*', 'sms'],
       ])('%s asks for %s', async (address, origin, hostname) => {
@@ -525,8 +605,9 @@ describe('AddCustomSiteForm', () => {
         expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_PERMISSION', data: { origins: [origin] } });
       });
 
-      // Review round 1: ftp://x.com was added as the site "ftp", with https://ftp/* asked for
-      it.each(['httpx://newsite.com', 'ftp://x.com', 'FTP://x.com', 'chrome-extension://abcdefghijklmnop/src/popup.html', 'file:///home/me/chat.html'])(
+      // Review round 1: ftp://x.com was added as the site "ftp", with https://ftp/* asked for.
+      // My-Prompt-Manager-3kcv kept chat.example.com:/x refused: Chrome too reads chat.example.com as its scheme
+      it.each(['httpx://newsite.com', 'ftp://x.com', 'FTP://x.com', 'chrome-extension://abcdefghijklmnop/src/popup.html', 'file:///home/me/chat.html', 'chat.example.com:/x'])(
         'refuses %s, of a scheme other than http and https, asking Chrome for nothing',
         async (address) => {
           const { props } = renderForm();
@@ -556,6 +637,16 @@ describe('AddCustomSiteForm', () => {
         'https,//chat.example.com',
         'https://https./chat',
         'https:;//x.com',
+        // http and https are refused even after a scheme: a pasted http://https://x.com has the host "https"
+        'http://https://chat.example.com',
+        // My-Prompt-Manager-3kcv: another common scheme typed without its colon, ftp//x.com, added the site "ftp"
+        'ftp//x.com',
+        'ws//x.com',
+        'wss//chat.example.com',
+        'file//home/me/chat.html',
+        'FTP//X.com',
+        'ftp.//x.com',
+        'ftp\\\\x.com',
       ])('refuses %s, whose hostname would be a scheme\'s name or hold a character no hostname has, asking Chrome for nothing', async (address) => {
         const { props } = renderForm();
 
