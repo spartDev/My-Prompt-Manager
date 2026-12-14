@@ -874,6 +874,101 @@ describe('StorageManager', () => {
       });
     });
 
+    // My-Prompt-Manager-szi4: two Categories with one id, which only a hand edit leaves (importCategory
+    // matches a Backup's Category by its id). Every writer finds the first by that id. The Categories
+    // Section did not render: CategoryManager's check for a Category that appears compared the number of
+    // the Categories' ids (3) with the size of the set of the ids it knew (2), never equal, and set that set
+    // at every render ("Too many re-renders"). Deleting the first took both off the screen, as useCategories
+    // takes off every Category with the deleted id, while the other stayed stored; then its Undo was
+    // refused, the other holding its id
+    describe('reading Categories that share an id, which a hand edit can leave', () => {
+      const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
+      const work: Category = { id: 'work', name: 'Work', color: '#DB2777' };
+      // Work's entry copied by hand and renamed: it kept Work's id
+      const other: Category = { id: 'work', name: 'Other', color: '#10B981' };
+      const notes: Category = { id: 'notes', name: 'Notes', color: '#0F766E' };
+      const EARLIER = FIXED_TIME.getTime() - 60_000;
+
+      const storedCategories = async (): Promise<unknown> => (await chrome.storage.local.get('categories')).categories;
+      const ids = (categories: readonly Category[]): string[] => categories.map(category => category.id);
+
+      it('each Category after the first that carries an id is given a new one, written once, every other field and entry as it is, in its place', async () => {
+        const nameless = { id: 'work' };
+        await chrome.storage.local.set({ categories: [uncategorized, work, null, other, nameless, notes] });
+        vi.mocked(chrome.storage.local.set).mockClear();
+
+        const categories = await storageManager.getCategories();
+
+        const renewed = categories[2];
+        expect(categories).toEqual([uncategorized, work, { ...other, id: renewed.id }, notes]);
+        expect(renewed.id).toEqual(expect.any(String));
+        expect(new Set(ids(categories)).size).toBe(4);
+        // An entry that is not a Category is not compared, and stays as it is, the one that carries the id included
+        expect(await storedCategories()).toEqual([uncategorized, work, null, renewed, nameless, notes]);
+        expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
+
+        // Read again: the same ids, nothing written
+        vi.mocked(chrome.storage.local.set).mockClear();
+        expect(await storageManager.getCategories()).toEqual(categories);
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+      });
+
+      it.each<{ stored: string; categories: Category[]; kept: number[] }>([
+        { stored: 'three Categories with one id', categories: [uncategorized, work, other, { ...notes, id: 'work' }], kept: [0, 1] },
+        { stored: 'a Category with the id of the default Category', categories: [uncategorized, { ...work, id: 'default' }, notes], kept: [0, 2] },
+        { stored: 'two pairs', categories: [uncategorized, work, other, notes, { ...uncategorized, name: 'Ideas', id: 'notes' }], kept: [0, 1, 3] },
+        // Ids compared as stored: two stored with none share one too
+        { stored: 'two Categories stored with no id', categories: [uncategorized, { name: 'Ideas' } as Category, { name: 'Drafts' } as Category], kept: [0, 1] }
+      ])('$stored: the first of each keeps its id, the others take one each, of their own', async ({ categories: stored, kept }) => {
+        await chrome.storage.local.set({ categories: stored });
+
+        const categories = await storageManager.getCategories();
+
+        expect(new Set(ids(categories)).size).toBe(stored.length);
+        expect(categories.map(({ id: _id, ...fields }) => fields)).toEqual(stored.map(({ id: _id, ...fields }) => fields));
+        stored.forEach((category, index) => {
+          expect(categories[index].id === category.id, category.name).toBe(kept.includes(index));
+        });
+        expect(await storedCategories()).toEqual(categories);
+      });
+
+      it('without the default Category stored: one write, the default Category first and the Category that shares an id given a new one', async () => {
+        await chrome.storage.local.set({ categories: [work, other] });
+        vi.mocked(chrome.storage.local.set).mockClear();
+
+        const categories = await storageManager.getCategories();
+
+        expect(categories).toEqual([{ id: expect.any(String), name: DEFAULT_CATEGORY }, work, { ...other, id: expect.any(String) }]);
+        expect(new Set(ids(categories)).size).toBe(3);
+        expect(await storedCategories()).toEqual(categories);
+        expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
+      });
+
+      it('a writer that reads them first gives the other its own id: deleting Work leaves it, and the Undo puts Work back beside it, with its Prompts', async () => {
+        await chrome.storage.local.set({
+          categories: [uncategorized, work, other, notes],
+          prompts: [
+            buildPrompt({ id: 'in-work', category: 'Work', createdAt: EARLIER, updatedAt: EARLIER }),
+            buildPrompt({ id: 'in-other', category: 'Other', createdAt: EARLIER, updatedAt: EARLIER })
+          ]
+        });
+
+        const deleted = await storageManager.deleteCategory('work');
+
+        expect(deleted.category).toEqual(work);
+        const left = await storedCategories() as Category[];
+        expect(left).toEqual([uncategorized, { ...other, id: expect.any(String) }, notes]);
+        expect(left[1].id).not.toBe('work');
+
+        await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(work);
+
+        expect(await storedCategories()).toEqual([uncategorized, work, left[1], notes]);
+        const byId = new Map(((await chrome.storage.local.get('prompts')).prompts as Prompt[]).map(p => [p.id, p]));
+        expect(byId.get('in-work')).toMatchObject({ category: 'Work', updatedAt: EARLIER });
+        expect(byId.get('in-other')?.category).toBe('Other');
+      });
+    });
+
     // My-Prompt-Manager-95bk: the writers agree with getCategories. They find and compare only the
     // stored entries that are a Category, and write every other entry back as it is, in its place,
     // so a malformed entry neither fails the write (a raw TypeError shown as a name refusal in the

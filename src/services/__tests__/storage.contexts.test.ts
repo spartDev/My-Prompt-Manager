@@ -135,7 +135,46 @@ describe('StorageManager across contexts', () => {
     expect(read).toEqual([created, work, stored[4]]);
   });
 
-  it('a Category list read takes no lock when the default Category is stored', async () => {
+  // My-Prompt-Manager-szi4: a Category that carries the id of one before it, which only a hand edit
+  // leaves, is given a new id by the read, under the lock, the list read again inside it
+  describe('a Category list read over two Categories with one id', () => {
+    const work = { id: 'work', name: 'Work', color: '#DB2777' };
+    const other = { id: 'work', name: 'Other', color: '#10B981' };
+
+    beforeEach(async () => {
+      await chrome.storage.local.set({ categories: [{ id: 'default', name: DEFAULT_CATEGORY }, work, other] });
+    });
+
+    it('in the popup, it cannot overwrite a Category the service worker saves meanwhile', async () => {
+      const worker = context();
+      const popup = context();
+      slowRead('categories'); // the popup's read, made first, returns after the worker's write
+
+      const [read, saved] = await Promise.all([popup.getCategories(), worker.saveCategory({ name: 'Saved meanwhile' })]);
+
+      const stored = (await chrome.storage.local.get('categories')).categories as { id: string; name: string }[];
+      expect(stored.map((category) => category.name)).toEqual([DEFAULT_CATEGORY, 'Work', 'Other', 'Saved meanwhile']);
+      expect(stored).toContainEqual(saved);
+      expect(stored[1]).toEqual(work);
+      expect(new Set(stored.map((category) => category.id)).size).toBe(4);
+      expect(read).toEqual(stored);
+    });
+
+    it('in the popup and the side panel at once: one write, and both read the same ids', async () => {
+      const popup = context();
+      const panel = context();
+      vi.mocked(chrome.storage.local.set).mockClear();
+
+      const [inPopup, inPanel] = await Promise.all([popup.getCategories(), panel.getCategories()]);
+
+      expect(inPopup).toEqual(inPanel);
+      expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
+      expect(new Set(inPopup.map((category) => category.id)).size).toBe(3);
+      expect((await chrome.storage.local.get('categories')).categories).toEqual(inPopup);
+    });
+  });
+
+  it('a Category list read takes no lock when the default Category is stored and no Category carries the id of one before it', async () => {
     uninstall();
     const locks = new FakeLockManager();
     uninstall = installNavigatorLocks(locks);
