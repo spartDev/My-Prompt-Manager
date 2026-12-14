@@ -13,7 +13,8 @@ describe('PromptManager - Working Tests', () => {
     { id: '1', name: DEFAULT_CATEGORY }
   ];
 
-  // The Prompt the edit tests change: StorageManager.updatePrompt looks it up through getPrompts
+  // The Prompt the edit tests change: StorageManager.updatePrompt reads it from storage, raw, to count
+  // what its write puts back (My-Prompt-Manager-7cnp), and getPrompts gives it to the other tests
   const mockPrompts = [
     {
       id: '1',
@@ -25,11 +26,12 @@ describe('PromptManager - Working Tests', () => {
     }
   ];
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     storageManagerMock = getMockStorageManager();
     storageManagerMock.getCategories.mockResolvedValue(mockCategories);
     storageManagerMock.getPrompts.mockResolvedValue(mockPrompts);
+    await chrome.storage.local.set({ prompts: mockPrompts });
 
     promptManager = PromptManager.getInstance();
   });

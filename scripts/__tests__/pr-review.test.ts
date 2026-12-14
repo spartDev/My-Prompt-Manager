@@ -3,11 +3,20 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 const SCRIPT = path.resolve(__dirname, '..', 'pr-review.sh');
 // /bin/bash is bash 3.2 on macOS, the oldest bash the script must run under
 const BASH = existsSync('/bin/bash') ? '/bin/bash' : 'bash';
+
+/**
+ * A run of the script starts bash, jq and the fake gh, itself bash, find and jq: a test took 0.4 to 0.5 s (median)
+ * and 1.3 s at most at loads of 51 to 190 on 10 cores. Three ran past Vitest's 5 s in two suite runs of the night of
+ * 2026-12-07, a day of loads of 236 to 575 (My-Prompt-Manager-locq). A run past SCRIPT_LIMIT_MS, 12 times that, is
+ * taken for hung: spawnSync holds the worker, so Vitest cannot stop the script, the run's own limit does. A test runs
+ * the script twice at most; Vitest's limit comes after both.
+ */
+const SCRIPT_LIMIT_MS = 60_000;
 
 /** CodeRabbit comment 4529158771 on PR #547, its body as `gh api` returns it: a Minor finding with its static analysis folded ahead of the title. */
 const REAL_CODERABBIT = readFileSync(path.resolve(__dirname, '..', '..', 'tests', 'fixtures', 'pr-review', 'coderabbit-4529158771.md'), 'utf8');
@@ -100,7 +109,7 @@ const personThread = (id: number, body: string, over: Partial<Thread> = {}) => t
 const foldedThread = (id: number, before: string[]) =>
   thread(id, { first: { databaseId: id, author: CODERABBIT, body: coderabbitBody('Minor', 'Fold the analysis.', { before }) } });
 
-describe('pr-review.sh', () => {
+describe('pr-review.sh', { timeout: 2 * SCRIPT_LIMIT_MS + 10_000 }, () => {
   let bin: string;
 
   /**
@@ -139,12 +148,23 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       .sort((a, b) => Number(a.slice(5)) - Number(b.slice(5)))
       .map((name) => readFileSync(path.join(bin, name), 'utf8').split('\0').slice(0, -1));
 
-  const run = (args: string[], input?: string) =>
-    spawnSync(BASH, [SCRIPT, ...args], {
+  const run = (args: string[], input?: string) => {
+    const result = spawnSync(BASH, [SCRIPT, ...args], {
       encoding: 'utf8',
       input,
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      timeout: SCRIPT_LIMIT_MS,
     });
+    // The error of a script that could not start or overflowed its buffer, or one that says it ran past its limit
+    const error: NodeJS.ErrnoException | undefined = result.error;
+    if (error?.code === 'ETIMEDOUT') {
+      throw new Error(`pr-review.sh ${args.join(' ')} did not run to its end within ${SCRIPT_LIMIT_MS / 1000} s`, { cause: error });
+    }
+    if (error) {
+      throw error;
+    }
+    return result;
+  };
 
   beforeEach(() => {
     bin = mkdtempSync(path.join(tmpdir(), 'pr-review-'));
@@ -367,12 +387,38 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
     });
 
+    // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <details>, though a Unicode case folding reads one
+    it('with --all, reads a person\'s text past a <detailſ>, which GitHub shows as text and does not fold', () => {
+      fakeGh({ pages: [[personThread(4, '<detailſ>\n\nRename this to `promptCount`.\n\n</detailſ>')]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this to `promptCount`.\n');
+    });
+
     it.each([
       { block: 'a block a <summary> line opens after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<summary>Why</summary>', '`</details><!-- ` -->'] },
       { block: 'a lone <picture> line after a blank line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '`</details><!-- ` -->'] },
       { block: 'nothing: the <picture> line continues a paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '<picture>', '`</details>` is code here.', '', '</details>'] },
+      // A rule, or the --- under a paragraph that makes it a heading, ends the paragraph. Each rendered through POST /markdown
+      { block: 'a lone <picture> line after a thematic break', lines: ['<details>', '<summary>Log</summary>', '', '***', '<picture>', '`</details><!-- ` -->'] },
+      { block: 'a lone <picture> line after a heading underlined by ---', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '---', '<picture>', '`</details><!-- ` -->'] },
+      { block: 'a lone <picture> line after a heading underlined by ---, in CRLF lines', lines: ['<details>\r', '<summary>Log</summary>\r', '\r', 'Text\r', '---\r', '<picture>\r', '`</details><!-- ` -->\r'] },
+      // Indented by 4, the *** is no rule: GitHub reads it as the text of the paragraph, which goes on
+      { block: 'nothing: a *** indented by 4 continues the paragraph', lines: ['<details>', '<summary>Log</summary>', '', 'Text', '    ***', '<picture>', '`</details>` is code here.', '', '</details>'] },
       // GitHub compares a tag's name in ASCII: the long s (U+017F) makes no <section>, though a Unicode case folding reads one
       { block: 'nothing: <ſection> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<ſection>', '`</details>` is code here.', '', '</details>'] },
+      // Nor does the Kelvin sign (U+212A), which folds to a k, make a <blockquote>, or the sharp s, which folds to ss, an <address>
+      { block: 'nothing: <bloc\u212Aquote> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<bloc\u212Aquote>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: <addreß> is no block tag', lines: ['<details>', '<summary>Log</summary>', '', '<addreß>', '`</details>` is code here.', '', '</details>'] },
+      // GitHub reads only ASCII whitespace around a tag and in a blank line, though the \s of jq matches a Unicode space too:
+      // U+00A0 (no-break space), U+2003 (em space) or U+3000 (ideographic space). A line of one alone ends no block. Each
+      // rendered through POST /markdown
+      { block: 'a lone <picture>, then a U+3000 line', lines: ['<details>', '<summary>Log</summary>', '', '<picture>', '\u3000', '`</details><!-- ` -->'] },
+      { block: 'nothing: a U+00A0 before <div>', lines: ['<details>', '<summary>Log</summary>', '', '\u00a0<div> x', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+3000 after <div', lines: ['<details>', '<summary>Log</summary>', '', '<div\u3000> x', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+00A0 before <picture>', lines: ['<details>', '<summary>Log</summary>', '', '\u00a0<picture>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+00A0 after <picture', lines: ['<details>', '<summary>Log</summary>', '', '<picture\u00a0x>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+2003 after </picture', lines: ['<details>', '<summary>Log</summary>', '', '</picture\u2003>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: a U+3000 after <picture>', lines: ['<details>', '<summary>Log</summary>', '', '<picture>\u3000', '`</details>` is code here.', '', '</details>'] },
     ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
       fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
 
@@ -393,7 +439,134 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { fold: 'a <details open> block, which GitHub shows expanded', body: '<details open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>', title: 'Repro' },
       { fold: 'a folded block inside a <details open> one', body: '<details open>\n\n<details>\n<summary>Log</summary>\n\nThe failing run.\n\n</details>\n\nPaste twice, then save.\n\n</details>', title: 'Paste twice, then save.' },
       { fold: 'a <details open> block inside a folded one', body: '<details>\n<summary>Log</summary>\n\n<details open>\n\nThe failing run.\n\n</details>\n\n</details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+      // GitHub reads a tag's name in ASCII letters of any case
+      { fold: 'a folded block opened by <DETAILS> and closed by </Details>', body: '<DETAILS>\n<summary>Log</summary>\n\nThe failing run.\n\n</Details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+      // A > inside the quotes of a value ends no tag: GitHub renders <details title="a&gt;b" open="">, and the open after it counts
+      { fold: 'a <details open> block whose title holds a > in double quotes', body: '<details title="a>b" open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details open> block with a > in single quotes', body: "<details x='a>b' open>\n\nPaste twice, then save.\n\n</details>\n\nAfter.", title: 'Paste twice, then save.' },
+      { fold: 'a <details open> block with a > in quotes after an = between spaces', body: '<details x = "a>b" open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      // A quote opens a value only after the = that follows a name: elsewhere the tag ends at the > and GitHub renders
+      // <details>" open&gt;, a folded block
+      ...['<details x==">" open>', '<details =">" open>', '<details x=a=">" open>', '<details x="a"=">" open>'].map((tag) => ({
+        fold: `a folded block opened by ${tag}`,
+        body: `${tag}\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.`,
+        title: 'After.',
+      })),
+      // An open in a value is no attribute named open: GitHub renders <details> and <details title="x open/y">, folded
+      { fold: 'a folded block opened by <details x= open>, whose open is a value', body: '<details x= open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: 'a folded block opened by <details title="x open/y">', body: '<details title="x open/y">\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
     ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // A <details> tag that opens an HTML block and whose every > on its line is inside quotes reads on, as the HTML of
+    // GitHub reads it, to a > on a line below or to the blank line that ends the block, and opens a block there. Each
+    // body rendered through POST /markdown: <details><summary>Details</summary>Rename this.<p></p></details>, folded or
+    // open="open", or <details title="a&gt;b"> <summary>Log</summary> <p>Hidden.</p> </details> <p>After.</p>
+    it.each([
+      { tag: 'three <details x=">"', body: '<details x=">" <details x=">" <details x=">"', title: '' },
+      { tag: 'three <details x=">" above a paragraph', body: '<details x=">" <details x=">" <details x=">"\n\nRename this.', title: '' },
+      { tag: '<details title="a>b" above a paragraph', body: '<details title="a>b"\n\nRename this.', title: '' },
+      { tag: '<details title="a>b" and a > on the next line', body: '<details title="a>b"\n>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { tag: '<details title="a>b" open above a paragraph', body: '<details title="a>b" open\n\nRename this.', title: 'Rename this.' },
+      // <details title="a&gt;b" open=""> <summary>Log</summary>: the open of the next line counts
+      { tag: '<details title="a>b" and open> on the next line', body: '<details title="a>b"\nopen>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'Log' },
+    ])('with --all, reads a person\'s title past $tag, a tag its line leaves open', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // Each body rendered through POST /markdown (mode gfm)
+    it.each([
+      // <ul><li><hr></li></ul> <p>Rename this.</p>: a list item that holds a rule shows no text
+      { shape: '- ***, a list item that holds a rule', body: '- ***\n\nRename this.', title: 'Rename this.' },
+      // <p><img></p> <ul><li><hr></li></ul>: a - item interrupts the paragraph above it
+      { shape: 'an image, then - *** on the next line', body: '![x](https://example.com/x.png)\n- ***\n\nRename this.', title: 'Rename this.' },
+      // <ul><li>**</li></ul>: a run of stars with whitespace or the end of the line on both sides is text
+      { shape: '- **', body: '- **\n\nRename this.', title: '- **' },
+      // <ul><li></li></ul> then the <picture> block, where a ` opens no code span: ` shows, then </details> and a comment
+      { shape: 'an empty list item above a lone tag', body: '-\n<picture>\n`</details><!-- ` -->\n\nRename this.', title: '`' },
+      // <table> <thead> <tr> <th>a</th>: the header row of a table shows its cells, not its outer |, and the delimiter
+      // row nothing
+      { shape: 'a table of one column', body: '| a |\n| --- |\n\nRename this.', title: 'a' },
+      { shape: 'a table of two columns', body: '| a | b |\n| --- | --- |\n\nRename this.', title: 'a | b' },
+      // <th></th> then <td>x</td>: the rows under the delimiter row are read as text, | included
+      { shape: 'a table whose header row is empty', body: '|  |\n| --- |\n| x |\n\nRename this.', title: '| x |' },
+      // <blockquote> <p>| a |<br> | --- |</p>: a delimiter row out of the quote of the row above makes no table
+      { shape: 'a header row in a quote, above a delimiter row out of it', body: '> | a |\n| --- |\n\nRename this.', title: '| a |' },
+      // <p>| a |<br> | --- |</p>: a delimiter row indented by 4 spaces is text of the paragraph
+      { shape: 'a header row above a delimiter row indented by 4', body: '| a |\n    | --- |\n\nRename this.', title: '| a |' },
+      // <blockquote> <p><img><br> | a |<br> | --- |</p>: both rows, out of the quote, go on the quoted paragraph
+      { shape: 'a quoted image, then a header row and a delimiter row out of the quote', body: '> ![x](https://example.com/x.png)\n| a |\n| --- |\n\nRename this.', title: '| a |' },
+      // <blockquote> <p><img></p> <table> <thead> <tr> <th>a</th>: the header row goes on the quoted paragraph, and the
+      // delimiter row in the quote makes the table
+      { shape: 'a quoted image, then a header row out of the quote and a delimiter row in it', body: '> ![x](https://example.com/x.png)\n| a |\n> | --- |\n\nRename this.', title: 'a' },
+      // <p><em><strong>Rename this.</strong></em></p>
+      { shape: '***Rename this.***', body: '***Rename this.***', title: 'Rename this.' },
+    ])('with --all, titles a person\'s thread that opens with $shape as GitHub shows it', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // GitHub reads only ASCII whitespace in a tag, before a comment, around a fence and in a blank line, though the \s of jq
+    // matches a Unicode space too: U+00A0 (no-break space), U+2003 (em space) or U+3000 (ideographic space). Each body
+    // rendered through POST /markdown; of a fence, GitHub gives the whole info string as the language, "suggestion" and
+    // its space
+    it.each([
+      // The </details> closes no fold, and the <details> opens none
+      { where: 'before the > of a </details>', body: '<details>\n<summary>Log</summary>\n\nHidden. </details\u00a0> Not closed.\n\n</details>\n\nRename this.', title: 'Rename this.' },
+      { where: 'after <details', body: '<details\u00a0>\n\nHidden or not.\n\n</details>\n\nAfter.', title: 'Hidden or not.' },
+      // The <details> stays folded
+      { where: 'before the open of a <details>', body: '<details x\u00a0open>\n<summary>Log</summary>\n\nShown or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      { where: 'after the open of a <details>', body: '<details open\u3000>\n<summary>Log</summary>\n\nShown or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      // The <!-- opens in a paragraph, which a line of a Unicode space alone does not end
+      { where: 'before a <!-- that opens a line', body: '\u00a0<!-- a draft\n\nnot sent\n-->\nRename this.', title: '<!-- a draft' },
+      { where: 'alone on a line in a paragraph', body: 'Rename this. <!-- a note\n\u3000\nto myself --> Now.\n\nMore.', title: 'Rename this.' },
+      // The fence opens no code block, closes none, and makes no suggestion
+      { where: 'before a fence', body: '\u00a0``` is text here.\n\nRename this.', title: '``` is text here.' },
+      { where: 'before a closing fence', body: '```\nconst a = 1;\n\u00a0```\n\nRename this.', title: '(code)' },
+      { where: 'after a closing fence', body: '```\nconst a = 1;\n```\u2003\n\nRename this.', title: '(code)' },
+      { where: 'between a fence and suggestion', body: '```\u00a0suggestion\nconst a = 1;\n```', title: '(code)' },
+      { where: 'after the suggestion of a fence', body: '```suggestion\u00a0\nconst a = 1;\n```', title: '(code)' },
+    ])('with --all, reads a Unicode space $where as GitHub does, as text', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // Each body rendered through POST /markdown (mode gfm): an <hr>, a list item holding only a <div>, or an empty one
+    // (<ul><li></li></ul>), then <p>Rename this.</p>
+    it.each([
+      { start: '***, which GitHub draws as a rule', body: '***\n\nRename this.' },
+      { start: '*****, a rule too', body: '*****\n\nRename this.' },
+      { start: '* * * then the text on the next line', body: '* * *\nRename this.' },
+      { start: '---, a rule before any paragraph', body: '---\n\nRename this.' },
+      { start: 'a rule in a quote', body: '> ***\n\nRename this.' },
+      { start: '- <div>, a list item that shows no text', body: '- <div>\n\nRename this.' },
+      { start: '- <div> then the text on the next line', body: '- <div>\nRename this.' },
+      { start: '1. <div>, an ordered list item that shows no text', body: '1. <div>\n\nRename this.' },
+      { start: 'an empty list item', body: '-\n\nRename this.' },
+      { start: '*** in CRLF lines', body: '***\r\n\r\nRename this.' },
+      { start: 'a rule in a quote, in CRLF lines', body: '> ***\r\n\r\nRename this.' },
+    ])('with --all, titles a person\'s thread that opens with $start by the text that follows', ({ body }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe('4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\tRename this.\n');
+    });
+
+    it.each([
+      // <p><strong>-</strong></p>: no list marker opens the line
+      { start: 'a bold -', body: '**-**\n\nRename this.', title: '-' },
+      // <p>-, the U+00A0, then </p><div>: GitHub reads a list marker only before ASCII whitespace
+      { start: 'a - and a U+00A0 before a <div>', body: '-\u00a0<div>\n\nRename this.', title: '-' },
+      // <p><img> then 2024.</p>, or *: under a line of text, an empty list item, or one numbered past 1, is text
+      { start: 'an image, then 2024. on the next line', body: '![x](https://example.com/x.png)\n2024.\n\nRename this.', title: '2024.' },
+      { start: 'an image, then * on the next line', body: '![x](https://example.com/x.png)\n*\n\nRename this.', title: '*' },
+    ])('with --all, keeps as title the list marker of a person\'s thread that opens with $start, which GitHub shows as text', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
       expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
@@ -500,44 +673,66 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
     /** A person's comment of `count` lines, each `line`: what --all lists it as, and the comment. */
     const lines = (line: string, count: number) => ({ title: line, body: Array.from({ length: count }, () => line).join('\n') });
 
-    /** How long --all takes to list `comment`, in ms, or Infinity when it is stopped at `limitMs`. */
-    const timeListing = ({ title, body }: ReturnType<typeof lines>, limitMs?: number) =>
-      new Promise<number>((resolve, reject) => {
-        fakeGh({ pages: [[personThread(4, body)]] });
-        const start = performance.now();
-        // In a process group of its own, killed whole: bash killed alone would leave its jq running
-        const child = spawn(BASH, [SCRIPT, '--all', '606'], {
-          detached: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
-          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-        });
-        let stdout = '';
-        child.stdout.on('data', (chunk: Buffer) => {
-          stdout += chunk.toString();
-        });
-        const stop = () => {
-          try {
-            process.kill(-(child.pid as number), 'SIGKILL');
-          } catch {
-            // It ended meanwhile
-          }
-        };
-        const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
-        child.on('error', reject);
-        child.on('close', (status) => {
-          const elapsed = performance.now() - start;
-          clearTimeout(timer);
-          if (status === null) {
-            resolve(Infinity);
-          } else if (status === 0 && stdout === `4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`) {
-            resolve(elapsed);
-          } else {
-            reject(new Error(`--all exited ${status} and printed ${JSON.stringify(stdout)}`));
-          }
-        });
+    /**
+     * Times the listings of the test that calls it. Each runs in a process group of its own, killed whole: bash killed alone would leave
+     * its jq running. That group is in a session of its own, which outlives the Vitest worker, so when the test ends, passed, failed or
+     * timed out, the listing still running is killed. A test that timed out runs on: no listing starts once it has ended.
+     */
+    const listingTimer = () => {
+      let ended = false;
+      let group: number | undefined;
+      const stop = () => {
+        if (group === undefined) {
+          return;
+        }
+        try {
+          process.kill(-group, 'SIGKILL');
+        } catch {
+          // It ended meanwhile
+        }
+      };
+      onTestFinished(() => {
+        ended = true;
+        stop();
       });
+      /** How long --all takes to list `comment`, in ms, or Infinity when it is stopped at `limitMs` or by the end of the test. */
+      return ({ title, body }: ReturnType<typeof lines>, limitMs?: number) =>
+        new Promise<number>((resolve, reject) => {
+          if (ended) {
+            reject(new Error('The test has ended: no listing starts after it'));
+            return;
+          }
+          fakeGh({ pages: [[personThread(4, body)]] });
+          const start = performance.now();
+          const child = spawn(BASH, [SCRIPT, '--all', '606'], {
+            detached: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          });
+          group = child.pid;
+          let stdout = '';
+          child.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString();
+          });
+          const timer = limitMs === undefined ? undefined : setTimeout(stop, limitMs);
+          child.on('error', reject);
+          child.on('close', (status) => {
+            const elapsed = performance.now() - start;
+            clearTimeout(timer);
+            group = undefined;
+            if (status === null) {
+              resolve(Infinity);
+            } else if (status === 0 && stdout === `4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`) {
+              resolve(elapsed);
+            } else {
+              reject(new Error(`--all exited ${status} and printed ${JSON.stringify(stdout)}`));
+            }
+          });
+        });
+    };
 
     const expectListingRatioUnder = async (limit: number, measured: ReturnType<typeof lines>, baseline: ReturnType<typeof lines>) => {
+      const timeListing = listingTimer();
       let lowest = Infinity;
       for (let attempt = 0; attempt < 3 && lowest >= limit; attempt++) {
         const fastest = { measured: Infinity, baseline: Infinity };
@@ -565,10 +760,43 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
     }, TIME_TEST_LIMIT_MS);
 
     it('lists 10,000 lines in under 25 times the time of 1,000: a time that grows with the lines, not with their square', async () => {
-      // 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s, and 0.10 to 0.28 s, mostly the start of bash and jq).
-      // On main before My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of
-      // 153 to 163. A time in the square of the lines makes 100 here
+      // A time that grows with the lines makes 10 at most here, less the more the start of bash and jq, the same on both
+      // sides, weighs; a time in their square makes 100. On macOS, 2.4 to 7.7 at loads of 171 to 183 (0.65 to 0.87 s,
+      // and 0.10 to 0.28 s, mostly that start). CI runs Ubuntu 26.04, bash 5.3.9 and jq 1.8.1, where that start weighs
+      // little: in an ubuntu:26.04 container (arm64, 2 CPUs) the fastest of 5 took 50 to 52 ms for 1,000 lines and 407
+      // to 427 ms for 10,000. So the ratio is 8 to 9, under the bound of 10, and noise takes it past that bound: the
+      // lowest of each run was 6.7 to 18.7 over 30 runs at host loads of 36 to 98, and 4.7 to 23.5 over 10 runs with two
+      // busy loops on those CPUs. One first attempt reached 26.5; its second gave 17.3. On main before
+      // My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
       await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('lists 1,140 lines of 11 list markers each in about the time of 1,140 lines of text', async () => {
+      // 64,979 characters. Each line is read as a list item that may hold a rule, and holds none: 0.10 s, as the text,
+      // under jq 1.7.1 and 1.8.1 at loads of 40 to 50. Before review round 1 of My-Prompt-Manager-7ept, the spaces between
+      // two markers were split in each way they could be: 122 s under jq 1.8.1, against 0.10 s on main
+      const markers = `${'-    '.repeat(11)}x`;
+      await expectListingRatioUnder(4, lines(markers, 1_140), lines('x'.repeat(markers.length), 1_140));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('titles a line whose 40,000 spaces come before its last character in about the time of one without them', async () => {
+      // 60,005 characters: the < opens no tag, so the title keeps the spaces. On main before My-Prompt-Manager-2gzb, the
+      // title's trailing whitespace was looked for from each of the spaces to the end of the run: 8.1 s under jq 1.8.1
+      // and 4.6 s under jq 1.7.1, against 0.04 s with the fix
+      const words = ' a'.repeat(10_000);
+      await expectListingRatioUnder(4, lines(`<img${words}${' '.repeat(40_000)}x`, 1), lines(`<img${words}${'b'.repeat(40_000)}x`, 1));
+    }, TIME_TEST_LIMIT_MS);
+
+    it('lists a line of 5,957 <details/x> in under 25 times the time of a line of text as long: a time that grows with its tags, not with their square', async () => {
+      // 65,527 characters, each tag a folded block that shows nothing. With a fake gh that cats the page, the fastest of
+      // 7 listings in an ubuntu:26.04 container (arm64, 2 CPUs, bash 5.3.9, jq 1.8.1): 0.15 s against 0.015 to 0.018 s
+      // for the text, 8.5 to 10 times; the fastest of 2 on macOS: 0.19 to 0.21 s against 0.035 s, under jq 1.7.1 and
+      // 1.8.1. On main before My-Prompt-Manager-0oci, jq counted the offset of each tag from the start of the line: 0.61 s
+      // in that container, 41 times the text, and 1.9 s on macOS, 54 times. On macOS this test is no proof of that: the
+      // fake gh it writes anew before each listing added 0.2 to 0.85 s to a listing of the text, at loads of 10 to 20,
+      // so that main came under the bound there
+      const tags = '<details/x>'.repeat(5_957);
+      await expectListingRatioUnder(25, { title: '', body: tags }, lines('x'.repeat(tags.length), 1));
     }, TIME_TEST_LIMIT_MS);
   });
 

@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getChromeMock } from '../../test/mocks';
+import { startInjectorsAMinuteAgo } from '../../test/utils/injectorStartTime';
 import { ContentScriptInjector } from '../background';
+
+startInjectorsAMinuteAgo(ContentScriptInjector);
 
 describe('ContentScriptInjector integration', () => {
   beforeEach(() => {

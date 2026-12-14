@@ -57,7 +57,7 @@ src/
 ### When to Use Service Layer
 - **Trigger**: Need data operations, business logic, or Chrome API interactions
 - **Location**: `src/services/[serviceName].ts`
-- **Action**: Create service class, use singleton pattern for stateful services
+- **Action**: Write a module of functions, not a class. When the service owns a `chrome.storage` key, guard each read-then-write with a module-level `AsyncMutex` (`src/utils/asyncMutex.ts`) given a `scope`, so the popup, the side panel and the service worker share its lock, as `src/services/siteSettings.ts`, `src/services/iconPlacementRepairs.ts`, `src/whatsNew/storage.ts` and `src/welcome/storage.ts` do, and, for a `chrome.storage.local` key, give that lock its place in the order Clear All Data takes them (`docs/SERVICES_AND_HOOKS.md`, "StorageManager: locks"). `StorageManager`, `PromptManager` and `UsageTracker` are older singletons, not the pattern to copy
 
 ### When to Use Custom Hooks
 - **Trigger**: Need reusable stateful logic for React components
@@ -113,7 +113,7 @@ The full steps, among them the manifest hosts and the icon's anchors in the Plat
 ## Critical Structural Rules
 
 1. **Component Logic**: Keep components pure - move state to hooks, business logic to services
-2. **Storage Operations**: only `StorageManager` (`src/services/storage.ts`) writes the `prompts` and `categories` keys, and the `settings` key: its writers admit the text and hold those keys' locks. Every other key is written directly by the one module that owns it (table in `docs/SERVICES_AND_HOOKS.md`). The content script never loads `StorageManager` (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`, "Existing data"; `src/services/siteSettings.ts`): it reads `chrome.storage.local` directly and writes nothing, the Prompts and Categories with `getPrompts()` and `getCategories()` (`src/content/utils/storage.ts`), the theme in `src/content/utils/theme-manager.ts`, the Site settings through `src/services/siteSettings.ts`, and the icon placement repairs through `src/services/iconPlacementRepairs.ts` and `src/content/core/placement-repair.ts`
+2. **Storage Operations**: only `StorageManager` (`src/services/storage.ts`) writes the `prompts` and `categories` keys, and the `settings` key: its writers admit the text and hold those keys' locks. Every other key is written directly by the one module that owns it (table in `docs/SERVICES_AND_HOOKS.md`). The content script never loads `StorageManager` (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`, "Existing data"; `src/services/siteSettings.ts`). It reads `chrome.storage.local` directly: the Prompts and Categories with `getPrompts()` and `getCategories()` (`src/content/utils/storage.ts`), the theme in `src/content/utils/theme-manager.ts`, the Site settings through `src/services/siteSettings.ts`, and the icon placement repairs through `src/services/iconPlacementRepairs.ts` and `src/content/core/placement-repair.ts`. It writes no `chrome.storage` key: the use of a Prompt, an icon placement report and an Element picker pick go to the service worker as messages (`src/content/core/injector.ts`, `src/content/core/placement-repair.ts`, `src/content/modules/element-picker.ts`), and the service worker writes them, but hands a Custom site's pick to Settings
 3. **Test Coverage**: Every new file requires corresponding test file
 4. **Naming Consistency**: Follow naming patterns exactly - no exceptions
 5. **Architecture Patterns**: Use Strategy for platforms, Services for business logic, Hooks for state

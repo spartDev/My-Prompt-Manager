@@ -8,6 +8,7 @@ import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
   changeSiteSettings,
   defaultSiteSettings,
+  enabledCustomSite,
   enabledPlatforms,
   onSiteSettingsChanged,
   readSiteSettings,
@@ -205,16 +206,18 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   /**
    * Makes one change to the Site settings. The module applies it to what storage holds and saves it;
    * the tabs follow storage, and Settings shows the result. A change that fails leaves the switch where storage has
-   * it and says so.
+   * it and says so. Resolves with the Site settings as the change saved them, or null when it failed.
    */
-  const changeSettings = useCallback(async (change: SiteSettingsChange) => {
+  const changeSettings = useCallback(async (change: SiteSettingsChange): Promise<SiteSettings | null> => {
     setSaving(true);
     const revision = siteSettingsRevision.current;
     try {
+      const saved = await changeSiteSettings(change);
       // What storage held after the write has already
       // been shown, from storage: this change, or a later one from another surface, which this
       // older answer must not replace
-      showSiteSettingsSince(revision, await changeSiteSettings(change));
+      showSiteSettingsSince(revision, saved);
+      return saved;
     } catch (error) {
       Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
       showToast("Couldn't save the setting", 'error');
@@ -224,6 +227,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       } catch {
         // Storage cannot be read either: what is shown stays
       }
+      return null;
     } finally {
       setSaving(false);
     }
@@ -278,16 +282,28 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     void changeSettings({ type: 'setPlatformEnabled', hostname, enabled });
   }, [changeSettings]);
 
-  const handleCustomSiteToggleCallback = useCallback((hostname: string, enabled: boolean) => {
-    void changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
+  // Resolves once saved, with whether the Custom site is saved as on: then it asks for its open tabs'
+  // origins (SiteIntegrationSection). Not when the save failed, nor when another surface removed the
+  // site before this change had the Site settings lock, which leaves nothing to turn on
+  // (My-Prompt-Manager-yizu)
+  const handleCustomSiteToggleCallback = useCallback(async (hostname: string, enabled: boolean) => {
+    const saved = await changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
+    return saved !== null && enabledCustomSite(saved, hostname) !== null;
   }, [changeSettings]);
 
   const handleRemoveCustomSiteCallback = useCallback((hostname: string) => {
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  const handleAddCustomSiteCallback = useCallback((site: Omit<CustomSite, 'dateAdded'>) => {
-    void changeSettings({ type: 'addCustomSite', site });
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
+  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
+  // closes only once the site is saved, handing the keyboard to the site's row
+  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
+  // (My-Prompt-Manager-0qbx)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
+    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+      throw new Error(`The custom site ${site.hostname} was not saved`);
+    }
   }, [changeSettings]);
 
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {

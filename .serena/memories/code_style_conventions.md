@@ -24,7 +24,7 @@
 src/
 ├── components/     # React UI components (atomic design)
 ├── hooks/         # Custom React hooks
-├── services/      # Business logic (singletons)
+├── services/      # Business logic; StorageManager, PromptManager and UsageTracker are singletons
 ├── contexts/      # React contexts
 ├── types/         # TypeScript type definitions
 ├── utils/         # Pure utility functions
@@ -45,7 +45,7 @@ src/
 ## Content Script Patterns
 - **Strategy Pattern**: Platform-specific implementations extend `PlatformStrategy` (`src/content/platforms/base-strategy.ts`)
 - **Factory Pattern**: UI elements created via `UIElementFactory`
-- **Singleton Pattern**: Storage and managers as singletons
+- **Singletons**: only `ThemeManager.getInstance()` (`src/content/utils/theme-manager.ts`), `getElementPicker()` (`src/content/modules/element-picker.ts`) and `getElementFingerprintGenerator()` (`src/content/utils/element-fingerprint.ts`) keep one instance per page. The other managers (`EventManager`, `PlatformInsertionManager`, `PlatformManager`) are built with `new` (`src/content/core/injector.ts`, `src/content/core/insertion-manager.ts`), and the Prompts, Categories and Site settings are read with plain functions (`src/content/utils/storage.ts`, `src/services/siteSettings.ts`)
 - **Event-driven**: Use `EventManager` for cleanup
 
 ## Security Practices

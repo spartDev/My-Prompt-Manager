@@ -379,6 +379,23 @@ describe('UsageTracker', () => {
         });
     });
 
+    // My-Prompt-Manager-khzm: what chrome.storage.local.set rejects with past QUOTA_BYTES, recorded from
+    // an extension page (tests/e2e/storage/chrome-quota-refusal.spec.ts): Chrome 158 and Chromium 141,
+    // then Chromium 133 and 136
+    it.each([
+      'Resource::kQuotaBytes quota exceeded',
+      'QUOTA_BYTES quota exceeded'
+    ])('reads Chrome\'s own refusal "%s" as storage quota exceeded', async (message) => {
+      const refusal = new Error(message);
+      vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(refusal);
+
+      await expect(usageTracker.record('prompt-1', 'claude', null)).rejects.toMatchObject({
+        type: 'STORAGE_QUOTA_EXCEEDED',
+        message: 'Storage quota exceeded. Usage history may need to be cleared.',
+        details: refusal
+      });
+    });
+
     it('should handle storage API unavailable error', async () => {
       vi.mocked(chrome.storage.local.get).mockRejectedValueOnce(
         new Error('storage API unavailable')

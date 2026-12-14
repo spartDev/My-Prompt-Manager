@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildCategory } from '../../test/builders/buildCategory';
 import { buildPrompt } from '../../test/builders/buildPrompt';
+import { NEAR_MISS_CATEGORY_NAMES } from '../../test/helpers/category-names';
 import type { LibraryFilter, Prompt } from '../../types';
 import {
   ALL_PROMPTS,
@@ -221,20 +222,12 @@ describe('applyLibraryFilter', () => {
       .toEqual(['Delta', 'Alpha', 'Charlie']);
   });
 
-  it('each of Dev, Development and dev lists only its own Prompts, dev and Dev a case pair from data an earlier version saved', () => {
-    const devCategories = [
-      buildCategory({ id: 'cat-dev', name: 'Dev' }),
-      buildCategory({ id: 'cat-development', name: 'Development' }),
-      buildCategory({ id: 'cat-dev-lower', name: 'dev' })
-    ];
-    const devPrompts = [
-      buildPrompt({ id: 'd1', title: 'Debug', category: 'Dev' }),
-      buildPrompt({ id: 'd2', title: 'Deploy', category: 'Development' }),
-      buildPrompt({ id: 'd3', title: 'Lower', category: 'dev' })
-    ];
+  it('each of the near-miss Category names lists only its own Prompt, by exact name', () => {
+    const nearMisses = NEAR_MISS_CATEGORY_NAMES.map((name, i) => buildCategory({ id: `cat-${String(i)}`, name }));
+    const nearMissPrompts = NEAR_MISS_CATEGORY_NAMES.map((name, i) => buildPrompt({ id: `p-${String(i)}`, title: `Prompt ${String(i)}`, category: name }));
 
-    expect(devCategories.map(c => titles(applyLibraryFilter(devPrompts, { kind: 'category', categoryId: c.id }, devCategories, 'title'))))
-      .toEqual([['Debug'], ['Deploy'], ['Lower']]);
+    expect(nearMisses.map(c => titles(applyLibraryFilter(nearMissPrompts, { kind: 'category', categoryId: c.id }, nearMisses, 'title'))))
+      .toEqual(NEAR_MISS_CATEGORY_NAMES.map((_, i) => [`Prompt ${String(i)}`]));
   });
 
   it('a Category follows its current name, so a renamed Category keeps its Prompts', () => {

@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { ThemeProvider } from '../../contexts/ThemeContext';
+import { ConfigurationEncoder } from '../../services/configurationEncoder';
 import { AdmissionRefusedError } from '../../services/promptAdmission';
-import { enabledPlatforms, parseSiteSettings } from '../../services/siteSettings';
+import { changeSiteSettings, enabledPlatforms, parseSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import type { ImportPromptsReport } from '../../services/storage';
 import { getChromeMockFunctions, getMockStorageManager, triggerChromeStorageChange } from '../../test/mocks';
+import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_SETTINGS, type Prompt } from '../../types';
 import SettingsView from '../SettingsView';
 
@@ -673,6 +675,239 @@ describe('SettingsView', () => {
       expect(siteSettingsWrites()).toHaveLength(0);
       expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
       expect(claude).toHaveAttribute('aria-checked', 'true');
+    });
+
+    // My-Prompt-Manager-0qbx and My-Prompt-Manager-hwzy: Add a custom site's form waits for the save
+    // (handleAddCustomSiteCallback). It closed at once, and a save that failed lost the address; saved,
+    // the site's row is there as the form closes, for the keyboard to land on its switch
+    describe('a custom site added by hand, Chrome granting it', () => {
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        // No current tab: the form fills nothing in from it, and 'Add a custom site' is on
+        (chromeMock.tabs.query as Mock).mockResolvedValue([]);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+        (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      });
+
+      const addTheSite = async () => {
+        await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Manual Configuration/ }));
+        const url = screen.getByLabelText('Website URL *');
+        await userEvent.type(url, 'chat.example.com');
+        await userEvent.type(screen.getByLabelText('Display Name'), 'Chat Example');
+        const addSite = screen.getByRole('button', { name: 'Add Site' });
+        act(() => { addSite.focus(); });
+        await userEvent.keyboard('{Enter}');
+        return { url, addSite };
+      };
+
+      it('cannot be saved: the form stays open with the address, says the site was not saved, and marks nothing', async () => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+        const { showToastMock } = await renderSettings();
+
+        const { url, addSite } = await addTheSite();
+
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
+        expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        expect(url).toHaveValue('chat.example.com');
+        expect(url).not.toHaveAttribute('aria-invalid');
+        expect(addSite).toHaveAccessibleName('Add Site');
+        expect(addSite).toHaveFocus();
+        expect(screen.queryByRole('switch', { name: 'Chat Example' })).not.toBeInTheDocument();
+      });
+
+      it('saved: the form closes, and the keyboard is on the switch of the site added', async () => {
+        await renderSettings();
+
+        const { addSite } = await addTheSite();
+
+        await waitFor(() => { expect(addSite).not.toBeInTheDocument(); });
+        const added = screen.getByRole('switch', { name: 'Chat Example' });
+        expect(added).toHaveAttribute('aria-checked', 'true');
+        expect(added).toHaveFocus();
+        const writes = siteSettingsWrites();
+        expect(writes).toHaveLength(1);
+        const saved = (writes[0][0] as { promptLibrarySettings: unknown }).promptLibrarySettings;
+        expect(parseSiteSettings(saved).customSites.map((site) => site.hostname)).toEqual(['chat.example.com']);
+      });
+    });
+
+    // Import Configuration waits for the same save (handleConfirmImport): one that fails keeps the preview
+    // open and says so, where the save it never saw failing said "Configuration imported" and closed it
+    // (DESIGN_GUIDELINES, Text Input with Error). On the storage fake itself, so that what is stored is
+    // what storage holds: My-Prompt-Manager-kgro, Replace & Import removed the site of the same hostname
+    // in a write of its own before the add, and an add that failed lost it
+    describe('a configuration code that replaces a custom site, Chrome granting it', () => {
+      const WIKI = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+      const storedCustomSites = async () =>
+        parseSiteSettings((await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY]).customSites;
+
+      beforeEach(async () => {
+        const chromeMock = getChromeMockFunctions();
+        // Back to the storage fake of src/test/setup.ts, which the outer beforeEach mocked
+        (chromeMock.storage.local.get as Mock).mockReset();
+        (chromeMock.storage.local.set as Mock).mockReset();
+        await chrome.storage.local.set({
+          promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [WIKI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+        (chromeMock.storage.local.set as Mock).mockClear();
+        (chromeMock.tabs.query as Mock).mockResolvedValue([]);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+        (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      });
+
+      const replaceWithTheRenamedWiki = async () => {
+        await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Import Configuration/ }));
+        await userEvent.click(screen.getByLabelText('Encoded configuration string'));
+        await userEvent.paste(await ConfigurationEncoder.encode({ ...WIKI, displayName: 'Wiki, renamed' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Replace & Import' }));
+      };
+
+      it('cannot be saved: the previous site stays stored and shown, and the preview stays open with the reason, never saying it was imported', async () => {
+        // Storage refuses the write that holds the site imported, as it does when the quota is reached;
+        // any other write goes through
+        const set = getChromeMockFunctions().storage.local.set as Mock;
+        const writeToTheFake = set.getMockImplementation();
+        set.mockImplementation((items: Record<string, unknown>) => (JSON.stringify(items).includes('Wiki, renamed')
+          ? Promise.reject(new Error('QUOTA_BYTES quota exceeded'))
+          : writeToTheFake?.(items)));
+        const { showToastMock } = await renderSettings();
+
+        await replaceWithTheRenamedWiki();
+
+        // The save has failed, and Settings says so in its own Notification
+        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error'); });
+        expect(await storedCustomSites()).toEqual([WIKI]);
+        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
+        // The import's reason is in the preview, not in a Notification of its own (My-Prompt-Manager-xcyv)
+        const preview = screen.getByRole('dialog', { name: 'Review Configuration' });
+        expect(await within(preview).findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
+        expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toHaveAccessibleDescription('Failed to import configuration. Please try again.');
+        expect(showToastMock).not.toHaveBeenCalledWith("Couldn't import configuration", expect.anything(), expect.anything());
+        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
+      });
+
+      it('saved: one site for the hostname, the one imported, in one write', async () => {
+        const { showToastMock } = await renderSettings();
+
+        await replaceWithTheRenamedWiki();
+
+        await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+        expect(await screen.findByRole('switch', { name: 'Wiki, renamed' })).toBeInTheDocument();
+        expect(screen.queryByRole('switch', { name: 'Wiki' })).not.toBeInTheDocument();
+        const stored = await storedCustomSites();
+        expect(stored).toHaveLength(1);
+        expect(stored[0]).toMatchObject({ hostname: 'wiki.example.com', displayName: 'Wiki, renamed', enabled: true });
+        expect(siteSettingsWrites()).toHaveLength(1);
+        expect(showToastMock).toHaveBeenCalledWith('Configuration imported', 'success', { sub: 'wiki.example.com' });
+      });
+    });
+
+    // My-Prompt-Manager-v3hk: a Custom site turned on asks Chrome for the origin of its open tabs not
+    // granted yet. Only once it is saved as on: the service worker injects into those tabs after the
+    // grant only for a site it reads as on, and a save that fails leaves the site off
+    describe('a Custom site turned on with its http page open', () => {
+      const MY_AI = { hostname: 'my-ai.example.com', displayName: 'My AI', enabled: false, dateAdded: 1 };
+
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({
+          promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [MY_AI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+        (chromeMock.tabs.query as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+          Promise.resolve(query.url === '*://my-ai.example.com/*' ? [{ id: 9, url: 'http://my-ai.example.com/chat' }] : []));
+        (chromeMock.permissions.contains as Mock).mockResolvedValue(false);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+      });
+
+      it('asks Chrome for the page\'s origin only once the change is saved', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let finishTheWrite: () => void = () => undefined;
+        (chromeMock.storage.local.set as Mock).mockImplementation(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+
+        // The write held would keep the Site settings lock from every later test: released whatever happens
+        try {
+          await renderSettings();
+          await userEvent.click(await screen.findByRole('switch', { name: 'My AI' }));
+          await waitFor(() => {
+            expect(siteSettingsWrites()).toHaveLength(1);
+          });
+          await waitPastTheDebounce();
+          expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+
+          await act(async () => { finishTheWrite(); });
+
+          await waitFor(() => {
+            expect(chromeMock.permissions.request).toHaveBeenCalledWith({ origins: ['http://my-ai.example.com/*'] });
+          });
+        } finally {
+          finishTheWrite();
+        }
+      });
+
+      it('asks Chrome for nothing when the save fails', async () => {
+        const chromeMock = getChromeMockFunctions();
+        const showToastMock = vi.fn();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('quota'));
+
+        await renderSettings(showToastMock);
+        const myAi = await screen.findByRole('switch', { name: 'My AI' });
+        await userEvent.click(myAi);
+
+        await waitFor(() => {
+          expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        });
+        await waitPastTheDebounce();
+        expect(myAi).toHaveAttribute('aria-checked', 'false');
+        expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+      });
+
+      // My-Prompt-Manager-yizu (Codex on #686): the change is applied to what storage holds once it
+      // has the Site settings lock. A site another surface removed meanwhile is not turned on, so
+      // Chrome's prompt would be for a site no longer configured
+      it('asks Chrome for nothing when another surface removed the site before the change had the lock', async () => {
+        const chromeMock = getChromeMockFunctions();
+        // Back to the storage fake of setup.ts, which the beforeEach replaced with a fixed answer: this
+        // change must read what the other surface's removal wrote
+        vi.mocked(chrome.storage.local.get).mockReset();
+        vi.mocked(chrome.storage.local.set).mockReset();
+        await chrome.storage.local.set({
+          [SITE_SETTINGS_KEY]: { enabledSites: ['chatgpt.com'], customSites: [MY_AI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+
+        await renderSettings();
+        const myAi = await screen.findByRole('switch', { name: 'My AI' });
+        const chatGpt = screen.getByRole('switch', { name: 'ChatGPT' });
+
+        // The other surface removes My AI, and holds the Site settings lock until its write
+        const theOtherWrite = pauseWrite(SITE_SETTINGS_KEY);
+        const removed = changeSiteSettings({ type: 'removeCustomSite', hostname: MY_AI.hostname });
+        await theOtherWrite.reached;
+        await userEvent.click(myAi);
+        // The switches wait for this change, which waits for the lock
+        expect(chatGpt).toBeDisabled();
+        theOtherWrite.resume();
+        await act(async () => { await removed; });
+
+        await waitFor(() => {
+          expect(chatGpt).toBeEnabled();
+        });
+        await waitPastTheDebounce();
+        expect(screen.queryByRole('switch', { name: 'My AI' })).not.toBeInTheDocument();
+        const stored = await chrome.storage.local.get(SITE_SETTINGS_KEY);
+        expect(parseSiteSettings(stored[SITE_SETTINGS_KEY]).customSites).toEqual([]);
+        expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+      });
     });
 
     // Review round 1 (Codex): what a storage event showed is newer than a read or a change that was

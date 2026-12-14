@@ -8,6 +8,7 @@ import {
 } from '../types';
 import { ensureStorageAvailable } from '../utils/chromeStorage';
 import * as Logger from '../utils/logger';
+import { isQuotaRefusal } from '../utils/storageQuota';
 import { withUsageHistoryLock } from './usageHistoryLock';
 
 class UsageTrackerError extends Error implements AppError {
@@ -38,9 +39,9 @@ function isRetained(entry: unknown, cutoff: number): entry is UsageEvent {
  * UsageTracker - Singleton service for tracking prompt usage analytics
  *
  * Records usage events when prompts are inserted into AI platforms.
- * Keeps the insertions of the retention period (USAGE_RETENTION_DAYS) and no older ones: each
- * insertion removes the older ones (record), and the service worker removes them at every browser
- * startup and on an extension update (cleanup).
+ * Keeps the insertions of the retention period (USAGE_RETENTION_DAYS). The older ones are removed at
+ * each insertion (record), and at every browser startup and on an extension update, when the service
+ * worker calls cleanup; between those moments an older one can stay in storage.
  * All data stays local in Chrome storage.
  */
 export class UsageTracker {
@@ -214,7 +215,8 @@ export class UsageTracker {
 
     const errorMessage = error instanceof Error ? error.message : String(error);
 
-    if (errorMessage.includes('QUOTA_EXCEEDED')) {
+    // Chrome's own refusal past its quota, as StorageManager reads it (My-Prompt-Manager-khzm)
+    if (isQuotaRefusal(error)) {
       return new UsageTrackerError({
         type: 'STORAGE_QUOTA_EXCEEDED',
         message: 'Storage quota exceeded. Usage history may need to be cleared.',

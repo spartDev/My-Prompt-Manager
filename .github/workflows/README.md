@@ -7,7 +7,7 @@ This directory contains comprehensive CI/CD workflows for the Chrome Extension p
 The pull request checks (`pr-checks.yml`) run:
 - ✅ **TypeScript strict type checking** (`npm run typecheck`)
 - ✅ **Zero tolerance** for linting errors (`npm run lint`)
-- ✅ **All tests must pass** (`npm test`, on each Node version of the job graph below)
+- ✅ **All tests must pass** (on each Node version of the job graph below: `npm run test:coverage` on 22.x, `npm test` on the others, so Vitest runs once per version)
 - ✅ **Coverage threshold** (`npm run test:coverage`, on the one Node version the job graph below gives it)
 - ✅ **Build verification** for Chrome extension (`npm run build`, `npm run package`)
 - ✅ **Playwright end-to-end suite** must pass (`npm run test:e2e`)
@@ -28,23 +28,33 @@ Two gates of `AGENTS.md` ("Done means green") are local only, and CI does not ru
 📦 Dependencies & Setup (setup)
 ├── 📘 TypeScript Type Checking (type-check)          npm run typecheck
 │   ├── 🧹 Code Quality & Linting (lint)              npm run lint
-│   └── 🧪 Test Suite & Coverage (test)               npm test, Node 22.x and 24.x
-│       │                                             (coverage on 22.x)
+│   └── 🧪 Test Suite & Coverage (test)               Node 22.x: npm run test:coverage
+│       │                                             Node 24.x: npm test
 │       └── after type-check, lint and test:
-│           ├── 🏗️ Build Verification (build)         npm run build, npm run package
-│           └── 🎯 End-to-End Tests (e2e)             npm run test:e2e (Playwright, ~25 min)
+│           └── 🏗️ Build Verification (build)         npm run build, npm run package
+├── 🎯 E2E Shard 1/3, 2/3, 3/3 (e2e-shard)            npm run test:e2e -- --shard=i/3, side by
+│   │                                                 side (~5 min each), each uploads its
+│   │                                                 blob report; needs only Setup, so they
+│   │                                                 run beside type check, lint and the
+│   │                                                 unit tests
+│   └── 🎯 End-to-End Tests (e2e)                     merges the 3 blob reports into one HTML
+│                                                     report (playwright-report artifact), fails
+│                                                     unless every shard passed
 └── 🔒 Security & Dependencies (security)             node scripts/audit.mjs (npm audit,
                                                       moderate, minus waivers),
                                                       dependency review, manifest check
 🌈 Workflow Lint (workflow-lint)                      zizmor over .github/workflows; needs
                                                       no Setup, fails on any finding
-✅ Quality Gate Summary (quality-gate)                needs all eight jobs, always runs,
+✅ Quality Gate Summary (quality-gate)                needs every job above but the
+                                                      shards, always runs,
                                                       comments the results on the PR
 ```
 
 The Quality Gate passes only when every one of the eight jobs ends in `success`. A job that is skipped (every job but Workflow Lint is skipped once Setup fails) or cancelled fails the gate. A run cancelled by a newer push fails on a commit that is no longer the head of the PR, so it blocks nothing.
 
-**Security audit.** `node scripts/audit.mjs` runs `npm audit` and fails on any advisory of moderate severity or higher, in the Security & Dependencies job, in `main-deploy.yml` and in `release.yml`. `npm audit` cannot waive one advisory, so an advisory with no patched release would fail every run until upstream ships a fix. The script's `WAIVERS` list names such an advisory, the reason its risk is accepted, and an expiry date; past that date the waiver fails the audit, so the advisory gets looked at again. A waiver marked `devOnly` applies only while `package-lock.json` marks every installation of the vulnerable package `dev`; once a runtime dependency brings the package in, the advisory blocks again. It holds one: GHSA-fc5q-39xc-vjpf, the picomatch ReDoS (picomatch 4.0.7 and earlier, no patched release), until 2027-02-17. picomatch is a dev dependency only and does not ship in the extension.
+**Security audit.** `node scripts/audit.mjs` runs `npm audit` and fails on any advisory of moderate severity or higher, in the Security & Dependencies job, in `main-deploy.yml` and in `release.yml`. `npm audit` cannot waive one advisory, so an advisory with no patched release would fail every run until upstream ships a fix. The script's `WAIVERS` list names such an advisory, the reason its risk is accepted, and an expiry date; past that date the waiver fails the audit, so the advisory gets looked at again. A waiver marked `devOnly` applies only while `package-lock.json` marks every installation of the vulnerable package `dev`; once a runtime dependency brings the package in, the advisory blocks again.
+
+A patched release that lies outside the range a dependency asks for goes in the `overrides` of `package.json` rather than in a waiver, once `npm run build` gives a `dist/` identical to `main`'s. An identical `dist/` shows only that the build still loads the package: one that `npm run dev` alone uses also needs the dev server started and its pages served. `overrides` holds one: css-what 8.1.0, for GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942 and GHSA-9j36-46c5-8qff. css-what comes in through `@crxjs/vite-plugin` 3.0.0, node-html-parser 7.1.0 and css-select 5.2.2, which asks `^6.1.0`. css-what 8 is ESM only: css-select's CommonJS build loads it through Node's `require(esm)`, on by default and without a warning since Node 22.13, older than any Node the `engines` of `package.json` admit. Remove the entry once `@crxjs/vite-plugin` depends on node-html-parser 9.0.20 or later, whose css-select 7 asks css-what `^8`.
 
 **Workflow Lint** runs [zizmor](https://docs.zizmor.sh/) over `.github/workflows` and fails on any finding: a `${{ }}` expression inside a `run:` script, an action not pinned to a commit, a job with more permissions than it uses, a cache read in a release workflow, a checkout that keeps its credentials. The action pins the zizmor release it runs (1.32.0 at v0.8.1), so Renovate's bump of the action is the bump of zizmor. A finding kept on purpose carries `# zizmor: ignore[rule]` and a one-line reason, as a comment on the line zizmor points at or on a line of the step (`release.yml` keeps `softprops/action-gh-release`, `pr-coverage-comment.yml` its `workflow_run` trigger). Locally, with [uv](https://docs.astral.sh/uv/) installed:
 

@@ -1,16 +1,59 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { CHROME_NUMBER_FORMS } from '../../test/helpers/chrome-number-forms';
 import {
   checkQuotaAvailability,
   describeStorageUsage,
   formatBytes,
+  isQuotaRefusal,
   QUOTA_THRESHOLDS,
   storedSize,
   storedSizeWithEntry
 } from '../storageQuota';
 
 describe('StorageQuota Utils', () => {
+  // My-Prompt-Manager-khzm: what chrome.storage.local.set rejects with past QUOTA_BYTES, recorded from an
+  // extension page of the built extension (tests/e2e/storage/chrome-quota-refusal.spec.ts)
+  describe('isQuotaRefusal', () => {
+    it.each([
+      ['Chrome 137 and later (recorded on Google Chrome 158 and Chromium 141)', 'Resource::kQuotaBytes quota exceeded'],
+      ['Chrome 136 and before (recorded on Chromium 133 and 136)', 'QUOTA_BYTES quota exceeded'],
+      // Chrome builds each from "%s quota exceeded": this one is chrome.storage.sync's, never local's
+      ['the quota of one item, in the same form', 'Resource::kQuotaBytesPerItem quota exceeded'],
+      ['the text read before them', 'QUOTA_EXCEEDED'],
+      ['the text read before them, with a reason', 'QUOTA_EXCEEDED: Storage quota exceeded']
+    ])('reads the refusal of %s as a quota refusal', (_from, message) => {
+      expect(isQuotaRefusal(new Error(message))).toBe(true);
+      expect(isQuotaRefusal(message)).toBe(true);
+    });
+
+    it.each([
+      'storage API unavailable',
+      'IO error: 000003.log: Unable to create writable file (ChromeMethodBFE: 9::NewWritableFile::8)',
+      'Prompt with id 1 not found',
+      ''
+    ])('does not read "%s" as a quota refusal', (message) => {
+      expect(isQuotaRefusal(new Error(message))).toBe(false);
+    });
+
+    // Review round 1: Chrome's words inside a message that goes on, as a Category name the user typed
+    it.each([
+      'Category with name "quota exceeded" already exists',
+      'Category with name "QUOTA_EXCEEDED" already exists',
+      'Category "Api Quota Exceeded" is already in the Library',
+      'Resource::kQuotaBytes quota exceeded, then something else'
+    ])('does not read "%s", where Chrome\'s words do not end the message, as a quota refusal', (message) => {
+      expect(isQuotaRefusal(new Error(message))).toBe(false);
+    });
+
+    it('does not read an error with no message as a quota refusal', () => {
+      expect(isQuotaRefusal(undefined)).toBe(false);
+      expect(isQuotaRefusal(null)).toBe(false);
+      expect(isQuotaRefusal({})).toBe(false);
+    });
+  });
+
   describe('checkQuotaAvailability', () => {
     const totalQuota = 5 * 1024 * 1024; // 5MB
 
@@ -79,10 +122,15 @@ describe('StorageQuota Utils', () => {
       expect(storedSize('>&'.repeat(500))).toBe(1002);
     });
 
-    it('counts an integer past 32 bits, such as a timestamp, at the longest form Chrome writes: 5 bytes more', () => {
-      expect(storedSize(1_793_212_345_678)).toBe('1.793212345678e+12'.length);
-      expect(storedSize({ createdAt: -1_793_212_345_678, usageCount: 2_147_483_647, ratio: 1.5 }))
-        .toBe('{"createdAt":-1793212345678,"usageCount":2147483647,"ratio":1.5}'.length + 5);
+    // Chrome writes a number that is not a 32-bit integer as a double: from 10^12 on in exponent form,
+    // with no more digits than it needs, and a whole one below with ".0" after it. Each form is what
+    // Chromium 158 counted from an extension page: tests/e2e/storage/quota-estimates.spec.ts checks the
+    // same table against Chrome (My-Prompt-Manager-7cnp, My-Prompt-Manager-4bam). A timestamp that ends
+    // in zeros is shorter, so storedSize counts each one to the byte, not at its longest form, and the
+    // difference of two counts is exact too
+    it.each(CHROME_NUMBER_FORMS)('counts %d as Chrome writes it, %s', (value, chrome) => {
+      expect(storedSize(value)).toBe(chrome.length);
+      expect(storedSize({ createdAt: value })).toBe(`{"createdAt":${chrome}}`.length);
     });
   });
 
