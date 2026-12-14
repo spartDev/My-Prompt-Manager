@@ -97,6 +97,14 @@ describe('AddCustomSiteForm', () => {
       expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument();
     });
 
+    // A ring of the focus classes, not Chrome's default one (My-Prompt-Manager-4i65), on the form's bg-raised
+    it('draws the focus ring of the project: focus-primary on Add Site, focus-interactive on Cancel', () => {
+      renderForm();
+
+      expect(screen.getByRole('button', { name: 'Add Site' })).toHaveClass('focus-primary');
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('focus-interactive');
+    });
+
     it('does not render custom positioning fields when customSelector is empty', () => {
       renderForm();
 
@@ -1008,7 +1016,7 @@ describe('AddCustomSiteForm', () => {
       expect(addSite).toHaveFocus();
       expect(addSite.querySelector('.animate-spin')).toBeInTheDocument();
       expect(addSite.querySelector('.animate-spin')).toHaveAttribute('aria-hidden', 'true');
-      expect(addSite).toHaveClass('cursor-wait', 'bg-accent');
+      expect(addSite).toHaveClass('cursor-wait', 'bg-accent', 'focus-primary');
       expect(addSite).not.toHaveClass('hover:bg-accent-hover');
       expect(addSite.className).not.toMatch(/opacity/);
 

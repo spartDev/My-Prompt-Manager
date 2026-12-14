@@ -31,8 +31,8 @@
  * - With the keyboard, a filled button draws its focus ring in place of its edge, read from the pixels:
  *   Create it the ring of focus-primary, 2px wide and 2px off it, in Highlight; Undo a 2px outline in
  *   Highlight on the button, where its ring-2 is outside forced colors; the import's Preview
- *   Configuration, which has no focus class, Chrome's own ring (outline-style auto), 2px across its
- *   edge in Highlight. At rest, Preview Configuration shows its edge.
+ *   Configuration the ring of focus-primary too, as Create it (My-Prompt-Manager-4i65: it had no focus
+ *   class, and drew Chrome's own ring). At rest, Preview Configuration shows its edge.
  * - With the keyboard but without :focus-visible, a Notification's action shows its edge, as at rest:
  *   the Welcome's Try again, clicked with the store full and refused again, the next Notification's Try
  *   again, which the app gives the keyboard after that click; and Undo, pressed with the mouse and let
@@ -562,7 +562,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
 
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of SURFACES) {
-      test(`Create it (focus-primary), a Notification's Undo and the import's Preview Configuration (Chrome's own ring) (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+      test(`Create it (focus-primary), a Notification's Undo and the import's Preview Configuration (focus-primary) (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
         await page.clock.install();
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
         await open(page, extensionId, surface);
@@ -595,7 +595,8 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await shoot(page, 'undo-keyboard', surface, theme, true);
         await page.clock.resume();
 
-        // Preview Configuration, which has no focus class: Chrome's own ring with the keyboard, its edge at rest
+        // Preview Configuration: focus-primary's ring with the keyboard, 2px off the button, in Highlight, drawn
+        // whole, as Create it (My-Prompt-Manager-4i65); its edge at rest
         await page.getByTestId('tab-settings').click();
         const sites = page.getByRole('region', { name: 'AI sites' });
         await sites.getByRole('button', { name: /Add a custom site/ }).click();
@@ -607,7 +608,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await keyTo(page, preview);
         await preview.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
         const previewLabel = `Preview Configuration (${surface.name}, ${theme} palette)`;
-        await expectOwnRing(page, preview, palette, `${previewLabel} with the keyboard`);
+        await expectHighlightRing(page, preview, { width: 2, reach: 4 }, palette, `${previewLabel} with the keyboard`);
         await shoot(page, 'preview-keyboard', surface, theme, true);
 
         await preview.blur();

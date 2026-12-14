@@ -641,7 +641,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             }}
             aria-disabled={adding ? true : undefined}
             aria-describedby={besideAddSite ? refusalId : undefined}
-            className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg transition-colors ${
+            className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg transition-colors focus-primary ${
               adding ? 'cursor-wait' : 'hover:bg-accent-hover'
             }`}
           >
@@ -660,7 +660,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
               onCancel();
             }}
             aria-disabled={adding ? true : undefined}
-            className={`text-sm text-secondary underline transition-colors ${adding ? 'cursor-wait' : 'hover:text-primary'}`}
+            className={`text-sm text-secondary underline transition-colors focus-interactive ${adding ? 'cursor-wait' : 'hover:text-primary'}`}
           >
             Cancel
           </button>
