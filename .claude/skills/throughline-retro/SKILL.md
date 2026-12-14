@@ -81,6 +81,7 @@ Alan runs it before each report:
 
    Never write a dated copy.
 5. At the same time, prune Alan's other `alan-*` memories:
-   - forget one that is done (`bd forget <key>`): a lesson whose exit condition is met, or a rule now written in `.claude/agents/alan.md`. Never forget `alan-status`, the handoff to the next session, nor a memory that holds an owner's rule not yet in `.claude/agents/alan.md`;
-   - merge two that overlap into one.
+   - forget one that is done (`bd forget <key>`): a lesson whose exit condition is met, or a rule now written in `.claude/agents/alan.md`;
+   - merge two that overlap into one;
+   - never forget nor merge `alan-status`, the handoff to the next session, nor a memory that holds an owner's rule not yet in `.claude/agents/alan.md`.
 6. End the report with `**Rétro** : <what moved, the lesson, the change>` in one line. A change that would alter a rule of `.claude/agents/alan.md` (review rounds, merge conditions, the agent limit) goes to the owner as a question instead.
