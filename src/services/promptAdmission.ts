@@ -610,7 +610,9 @@ export function admitRestored(
  * Restore (Backup), the Category a Prompt names: a Backup names it by exact name, but the
  * Library may spell it differently (`Work` for a Backup's `work`), because Category names are
  * unique ignoring case. Returns the stored spelling when the name, once admitted, equals a
- * stored Category's name ignoring case and none exactly; otherwise the name unchanged. It never
+ * stored Category's name ignoring case and none exactly; otherwise the name unchanged. The default
+ * Category counts as stored when it is not, as every Library has it (getCategories writes it when it
+ * is missing): `uncategorized` is spelled Uncategorized, never a Category of its own beside it. It never
  * invents a Category, and a name that would be refused is left for the route to refuse.
  * `storedCategories` is the raw stored value, so reading it never writes.
  */
@@ -621,9 +623,11 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
   }
 
   const admitted = admission.text.category;
-  const storedNames = Array.isArray(storedCategories)
+  const stored = Array.isArray(storedCategories)
     ? storedCategories.flatMap((entry: unknown) => (isRecord(entry) && typeof entry.name === 'string' ? [entry.name] : []))
     : [];
+  // After the stored names: a name an earlier Release left beside it ignoring case keeps its Prompts
+  const storedNames = stored.includes(DEFAULT_CATEGORY) ? stored : [...stored, DEFAULT_CATEGORY];
   if (storedNames.includes(admitted)) {
     return name;
   }

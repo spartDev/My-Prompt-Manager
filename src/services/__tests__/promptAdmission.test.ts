@@ -689,6 +689,15 @@ describe('matchStoredCategory (a restored Prompt takes the stored spelling of it
     expect(matchStoredCategory('   ', stored)).toBe('   ');
     expect(matchStoredCategory('work', undefined)).toBe('work');
   });
+
+  // Found by the property in storage.backup.property.test.ts: restored into a Library that had not yet
+  // written its default Category, a Prompt of UncategorizeD made a Category of that name beside it
+  it('spells the default Category as the Library does when it is not stored yet, ignoring case', () => {
+    expect(matchStoredCategory('UncategorizeD', undefined)).toBe(DEFAULT_CATEGORY);
+    expect(matchStoredCategory(' uncategorized\u{200B}', [{ id: 'c1', name: 'Work' }])).toBe(DEFAULT_CATEGORY);
+    // A name an earlier Release left beside it ignoring case keeps its Prompts
+    expect(matchStoredCategory('UNCATEGORIZED', [{ id: 'c1', name: 'uncategorized' }])).toBe('uncategorized');
+  });
 });
 
 // My-Prompt-Manager-1d9p: the upgrade pass keeps a stored name, cleaned, or merges its Category into

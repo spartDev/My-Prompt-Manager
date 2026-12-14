@@ -1182,7 +1182,7 @@ At the same two moments the service worker calls `upgradeStoredSiteSettings()` (
 
 DOMPurify is not applied to Prompt text on write, on read, on insertion or on display (the search highlight in `PromptCard` splits the stored title around matches and React renders every part as text). One narrow role remains:
 
-- **Configuration security** (`src/utils/configurationSecurity.ts`): text fields of custom site configurations, which can arrive through shared configuration codes, are sanitized with no tags or attributes allowed.
+- **Configuration security** (`src/utils/configurationSecurity.ts`): text fields of custom site configurations, which can arrive through shared configuration codes, are sanitized with no tags or attributes allowed, trimmed, cut to the field's length (80 characters for the display name, 160 for the description) and trimmed again, and a description that comes out empty is none. Cleaning text twice gives what cleaning it once gave, so a configuration code gives back the configuration it carried, which its decoding cleans again (My-Prompt-Manager-aac8).
 
 ### Security Best Practices
 

@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useRef } from 'react';
+import { useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useModalFocus } from '../../hooks/useModalFocus';
@@ -13,7 +13,24 @@ interface ConfigurationPreviewProps {
   existingDisplayName?: string;
   onClose: () => void;
   onConfirm: () => void;
+  /**
+   * The import is busy: Chrome asks for the site, then it is saved. Replace & Import (or Import
+   * Configuration) shows "Importing...", and every control waits with it (My-Prompt-Manager-d24h)
+   */
   isProcessing?: boolean;
+  /**
+   * Another request to Chrome is open, Add Site's: Replace & Import waits for it without a spinner, so
+   * Chrome is not asked a second time (My-Prompt-Manager-d24h)
+   */
+  waiting?: boolean;
+  /**
+   * Why the last import failed, Chrome refusing the site or the save failing. It shows here, beside the
+   * button it describes, whatever the Notifications setting: under this modal a Notification or an alert
+   * of the page is hidden (My-Prompt-Manager-xcyv)
+   */
+  error?: string | null;
+  /** Counts the failures, so that each one puts a new alert in the page, which a screen reader announces */
+  errorKey?: number;
 }
 
 const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
@@ -24,14 +41,29 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   existingDisplayName,
   onClose,
   onConfirm,
-  isProcessing = false
+  isProcessing = false,
+  waiting = false,
+  error = null,
+  errorKey = 0
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const errorId = useId();
+
+  // While the import is busy, the Loading State of docs/DESIGN_GUIDELINES.md: Close, Cancel, the
+  // backdrop and Escape wait with Replace & Import, which keeps the keyboard; none is disabled, since
+  // Chrome takes the keyboard from a disabled button and Enter then left it on the page
+  // (My-Prompt-Manager-d24h)
+  const close = () => {
+    if (!isProcessing) {
+      onClose();
+    }
+  };
+  const confirmWaits = isProcessing || waiting;
 
   // Close, the safe choice, takes the focus first; Tab and Shift+Tab wrap inside, Escape closes,
   // and the focus goes back to Preview Configuration when the dialog closes
-  useModalFocus({ isOpen: isOpen && config !== null, onClose, containerRef: modalRef, initialFocusRef: closeButtonRef });
+  useModalFocus({ isOpen: isOpen && config !== null, onClose: close, containerRef: modalRef, initialFocusRef: closeButtonRef });
 
   if (!isOpen || !config) {
     return null;
@@ -44,14 +76,16 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
       aria-modal="true"
       aria-labelledby="configuration-preview-title"
     >
-      <div className="absolute inset-0 bg-backdrop backdrop-blur-sm" aria-hidden="true" onClick={onClose}></div>
+      <div className={`absolute inset-0 bg-backdrop backdrop-blur-sm ${isProcessing ? 'cursor-wait' : ''}`} aria-hidden="true" onClick={close}></div>
+      {/* A column no taller than the view: the content scrolls, so the footer and the reason beside its
+          button stay in view */}
       <div
         ref={modalRef}
         tabIndex={-1}
-        className="relative max-w-lg w-full bg-raised rounded-2xl shadow-2xl border border-default overflow-hidden focus:outline-none"
+        className="relative flex flex-col max-h-full max-w-lg w-full bg-raised rounded-2xl shadow-2xl border border-default overflow-hidden focus:outline-none"
       >
         {/* Header */}
-        <div className="bg-card border-b border-default px-6 py-4">
+        <div className="shrink-0 bg-card border-b border-default px-6 py-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-accent-subtle text-accent">
@@ -71,8 +105,9 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
             <button
               ref={closeButtonRef}
               type="button"
-              onClick={onClose}
-              className="text-tertiary hover:text-primary transition-colors"
+              onClick={close}
+              aria-disabled={isProcessing ? true : undefined}
+              className={`text-tertiary transition-colors focus-interactive ${isProcessing ? 'cursor-wait' : 'hover:text-primary'}`}
               aria-label="Close preview"
               data-testid="close-modal"
             >
@@ -84,7 +119,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
         </div>
 
         {/* Content */}
-        <div className="px-6 py-5 space-y-4 max-h-[calc(100vh-16rem)] overflow-y-auto">
+        <div className="min-h-0 px-6 py-5 space-y-4 overflow-y-auto">
 
           {/* Site Information Card */}
           <div className="bg-card border border-default rounded-lg p-4">
@@ -173,22 +208,43 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="bg-card border-t border-default px-6 py-4">
+        <div className="shrink-0 bg-card border-t border-default px-6 py-4">
+          {/* Why the import failed: an alert beside the button it describes, in Add Site's danger box */}
+          {error && (
+            <div key={errorKey} id={errorId} role="alert" className="mb-3 p-3 bg-danger-subtle border border-danger rounded-lg">
+              <p className="text-sm text-danger">{error}</p>
+            </div>
+          )}
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
             <button
               type="button"
-              onClick={onClose}
-              disabled={isProcessing}
-              className="px-4 py-2 text-sm font-medium rounded-lg border border-strong bg-card text-secondary hover:bg-muted focus-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              onClick={close}
+              aria-disabled={isProcessing ? true : undefined}
+              className={`px-4 py-2 text-sm font-medium rounded-lg border border-strong bg-card text-secondary focus-secondary transition-colors ${
+                isProcessing ? 'cursor-wait' : 'hover:bg-muted'
+              }`}
             >
               Cancel
             </button>
+            {/* Busy, or waiting for Add Site's request, it keeps the keyboard at full strength, with no
+                hover change, and a press does nothing */}
             <button
               type="button"
-              onClick={onConfirm}
-              disabled={isProcessing}
-              className="px-5 py-2 text-sm font-semibold rounded-lg bg-accent text-on-accent hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              onClick={() => {
+                if (!confirmWaits) {
+                  onConfirm();
+                }
+              }}
+              aria-disabled={confirmWaits ? true : undefined}
+              aria-describedby={error ? errorId : undefined}
+              className={`flex items-center justify-center gap-2 px-5 py-2 text-sm font-semibold rounded-lg bg-accent text-on-accent transition-colors focus-primary ${
+                confirmWaits ? 'cursor-wait' : 'hover:bg-accent-hover'
+              }`}
             >
+              {/* The spinner of the Loading State, in the label's color and not read out */}
+              {isProcessing && (
+                <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+              )}
               {isProcessing ? 'Importing...' : duplicate ? 'Replace & Import' : 'Import Configuration'}
             </button>
           </div>

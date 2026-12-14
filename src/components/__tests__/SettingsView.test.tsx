@@ -735,39 +735,77 @@ describe('SettingsView', () => {
 
     // Import Configuration waits for the same save (handleConfirmImport): one that fails keeps the preview
     // open and says so, where the save it never saw failing said "Configuration imported" and closed it
-    // (DESIGN_GUIDELINES, Text Input with Error)
+    // (DESIGN_GUIDELINES, Text Input with Error). On the storage fake itself, so that what is stored is
+    // what storage holds: My-Prompt-Manager-kgro, Replace & Import removed the site of the same hostname
+    // in a write of its own before the add, and an add that failed lost it
     describe('a configuration code that replaces a custom site, Chrome granting it', () => {
       const WIKI = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
 
-      beforeEach(() => {
+      const storedCustomSites = async () =>
+        parseSiteSettings((await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY]).customSites;
+
+      beforeEach(async () => {
         const chromeMock = getChromeMockFunctions();
-        (chromeMock.storage.local.get as Mock).mockResolvedValue({
+        // Back to the storage fake of src/test/setup.ts, which the outer beforeEach mocked
+        (chromeMock.storage.local.get as Mock).mockReset();
+        (chromeMock.storage.local.set as Mock).mockReset();
+        await chrome.storage.local.set({
           promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [WIKI] },
           interfaceMode: 'popup',
           settings: DEFAULT_SETTINGS
         });
+        (chromeMock.storage.local.set as Mock).mockClear();
         (chromeMock.tabs.query as Mock).mockResolvedValue([]);
         (chromeMock.permissions.request as Mock).mockResolvedValue(true);
         (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
       });
 
-      it('cannot be saved: Replace & Import keeps the preview open and says the import failed, never that it was imported', async () => {
-        const chromeMock = getChromeMockFunctions();
-        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
-        const { showToastMock } = await renderSettings();
-
+      const replaceWithTheRenamedWiki = async () => {
         await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
         await userEvent.click(screen.getByRole('button', { name: /Import Configuration/ }));
         await userEvent.click(screen.getByLabelText('Encoded configuration string'));
         await userEvent.paste(await ConfigurationEncoder.encode({ ...WIKI, displayName: 'Wiki, renamed' }));
         await userEvent.click(screen.getByRole('button', { name: 'Preview Configuration' }));
         await userEvent.click(await screen.findByRole('button', { name: 'Replace & Import' }));
+      };
 
-        expect(await screen.findByText('Failed to import configuration. Please try again.')).toBeInTheDocument();
-        expect(showToastMock).toHaveBeenCalledWith("Couldn't import configuration", 'error', { sub: 'Please try again.' });
-        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
-        expect(screen.getByRole('button', { name: 'Replace & Import' })).toBeInTheDocument();
+      it('cannot be saved: the previous site stays stored and shown, and the preview stays open with the reason, never saying it was imported', async () => {
+        // Storage refuses the write that holds the site imported, as it does when the quota is reached;
+        // any other write goes through
+        const set = getChromeMockFunctions().storage.local.set as Mock;
+        const writeToTheFake = set.getMockImplementation();
+        set.mockImplementation((items: Record<string, unknown>) => (JSON.stringify(items).includes('Wiki, renamed')
+          ? Promise.reject(new Error('QUOTA_BYTES quota exceeded'))
+          : writeToTheFake?.(items)));
+        const { showToastMock } = await renderSettings();
+
+        await replaceWithTheRenamedWiki();
+
+        // The save has failed, and Settings says so in its own Notification
+        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error'); });
+        expect(await storedCustomSites()).toEqual([WIKI]);
         expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
+        // The import's reason is in the preview, not in a Notification of its own (My-Prompt-Manager-xcyv)
+        const preview = screen.getByRole('dialog', { name: 'Review Configuration' });
+        expect(await within(preview).findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
+        expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toHaveAccessibleDescription('Failed to import configuration. Please try again.');
+        expect(showToastMock).not.toHaveBeenCalledWith("Couldn't import configuration", expect.anything(), expect.anything());
+        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
+      });
+
+      it('saved: one site for the hostname, the one imported, in one write', async () => {
+        const { showToastMock } = await renderSettings();
+
+        await replaceWithTheRenamedWiki();
+
+        await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+        expect(await screen.findByRole('switch', { name: 'Wiki, renamed' })).toBeInTheDocument();
+        expect(screen.queryByRole('switch', { name: 'Wiki' })).not.toBeInTheDocument();
+        const stored = await storedCustomSites();
+        expect(stored).toHaveLength(1);
+        expect(stored[0]).toMatchObject({ hostname: 'wiki.example.com', displayName: 'Wiki, renamed', enabled: true });
+        expect(siteSettingsWrites()).toHaveLength(1);
+        expect(showToastMock).toHaveBeenCalledWith('Configuration imported', 'success', { sub: 'wiki.example.com' });
       });
     });
 
