@@ -1181,7 +1181,7 @@ test.describe('Busy buttons that keep the keyboard', () => {
 
         await releaseTheHeldWrite(page);
 
-        // Saved in the Category created, which its chip chose
+        // Let go: the editor leaves with its Notification, the Prompt saved in the Category created
         await expect(page.getByTestId('toast')).toContainText('Prompt created');
         await editor.expectClosed();
         const saved = (await storage.getPrompts()).find((prompt) => prompt.title === 'Weekly report');

@@ -18,10 +18,11 @@ export interface CategoryChipsProps {
   onCreateCategory?: (category: { name: string; color: string }) => Promise<Category>;
   /**
    * Told as the new Category row starts a create, with its outcome as the row shows it: the Category
-   * created, once its chip is chosen and the row closed; null once its refusal shows with the idle
-   * Add, or as soon as these chips leave before the create ends (the editor's other mode, a Share code
-   * cleared or no longer opening), since a row gone chooses no chip. The editor's save waits for it
-   * (My-Prompt-Manager-i5wa). Never rejects
+   * chosen once it is created and the row closed, which is the Category created, or the chip the user
+   * picked while it was created, their last choice (My-Prompt-Manager-n0fr); null once its refusal
+   * shows with the idle Add, or as soon as these chips leave before the create ends (the editor's other
+   * mode, a Share code cleared or no longer opening), since a row gone chooses no chip. The editor's
+   * save waits for it, then writes that Category (My-Prompt-Manager-i5wa). Never rejects
    */
   onCreating?: (outcome: Promise<Category | null>) => void;
   /**
@@ -66,7 +67,8 @@ const PlusIcon: FC<{ className?: string }> = ({ className = 'w-3.5 h-3.5' }) => 
 
 /**
  * The Category of a Prompt, chosen among chips: a WAI-ARIA radio group (exactly one Category per
- * Prompt), followed by "New category", which creates one in place and chooses it.
+ * Prompt), followed by "New category", which creates one in place and chooses it, unless the user
+ * picked a chip while it was created: their last choice wins (My-Prompt-Manager-n0fr).
  */
 const CategoryChips: FC<CategoryChipsProps> = ({
   label,
@@ -91,36 +93,50 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   // The row waits while its own create runs (My-Prompt-Manager-3c3i) and while the editor saves
   const rowWaits = locked || creating;
 
+  // The chips stay live while the row creates its Category: the last chip the user picks meanwhile is
+  // their last choice, which the Category created does not override (My-Prompt-Manager-n0fr)
+  const pickedWhileCreating = useRef<Category | null>(null);
   const selectedIndex = categories.findIndex(category => category.name === value);
   const { getRadioProps, radios } = useRadioGroup({
     options: categories,
     selectedIndex,
-    onSelect: (category) => { onChange(category.name); },
+    onSelect: (category) => {
+      pickedWhileCreating.current = category;
+      onChange(category.name);
+    },
     locked
   });
 
   const newColor = PRESET_COLORS[colorIndex];
 
-  // The row opens on request, so its name field takes the keyboard
+  // The row opens on request: its name takes the keyboard in the commit that shows the row, as New
+  // category, which had it, leaves (When the control with the keyboard leaves, My-Prompt-Manager-vc2r)
   const nameRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (adding) { nameRef.current?.focus(); }
   }, [adding]);
 
-  // The row its create closes hands the keyboard it has to the chip of the Category created, chosen, in
-  // the commit that shows that chip (When the control with the keyboard leaves, My-Prompt-Manager-3c3i).
-  // A keyboard the user has moved out of the row since stays where it is
+  // The row that closes hands the keyboard it has on, in the commit that closes it (When the control
+  // with the keyboard leaves): closed by its create, to the chip chosen, the Category created or the
+  // chip picked meanwhile, once that chip shows (My-Prompt-Manager-3c3i, My-Prompt-Manager-n0fr); by
+  // Cancel or Escape, to New category, back in its place (My-Prompt-Manager-vc2r). A keyboard the user
+  // has moved out of the row since stays where it is
   const rowRef = useRef<HTMLDivElement>(null);
-  const landOn = useRef<string | null>(null);
+  const newCategoryRef = useRef<HTMLButtonElement>(null);
+  const landOn = useRef<{ chip: string } | 'new category' | null>(null);
   useLayoutEffect(() => {
-    const name = landOn.current;
-    if (name === null || adding) { return; }
-    const index = categories.findIndex(category => category.name === name);
-    if (index < 0) { return; }
+    const landing = landOn.current;
+    if (landing === null || adding) { return; }
+    let target: HTMLElement | null | undefined = newCategoryRef.current;
+    if (landing !== 'new category') {
+      const index = categories.findIndex(category => category.name === landing.chip);
+      if (index < 0) { return; }
+      target = radios.current[index];
+    }
     landOn.current = null;
     const active = document.activeElement;
     if (active === null || active === document.body || !active.isConnected) {
-      radios.current[index]?.focus();
+      target?.focus();
     }
   });
 
@@ -136,7 +152,9 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     setAdding(true);
   };
 
+  // Cancel and Escape: the keyboard the row has goes to New category
   const closeAdd = () => {
+    if (rowRef.current?.contains(document.activeElement)) { landOn.current = 'new category'; }
     setAdding(false);
     setCreateError(null);
   };
@@ -149,6 +167,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     }
     setCreateError(null);
     void runCreate(async () => {
+      pickedWhileCreating.current = null;
       let tell: (outcome: Category | null) => void = () => undefined;
       onCreating?.(new Promise<Category | null>((resolve) => { tell = resolve; }));
       let gone = false;
@@ -159,11 +178,13 @@ const CategoryChips: FC<CategoryChipsProps> = ({
       try {
         const created = await onCreateCategory({ name: newName, color: newColor.value });
         if (gone) { return undefined; }
-        if (rowRef.current?.contains(document.activeElement)) { landOn.current = created.name; }
-        onChange(created.name);
+        // The user's last choice: a chip picked while the Category was created, else the Category created
+        const chosen = pickedWhileCreating.current ?? created;
+        if (rowRef.current?.contains(document.activeElement)) { landOn.current = { chip: chosen.name }; }
+        if (chosen === created) { onChange(created.name); }
         setAdding(false);
         setNewName('');
-        tell(created);
+        tell(chosen);
         return undefined;
       } catch (err) {
         const reason = (err as Error).message || 'Failed to create category';
@@ -229,6 +250,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
 
         {onCreateCategory && !adding && (
           <button
+            ref={newCategoryRef}
             type="button"
             onClick={() => { if (!locked) { openAdd(); } }}
             aria-disabled={locked ? true : undefined}
