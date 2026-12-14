@@ -374,7 +374,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
-  // Undo of a deletion: the Category comes back with its Prompts. Undo leaves with its Notification as
+  // Undo of a deletion: the Category comes back with its Prompts, or, where the Undo merges it into the
+  // Category that holds its name, its Prompts go there (My-Prompt-Manager-7aim; the landing on a merge
+  // is My-Prompt-Manager-yqhd). Undo leaves with its Notification as
   // it is pressed, so the keyboard it had is asked where it goes, in the commit that removes it: the
   // landing of the screen on display, below (My-Prompt-Manager-zqfe). Over a Category sheet or the
   // storage warning, which keep Tab inside so the pointer reached Undo, it goes back into the dialog
