@@ -58,19 +58,127 @@ const HIDDEN_CHARACTERS =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the purpose of this pattern
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
-const BLACK_FLAG = '\u{1F3F4}';
+/** Unicode tag characters (a way to hide text) */
+const TAG_CHARACTER = /[\u{E0000}-\u{E007F}]/u;
 
 /**
- * Unicode tag characters (a way to hide text), except inside the three flag emoji
- * that are built from them: England (gbeng), Scotland (gbsct) and Wales (gbwls).
+ * The three flag emoji built from tag characters, whose tag characters are kept: England (gbeng),
+ * Scotland (gbsct) and Wales (gbwls). Each is 14 code units: the black flag and six tag characters.
  */
-const TAG_CHARACTERS =
-  /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}|[\u{E0000}-\u{E007F}]/gu;
+const FLAGS: readonly string[] = [
+  '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+  '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}',
+  '\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}'
+];
+const FLAG_UNITS = 14;
 
+/** A tag character is U+DB40 followed by a low half from U+DC00 to U+DC7F */
+const TAG_HIGH_HALF = 0xdb40;
+const isTagLowHalf = (unit: number): boolean => unit >= 0xdc00 && unit <= 0xdc7f;
+
+/**
+ * Removes the tag characters that are not inside one of the three flags until none is left: exactly the
+ * text that one pass removing them, repeated until the text stops changing, gives (My-Prompt-Manager-jqca).
+ *
+ * Removing a tag character joins the units on each side of it, and a lone U+DB40 joined to a lone low half
+ * from U+DC00 to U+DC7F is another tag character: one pass over '\uDB40' + U+E0001 + '\uDC69' leaves
+ * U+E0069. Why only the joins are looked at again: after the first pass, every tag character outside a
+ * flag is one that a removal joined, so each later pass looks only where the pass before joined two units.
+ * A nest n levels deep costs n small steps, not n passes over the whole text, which on a crafted Backup or
+ * Share code would freeze the popup for seconds to minutes. `before` and `after` chain the units still in
+ * the text, so a join finds its two units however much was removed between them. Each pass decides which
+ * tag characters are in a flag on the text as it was before it, as one replacement over the text does.
+ */
+function removeTagCharacters(text: string): string {
+  if (!TAG_CHARACTER.test(text)) {
+    return text;
+  }
+
+  const end = text.length;
+  const before = new Int32Array(end);
+  const after = new Int32Array(end);
+  for (let at = 0; at < end; at++) {
+    before[at] = at - 1;
+    after[at] = at + 1;
+  }
+  const removed = new Uint8Array(end);
+
+  const isTagAt = (high: number): boolean =>
+    high >= 0 && text.charCodeAt(high) === TAG_HIGH_HALF && after[high] < end && isTagLowHalf(text.charCodeAt(after[high]));
+
+  // A flag is the black flag then six tag characters: walk back over tag characters to a black flag, and
+  // read the flag from there
+  const inFlag = (high: number): boolean => {
+    let start = high;
+    for (let place = 1; place <= 6; place++) {
+      const second = before[start];
+      start = second >= 0 ? before[second] : -1;
+      if (start < 0) {
+        return false;
+      }
+      // U+1F3F4, the black flag
+      if (text.charCodeAt(start) === 0xd83c && text.charCodeAt(second) === 0xdff4) {
+        let units = '';
+        for (let at = start; at < end && units.length < FLAG_UNITS; at = after[at]) {
+          units += text[at];
+        }
+        return FLAGS.includes(units);
+      }
+      if (!isTagAt(start)) {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  // The first pass looks at every tag character, by the index of its high half
+  let tags: number[] = [];
+  for (let at = 0; at < end - 1; at++) {
+    if (isTagAt(at)) {
+      tags.push(at);
+    }
+  }
+
+  while (tags.length > 0) {
+    const removing = tags.filter((high) => !inFlag(high));
+    const joins: number[] = [];
+    // In index order, the unit before each removal stays in the text: it marks the join
+    for (const high of removing) {
+      const left = before[high];
+      const right = after[after[high]];
+      removed[high] = 1;
+      removed[after[high]] = 1;
+      if (left >= 0) {
+        after[left] = right;
+      }
+      if (right < end) {
+        before[right] = left;
+      }
+      // Tag characters side by side make one join
+      if (joins.at(-1) !== left) {
+        joins.push(left);
+      }
+    }
+    tags = joins.filter(isTagAt);
+  }
+
+  let kept = '';
+  let run = 0;
+  for (let at = 0; at < end; at++) {
+    if (removed[at] === 1) {
+      kept += text.slice(run, at);
+      run = at + 1;
+    }
+  }
+  return kept + text.slice(run);
+}
+
+/**
+ * The Hidden characters below U+FFFF first: removing them can join two lone halves into a tag character,
+ * removed next. Removing a tag character joins only halves, so it never makes one of the others.
+ */
 function removeHiddenCharacters(text: string): string {
-  return text
-    .replace(HIDDEN_CHARACTERS, '')
-    .replace(TAG_CHARACTERS, (match) => (match.startsWith(BLACK_FLAG) ? match : ''));
+  return removeTagCharacters(text.replace(HIDDEN_CHARACTERS, ''));
 }
 
 /** Title and category are labels and are trimmed; content is never trimmed. */
