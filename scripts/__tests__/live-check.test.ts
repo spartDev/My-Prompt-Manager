@@ -373,6 +373,26 @@ describe('ScriptTabs: an interrupted run (--cdp)', () => {
     await stopping;
     expect(late.close).toHaveBeenCalled();
   });
+
+  it('ends the stop only once the browser has closed a tab it gave after the stop began', async () => {
+    let open = (_page: Page): void => undefined;
+    let closeEnds = (): void => undefined;
+    const late = { close: vi.fn(() => new Promise<void>((resolve) => { closeEnds = resolve; })) } as unknown as Page;
+    const context = { newPage: () => new Promise<Page>((resolve) => { open = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    const opening = tabs.open(context).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    let stopped = false;
+    void tabs.stop().then(() => { stopped = true; });
+
+    open(late);
+    await vi.waitFor(() => { expect(late.close).toHaveBeenCalledTimes(1); });
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect(stopped).toBe(false);
+
+    closeEnds();
+    await vi.waitFor(() => { expect(stopped).toBe(true); });
+    await expect(opening).resolves.toBe('interrupted: no tab opened');
+  });
 });
 
 describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cdp run', () => {
@@ -769,7 +789,7 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
   it.each([
     ['the stop\'s own', false],
     ['the case\'s own, begun once the case ended', true]
-  ] as const)('says at the deadline that the script\'s tabs may still be open while %s close of a tab has not ended', async (_origin, closedByCase) => {
+  ] as const)('says at the deadline that the script\'s tabs may still be open while the close of a tab has not ended: %s', async (_origin, closedByCase) => {
     vi.useFakeTimers();
     const events: string[] = [];
     // The keys end and the field is emptied, but the browser never closes the tab
@@ -843,6 +863,33 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     answer(late);
     await expect(opened).resolves.toBe('interrupted: no tab opened');
     expect(late.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('says at the deadline that the script\'s tabs may still be open when a tab given after it is closed, but the browser never ends that close', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    let answer = (_page: Page): void => undefined;
+    const late = { close: vi.fn(() => new Promise<void>(() => undefined)) } as unknown as Page;
+    const context = { newPage: () => new Promise<Page>((resolve) => { answer = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    // Never settles: the tab's close never ends
+    void tabs.open(context).catch(() => undefined);
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    // The browser gives the tab within DEADLINE_CLOSE_MS: the script closes it, and the close never ends
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + 500);
+    answer(late);
+    await vi.advanceTimersByTimeAsync(DEADLINE_CLOSE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(late.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
   });
 });
 
