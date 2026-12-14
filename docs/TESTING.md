@@ -70,7 +70,7 @@ What the test cleans up itself:
 
 | File | Use |
 |------|-----|
-| `src/test/builders/index.ts` | `buildPrompt()` and `buildCategory()`: test data with defaults |
+| `src/test/builders/index.ts` | `buildPrompt()` and `buildCategory()`: test data with defaults; `buildDeletedCategory()`: a `DeletedCategory` for a mocked `StorageManager`'s `deleteCategory` to resolve to. The type is nominal, and outside the tests only `deleteCategory` makes one; this builder makes one too, by a cast, for the tests whose `StorageManager` is mocked (a test of the storage takes the one `deleteCategory` resolves to) |
 | `src/test/helpers/hostile-text.ts` | `HOSTILE_TEXTS` and `expectNoMarkupIn`: prove Prompt text stays text wherever it is shown or inserted (Verbatim, ADR-001) |
 | `src/test/helpers/chrome-number-forms.ts` | `CHROME_NUMBER_FORMS`: numbers and the form Chrome writes each one in; the unit test of `storedSize` checks the forms, and `tests/e2e/storage/quota-estimates.spec.ts` checks the numbers against Chrome's own count |
 | `src/test/helpers/category-names.ts` | `NEAR_MISS_CATEGORY_NAMES`: Category names a Library can hold side by side that an inexact match would confuse (prefix, suffix, case, accent, Unicode form, inner spaces, a zero-width non-joiner or joiner, a colon, a hyphen, a dot a regular expression reads as any character, `category:` inside a name); prove a Category is found by its exact name |

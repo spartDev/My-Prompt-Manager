@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
+import { buildDeletedCategory } from '../../test/builders';
 import { getChromeMock, getMockPromptManager, getMockStorageManager } from '../../test/mocks';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
-import type { AppError, Category, DeletedCategory, Prompt } from '../../types';
+import type { AppError, Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
   { id: 'default', name: 'Uncategorized', color: '#888888' },
@@ -256,7 +257,7 @@ describe('App prompt workflows', () => {
   it('keeps the Library filter at hand while the Undo of a deleted Category is written, from the Library: a pill pressed meanwhile changes the filter, and the Category comes back as before', async () => {
     const storageMock = getMockStorageManager();
     const work = defaultCategories[1];
-    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] };
+    const deleted = buildDeletedCategory(work, { movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] });
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
     vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
     let finishRestore: () => void = () => undefined;
@@ -541,7 +542,7 @@ describe('App prompt workflows', () => {
   it('deletes a Category at once and puts it back, with its Prompts, from the Undo of its Notification', async () => {
     const storageMock = getMockStorageManager();
     const work = defaultCategories[1];
-    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] };
+    const deleted = buildDeletedCategory(work, { movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] });
     vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
     vi.mocked(storageMock.restoreCategory).mockResolvedValue(work);
 
@@ -566,7 +567,7 @@ describe('App prompt workflows', () => {
   it('keeps the Undo of a deletion on screen when the Prompts cannot be read again after it', async () => {
     const storageMock = getMockStorageManager();
     const work = defaultCategories[1];
-    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [] };
+    const deleted = buildDeletedCategory(work);
     vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
     vi.mocked(storageMock.restoreCategory).mockResolvedValue(work);
 
@@ -618,7 +619,7 @@ describe('App prompt workflows', () => {
   it('asks before deleting a Category when the Notifications are off, as there is no Undo', async () => {
     const storageMock = getMockStorageManager();
     await getChromeMock().storage.local.set({ toast_settings: { enabled: false } });
-    vi.mocked(storageMock.deleteCategory).mockResolvedValue({ category: defaultCategories[1], index: 1, movedPrompts: [] });
+    vi.mocked(storageMock.deleteCategory).mockResolvedValue(buildDeletedCategory(defaultCategories[1]));
 
     await renderApp();
     await userEvent.click(screen.getByRole('tab', { name: 'Categories' }));

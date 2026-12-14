@@ -108,6 +108,9 @@ export function admit(input: PromptTextPatch): Admission<PromptTextPatch> {
     const max = PROMPT_LIMITS[field];
     admitted[field] = value;
 
+    // One reason per field, the first check that fails. A new check goes before too_long: the Undo of a
+    // deleted Category lifts too_long (readmitCategoryName), so a check after it would go unseen there
+    // for a name over the limit
     if (value.trim().length === 0) {
       errors[field] = {
         field,
@@ -636,11 +639,14 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
  * never shortened. A name over the limit, or one stored as "", which creating a Category refuses but
  * a hand edit or an earlier Release can leave stored, and which the pass keeps, comes back as it
  * was: the Undo gives back what the deletion took, and refused, it would lose the Category
- * (My-Prompt-Manager-1d9p). Those two are the only refusals of admit() the Undo lifts; it keeps
- * every other, so a refusal added to admit() later refuses the Undo too. A name that cleaning
+ * (My-Prompt-Manager-1d9p). Those are the only refusals of admit() the Undo lifts: every refusal of
+ * "", whatever its reason, and too_long. admit() reports one reason for the name, the first of its
+ * checks that fails, so a check added to admit() later refuses the Undo too when it comes before
+ * too_long: after it, too_long would hide it for a name over the limit, which the Undo would give
+ * back. A check that must refuse "" at the Undo goes here, not in admit(). A name that cleaning
  * empties (" ", U+200B) is refused, as admit() refuses it: the pass would merge that Category into
- * the default Category, where its Prompts stay. Cleaning a clean name changes nothing, so a name
- * the pass cleaned comes back unchanged.
+ * the default Category, where its Prompts stay. Cleaning a clean name changes nothing, so a name the
+ * pass cleaned comes back unchanged.
  */
 export function readmitCategoryName(name: string): Admission<string> {
   const admission = admit({ category: name });

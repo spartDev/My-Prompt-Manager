@@ -725,6 +725,39 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect((await stored()).prompts).toMatchObject([{ id: 'moved', category: 'Notes', updatedAt: LATER + 1 }]);
     });
 
+    // My-Prompt-Manager-7aim: an Undo that merges the deleted Category into the one that held its name,
+    // cleaned, puts back no Category, and each Prompt takes that Category's name and its last edit from
+    // before the move. That name is the deleted one's cleaned, ignoring case: fewer bytes, as cleaning
+    // shortened it, but where the two differ in case by a letter Chrome writes in more bytes, as the Kelvin
+    // sign (U+212A, 3 bytes) for k (1), each Prompt gains bytes over what the Library held before
+    it.each([
+      ['"drafts " into drafts', -1, 'drafts ', 'drafts'],
+      ['"kkkk " into four Kelvin signs', 7, 'kkkk ', '\u{212A}'.repeat(4)]
+    ])('merges %s, each of its Prompts taking %i bytes over what it had before the deletion', async (_, perPrompt, name, holder) => {
+      const merged: Category = { id: 'merged', name };
+      const holding: Category = { id: 'holding', name: holder };
+      expect(perPrompt).toBe(storedSize(holder) - storedSize(name));
+      await chrome.storage.local.set({
+        prompts: [
+          buildPrompt({ id: 'merged-1', title: 'Merged 1', category: name }),
+          buildPrompt({ id: 'merged-2', title: 'Merged 2', category: name })
+        ],
+        categories: [defaultCategory, holding, merged]
+      });
+      const beforeDeletion = await storedBytes();
+      const deleted: DeletedCategory = await storage.deleteCategory('merged');
+      pastThreshold();
+
+      await expect(storage.restoreCategory(deleted)).resolves.toEqual(holding);
+
+      // Its two Prompts, less the Category and the comma before it, which do not come back
+      expect((await storedBytes()) - beforeDeletion).toBe(2 * perPrompt - storedSize(merged) - 1);
+      expect((await stored()).prompts).toMatchObject([
+        { id: 'merged-1', category: holder, updatedAt: buildPrompt().updatedAt },
+        { id: 'merged-2', category: holder, updatedAt: buildPrompt().updatedAt }
+      ]);
+    });
+
     it('deletes a Category whose Prompts, moving to the default Category, add more bytes than the Category frees', async () => {
       // Work, 4 characters: each of its twenty Prompts takes Uncategorized, 9 bytes longer
       const prompts = Array.from({ length: 20 }, (_, i) => buildPrompt({ id: `work-${String(i)}`, title: `Work ${String(i)}`, category: 'Work' }));
@@ -972,8 +1005,9 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       });
 
       it('refuses the Undo of a deleted "Quota exceeded" when the Library holds that name again, as taken', async () => {
+        await chrome.storage.local.set({ categories: [defaultCategory, named('gone', 'Quota exceeded')] });
+        const deleted = await storage.deleteCategory('gone');
         await chrome.storage.local.set({ categories: [defaultCategory, named('again', 'quota exceeded')] });
-        const deleted: DeletedCategory = { category: named('gone', 'Quota exceeded'), index: 1, movedPrompts: [] };
         const before = await stored();
 
         await expect(storage.restoreCategory(deleted)).rejects.toMatchObject(taken('Quota exceeded'));
@@ -984,9 +1018,12 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       it('refuses the Undo of a "Quota exceeded" still in the Library as already there', async () => {
         const still = named('still', 'Quota exceeded');
         await chrome.storage.local.set({ categories: [defaultCategory, still] });
+        const deleted = await storage.deleteCategory('still');
+        // Back in the Library meanwhile, as another window's restore of a Backup puts it
+        await chrome.storage.local.set({ categories: [defaultCategory, still] });
         const before = await stored();
 
-        await expect(storage.restoreCategory({ category: still, index: 1, movedPrompts: [] })).rejects.toMatchObject({
+        await expect(storage.restoreCategory(deleted)).rejects.toMatchObject({
           type: 'VALIDATION_ERROR',
           message: 'Category "Quota exceeded" is already in the Library'
         });
