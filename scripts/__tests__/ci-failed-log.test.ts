@@ -293,14 +293,16 @@ describe('ci-failed-log.sh', { timeout: SCRIPT_LIMIT_MS + 10_000 }, () => {
    * `pr view` from `pr.json`, `run view` from `run.json`, `run list` from `runs.json`, `workflow view` from
    * `workflow` as it is, `api --help` with a help that names --allow-escape-sequences unless `noEscapes` is given, and
    * a job's log from `logs/<job id>`, or an error when that file is missing. A branch from `branch.json`, the commit at
-   * its tip being `tip`, or an error when `tip` is not given. `'error'` for `pr`, `run` or `runs`, or no `workflow`,
-   * makes that read fail, as a 404 does. Like gh, it applies the call's `--jq` and prints strings raw.
+   * its tip being `tip`, or an error when `tip` is not given. The jobs of a run's attempt from `attempt.json`, the ids
+   * of `attemptJobs`. `'error'` for `pr`, `run` or `runs`, or no `workflow` or `attemptJobs`, makes that read fail, as a
+   * 404 does. Like gh, it applies the call's `--jq` and prints strings raw.
    */
   const fakeGh = (responses: {
     pr?: object | 'error';
     run?: object | 'error';
     runs?: object[] | 'error';
     workflow?: string;
+    attemptJobs?: number[];
     tip?: string;
     logs?: Record<number, string>;
     noEscapes?: boolean;
@@ -314,6 +316,7 @@ describe('ci-failed-log.sh', { timeout: SCRIPT_LIMIT_MS + 10_000 }, () => {
       run: responses.run ?? {},
       runs: responses.runs ?? [],
       branch: responses.tip ? { name: 'main', commit: { sha: responses.tip } } : 'error',
+      attempt: responses.attemptJobs ? { total_count: responses.attemptJobs.length, jobs: responses.attemptJobs.map((id) => ({ id })) } : 'error',
     };
     for (const [name, answer] of Object.entries(answers)) {
       if (answer !== 'error') {
@@ -345,6 +348,7 @@ case "$1 $2" in
     for arg; do
       case $arg in
         */branches/*) answer "$bin/branch.json"; exit ;;
+        */attempts/*/jobs*) answer "$bin/attempt.json"; exit ;;
         */actions/jobs/*/logs)
           id=\${arg%/logs}; id=\${id##*/}
           if [ -f "$bin/logs/$id" ]; then cat "$bin/logs/$id"; exit 0; fi
@@ -618,6 +622,42 @@ esac
       expect(result.stdout).toMatch(/^PR #1 at abc1234: 2 of 3 checks failed\.\n/);
     });
 
+    it("judges a workflow by its latest run in the runs of the commit, not by the checks: an older run's do not stand for a newer run queued with none", () => {
+      // A push while run 100 went on: run 100 cancelled, run 200 queued, with no job yet and so no check.
+      fakeGh({
+        pr: {
+          headRefOid: 'abc1234def',
+          statusCheckRollup: [job(100, 10, '📦 Dependencies & Setup', 'SUCCESS', '2026-12-07T14:20:00Z'), job(100, 11, '📘 TypeScript Type Checking', 'CANCELLED', '2026-12-07T14:21:00Z')],
+        },
+        runs: [
+          { databaseId: 200, workflowName: 'Pull Request Checks', workflowDatabaseId: 179246935, status: 'queued', conclusion: '' },
+          { databaseId: 100, workflowName: 'Pull Request Checks', workflowDatabaseId: 179246935, status: 'completed', conclusion: 'cancelled' },
+        ],
+        workflow: WORKFLOW,
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe(
+        `PR #1 at abc1234: nothing has failed yet; not started yet: 📦 Dependencies & Setup, 📘 TypeScript Type Checking, 🧪 Test Suite & Coverage, ${SHARD_EXPRESSION}, 🎯 End-to-End Tests, build, ${GATE}.\n`
+      );
+      expect(result.status).toBe(3);
+    });
+
+    it('keeps one check per name in each workflow: the failed build of one is not hidden by the passed build of another', () => {
+      fakeGh({
+        pr: {
+          headRefOid: 'abc1234def',
+          statusCheckRollup: [job(10, 1, 'build', 'FAILURE', '2026-12-07T14:10:00Z', { workflowName: 'Docs' }), job(20, 2, 'build', 'SUCCESS', '2026-12-07T14:20:00Z', { workflowName: 'Extension' })],
+        },
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe(['PR #1 at abc1234: 1 of 2 checks failed.', '', '== build', `Its log could not be read: ${REPO}/actions/runs/10/job/1`, ''].join('\n'));
+      expect(result.status).toBe(1);
+    });
+
     it('reads the latest attempt of a job re-run in the same run', () => {
       fakeGh({
         pr: {
@@ -875,6 +915,112 @@ esac
       expect(result.status).toBe(1);
     });
 
+    describe('which job a check stands for', () => {
+      /** Runs the script on PR #671 whose run 200 of `workflow` has a check of each name, each passed but `running`. */
+      const goingOn = (workflow: string, names: string[], running: string) => {
+        fakeGh({
+          pr: { headRefOid: HEAD, statusCheckRollup: names.map((name, i) => job(200, 100 + i, name, name === running ? null : 'SUCCESS', `2026-12-13T22:${30 + i}:00Z`)) },
+          runs: RUNS,
+          workflow,
+        });
+        return run(['671']);
+      };
+      const line = (running: string, notStarted: string) => `PR #671 at 0087423: nothing has failed yet; still running: ${running}; not started yet: ${notStarted}.\n`;
+
+      it('reads an expression to its end, past a } in it or a }} in a string of it', () => {
+        const result = goingOn(
+          `jobs:
+  release:
+    name: Release \${{ format('v{0}', matrix.version) }}
+    strategy:
+      matrix:
+        version: ['1.2']
+  notes:
+    name: Notes \${{ vars.CHANNEL || '{{none}}' }}
+  publish:
+    name: Publish
+`,
+          ['Release v1.2', 'Notes {{none}}'],
+          'Notes {{none}}'
+        );
+
+        expect(result.stdout).toBe(line('Notes {{none}}', 'Publish'));
+        expect(result.status).toBe(3);
+      });
+
+      it('reads a quoted job id, and a quote escaped in a quoted name, as YAML does', () => {
+        const result = goingOn(
+          `jobs:
+  "lint-docs":
+    runs-on: ubuntu-latest
+  greet:
+    name: "Say \\"hi\\" # to all" # a comment
+  quote:
+    name: 'It''s \${{ matrix.n }}'
+    strategy:
+      matrix:
+        n: [1]
+  'gate':
+    needs: [lint-docs, greet, quote]
+`,
+          ['lint-docs', 'Say "hi" # to all', "It's 1"],
+          "It's 1"
+        );
+
+        expect(result.stdout).toBe(line("It's 1", 'gate'));
+      });
+
+      it('takes values in parentheses after the name only for a job with a matrix, and " / " and a job after it only for one that calls a workflow', () => {
+        const result = goingOn(
+          `jobs:
+  build:
+    name: Build
+  release:
+    name: Build (release)
+  docs:
+    name: Build / docs
+  test:
+    name: Test
+    strategy:
+      matrix:
+        node: [22, 24]
+  deploy:
+    name: Deploy
+    uses: ./.github/workflows/deploy.yml
+  notify:
+    uses: ./.github/workflows/notify.yml
+`,
+          ['Build (release)', 'Build / docs', 'Test (22)', 'Test (24)', 'Deploy / upload', 'notify / send'],
+          'Test (24)'
+        );
+
+        expect(result.stdout).toBe(line('Test (24)', 'Build'));
+      });
+
+      it('takes the other characters of a name with an expression as they are, none of them a wildcard', () => {
+        // Bash 4.1 and later read @( ) in a [[ ]] pattern as extglob, whatever the shell's options.
+        const lint = 'Lint [ubuntu] *? \\ @(all)';
+        const result = goingOn(
+          `jobs:
+  lint:
+    name: 'Lint [\${{ matrix.os }}] *? \\ @(all)'
+    strategy:
+      matrix:
+        os: [ubuntu]
+  pack:
+    name: Pack \${{ matrix.os }} [ab]?
+    strategy:
+      matrix:
+        os: [ubuntu]
+`,
+          [lint, 'Pack ubuntu a!'],
+          lint
+        );
+
+        expect(result.stdout).toBe(line(lint, `Pack \${{ matrix.os }} [ab]?`));
+      });
+    });
+
     it('names the jobs that wait on others in a run given by its id', () => {
       fakeGh({
         run: {
@@ -899,6 +1045,90 @@ esac
         'Run 49173397083 at 0087423: nothing has failed yet; still running: 🎯 E2E Shard 1/3; not started yet: 📘 TypeScript Type Checking, 🧪 Test Suite & Coverage, 🎯 End-to-End Tests, build, ✅ Quality Gate Summary.\n'
       );
       expect(result.status).toBe(3);
+    });
+  });
+
+  describe('a re-run', () => {
+    /**
+     * Run 43042928072 of PR #550 on 2026-11-11 at 15:15, its attempt 2 ("Re-run failed jobs") going on. At 15:12 every
+     * job got a new id, the passed ones carried over and End-to-End Tests run again; the Quality Gate, which needs it,
+     * got its job, and so its check, only at 15:22:48. Until then the rollup, one check per name, held the failed
+     * Quality Gate of attempt 1.
+     */
+    const PR_CHECKS = '🔍 Pull Request Checks';
+    const RUN = 43042928072;
+    const WORKFLOW_550 = `jobs:
+  setup:
+    name: 📦 Dependencies & Setup
+  workflow-lint:
+    name: 🌈 Workflow Lint
+  type-check:
+    name: 📘 TypeScript Type Checking
+  security:
+    name: 🔒 Security & Dependencies
+  lint:
+    name: 🧹 Code Quality & Linting
+  test:
+    name: 🧪 Test Suite & Coverage
+    strategy:
+      matrix:
+        node-version: ['22.x', '24.x']
+  e2e:
+    name: 🎯 End-to-End Tests
+  build:
+    name: 🏗️ Build Verification
+  quality-gate:
+    name: ${GATE}
+`;
+    const ATTEMPT_2: [number, string, string | null, string][] = [
+      [130609865732, '📦 Dependencies & Setup', 'SUCCESS', '2026-11-11T14:53:56Z'],
+      [130609806625, '🌈 Workflow Lint', 'SUCCESS', '2026-11-11T14:53:56Z'],
+      [130609818596, '📘 TypeScript Type Checking', 'SUCCESS', '2026-11-11T14:54:11Z'],
+      [130609818679, '🔒 Security & Dependencies', 'SUCCESS', '2026-11-11T14:54:12Z'],
+      [130609838497, '🧪 Test Suite & Coverage (24.x)', 'SUCCESS', '2026-11-11T14:54:36Z'],
+      [130609837899, '🧪 Test Suite & Coverage (22.x)', 'SUCCESS', '2026-11-11T14:54:37Z'],
+      [130609838725, '🧹 Code Quality & Linting', 'SUCCESS', '2026-11-11T14:54:37Z'],
+      [130609864089, '🏗️ Build Verification', 'SUCCESS', '2026-11-11T14:58:01Z'],
+      [130609862587, '🎯 End-to-End Tests', null, '2026-11-11T15:12:19Z'],
+    ];
+    const rollup = (over: Record<string, string> = {}) => [
+      job(43042924403, 130599198266, 'Analyze (actions)', 'SUCCESS', '2026-11-11T14:53:55Z', { workflowName: 'CodeQL' }),
+      ...ATTEMPT_2.map(([id, name, conclusion, at]) => job(RUN, id, name, over[name] ?? conclusion, at, { workflowName: PR_CHECKS })),
+      job(RUN, 130607632040, GATE, 'FAILURE', '2026-11-11T15:08:26Z', { workflowName: PR_CHECKS }),
+    ];
+    const runs = [
+      { databaseId: RUN, attempt: 2, workflowName: PR_CHECKS, workflowDatabaseId: 179246935, status: 'in_progress', conclusion: '' },
+      { databaseId: 43042924403, attempt: 1, workflowName: 'CodeQL', workflowDatabaseId: 208596672, status: 'completed', conclusion: 'success' },
+    ];
+    const attemptJobs = ATTEMPT_2.map(([id]) => id);
+
+    it('does not read the check of an earlier attempt: the job waits for the new attempt to queue it', () => {
+      fakeGh({ pr: { headRefOid: '2b371971f15b', statusCheckRollup: rollup() }, runs, attemptJobs, workflow: WORKFLOW_550 });
+
+      const result = run(['550']);
+
+      expect(result.stdout).toBe(`PR #550 at 2b37197: nothing has failed yet; still running: 🎯 End-to-End Tests; not started yet: ${GATE}.\n`);
+      expect(result.status).toBe(3);
+      expect(calls()).toContainEqual(['api', '--paginate', `repos/{owner}/{repo}/actions/runs/${RUN}/attempts/2/jobs?per_page=100`, '--jq', '.jobs[].id']);
+    });
+
+    it('reads a failed job that the new attempt carried over', () => {
+      fakeGh({ pr: { headRefOid: '2b371971f15b', statusCheckRollup: rollup({ '🔒 Security & Dependencies': 'FAILURE' }) }, runs, attemptJobs, workflow: WORKFLOW_550 });
+
+      const result = run(['550']);
+
+      expect(result.stdout).toMatch(/^PR #550 at 2b37197: 1 of 10 checks failed\.\n\n== 🔒 Security & Dependencies\n/);
+      expect(result.stdout).toMatch(/\n\nStill running: 🎯 End-to-End Tests; not started yet: ✅ Quality Gate Summary\.\n$/);
+      expect(result.status).toBe(1);
+    });
+
+    it('reads every check when the jobs of the attempt cannot be read', () => {
+      fakeGh({ pr: { headRefOid: '2b371971f15b', statusCheckRollup: rollup() }, runs, workflow: WORKFLOW_550 });
+
+      const result = run(['550']);
+
+      expect(result.stdout).toMatch(/^PR #550 at 2b37197: 1 of 11 checks failed\.\n\n== ✅ Quality Gate Summary\n/);
+      expect(result.status).toBe(1);
     });
   });
 
