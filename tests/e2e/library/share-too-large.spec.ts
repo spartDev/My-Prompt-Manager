@@ -179,7 +179,10 @@ test.describe('A Prompt too large to share: why and what to do, never "try again
   for (const theme of ['light', 'dark'] as const) {
     for (const { surface, width, whole } of CASES) {
       const layout = whole ? 'the sub on a line of its own under the message' : 'on one line';
-      test(`"${MESSAGE}" and "${SUB}", both whole, ${layout} (${surface} ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`"${MESSAGE}" and "${SUB}", both whole, ${layout} (${surface} ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        // The encoder logs the refusal, then the card logs the Share it stops
+        extensionErrors.allow('Failed to encode prompt - size limit exceeded', 'the test shares a Prompt too large to share');
+        extensionErrors.allow('Share failed', 'the same refusal, as the card reports it');
         await seedLibrary(storage, {
           prompts: [createPromptSeed({ id: 'too-large', title: TITLE, content: tooLargeToShare(), category: 'Uncategorized' })],
           settings: { theme }

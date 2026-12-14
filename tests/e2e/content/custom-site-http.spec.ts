@@ -218,8 +218,14 @@ test.describe('A Custom site served over http', () => {
     };
 
     for (const answerDelayMs of [0, 8000]) {
-      test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId }) => {
+      test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId, extensionErrors }) => {
         test.slow();
+        if (answerDelayMs > 5000) {
+          extensionErrors.allow(
+            'Permission request failed',
+            "Chrome answers after the click's 5 s of user activation, so the service worker's own request for the origin is refused (asserted below)"
+          );
+        }
         await seedLibrary(storage);
         await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [site] } });
         await serveSite(context);

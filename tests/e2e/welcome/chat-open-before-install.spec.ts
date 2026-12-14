@@ -16,9 +16,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { chromium, expect, test } from '@playwright/test';
+import { chromium } from '@playwright/test';
 
-import { createStorageController, DEFAULT_EXTENSION_PATH, waitForBackgroundTarget, waitForFirstInstallRecords } from '../fixtures/extension';
+import { createStorageController, DEFAULT_EXTENSION_PATH, expect, test, waitForBackgroundTarget, waitForFirstInstallRecords } from '../fixtures/extension';
 import { expectSelectorOpen, listedTitles, PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -26,7 +26,7 @@ type MarkedWindow = typeof globalThis & { openBeforeInstall?: boolean };
 
 const PROMPT = createPromptSeed({ id: 'follow-up', title: 'Follow-up email', content: 'Write a follow-up email to {{name}}.' });
 
-test('AC5: a Platform tab open before the install gets the content script at the install: // opens the Prompt selector there, with no reload', async () => {
+test('AC5: a Platform tab open before the install gets the content script at the install: // opens the Prompt selector there, with no reload', async ({ extensionErrors }) => {
   test.slow();
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-install-after-tab-'));
   const context = await chromium.launchPersistentContext(userDataDir, {
@@ -37,6 +37,8 @@ test('AC5: a Platform tab open before the install gets the content script at the
     args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
     timeout: process.env.CI ? 120_000 : 30_000
   });
+  // Launched without launchExtensionContext: the guard watches it from here, its service worker included
+  extensionErrors.watch(context);
   try {
     expect(context.serviceWorkers().filter((worker) => worker.url().startsWith('chrome-extension://'))).toHaveLength(0);
 

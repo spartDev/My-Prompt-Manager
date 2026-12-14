@@ -21,7 +21,8 @@ declare global {
 
 test.describe('Settings when the Library cannot be read', () => {
   for (const theme of ['light', 'dark'] as const) {
-    test(`says the Library could not be read and turns Export off (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`says the Library could not be read and turns Export off (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Failed to load the Library', 'the test makes every read of the Prompts fail');
       await seedLibrary(storage, {
         prompts: [createPromptSeed({ id: 'p1', title: 'Weekly report', category: 'Uncategorized' })],
         settings: { theme }

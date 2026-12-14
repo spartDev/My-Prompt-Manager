@@ -205,7 +205,8 @@ const expectStill = (now: StepLayout, then: StepLayout, what: string): void => {
 test.describe('The failure Notification of a refused add', () => {
   for (const { surface, file, width, height, close } of SURFACES) {
     for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
-      test(`AC1: its whole text shows, clear of the brand, the close button, the step's title and its controls, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId }) => {
+      test(`AC1: its whole text shows, clear of the brand, the close button, the step's title and its controls, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await atLastStepWithStoreFull(page, extensionId, file, width, height);
         if (theme === 'dark') {
@@ -276,7 +277,8 @@ test.describe('The failure Notification of a refused add', () => {
   // room stays while the step does, so the toggle that hides it moves nothing the pointer is on
   for (const { surface, file, width, height } of SURFACES.filter((candidate) => candidate.height === 500)) {
     for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
-      test(`5lf round 2: a Pack toggled after a refused add moves nothing: the title, the text and every Pack stay put, and a double-click on Product's lower half leaves Writing selected, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId }) => {
+      test(`5lf round 2: a Pack toggled after a refused add moves nothing: the title, the text and every Pack stay put, and a double-click on Product's lower half leaves Writing selected, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
         const product = packNamed('Product');
         const writing = packNamed('Writing');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
@@ -326,7 +328,8 @@ test.describe('The failure Notification of a refused add', () => {
     }
   }
 
-  test('AC3: it stays until the user acts: the same Notification 10s after it shows with no input; Try again with the store still full shows it again, with room adds the Packs', async ({ context, page, storage, extensionId }) => {
+  test('AC3: it stays until the user acts: the same Notification 10s after it shows with no input; Try again with the store still full shows it again, with room adds the Packs', async ({ context, page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
     test.setTimeout(90_000);
     await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 } });
     await atLastStepWithStoreFull(page, extensionId, 'popup', 400, 500);
@@ -369,7 +372,8 @@ test.describe('The failure Notification of a refused add', () => {
     await expect.poll(async () => (await storage.get<Record<string, unknown>>(WELCOME_KEY))[WELCOME_KEY]).toEqual({ status: 'done' });
   });
 
-  test('5lf AC1: a Pack toggled after a refused add hides the failure Notification, the keyboard stays on that Pack, and the primary button adds exactly the Packs on screen', async ({ context, page, storage, extensionId }) => {
+  test('5lf AC1: a Pack toggled after a refused add hides the failure Notification, the keyboard stays on that Pack, and the primary button adds exactly the Packs on screen', async ({ context, page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
     const product = packNamed('Product');
     const writing = packNamed('Writing');
     const hiring = packNamed('Hiring');
@@ -413,7 +417,8 @@ test.describe('The failure Notification of a refused add', () => {
     await expect.poll(async () => (await storage.get<Record<string, unknown>>(WELCOME_KEY))[WELCOME_KEY]).toEqual({ status: 'done' });
   });
 
-  test("5lf AC3: Enter on Try again, the add refused again: the keyboard is on the new failure Notification's Try again, its ring drawn whole", async ({ context, page, storage, extensionId }) => {
+  test("5lf AC3: Enter on Try again, the add refused again: the keyboard is on the new failure Notification's Try again, its ring drawn whole", async ({ context, page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
     await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 } });
     await atLastStepWithStoreFull(page, extensionId, 'popup', 400, 500);
     await fillStorage(await backgroundWorker(context));

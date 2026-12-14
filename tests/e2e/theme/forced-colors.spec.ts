@@ -665,7 +665,8 @@ test.describe("Forced colors: a Notification's action with the keyboard, without
 
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of SURFACES) {
-      test(`the Welcome's Try again, clicked with the store full and refused again: the next Notification's Try again, which the app gives the keyboard (${surface.name}, ${theme} palette)`, async ({ context, page, storage, extensionId }) => {
+      test(`the Welcome's Try again, clicked with the store full and refused again: the next Notification's Try again, which the app gives the keyboard (${surface.name}, ${theme} palette)`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs, twice');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await open(page, extensionId, surface);
         await expect(page.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');

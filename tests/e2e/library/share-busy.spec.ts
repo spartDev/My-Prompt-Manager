@@ -244,7 +244,8 @@ test.describe('Share keeps the keyboard while its Share code is written (My-Prom
         expect(await clipboardWrites(page), 'the writes to the clipboard').toBe(1);
       });
 
-      test(`Enter on Share keeps the keyboard through a write the clipboard refuses, and after "Couldn't share Prompt" (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`Enter on Share keeps the keyboard through a write the clipboard refuses, and after "Couldn't share Prompt" (${surface.name}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Share failed', 'the test refuses the clipboard write it holds, as Chrome refuses a write the page may not make');
         const { share, sharing } = await open(page, storage, extensionId);
         await pressAndReadBusy(page, share, sharing);
 
