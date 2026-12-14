@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, type Mock } from 'vitest';
 
 import { ContentScriptInjector } from '../../background/background';
 import { getChromeMockFunctions } from '../../test/mocks';
+import { startInjectorsAMinuteAgo } from '../../test/utils/injectorStartTime';
+
+startInjectorsAMinuteAgo(ContentScriptInjector);
 
 describe('ContentScriptInjector error handling', () => {
   beforeEach(() => {

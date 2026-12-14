@@ -104,7 +104,9 @@ const MIGRATED = [
   // My-Prompt-Manager-ojz.8: the content of the Welcome's three steps
   'components/welcome/WelcomeCards.tsx',
   'components/welcome/BlankDemo.tsx',
-  'components/welcome/PackPicker.tsx'
+  'components/welcome/PackPicker.tsx',
+  // My-Prompt-Manager-cyuo: the mark of the active Section tab and Library filter pill in forced colors
+  'theme/forcedColors.ts'
 ];
 
 // Agent guidance that prescribes classes follows the same rule, or it steers UI work off the tokens

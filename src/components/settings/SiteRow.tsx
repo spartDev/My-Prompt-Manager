@@ -1,4 +1,4 @@
-import { type FC, type ReactNode, useId } from 'react';
+import { type FC, type ReactNode, type Ref, useId } from 'react';
 
 import { getBrandColors } from '../../constants/brandColors';
 import type { RepairStatus } from '../../services/iconPlacementRepairs';
@@ -23,6 +23,8 @@ interface SiteRowProps {
   saving?: boolean;
   /** Shown under the row, before the placement notice: the switches of a Platform's hosts to grant */
   children?: ReactNode;
+  /** The ref of the switch: a custom site just added takes the keyboard there */
+  switchRef?: Ref<HTMLButtonElement>;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
   placement?: {
     status: RepairStatus;
@@ -73,6 +75,7 @@ const SiteRow: FC<SiteRowProps> = ({
   exporting = false,
   saving = false,
   children,
+  switchRef,
   placement
 }) => {
   const labelId = useId();
@@ -140,6 +143,7 @@ const SiteRow: FC<SiteRowProps> = ({
             />
           )}
           <Switch
+            ref={switchRef}
             checked={isEnabled}
             onChange={(checked) => { void onToggle(hostname, checked); }}
             disabled={saving}

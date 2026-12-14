@@ -476,20 +476,25 @@ function started(program: string, args: string[], env: NodeJS.ProcessEnv): Child
  * code: 127 when it cannot start, 128 plus the signal's number when a signal ended it. A signal
  * that asks this process to stop is passed on to the command when `passesOn` says so, and this
  * process still waits for the command to end: stopping the wrapper stops the session, and the
- * report comes all the same.
+ * report comes all the same. A signal it may not pass on (EPERM: the command runs as another
+ * user, for instance) is warned of, and the wait goes on: only an error that comes while the
+ * command has no pid is a failed start. It stops listening and resolves before it warns of one.
+ *
+ * It listens for those signals before it starts the command. The command can show that it runs
+ * before this process has run the line after spawn(), a loaded system holding this process
+ * meanwhile, and a signal that came then would stop this process at once: no report, and the
+ * command left running. A signal caught that early is handled once this function has returned,
+ * the command known by then. In a terminal, a Ctrl-C that comes before the command exists does
+ * nothing: this process catches it and does not pass it on, and the terminal sent it to the
+ * foreground before the command was there to get it.
  */
 function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: string) => void): Promise<number> {
   const [program = '', ...args] = command;
   return new Promise<number>((resolve) => {
-    const child = started(program, args, env);
-    if (child instanceof Error) {
-      warn(`Could not start ${program}: ${child.message}\n`);
-      resolve(127);
-      return;
-    }
+    const running: { child?: ChildProcess } = {};
     const forward = (signal: NodeJS.Signals): void => {
-      if (passesOn(signal, signal === 'SIGINT' && inTerminal())) {
-        child.kill(signal);
+      if (running.child !== undefined && passesOn(signal, signal === 'SIGINT' && inTerminal())) {
+        running.child.kill(signal);
       }
     };
     const settle = (code: number): void => {
@@ -501,9 +506,21 @@ function exitCodeOf(command: string[], env: NodeJS.ProcessEnv, warn: (text: stri
     for (const signal of STOP_SIGNALS) {
       process.on(signal, forward);
     }
-    child.once('error', (error) => {
-      warn(`Could not start ${program}: ${error.message}\n`);
+    const child = started(program, args, env);
+    if (child instanceof Error) {
       settle(127);
+      warn(`Could not start ${program}: ${child.message}\n`);
+      return;
+    }
+    running.child = child;
+    /* Every error, not the first only: one that comes with no listener throws, here out of `forward`, and would end this process */
+    child.on('error', (error) => {
+      if (child.pid === undefined) {
+        settle(127);
+        warn(`Could not start ${program}: ${error.message}\n`);
+        return;
+      }
+      warn(`Could not pass the signal on to ${program}, which goes on running: ${error.message}\n`);
     });
     child.once('close', (code, signal) => {
       settle(code ?? 128 + (signal === null ? 0 : constants.signals[signal]));
@@ -516,6 +533,7 @@ export type RunOptions = Pick<SinkOptions, 'append' | 'listenMs'> & {
   dir?: string;
   now?: Date;
   write?: (text: string) => void;
+  /** Where a run writes its warnings. A run drops an error this throws: see `neverThrowing` */
   warn?: (text: string) => void;
 };
 
@@ -526,6 +544,27 @@ const toStdout = (text: string): void => {
 const toStderr = (text: string): void => {
   process.stderr.write(text);
 };
+
+/**
+ * `warn`, its errors dropped: a warning that cannot be written is lost, and the run goes on to its
+ * report and its exit code. Thrown from the command's 'error' event, its error would end this
+ * process with no report written, and leave the command running when the error was the refusal
+ * (EPERM) of the signal it tried to pass on; after a failed start there is no command. Thrown in
+ * run(), it would leave the session without its report. This catches a throw only: an error that a
+ * write reports later comes to the 'error' listener the command line gives each stream. It drops
+ * every error of stderr, and a closed pipe's EPIPE on stdout: the report is then lost, nothing can
+ * deliver it, and the exit code is still the command's, 127 when it could not start. Another error
+ * of stdout it says on stderr, and a 0 becomes 1.
+ */
+const neverThrowing =
+  (warn: (text: string) => void) =>
+  (text: string): void => {
+    try {
+      warn(text);
+    } catch {
+      /* dropped: the warning is lost, the run goes on */
+    }
+  };
 
 /** The file of a session started at `now` by the process `pid`: the time first, so that names sort by start, then the pid, which two runs started in the same millisecond do not share */
 export const sessionFileName = (now: Date, pid: number): string => `${now.toISOString().replace(/[:.]/g, '-')}-${pid}.jsonl`;
@@ -548,7 +587,8 @@ function savedRequests(file: string): ApiRequest[] {
  * that made none from a Claude Code that sent nothing.
  */
 export async function run(command: string[], options: RunOptions = {}): Promise<number> {
-  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, warn = toStderr, append, listenMs } = options;
+  const { dir = TELEMETRY_DIR, now = new Date(), write = toStdout, append, listenMs } = options;
+  const warn = neverThrowing(options.warn ?? toStderr);
   mkdirSync(dir, { recursive: true });
   const file = path.join(dir, sessionFileName(now, process.pid));
   const sink = await startSink(file, { append, listenMs });
@@ -587,6 +627,46 @@ export async function main(argv: string[], options: RunOptions = {}): Promise<nu
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  /*
+   * A write to stdout or stderr returns, and an error it meets comes after, as an 'error' event of
+   * the stream. With no listener that event would end this process with code 1 and print
+   * "Unhandled 'error' event" on stderr.
+   *
+   * On stdout, a closed pipe's EPIPE says only that the reader is gone: the report is lost, nothing
+   * can deliver it, and this process ends with its own code, the command's, 127 when it could not
+   * start, 0 after a report. The session file still holds the requests that came, which
+   * `npm run telemetry -- report` prints. Any other error of stdout (a full disk's ENOSPC) is said
+   * on stderr, and a 0 becomes 1: a report that could not be written is no success. A command's
+   * other codes are kept. The two writes of a report come in one turn of the event loop, and a
+   * failing stream reports one error for both.
+   *
+   * On stderr every error is dropped, as in `neverThrowing`, since there is nowhere to say it: the
+   * usage text, main()'s error message, or a warning, after which the run goes on to its report, is
+   * lost, and the exit code stays this process's own. With no listener the 1 would come before the
+   * report when the warning came first (a failed start; a signal it could not pass on, the command
+   * then left running), after it when the requests could not be kept, and in place of the 2 of the
+   * usage text or of main()'s error message.
+   *
+   * `on`, not `once`: a write in a later turn of the event loop fails anew, as the warning of each
+   * signal the command may not be sent does. The 0 becomes 1 as this process exits, when main() has
+   * ended and every error of stdout has come, whichever came first: Node reads the exit code again
+   * after its 'exit' listeners.
+   */
+  let reportFailed = false;
+  process.stderr.on('error', () => {
+    /* dropped: there is nowhere to say it, and the exit code stays this process's own */
+  });
+  process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') {
+      reportFailed = true;
+      process.stderr.write(`Could not write the report: ${error.message}\n`);
+    }
+  });
+  process.on('exit', (code) => {
+    if (reportFailed && code === 0) {
+      process.exitCode = 1;
+    }
+  });
   main(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

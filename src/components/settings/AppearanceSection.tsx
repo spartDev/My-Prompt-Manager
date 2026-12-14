@@ -21,6 +21,10 @@ interface AppearanceSectionProps {
   interfaceMode: 'popup' | 'sidepanel';
   onInterfaceModeChange: (mode: 'popup' | 'sidepanel') => void;
   saving?: boolean;
+  /**
+   * The mode chosen is being saved: from the press until the save ends, or its failure's hold has
+   * passed, and 3 s more after a save that worked (SettingsView)
+   */
   interfaceModeChanging?: boolean;
 }
 
@@ -50,7 +54,7 @@ const AppearanceSection: FC<AppearanceSectionProps> = ({
           />
         }
       />
-      {/* Locked while Settings saves, and for 3s after a change */}
+      {/* Locked while Settings saves, and while the mode chosen is saved; a save that fails frees it with a Notification */}
       <SettingsRow
         label="Open in"
         labelId={modeLabelId}

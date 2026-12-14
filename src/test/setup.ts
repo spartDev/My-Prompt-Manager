@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import fc from 'fast-check';
 import { beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
@@ -38,7 +39,13 @@ if (!globalForSetup.chrome) {
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
+import { PROPERTY_SEED } from './propertySeed';
+import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager';
 import { InMemoryStorage } from './utils/InMemoryStorage';
+
+// A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
+// the suite tries inputs another run would not (docs/TESTING.md, Property-based tests)
+fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 
@@ -75,7 +82,12 @@ const storageChangeListeners: StorageChangeListener[] = [];
  * Enhanced InMemoryStorage with deep cloning and change listener support
  *
  * This class extends InMemoryStorage to add:
- * - Deep cloning to prevent test pollution from object mutations
+ * - Deep cloning to prevent test pollution from object mutations: what is stored is a copy no caller holds, and
+ *   get hands out copies of it. So a write copies its value once, and once more for the change listeners when
+ *   there are any; the value it replaces or a removal drops leaves storage, and goes to the listeners uncopied.
+ * - Changes done one after another, as Chrome does them: set, remove and clear read the values they replace and
+ *   change the data before their first await. Of changes made together, each replaces the value of the one
+ *   before, and each change event has an old value of its own.
  * - Storage change listener triggering (for chrome.storage.onChanged)
  * - Full compatibility with existing test infrastructure
  */
@@ -107,25 +119,22 @@ class TestStorage extends InMemoryStorage {
   }
 
   async set(items: Record<string, unknown>): Promise<void> {
-    const changes: Record<string, chrome.storage.StorageChange> = {};
-
-    // Capture old values and prepare changes
-    for (const [key, value] of Object.entries(items)) {
-      const oldValue = this.has(key) ? this.cloneDeep((await super.get(key))[key]) : undefined;
-      const newValue = this.cloneDeep(value);
-      changes[key] = { oldValue, newValue };
-    }
-
-    // Clone values before storing to prevent external mutations
+    const oldValues: Record<string, unknown> = {};
     const clonedItems: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(items)) {
+      oldValues[key] = this.stored(key);
       clonedItems[key] = this.cloneDeep(value);
     }
 
     await super.set(clonedItems);
 
-    // Trigger change listeners
-    if (Object.keys(changes).length > 0) {
+    // Trigger change listeners, each new value a copy of the one stored, which no listener may change
+    const keys = Object.keys(clonedItems);
+    if (keys.length > 0 && storageChangeListeners.length > 0) {
+      const changes: Record<string, chrome.storage.StorageChange> = {};
+      for (const key of keys) {
+        changes[key] = { oldValue: oldValues[key], newValue: this.cloneDeep(clonedItems[key]) };
+      }
       storageChangeListeners.forEach((listener) => {
         listener(changes, 'local');
       });
@@ -140,11 +149,8 @@ class TestStorage extends InMemoryStorage {
     }
 
     const changes: Record<string, chrome.storage.StorageChange> = {};
-    const allData = await super.get(null);
-
     for (const key of allKeys) {
-      const oldValue = this.cloneDeep(allData[key]);
-      changes[key] = { oldValue, newValue: undefined };
+      changes[key] = { oldValue: this.stored(key), newValue: undefined };
     }
 
     await super.clear();
@@ -159,11 +165,9 @@ class TestStorage extends InMemoryStorage {
     const keysArray = Array.isArray(keys) ? keys : [keys];
     const changes: Record<string, chrome.storage.StorageChange> = {};
 
-    // Capture old values
     for (const key of keysArray) {
       if (this.has(key)) {
-        const oldValue = this.cloneDeep((await super.get(key))[key]);
-        changes[key] = { oldValue, newValue: undefined };
+        changes[key] = { oldValue: this.stored(key), newValue: undefined };
       }
     }
 
@@ -241,13 +245,14 @@ const promptManagerMethodNames = Object.getOwnPropertyNames(promptManagerPrototy
 let currentStorageMock: StorageManagerMock;
 let currentPromptMock: PromptManagerMock;
 
-const storageManagerSpy = vi.spyOn(StorageManager, 'getInstance');
-const promptManagerSpy = vi.spyOn(PromptManager, 'getInstance');
-
+/**
+ * A StorageManager of its own, made as the class makes one (its constructor is private): its fields
+ * are new. Its methods are vi.fn() wrapping the real ones. Its locks are taken in the test's own
+ * `navigator.locks` (giveTestItsOwnLocks), so a write a test leaves pending never holds a key's lock
+ * for the tests after it.
+ */
 const createStorageManagerMock = (): StorageManagerMock => {
-  const storageMock = Object.create(storageManagerPrototype) as StorageManagerMock;
-  Object.assign<StorageManagerMock, StorageManagerInstance>(storageMock, baseStorageManager);
-  (storageMock as any).operationLocks = new Map<string, Promise<unknown>>();
+  const storageMock = Reflect.construct(StorageManager, []) as StorageManagerMock;
 
   for (const name of storageManagerMethodNames) {
     const descriptor = Object.getOwnPropertyDescriptor(storageManagerPrototype, name);
@@ -519,6 +524,12 @@ const setupDomMocks = (): void => {
   });
 };
 
+/**
+ * Gives this test its own StorageManager and PromptManager, and spies on both getInstance() to
+ * return them. vi.spyOn gives back the spy already in place, or spies again where the test before
+ * put the real getInstance() back with vi.restoreAllMocks(): the rest of that test ran on the real
+ * singletons, this one does not (My-Prompt-Manager-km3w).
+ */
 const applyManagerMocks = (): void => {
   currentStorageMock = createStorageManagerMock();
   currentPromptMock = createPromptManagerMock();
@@ -526,6 +537,9 @@ const applyManagerMocks = (): void => {
   const globalWithMocks = globalThis as GlobalWithMocks;
   globalWithMocks.__STORAGE_MANAGER_MOCK__ = currentStorageMock;
   globalWithMocks.__PROMPT_MANAGER_MOCK__ = currentPromptMock;
+
+  const storageManagerSpy = vi.spyOn(StorageManager, 'getInstance');
+  const promptManagerSpy = vi.spyOn(PromptManager, 'getInstance');
 
   storageManagerSpy.mockImplementation(() => {
     const globalMocks = globalThis as GlobalWithMocks;
@@ -582,9 +596,25 @@ const resetChromeMocks = (): void => {
   (mockChrome.scripting.executeScript as any).mockResolvedValue([{ result: true }]);
 };
 
+/**
+ * Gives this test a `navigator.locks` of its own, as the browser gives the extension one. Every
+ * cross-context lock is an AsyncMutex with a scope, which takes its locks there: those a module makes
+ * once when it loads (Welcome, What's new, the usage history, the Site settings, the icon placement
+ * repairs) and those of every StorageManager, the real one included. A write a test leaves pending
+ * under one of them holds its lock in that test only, in every test environment
+ * (My-Prompt-Manager-sab3). A test that installs its own `FakeLockManager` replaces this one; its
+ * uninstall leaves what the environment has (none, or Node's own) until the next test gets a new one.
+ */
+const giveTestItsOwnLocks = (): void => {
+  if (typeof navigator !== 'undefined') {
+    installNavigatorLocks(new FakeLockManager());
+  }
+};
+
 setupDomMocks();
 applyManagerMocks();
 resetChromeMocks();
+giveTestItsOwnLocks();
 
 const globalWithMocks = globalThis as GlobalWithMocks;
 globalWithMocks.__CHROME_STORAGE_CHANGE_LISTENERS__ = storageChangeListeners;
@@ -594,38 +624,15 @@ globalWithMocks.__triggerChromeStorageChange__ = (changes: Record<string, chrome
   });
 };
 
-beforeEach(async () => {
+// The service worker (src/background/background.ts) is not loaded here: a file that needs it imports
+// it, and a file that makes a ContentScriptInjector calls startInjectorsAMinuteAgo
+// (src/test/utils/injectorStartTime.ts) on the class it imported (My-Prompt-Manager-18uz).
+beforeEach(() => {
   vi.clearAllMocks();
   setupDomMocks();
   applyManagerMocks();
   resetChromeMocks();
-  await ensureInjectorPatched();
+  giveTestItsOwnLocks();
 });
-
-const injectorStartTimes = new WeakMap<object, number>();
-let injectorPatched = false;
-async function ensureInjectorPatched(): Promise<void> {
-  if (injectorPatched) {
-    return;
-  }
-
-  const backgroundModule = await import('../background/background');
-  const ContentScriptInjector = backgroundModule.ContentScriptInjector;
-  Object.defineProperty(ContentScriptInjector.prototype, 'extensionStartTime', {
-    get(this: InstanceType<typeof ContentScriptInjector>) {
-      return injectorStartTimes.get(this) ?? Date.now();
-    },
-    set(this: InstanceType<typeof ContentScriptInjector>, value: number) {
-      if (!injectorStartTimes.has(this)) {
-        injectorStartTimes.set(this, value - 60_000);
-      } else {
-        injectorStartTimes.set(this, value);
-      }
-    },
-    configurable: true
-  });
-
-  injectorPatched = true;
-}
 
 export type { StorageChangeListener };

@@ -32,8 +32,6 @@ export interface UsePromptsReturn {
   updatePrompt: (id: string, updates: Partial<Prompt>) => Promise<void>;
   deletePrompt: (id: string) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
-  searchPrompts: (query: string) => Prompt[];
-  filterByCategory: (category: string | null) => Prompt[];
   /** Never rejects: true once the Prompts are read, false when the read failed (its error in `error`) */
   refreshPrompts: () => Promise<boolean>;
 }
@@ -119,14 +117,19 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
-  /** Second, lighter part of the Notification, cut with an ellipsis when it does not fit: the object's name or the reason */
+  /**
+   * Second, lighter part of the Notification: the object's name or the reason. Cut with an ellipsis
+   * when it does not fit, but in a side panel under 360px, where it takes lines of its own under the
+   * message and is never cut (My-Prompt-Manager-2dqm)
+   */
   sub?: string;
   /** Milliseconds on screen; by default 2.7 s for success and info, 6 s for error and warning */
   duration?: number;
   action?: ToastAction;
   /**
    * For a Notification that must be read whole wherever it shows (the exit of the Welcome): its sub
-   * takes a line of its own under the message, and neither is cut. Left out, the sub is cut as above
+   * takes a line of its own under the message, and neither is cut. Left out, the sub is cut as above,
+   * but in a side panel under 360px, where every Notification is laid out so
    */
   whole?: boolean;
   /**

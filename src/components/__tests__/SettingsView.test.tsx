@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { ThemeProvider } from '../../contexts/ThemeContext';
+import { ConfigurationEncoder } from '../../services/configurationEncoder';
 import { AdmissionRefusedError } from '../../services/promptAdmission';
-import { enabledPlatforms, parseSiteSettings } from '../../services/siteSettings';
+import { changeSiteSettings, enabledPlatforms, parseSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
+import type { ImportPromptsReport } from '../../services/storage';
 import { getChromeMockFunctions, getMockStorageManager, triggerChromeStorageChange } from '../../test/mocks';
+import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_SETTINGS, type Prompt } from '../../types';
 import SettingsView from '../SettingsView';
 
@@ -44,20 +47,46 @@ const renderSettings = async (showToastMock = vi.fn(), onStorageRefusedMock = vi
 const STORAGE_REFUSAL = 'Storage quota exceeded. Please delete old prompts to free up space.';
 const storageRefusal = () => Object.assign(new Error(STORAGE_REFUSAL), { type: 'STORAGE_QUOTA_EXCEEDED' });
 
+/**
+ * Makes the restore of the Backup's Prompts (StorageManager.importPrompts) restore each one through
+ * `restore`, as importPrompts restores each: a Prompt Admission refuses is reported and skipped, any
+ * other error stops the restore, the Prompts before it kept. Returns `restore` as a mock, to count
+ * the Prompts it was given.
+ */
+const restoreEachWith = (restore: (prompt: Prompt) => Promise<Prompt>) => {
+  const restoreOne = vi.fn(restore);
+  vi.mocked(getMockStorageManager().importPrompts).mockImplementation(async (prompts: readonly Prompt[], report: ImportPromptsReport) => {
+    for (const prompt of prompts) {
+      try {
+        report.imported(await restoreOne(prompt));
+      } catch (error) {
+        if (!(error instanceof AdmissionRefusedError)) {
+          throw error;
+        }
+        report.refused(prompt, error);
+      }
+    }
+  });
+  return restoreOne;
+};
+
+/** What storage holds when each test opens Settings: Popup is the mode */
+const STORED = {
+  promptLibrarySettings: {
+    enabledSites: ['chatgpt.com'],
+    customSites: []
+  },
+  interfaceMode: 'popup',
+  settings: DEFAULT_SETTINGS
+};
+
 describe('SettingsView', () => {
   beforeEach(() => {
     // Ensure window.alert exists for spying
     window.alert = vi.fn();
 
     const chromeMock = getChromeMockFunctions();
-    (chromeMock.storage.local.get as Mock).mockResolvedValue({
-      promptLibrarySettings: {
-        enabledSites: ['chatgpt.com'],
-        customSites: []
-      },
-      interfaceMode: 'popup',
-      settings: DEFAULT_SETTINGS
-    });
+    (chromeMock.storage.local.get as Mock).mockResolvedValue(STORED);
     (chromeMock.storage.local.set as Mock).mockResolvedValue(undefined);
     (chromeMock.storage.local.clear as Mock).mockResolvedValue(undefined);
     (chromeMock.tabs.query as Mock).mockResolvedValue([]);
@@ -91,7 +120,7 @@ describe('SettingsView', () => {
 
     await waitFor(() => {
       expect(storageMock.importCategory).toHaveBeenCalledWith(categories[0]);
-      expect(storageMock.importPrompt).toHaveBeenCalledWith(prompts[0]);
+      expect(storageMock.importPrompts).toHaveBeenCalledWith(prompts, expect.anything());
     });
 
     expect(showToastMock).toHaveBeenCalledWith('Backup imported', 'success', { sub: expect.stringMatching(/prompt/) });
@@ -101,7 +130,7 @@ describe('SettingsView', () => {
   it('skips a refused item, restores the rest, and says what was skipped', async () => {
     const storageMock = getMockStorageManager();
     const showToastMock = vi.fn();
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    const restoreOne = restoreEachWith((prompt: Prompt) => {
       if (prompt.id === 'bad') {
         return Promise.reject(
           new AdmissionRefusedError({
@@ -135,7 +164,7 @@ describe('SettingsView', () => {
     );
 
     await waitFor(() => {
-      expect(storageMock.importPrompt).toHaveBeenCalledTimes(3);
+      expect(restoreOne).toHaveBeenCalledTimes(3);
     });
     await waitFor(() => {
       expect(showToastMock).toHaveBeenCalledWith('Skipped 1', 'warning', { sub: 'Imported 2 prompts and 0 categories. See Your data.' });
@@ -152,7 +181,7 @@ describe('SettingsView', () => {
     const refusal = () => new AdmissionRefusedError({
       content: { field: 'content', reason: 'too_long', length: 20_001, max: 20_000, message: 'Content cannot exceed 20,000 characters' }
     });
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) =>
+    restoreEachWith((prompt: Prompt) =>
       prompt.id.startsWith('bad') ? Promise.reject(refusal()) : Promise.resolve(prompt)
     );
 
@@ -192,7 +221,7 @@ describe('SettingsView', () => {
     const storageMock = getMockStorageManager();
     let library: Category[] = [];
     storageMock.getCategories.mockImplementation(() => Promise.resolve(library));
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    restoreEachWith((prompt: Prompt) => {
       library = [...library, { id: 'created', name: prompt.category }];
       return Promise.resolve(prompt);
     });
@@ -230,7 +259,7 @@ describe('SettingsView', () => {
       expect(showToastMock).toHaveBeenCalledWith('Import failed', 'error', { sub: expect.stringMatching(/invalid json/i) });
     });
     expect(alertSpy).not.toHaveBeenCalled();
-    expect(storageMock.importPrompt).not.toHaveBeenCalled();
+    expect(storageMock.importPrompts).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 
@@ -257,7 +286,7 @@ describe('SettingsView', () => {
       expect(showToastMock).toHaveBeenCalledWith('Import failed', 'error', { sub: expect.stringMatching(/one or more prompts have invalid structure/i) });
     });
     expect(alertSpy).not.toHaveBeenCalled();
-    expect(storageMock.importPrompt).not.toHaveBeenCalled();
+    expect(storageMock.importPrompts).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 
@@ -290,7 +319,7 @@ describe('SettingsView', () => {
     const storageMock = getMockStorageManager();
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     let stored = 0;
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    const restoreOne = restoreEachWith((prompt: Prompt) => {
       if (stored === 2) {
         return Promise.reject(storageRefusal());
       }
@@ -332,7 +361,7 @@ describe('SettingsView', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Import' })).not.toHaveAttribute('aria-disabled');
     });
-    expect(storageMock.importPrompt).toHaveBeenCalledTimes(3);
+    expect(restoreOne).toHaveBeenCalledTimes(3);
     expect(alertSpy).not.toHaveBeenCalled();
     expect(showToastMock).not.toHaveBeenCalledWith(expect.anything(), 'error', expect.anything());
     // Settings shows the Prompts that were imported
@@ -348,7 +377,7 @@ describe('SettingsView', () => {
     const storageMock = getMockStorageManager();
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => undefined);
     let stored = 0;
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) => {
+    const restoreOne = restoreEachWith((prompt: Prompt) => {
       if (stored === 2) {
         return Promise.reject(
           Object.assign(new Error('Storage API is unavailable. Please try again later.'), { type: 'STORAGE_UNAVAILABLE' })
@@ -392,7 +421,7 @@ describe('SettingsView', () => {
     expect(atNotification[0].after).toBeGreaterThanOrEqual(RETRY_FAILURE_HOLD_MS - 1);
     expect(atNotification[0]).toMatchObject({ importBusy: 'true', report: false });
     expect(screen.getByRole('button', { name: 'Import' })).not.toHaveAttribute('aria-disabled');
-    expect(storageMock.importPrompt).toHaveBeenCalledTimes(3);
+    expect(restoreOne).toHaveBeenCalledTimes(3);
     expect(onStorageRefusedMock).not.toHaveBeenCalled();
     expect(alertSpy).not.toHaveBeenCalled();
     // Settings shows the Prompts that were imported
@@ -407,7 +436,7 @@ describe('SettingsView', () => {
   it('keeps Import focusable but inactive while an import runs', async () => {
     const storageMock = getMockStorageManager();
     let finishImport: () => void = () => undefined;
-    (storageMock.importPrompt as unknown as Mock).mockImplementation((prompt: Prompt) =>
+    restoreEachWith((prompt: Prompt) =>
       new Promise(resolve => { finishImport = () => { resolve(prompt); }; })
     );
 
@@ -646,6 +675,239 @@ describe('SettingsView', () => {
       expect(siteSettingsWrites()).toHaveLength(0);
       expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
       expect(claude).toHaveAttribute('aria-checked', 'true');
+    });
+
+    // My-Prompt-Manager-0qbx and My-Prompt-Manager-hwzy: Add a custom site's form waits for the save
+    // (handleAddCustomSiteCallback). It closed at once, and a save that failed lost the address; saved,
+    // the site's row is there as the form closes, for the keyboard to land on its switch
+    describe('a custom site added by hand, Chrome granting it', () => {
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        // No current tab: the form fills nothing in from it, and 'Add a custom site' is on
+        (chromeMock.tabs.query as Mock).mockResolvedValue([]);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+        (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      });
+
+      const addTheSite = async () => {
+        await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Manual Configuration/ }));
+        const url = screen.getByLabelText('Website URL *');
+        await userEvent.type(url, 'chat.example.com');
+        await userEvent.type(screen.getByLabelText('Display Name'), 'Chat Example');
+        const addSite = screen.getByRole('button', { name: 'Add Site' });
+        act(() => { addSite.focus(); });
+        await userEvent.keyboard('{Enter}');
+        return { url, addSite };
+      };
+
+      it('cannot be saved: the form stays open with the address, says the site was not saved, and marks nothing', async () => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+        const { showToastMock } = await renderSettings();
+
+        const { url, addSite } = await addTheSite();
+
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
+        expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        expect(url).toHaveValue('chat.example.com');
+        expect(url).not.toHaveAttribute('aria-invalid');
+        expect(addSite).toHaveAccessibleName('Add Site');
+        expect(addSite).toHaveFocus();
+        expect(screen.queryByRole('switch', { name: 'Chat Example' })).not.toBeInTheDocument();
+      });
+
+      it('saved: the form closes, and the keyboard is on the switch of the site added', async () => {
+        await renderSettings();
+
+        const { addSite } = await addTheSite();
+
+        await waitFor(() => { expect(addSite).not.toBeInTheDocument(); });
+        const added = screen.getByRole('switch', { name: 'Chat Example' });
+        expect(added).toHaveAttribute('aria-checked', 'true');
+        expect(added).toHaveFocus();
+        const writes = siteSettingsWrites();
+        expect(writes).toHaveLength(1);
+        const saved = (writes[0][0] as { promptLibrarySettings: unknown }).promptLibrarySettings;
+        expect(parseSiteSettings(saved).customSites.map((site) => site.hostname)).toEqual(['chat.example.com']);
+      });
+    });
+
+    // Import Configuration waits for the same save (handleConfirmImport): one that fails keeps the preview
+    // open and says so, where the save it never saw failing said "Configuration imported" and closed it
+    // (DESIGN_GUIDELINES, Text Input with Error). On the storage fake itself, so that what is stored is
+    // what storage holds: My-Prompt-Manager-kgro, Replace & Import removed the site of the same hostname
+    // in a write of its own before the add, and an add that failed lost it
+    describe('a configuration code that replaces a custom site, Chrome granting it', () => {
+      const WIKI = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+      const storedCustomSites = async () =>
+        parseSiteSettings((await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY]).customSites;
+
+      beforeEach(async () => {
+        const chromeMock = getChromeMockFunctions();
+        // Back to the storage fake of src/test/setup.ts, which the outer beforeEach mocked
+        (chromeMock.storage.local.get as Mock).mockReset();
+        (chromeMock.storage.local.set as Mock).mockReset();
+        await chrome.storage.local.set({
+          promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [WIKI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+        (chromeMock.storage.local.set as Mock).mockClear();
+        (chromeMock.tabs.query as Mock).mockResolvedValue([]);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+        (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      });
+
+      const replaceWithTheRenamedWiki = async () => {
+        await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Import Configuration/ }));
+        await userEvent.click(screen.getByLabelText('Encoded configuration string'));
+        await userEvent.paste(await ConfigurationEncoder.encode({ ...WIKI, displayName: 'Wiki, renamed' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Replace & Import' }));
+      };
+
+      it('cannot be saved: the previous site stays stored and shown, and the preview stays open with the reason, never saying it was imported', async () => {
+        // Storage refuses the write that holds the site imported, as it does when the quota is reached;
+        // any other write goes through
+        const set = getChromeMockFunctions().storage.local.set as Mock;
+        const writeToTheFake = set.getMockImplementation();
+        set.mockImplementation((items: Record<string, unknown>) => (JSON.stringify(items).includes('Wiki, renamed')
+          ? Promise.reject(new Error('QUOTA_BYTES quota exceeded'))
+          : writeToTheFake?.(items)));
+        const { showToastMock } = await renderSettings();
+
+        await replaceWithTheRenamedWiki();
+
+        // The save has failed, and Settings says so in its own Notification
+        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error'); });
+        expect(await storedCustomSites()).toEqual([WIKI]);
+        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
+        // The import's reason is in the preview, not in a Notification of its own (My-Prompt-Manager-xcyv)
+        const preview = screen.getByRole('dialog', { name: 'Review Configuration' });
+        expect(await within(preview).findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
+        expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toHaveAccessibleDescription('Failed to import configuration. Please try again.');
+        expect(showToastMock).not.toHaveBeenCalledWith("Couldn't import configuration", expect.anything(), expect.anything());
+        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
+      });
+
+      it('saved: one site for the hostname, the one imported, in one write', async () => {
+        const { showToastMock } = await renderSettings();
+
+        await replaceWithTheRenamedWiki();
+
+        await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+        expect(await screen.findByRole('switch', { name: 'Wiki, renamed' })).toBeInTheDocument();
+        expect(screen.queryByRole('switch', { name: 'Wiki' })).not.toBeInTheDocument();
+        const stored = await storedCustomSites();
+        expect(stored).toHaveLength(1);
+        expect(stored[0]).toMatchObject({ hostname: 'wiki.example.com', displayName: 'Wiki, renamed', enabled: true });
+        expect(siteSettingsWrites()).toHaveLength(1);
+        expect(showToastMock).toHaveBeenCalledWith('Configuration imported', 'success', { sub: 'wiki.example.com' });
+      });
+    });
+
+    // My-Prompt-Manager-v3hk: a Custom site turned on asks Chrome for the origin of its open tabs not
+    // granted yet. Only once it is saved as on: the service worker injects into those tabs after the
+    // grant only for a site it reads as on, and a save that fails leaves the site off
+    describe('a Custom site turned on with its http page open', () => {
+      const MY_AI = { hostname: 'my-ai.example.com', displayName: 'My AI', enabled: false, dateAdded: 1 };
+
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({
+          promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [MY_AI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+        (chromeMock.tabs.query as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+          Promise.resolve(query.url === '*://my-ai.example.com/*' ? [{ id: 9, url: 'http://my-ai.example.com/chat' }] : []));
+        (chromeMock.permissions.contains as Mock).mockResolvedValue(false);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+      });
+
+      it('asks Chrome for the page\'s origin only once the change is saved', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let finishTheWrite: () => void = () => undefined;
+        (chromeMock.storage.local.set as Mock).mockImplementation(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+
+        // The write held would keep the Site settings lock from every later test: released whatever happens
+        try {
+          await renderSettings();
+          await userEvent.click(await screen.findByRole('switch', { name: 'My AI' }));
+          await waitFor(() => {
+            expect(siteSettingsWrites()).toHaveLength(1);
+          });
+          await waitPastTheDebounce();
+          expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+
+          await act(async () => { finishTheWrite(); });
+
+          await waitFor(() => {
+            expect(chromeMock.permissions.request).toHaveBeenCalledWith({ origins: ['http://my-ai.example.com/*'] });
+          });
+        } finally {
+          finishTheWrite();
+        }
+      });
+
+      it('asks Chrome for nothing when the save fails', async () => {
+        const chromeMock = getChromeMockFunctions();
+        const showToastMock = vi.fn();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('quota'));
+
+        await renderSettings(showToastMock);
+        const myAi = await screen.findByRole('switch', { name: 'My AI' });
+        await userEvent.click(myAi);
+
+        await waitFor(() => {
+          expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        });
+        await waitPastTheDebounce();
+        expect(myAi).toHaveAttribute('aria-checked', 'false');
+        expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+      });
+
+      // My-Prompt-Manager-yizu (Codex on #686): the change is applied to what storage holds once it
+      // has the Site settings lock. A site another surface removed meanwhile is not turned on, so
+      // Chrome's prompt would be for a site no longer configured
+      it('asks Chrome for nothing when another surface removed the site before the change had the lock', async () => {
+        const chromeMock = getChromeMockFunctions();
+        // Back to the storage fake of setup.ts, which the beforeEach replaced with a fixed answer: this
+        // change must read what the other surface's removal wrote
+        vi.mocked(chrome.storage.local.get).mockReset();
+        vi.mocked(chrome.storage.local.set).mockReset();
+        await chrome.storage.local.set({
+          [SITE_SETTINGS_KEY]: { enabledSites: ['chatgpt.com'], customSites: [MY_AI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+
+        await renderSettings();
+        const myAi = await screen.findByRole('switch', { name: 'My AI' });
+        const chatGpt = screen.getByRole('switch', { name: 'ChatGPT' });
+
+        // The other surface removes My AI, and holds the Site settings lock until its write
+        const theOtherWrite = pauseWrite(SITE_SETTINGS_KEY);
+        const removed = changeSiteSettings({ type: 'removeCustomSite', hostname: MY_AI.hostname });
+        await theOtherWrite.reached;
+        await userEvent.click(myAi);
+        // The switches wait for this change, which waits for the lock
+        expect(chatGpt).toBeDisabled();
+        theOtherWrite.resume();
+        await act(async () => { await removed; });
+
+        await waitFor(() => {
+          expect(chatGpt).toBeEnabled();
+        });
+        await waitPastTheDebounce();
+        expect(screen.queryByRole('switch', { name: 'My AI' })).not.toBeInTheDocument();
+        const stored = await chrome.storage.local.get(SITE_SETTINGS_KEY);
+        expect(parseSiteSettings(stored[SITE_SETTINGS_KEY]).customSites).toEqual([]);
+        expect(chromeMock.permissions.request).not.toHaveBeenCalled();
+      });
     });
 
     // Review round 1 (Codex): what a storage event showed is newer than a read or a change that was
@@ -1430,24 +1692,113 @@ describe('SettingsView', () => {
     vi.useRealTimers();
   });
 
-  it('handles handleInterfaceModeChange error gracefully', async () => {
-    const chromeMock = getChromeMockFunctions();
-    const storageMock = getMockStorageManager();
+  // My-Prompt-Manager-y563: "Open in" follows the Loading State of docs/DESIGN_GUIDELINES.md. A save of
+  // the mode that fails ends its busy state no sooner than RETRY_FAILURE_HOLD_MS after the press, and
+  // then the control is free, the Notification says the mode was not saved, and the choice shown is the
+  // one storage holds, all in one commit
+  describe('"Open in" when the mode chosen is not saved', () => {
+    const writesTheMode = (items: unknown) => typeof items === 'object' && items !== null && 'interfaceMode' in items;
+    const modeWrites = () =>
+      (getChromeMockFunctions().storage.local.set as Mock).mock.calls.filter(([items]) => writesTheMode(items));
 
-    await renderSettings();
-    await waitFor(() => {
-      expect(storageMock.getPrompts).toHaveBeenCalled();
+    // Chrome refuses the writes of the mode; `meanwhile` runs as one is refused. Every other write goes through
+    const refuseTheModeWrites = (meanwhile: () => void = () => undefined) => {
+      (getChromeMockFunctions().storage.local.set as Mock).mockImplementation((items: unknown) => {
+        if (!writesTheMode(items)) {
+          return Promise.resolve();
+        }
+        meanwhile();
+        return Promise.reject(new Error('Write failed'));
+      });
+    };
+
+    const NOT_SAVED = ["Couldn't save the setting", 'error', { sub: 'Open in' }] as const;
+
+    it(`frees the control and says so, with the choice storage holds, once its busy state has been held ${String(RETRY_FAILURE_HOLD_MS)} ms from the press`, async () => {
+      const chromeMock = getChromeMockFunctions();
+      const { showToastMock } = await renderSettings();
+      const modes = await screen.findByRole('radiogroup', { name: 'Open in' });
+      refuseTheModeWrites();
+      // What shows as the Notification is shown: the control still busy, its hold passed
+      const atNotification: { after: number; locked: string | null; spinner: boolean }[] = [];
+      let pressedAt = 0;
+      showToastMock.mockImplementation(() => {
+        atNotification.push({
+          after: performance.now() - pressedAt,
+          locked: modes.getAttribute('aria-disabled'),
+          spinner: screen.queryByTestId('interface-mode-spinner') !== null
+        });
+      });
+
+      pressedAt = performance.now();
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
+
+      await waitFor(() => {
+        expect(showToastMock).toHaveBeenCalledWith(...NOT_SAVED);
+      });
+      // Within a timer's 1 ms rounding of the hold, in the task that ends the busy state
+      expect(atNotification).toHaveLength(1);
+      expect(atNotification[0].after).toBeGreaterThanOrEqual(RETRY_FAILURE_HOLD_MS - 1);
+      expect(atNotification[0]).toMatchObject({ locked: 'true', spinner: true });
+      // Free: no lock on the group nor on a radio, no spinner
+      expect(modes).not.toHaveAttribute('aria-disabled');
+      for (const radio of within(modes).getAllByRole('radio')) {
+        expect(radio).not.toHaveAttribute('aria-disabled');
+      }
+      expect(screen.queryByTestId('interface-mode-spinner')).not.toBeInTheDocument();
+      // Storage holds Popup, as it did
+      expect(screen.getByRole('radio', { name: 'Popup' })).toBeChecked();
+      expect(modeWrites()).toHaveLength(1);
+
+      // The next choice is taken, and saved
+      (chromeMock.storage.local.set as Mock).mockResolvedValue(undefined);
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
+      await waitFor(() => {
+        expect(screen.getByRole('radio', { name: 'Side panel' })).toBeChecked();
+      });
+      expect(modeWrites()).toHaveLength(2);
     });
 
-    // Make storage.local.set reject for the interface mode change
-    (chromeMock.storage.local.set as Mock).mockRejectedValueOnce(new Error('Permission denied'));
+    it('shows the mode storage holds, when another surface saved one while this save failed', async () => {
+      const chromeMock = getChromeMockFunctions();
+      const { showToastMock } = await renderSettings();
+      await screen.findByRole('radiogroup', { name: 'Open in' });
+      // The side panel saves Side panel while the popup's own save of it is refused
+      refuseTheModeWrites(() => {
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({ ...STORED, interfaceMode: 'sidepanel' });
+      });
+      // What shows as the Notification is shown: the mode storage holds comes with it, not before
+      const sidePanelCheckedAtNotification: (string | null)[] = [];
+      showToastMock.mockImplementation(() => {
+        sidePanelCheckedAtNotification.push(screen.getByRole('radio', { name: 'Side panel' }).getAttribute('aria-checked'));
+      });
 
-    const sidePanelOption = screen.getByRole('radio', { name: 'Side panel' });
-    await userEvent.click(sidePanelOption);
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
 
-    // Component should not crash - settings heading still visible
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: /settings/i })).toBeInTheDocument();
+      await waitFor(() => {
+        expect(showToastMock).toHaveBeenCalledWith(...NOT_SAVED);
+      });
+      expect(sidePanelCheckedAtNotification).toEqual(['false']);
+      expect(screen.getByRole('radio', { name: 'Side panel' })).toBeChecked();
+      expect(screen.getByRole('radiogroup', { name: 'Open in' })).not.toHaveAttribute('aria-disabled');
+    });
+
+    it('keeps the choice shown when storage cannot be read after the failure either', async () => {
+      const chromeMock = getChromeMockFunctions();
+      const { showToastMock } = await renderSettings();
+      const modes = await screen.findByRole('radiogroup', { name: 'Open in' });
+      refuseTheModeWrites(() => {
+        (chromeMock.storage.local.get as Mock).mockRejectedValue(new Error('storage unavailable'));
+      });
+
+      await userEvent.click(screen.getByRole('radio', { name: 'Side panel' }));
+
+      await waitFor(() => {
+        expect(showToastMock).toHaveBeenCalledWith(...NOT_SAVED);
+      });
+      expect(screen.getByRole('radio', { name: 'Popup' })).toBeChecked();
+      expect(modes).not.toHaveAttribute('aria-disabled');
+      expect(screen.queryByTestId('interface-mode-spinner')).not.toBeInTheDocument();
     });
   });
 });

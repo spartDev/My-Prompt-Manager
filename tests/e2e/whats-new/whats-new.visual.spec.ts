@@ -15,8 +15,8 @@
  * pushes them for a pull request. Give each pull request its own topic (whats-new-<pr number>):
  * pr-assets/whats-new already holds the images of #575, which a second push there would replace.
  *
- * A sheet with only Critical fixes is not shot: the registry has no such Release, and making one
- * would take a change to product code.
+ * A sheet with only Critical fixes, such as 2.0.1's, is not shot here: this spec runs on the copy at
+ * 2.0.0.
  */
 
 import type { Page } from '@playwright/test';

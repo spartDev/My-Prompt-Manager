@@ -1,13 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
-import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
+import { type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt } from '../../types';
 import { PROMPT_LIMITS } from '../promptAdmission';
 import { StorageManager } from '../storage';
 
 const FIXED_TIME = new Date('2025-01-01T00:00:00Z');
 describe('StorageManager', () => {
   let storageManager: StorageManager;
+
+  /** Restores a Backup of one Prompt, as SettingsView restores a Backup (importPrompts) */
+  const restoreOne = (prompt: Prompt): Promise<void> =>
+    storageManager.importPrompts([prompt], { imported: () => undefined, refused: () => undefined });
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -217,7 +221,7 @@ describe('StorageManager', () => {
       const chinese = '中'.repeat(19_000);
       await chrome.storage.local.set({ prompts: library(139, chinese) });
 
-      await expect(storageManager.importPrompt(buildPrompt({ id: 'imported', content: chinese }))).rejects.toMatchObject({
+      await expect(restoreOne(buildPrompt({ id: 'imported', content: chinese }))).rejects.toMatchObject({
         type: 'STORAGE_QUOTA_EXCEEDED',
         message: 'Storage quota exceeded. Please delete old prompts to free up space.'
       });
@@ -237,7 +241,7 @@ describe('StorageManager', () => {
       });
 
       it('refuses the import that replaces it and takes the Library past the cap', async () => {
-        await expect(storageManager.importPrompt(buildPrompt({ id: 'short', content: chinese }))).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+        await expect(restoreOne(buildPrompt({ id: 'short', content: chinese }))).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
         expect((await storageManager.getPrompts()).find(p => p.id === 'short')?.content).toBe('x');
       });
 
@@ -248,14 +252,21 @@ describe('StorageManager', () => {
       });
     });
 
-    it('restores a backup of 150 Prompts of 19,000 ASCII characters, 2.9 MB stored, within a 5 MB quota', async () => {
+    // The restore measures the Library once (My-Prompt-Manager-2vxm: src/services/__tests__/storage.restore.test.ts
+    // counts it, so this test guards no cost); each Prompt still writes the whole Library, which the
+    // storage fake copies at each read and write: 0.24 to 0.32 s at a load of 22 on 10 cores, against
+    // 0.76 to 0.79 s at the same load when each Prompt measured the Library too. Then it took 0.9 to
+    // 1.3 s at loads of 100 to 311, and 5.2 to 15.9 s, median 8.5 s, in the 23 runs saved on
+    // 2026-12-07, a day of loads of 236 to 575, past Vitest's 5 s (My-Prompt-Manager-lb0v).
+    it('restores a backup of 150 Prompts of 19,000 ASCII characters, 2.9 MB stored, within a 5 MB quota', { timeout: 30_000 }, async () => {
       expect(chrome.storage.local.QUOTA_BYTES).toBe(5_242_880);
+      const backup = library(150, 'x'.repeat(19_000));
+      const imported: Prompt[] = [];
 
-      // One Prompt at a time, as SettingsView restores a Backup
-      for (const prompt of library(150, 'x'.repeat(19_000))) {
-        await storageManager.importPrompt(prompt);
-      }
+      // In one batch, as SettingsView restores a Backup
+      await storageManager.importPrompts(backup, { imported: (prompt) => { imported.push(prompt); }, refused: () => undefined });
 
+      expect(imported).toEqual(backup);
       expect(await storageManager.getPrompts()).toHaveLength(150);
     });
 
@@ -400,7 +411,8 @@ describe('StorageManager', () => {
         expect(deleted).toEqual({
           category: work,
           index: 1,
-          movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }]
+          movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
+          namesakes: []
         });
 
         const restored = await storageManager.restoreCategory(deleted);
@@ -436,6 +448,28 @@ describe('StorageManager', () => {
         expect((result.prompts as Prompt[]).find(p => p.id === 'in-work')?.category).toBe('Notes');
       });
 
+      // My-Prompt-Manager-uqrd: the Undo gives back the name a DeletedCategory carries past the refusals
+      // Admission makes on every other route ("" or over the limit), so only a deletion may make one. These
+      // checks are compile-time: `npm run typecheck` fails if an `@ts-expect-error` below stops being an error
+      it('takes only what deleteCategory resolves to: a DeletedCategory cannot be written out or spread', async () => {
+        const deleted = await storageManager.deleteCategory('work');
+        const fields: { category: Category; index: number } = deleted; // it widens to its fields, which the UI reads
+        // @ts-expect-error an object literal is not a DeletedCategory
+        const literal: DeletedCategory = { category: { id: 'forged', name: '' }, index: 1, movedPrompts: [], namesakes: [] };
+        // @ts-expect-error spreading a DeletedCategory does not give one back
+        const spread: DeletedCategory = { ...deleted, category: { ...deleted.category, name: 'L'.repeat(5_000) } };
+        // Of StorageManager's methods, deleteCategory alone gives one, and restoreCategory takes one; nothing
+        // else the storage module exports gives one, and none can be constructed
+        type GivingOne<T> = { [K in keyof T]: T[K] extends (...args: never[]) => DeletedCategory | Promise<DeletedCategory> ? K : never }[keyof T];
+        expectTypeOf<GivingOne<StorageManager>>().toEqualTypeOf<'deleteCategory'>();
+        expectTypeOf<GivingOne<typeof StorageManager>>().toEqualTypeOf<never>();
+        expectTypeOf<GivingOne<typeof import('../storage')>>().toEqualTypeOf<never>();
+        expectTypeOf<typeof DeletedCategory extends new () => unknown ? true : false>().toEqualTypeOf<false>();
+        expectTypeOf(storageManager.restoreCategory).parameter(0).toEqualTypeOf<DeletedCategory>();
+
+        expect([fields, literal, spread]).toHaveLength(3);
+      });
+
       it('is refused when another Category took the name meanwhile, ignoring case', async () => {
         const deleted = await storageManager.deleteCategory('work');
         await storageManager.saveCategory({ name: 'WORK' });
@@ -443,6 +477,346 @@ describe('StorageManager', () => {
         await expect(storageManager.restoreCategory(deleted)).rejects.toThrow('Category with name "Work" already exists');
         const result = await chrome.storage.local.get('prompts');
         expect((result.prompts as Prompt[]).find(p => p.id === 'in-work')?.category).toBe(DEFAULT_CATEGORY);
+      });
+
+      // My-Prompt-Manager-1d9p: the Undo gives back the name the Library held, as the upgrade pass keeps a
+      // stored name. A name creating a Category refuses, "" or over the limit, can be stored all the same: a
+      // hand edit, or an earlier Release (1.8.2's importCategory stored a Backup's name as given), and the
+      // pass keeps it. Refused at the Undo, the Category was lost and its Prompts stayed in the default
+      // Category. A name that cleaning empties the pass does not keep: it merges that Category into the
+      // default Category, and the Undo refuses it
+      describe('a Category whose name creating one refuses, which a hand edit or an earlier Release left stored', () => {
+        const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
+        const overLimit = 'L'.repeat(PROMPT_LIMITS.category + 10);
+
+        it.each([
+          ['named ""', ''],
+          [`with a name of ${String(overLimit.length)} characters`, overLimit]
+        ])('%s, comes back as it was, at its place, with its colour and its Prompts', async (_, name) => {
+          const legacy: Category = { id: 'legacy', name, color: '#DB2777' };
+          await chrome.storage.local.set({
+            categories: [uncategorized, legacy, notes],
+            prompts: [prompt('legacy-1', name), prompt('in-notes', 'Notes'), prompt('legacy-2', name)]
+          });
+          const deleted = await storageManager.deleteCategory('legacy');
+          vi.setSystemTime(FIXED_TIME.getTime() + 5_000);
+          await storageManager.updatePrompt('legacy-2', { title: 'Edited' });
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(legacy);
+
+          const result = await chrome.storage.local.get(['categories', 'prompts']);
+          expect(result.categories).toEqual([uncategorized, legacy, notes]);
+          expect(result.prompts).toMatchObject([
+            { id: 'legacy-1', category: name, updatedAt: EARLIER },
+            { id: 'in-notes', category: 'Notes', updatedAt: EARLIER },
+            { id: 'legacy-2', category: name, title: 'Edited', updatedAt: FIXED_TIME.getTime() + 5_000 }
+          ]);
+        });
+
+        // The Undo is still a route of Admission: what it changes in a name is what Admission and the
+        // upgrade pass change in a stored one, a Hidden character a hand edit left since the last pass
+        it('comes back cleaned of a Hidden character a hand edit left in its name, as its Prompts do', async () => {
+          const legacy: Category = { id: 'legacy', name: 'Drafts\u{200B}' };
+          await chrome.storage.local.set({
+            categories: [uncategorized, legacy],
+            prompts: [prompt('legacy-1', legacy.name)]
+          });
+          const deleted = await storageManager.deleteCategory('legacy');
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual({ ...legacy, name: 'Drafts' });
+
+          const result = await chrome.storage.local.get(['categories', 'prompts']);
+          expect(result.categories).toEqual([uncategorized, { ...legacy, name: 'Drafts' }]);
+          expect(result.prompts).toMatchObject([{ id: 'legacy-1', category: 'Drafts', updatedAt: EARLIER }]);
+        });
+
+        // A name that cleaning empties is no name the Library keeps: the upgrade pass would merge the
+        // Category into the default Category, its Prompts with it. So the Undo refuses it, as Admission
+        // did before, and the Prompts stay where the pass would put them
+        it.each([
+          ['a space', ' '],
+          ['a zero-width space', '\u{200B}'],
+          ['spaces around a zero-width space', ' \u{200B} ']
+        ])('named only %s, is refused, its Prompts staying in the default Category, and nothing is written', async (_, name) => {
+          const legacy: Category = { id: 'legacy', name, color: '#DB2777' };
+          await chrome.storage.local.set({
+            categories: [uncategorized, legacy, notes],
+            prompts: [prompt('legacy-1', name), prompt('in-notes', 'Notes')]
+          });
+          const deleted = await storageManager.deleteCategory('legacy');
+          const before = await chrome.storage.local.get(['categories', 'prompts']);
+
+          await expect(storageManager.restoreCategory(deleted)).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: 'Category name is required' });
+
+          expect(await chrome.storage.local.get(['categories', 'prompts'])).toEqual(before);
+          expect(before.categories).toEqual([uncategorized, notes]);
+          expect(before.prompts).toMatchObject([
+            { id: 'legacy-1', category: DEFAULT_CATEGORY },
+            { id: 'in-notes', category: 'Notes' }
+          ]);
+        });
+
+        // The Undo alone gives back such a name: creating a Category, renaming one and restoring one from
+        // a Backup still refuse it at Admission, with nothing written. The Category renamed holds no
+        // Prompt, so the refusal is the rename's own, not that of a Prompt moved with it
+        it.each([
+          ['named ""', '', 'Category name is required'],
+          [`with a name of ${String(overLimit.length)} characters`, overLimit, `Category name cannot exceed ${String(PROMPT_LIMITS.category)} characters`]
+        ])('%s, is still refused when a Category is created, renamed or restored from a Backup', async (_, name, reason) => {
+          await chrome.storage.local.set({ categories: [uncategorized, work, notes, { id: 'idle', name: 'Idle' }] });
+          const before = await chrome.storage.local.get(['categories', 'prompts']);
+
+          await expect(storageManager.saveCategory({ name })).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: reason });
+          await expect(storageManager.updateCategory('idle', { name })).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: reason });
+          await expect(storageManager.importCategory({ id: 'backup', name })).rejects.toMatchObject({ name: 'AdmissionRefusedError', message: reason });
+
+          expect(await chrome.storage.local.get(['categories', 'prompts'])).toEqual(before);
+        });
+      });
+
+      // My-Prompt-Manager-7aim: the Undo leaves the Library as the upgrade pass would leave the Library as it
+      // was before the deletion. The pass keeps two Categories whose names were already the same ignoring
+      // case, a pair an earlier Release left ("" and "" from 1.8.2's importCategory, Work and work): the
+      // Undo puts the deleted one back beside the other, as it was. The pass merges a Category whose name,
+      // cleaned, meets another's, which a hand edit since the last pass can leave: the Undo moves the deleted
+      // Category's Prompts into the Category that holds the name. Both were refused: the Category was lost
+      // and its Prompts stayed in the default Category
+      describe('beside a Category that held its name when it was deleted, as the upgrade pass would leave the Library as it was', () => {
+        const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
+        const COLORS = ['#DB2777', '#0F766E', '#2563EB'];
+        const overLimit = 'L'.repeat(PROMPT_LIMITS.category + 1);
+
+        /** The Library before the deletion: these Categories, c0, c1… in this order, each with a Prompt, p0, p1…, and a Prompt in the default Category */
+        const libraryOf = (names: readonly string[]) => ({
+          categories: [uncategorized, ...names.map((name, at): Category => ({ id: `c${String(at)}`, name, color: COLORS[at % COLORS.length] }))],
+          prompts: [...names.map((name, at) => prompt(`p${String(at)}`, name)), prompt('in-default', DEFAULT_CATEGORY)]
+        });
+        const storedLibrary = () => chrome.storage.local.get(['categories', 'prompts']);
+        const storeLibrary = async (library: ReturnType<typeof libraryOf>): Promise<void> => {
+          await chrome.storage.local.clear();
+          await chrome.storage.local.set(library);
+        };
+        /** What the upgrade pass leaves of a Library */
+        const passedOver = async (library: ReturnType<typeof libraryOf>) => {
+          await storeLibrary(library);
+          await storageManager.upgradeStoredData();
+          return storedLibrary();
+        };
+
+        it.each([
+          ['"" beside "", the first deleted', ['', ''], 0],
+          ['"" beside "", the second deleted', ['', ''], 1],
+          ['Work beside work, Work deleted', ['Work', 'work'], 0],
+          ['Work beside work, work deleted', ['Work', 'work'], 1],
+          [`a name of ${String(overLimit.length)} characters beside the same in lowercase`, [overLimit, overLimit.toLowerCase()], 1]
+        ])('%s: the pass keeps both, and the Undo puts it back as it was, at its place, with its colour and its Prompts', async (_, names, at) => {
+          const before = libraryOf(names);
+          expect(await passedOver(before)).toEqual(before);
+          await storeLibrary(before);
+          const deleted = await storageManager.deleteCategory(`c${String(at)}`);
+          expect(deleted.namesakes).toEqual([{ id: `c${String(1 - at)}`, name: names[1 - at] }]);
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(before.categories[at + 1]);
+
+          expect(await storedLibrary()).toEqual(before);
+        });
+
+        // The Category that holds the name is the one the pass keeps: the first of the two, or of a pair it
+        // keeps the one spelled as the merged name, cleaned, else the first
+        it.each([
+          ['Drafts and a zero-width space, after drafts', ['drafts', 'Drafts\u{200B}'], 1, 0],
+          ['" Drafts", after drafts', ['drafts', ' Drafts'], 1, 0],
+          ['Work and a zero-width space, after the pair work and Work', ['work', 'Work', 'Work\u{200B}'], 2, 1],
+          ['WORK and a zero-width space, after the pair work and Work', ['work', 'Work', 'WORK\u{200B}'], 2, 0]
+        ])('%s: the pass merges it into the Category that holds its name, cleaned, and so does the Undo, which writes what the pass would', async (_, names, at, into) => {
+          const before = libraryOf(names);
+          const passed = await passedOver(before);
+          expect(passed.categories).not.toContainEqual(before.categories[at + 1]);
+          await storeLibrary(before);
+          const deleted = await storageManager.deleteCategory(`c${String(at)}`);
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(before.categories[into + 1]);
+
+          expect(await storedLibrary()).toEqual(passed);
+          expect((await storedLibrary()).prompts).toContainEqual({ ...before.prompts[at], category: names[into] });
+        });
+
+        // The pass keeps the first of the two in the stored order and merges the other into it. The Undo
+        // keeps the Category in the Library, as the user has had it since the deletion, and merges into it the
+        // one coming back: the same Prompts end up together, under the name the Library shows
+        it('Drafts and a zero-width space, before drafts: its Prompts go into drafts, which stays as it is, where the pass would keep Drafts', async () => {
+          const before = libraryOf(['Drafts\u{200B}', 'drafts']);
+          const passed = await passedOver(before);
+          expect(passed.categories).toEqual([uncategorized, { ...before.categories[1], name: 'Drafts' }]);
+          await storeLibrary(before);
+          const deleted = await storageManager.deleteCategory('c0');
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(before.categories[2]);
+
+          expect(await storedLibrary()).toEqual({
+            categories: [uncategorized, before.categories[2]],
+            prompts: [{ ...before.prompts[0], category: 'drafts' }, before.prompts[1], before.prompts[2]]
+          });
+        });
+
+        // A hand edit since the last pass can leave the other Category's name to clean, not the deleted one's:
+        // the Undo, which gives the clean name back as it was, puts back the Library as it was, and the pass
+        // merges the two as it would have
+        it.each([
+          ['Work, before Work and a zero-width space', ['Work', 'Work\u{200B}'], 0],
+          ['Work, after Work and a zero-width space', ['Work\u{200B}', 'Work'], 1]
+        ])('%s: the Undo puts it back as it was, and the pass then merges the two as it would have', async (_, names, at) => {
+          const before = libraryOf(names);
+          const passed = await passedOver(before);
+          expect(passed.categories).toHaveLength(2);
+          await storeLibrary(before);
+          const deleted = await storageManager.deleteCategory(`c${String(at)}`);
+          // The other does not hold its name until cleaned
+          expect(deleted.namesakes).toEqual([]);
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(before.categories[at + 1]);
+
+          expect(await storedLibrary()).toEqual(before);
+          await storageManager.upgradeStoredData();
+          expect(await storedLibrary()).toEqual(passed);
+        });
+
+        it('moves into it only the Prompts the deletion moved that are still in the default Category, one edited meanwhile keeping its edit', async () => {
+          const before = libraryOf(['drafts', 'Drafts\u{200B}', 'Notes']);
+          before.prompts.push(prompt('p1-moved', 'Drafts\u{200B}'), prompt('p1-edited', 'Drafts\u{200B}'));
+          await storeLibrary(before);
+          const deleted = await storageManager.deleteCategory('c1');
+          vi.setSystemTime(FIXED_TIME.getTime() + 5_000);
+          await storageManager.updatePrompt('p1-moved', { category: 'Notes' });
+          vi.setSystemTime(FIXED_TIME.getTime() + 6_000);
+          await storageManager.updatePrompt('p1-edited', { title: 'Edited' });
+
+          await storageManager.restoreCategory(deleted);
+
+          expect((await storedLibrary()).prompts).toMatchObject([
+            { id: 'p0', category: 'drafts', updatedAt: EARLIER },
+            { id: 'p1', category: 'drafts', updatedAt: EARLIER },
+            { id: 'p2', category: 'Notes', updatedAt: EARLIER },
+            { id: 'in-default', category: DEFAULT_CATEGORY, updatedAt: EARLIER },
+            { id: 'p1-moved', category: 'Notes', updatedAt: FIXED_TIME.getTime() + 5_000 },
+            { id: 'p1-edited', category: 'drafts', title: 'Edited', updatedAt: FIXED_TIME.getTime() + 6_000 }
+          ]);
+        });
+
+        // A name taken after the deletion is neither a pair the pass keeps nor a merge it makes: the Library
+        // as it was held no other Category of that name. So the Undo still refuses it: it puts no second
+        // Category beside the one that took the name, and no Prompt into a Category made since
+        it.each([
+          ['the other of the pair renamed, and a new Category given the name', ['Work', 'work'], 'Category with name "Work" already exists'],
+          ['its name cleaned given to a new Category', ['Drafts\u{200B}'], 'Category with name "Drafts" already exists']
+        ])('is still refused, nothing written, with %s meanwhile', async (_, names, message) => {
+          await storeLibrary(libraryOf(names));
+          const deleted = await storageManager.deleteCategory('c0');
+          if (names.length > 1) {
+            await storageManager.updateCategory('c1', { name: 'Office' });
+          }
+          await storageManager.saveCategory({ name: names[0].toUpperCase() });
+          const after = await storedLibrary();
+
+          await expect(storageManager.restoreCategory(deleted)).rejects.toThrow(message);
+
+          expect(await storedLibrary()).toEqual(after);
+        });
+
+        // Nor is a name the other Category took since by a rename, from another window or by a Backup
+        // restore that names it by id: the Library as it was held no Category of that very name beside the
+        // deleted one. Put back, two Categories would bear the same name (Work and Work), and deleting one
+        // would move the Prompts of both to the default Category
+        it.each([
+          ['Work deleted, work renamed Work', ['Work', 'work'], 'c0', (): Promise<unknown> => storageManager.updateCategory('c1', { name: 'Work' }), 'Work'],
+          ['Work deleted, work renamed WORK', ['Work', 'work'], 'c0', (): Promise<unknown> => storageManager.updateCategory('c1', { name: 'WORK' }), 'Work'],
+          ['Work deleted, work renamed Work by a Backup that names it by id', ['Work', 'work'], 'c0', (): Promise<unknown> => storageManager.importCategory({ id: 'c1', name: 'Work' }), 'Work'],
+          ['Work deleted, Work and a zero-width space renamed Work', ['Work', 'Work\u{200B}'], 'c0', (): Promise<unknown> => storageManager.updateCategory('c1', { name: 'Work' }), 'Work'],
+          ['Work deleted, work deleted too and made again', ['Work', 'work'], 'c0', async (): Promise<unknown> => {
+            await storageManager.deleteCategory('c1');
+            return storageManager.saveCategory({ name: 'work' });
+          }, 'Work'],
+          ['Drafts and a zero-width space deleted, drafts, which held its name, renamed Drafts', ['drafts', 'Drafts\u{200B}'], 'c1', (): Promise<unknown> => storageManager.updateCategory('c0', { name: 'Drafts' }), 'Drafts']
+        ])('is refused, nothing written: %s meanwhile', async (_, names, id, rename, name) => {
+          await storeLibrary(libraryOf(names));
+          const deleted = await storageManager.deleteCategory(id);
+          await rename();
+          const after = await storedLibrary();
+
+          await expect(storageManager.restoreCategory(deleted)).rejects.toThrow(`Category with name "${name}" already exists`);
+
+          expect(await storedLibrary()).toEqual(after);
+        });
+
+        // Both of two Categories that shared a name deleted, from two windows, and both deletions undone: the
+        // one deleted second did not count the other, gone by then, among those that held its name, so its
+        // Undo, after the other's, is refused as for a name taken since. drafts, deleted first, did not count
+        // Drafts and a zero-width space either, which held its name only once cleaned
+        it.each([
+          ['Work and work', ['Work', 'work'], ['c0', 'c1'], ['Work', 'Category with name "work" already exists']],
+          ['Work and work', ['Work', 'work'], ['c1', 'c0'], ['work', 'Work']],
+          ['drafts and Drafts with a zero-width space', ['drafts', 'Drafts\u{200B}'], ['c0', 'c1'], ['drafts', 'Category with name "Drafts" already exists']],
+          ['drafts and Drafts with a zero-width space', ['drafts', 'Drafts\u{200B}'], ['c1', 'c0'], ['Drafts', 'Category with name "drafts" already exists']],
+          // Of three an earlier Release left, which the pass keeps: work counted only WORK, as it was still, so
+          // with Work back first, which it did not count, it is refused all the same
+          ['Work, work and WORK', ['Work', 'work', 'WORK'], ['c0', 'c1'], ['Work', 'Category with name "work" already exists']]
+        ])('%s (%j): c0 then c1 deleted, undone in the order %j: %j', async (_, names, order, outcomes) => {
+          await storeLibrary(libraryOf(names));
+          const deleted = { c0: await storageManager.deleteCategory('c0'), c1: await storageManager.deleteCategory('c1') };
+          const undo = (id: string): Promise<string> =>
+            storageManager.restoreCategory(deleted[id as keyof typeof deleted]).then(category => category.name, (error: Error) => error.message);
+
+          expect([await undo(order[0]), await undo(order[1])]).toEqual(outcomes);
+        });
+
+        // Against the pass itself, on every Library these names make: the Categories a Library the pass has
+        // cleaned can hold (a pair from an earlier Release among them), and a deleted one named as a hand edit
+        // or an earlier Release can leave it, at each place. After the Undo, the pass finds what it finds in
+        // the Library as it was. Where they differ, it is said: a name cleaning empties is refused (1d9p), its
+        // Prompts keeping the deletion's time, and where the pass keeps the deleted Category, first, and
+        // merges into it the one after it, the Undo merges the other way, the same Prompts together
+        // 684 Libraries, each written, passed over, deleted from, undone and passed over again: 240 to 320 ms
+        // alone, three runs at a load of 49 (2026-12-14), so a timeout for a more loaded machine
+        // (docs/TESTING.md, Time and load)
+        it('agrees with the pass on every Library of these names', { timeout: 60_000 }, async () => {
+          const OTHERS = ['Work', 'work', '', 'Notes'];
+          const DELETED = ['Work', 'WORK', 'Work\u{200B}', ' work ', '', '\u{200B}', ' ', 'uncategorized', ' Uncategorized', 'Notes\u{200B}', 'New', overLimit];
+          const sequences: string[][] = [[], ...OTHERS.map(a => [a]), ...OTHERS.flatMap(a => OTHERS.map(b => [a, b]))];
+          const grouped = (library: Awaited<ReturnType<typeof storedLibrary>>): string[] =>
+            (library.prompts as Prompt[]).map(p => `${p.id}:${p.category.toLowerCase()}`);
+          let cases = 0;
+
+          for (const others of sequences) {
+            for (const name of DELETED) {
+              for (let at = 0; at <= others.length; at++) {
+                const names = [...others.slice(0, at), name, ...others.slice(at)];
+                const before = libraryOf(names);
+                const label = JSON.stringify(names) + ' deleting ' + JSON.stringify(name);
+                const passed = await passedOver(before);
+                await storeLibrary(before);
+                const deleted = await storageManager.deleteCategory(`c${String(at)}`);
+                const undone = await storageManager.restoreCategory(deleted).then(c => c, (error: unknown) => error);
+                await storageManager.upgradeStoredData();
+                const after = await storedLibrary();
+                cases += 1;
+
+                if (undone instanceof Error) {
+                  expect(undone.message, label).toBe('Category name is required');
+                  expect(after.categories, label).toEqual(passed.categories);
+                  expect(grouped(after), label).toEqual(grouped(passed));
+                } else if ((undone as Category).id !== deleted.category.id && (passed.categories as Category[]).some(c => c.id === deleted.category.id)) {
+                  // Merged into a Category after it, where the pass keeps the deleted one, first
+                  expect(Number((undone as Category).id.slice(1)), label).toBeGreaterThan(at);
+                  expect(grouped(after), label).toEqual(grouped(passed));
+                } else {
+                  expect(after, label).toEqual(passed);
+                }
+              }
+            }
+          }
+          // 57 places (1 in an empty Library, 2 beside one Category, 3 among two) for each of the 12 names
+          expect(cases).toBe(684);
+        });
       });
     });
 
@@ -497,6 +871,101 @@ describe('StorageManager', () => {
         vi.mocked(chrome.storage.local.set).mockClear();
         expect(await storageManager.getCategories()).toEqual([created, work, notes]);
         expect(chrome.storage.local.set).not.toHaveBeenCalled();
+      });
+    });
+
+    // My-Prompt-Manager-szi4: two Categories with one id, which only a hand edit leaves (importCategory
+    // matches a Backup's Category by its id). Every writer finds the first by that id. The Categories
+    // Section did not render: CategoryManager's check for a Category that appears compared the number of
+    // the Categories' ids (3) with the size of the set of the ids it knew (2), never equal, and set that set
+    // at every render ("Too many re-renders"). Deleting the first took both off the screen, as useCategories
+    // takes off every Category with the deleted id, while the other stayed stored; then its Undo was
+    // refused, the other holding its id
+    describe('reading Categories that share an id, which a hand edit can leave', () => {
+      const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
+      const work: Category = { id: 'work', name: 'Work', color: '#DB2777' };
+      // Work's entry copied by hand and renamed: it kept Work's id
+      const other: Category = { id: 'work', name: 'Other', color: '#10B981' };
+      const notes: Category = { id: 'notes', name: 'Notes', color: '#0F766E' };
+      const EARLIER = FIXED_TIME.getTime() - 60_000;
+
+      const storedCategories = async (): Promise<unknown> => (await chrome.storage.local.get('categories')).categories;
+      const ids = (categories: readonly Category[]): string[] => categories.map(category => category.id);
+
+      it('each Category after the first that carries an id is given a new one, written once, every other field and entry as it is, in its place', async () => {
+        const nameless = { id: 'work' };
+        await chrome.storage.local.set({ categories: [uncategorized, work, null, other, nameless, notes] });
+        vi.mocked(chrome.storage.local.set).mockClear();
+
+        const categories = await storageManager.getCategories();
+
+        const renewed = categories[2];
+        expect(categories).toEqual([uncategorized, work, { ...other, id: renewed.id }, notes]);
+        expect(renewed.id).toEqual(expect.any(String));
+        expect(new Set(ids(categories)).size).toBe(4);
+        // An entry that is not a Category is not compared, and stays as it is, the one that carries the id included
+        expect(await storedCategories()).toEqual([uncategorized, work, null, renewed, nameless, notes]);
+        expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
+
+        // Read again: the same ids, nothing written
+        vi.mocked(chrome.storage.local.set).mockClear();
+        expect(await storageManager.getCategories()).toEqual(categories);
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+      });
+
+      it.each<{ stored: string; categories: Category[]; kept: number[] }>([
+        { stored: 'three Categories with one id', categories: [uncategorized, work, other, { ...notes, id: 'work' }], kept: [0, 1] },
+        { stored: 'a Category with the id of the default Category', categories: [uncategorized, { ...work, id: 'default' }, notes], kept: [0, 2] },
+        { stored: 'two pairs', categories: [uncategorized, work, other, notes, { ...uncategorized, name: 'Ideas', id: 'notes' }], kept: [0, 1, 3] },
+        // Ids compared as stored: two stored with none share one too
+        { stored: 'two Categories stored with no id', categories: [uncategorized, { name: 'Ideas' } as Category, { name: 'Drafts' } as Category], kept: [0, 1] }
+      ])('$stored: the first of each keeps its id, the others take one each, of their own', async ({ categories: stored, kept }) => {
+        await chrome.storage.local.set({ categories: stored });
+
+        const categories = await storageManager.getCategories();
+
+        expect(new Set(ids(categories)).size).toBe(stored.length);
+        expect(categories.map(({ id: _id, ...fields }) => fields)).toEqual(stored.map(({ id: _id, ...fields }) => fields));
+        stored.forEach((category, index) => {
+          expect(categories[index].id === category.id, category.name).toBe(kept.includes(index));
+        });
+        expect(await storedCategories()).toEqual(categories);
+      });
+
+      it('without the default Category stored: one write, the default Category first and the Category that shares an id given a new one', async () => {
+        await chrome.storage.local.set({ categories: [work, other] });
+        vi.mocked(chrome.storage.local.set).mockClear();
+
+        const categories = await storageManager.getCategories();
+
+        expect(categories).toEqual([{ id: expect.any(String), name: DEFAULT_CATEGORY }, work, { ...other, id: expect.any(String) }]);
+        expect(new Set(ids(categories)).size).toBe(3);
+        expect(await storedCategories()).toEqual(categories);
+        expect(chrome.storage.local.set).toHaveBeenCalledTimes(1);
+      });
+
+      it('a writer that reads them first gives the other its own id: deleting Work leaves it, and the Undo puts Work back beside it, with its Prompts', async () => {
+        await chrome.storage.local.set({
+          categories: [uncategorized, work, other, notes],
+          prompts: [
+            buildPrompt({ id: 'in-work', category: 'Work', createdAt: EARLIER, updatedAt: EARLIER }),
+            buildPrompt({ id: 'in-other', category: 'Other', createdAt: EARLIER, updatedAt: EARLIER })
+          ]
+        });
+
+        const deleted = await storageManager.deleteCategory('work');
+
+        expect(deleted.category).toEqual(work);
+        const left = await storedCategories() as Category[];
+        expect(left).toEqual([uncategorized, { ...other, id: expect.any(String) }, notes]);
+        expect(left[1].id).not.toBe('work');
+
+        await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(work);
+
+        expect(await storedCategories()).toEqual([uncategorized, work, left[1], notes]);
+        const byId = new Map(((await chrome.storage.local.get('prompts')).prompts as Prompt[]).map(p => [p.id, p]));
+        expect(byId.get('in-work')).toMatchObject({ category: 'Work', updatedAt: EARLIER });
+        expect(byId.get('in-other')?.category).toBe('Other');
       });
     });
 
@@ -570,7 +1039,8 @@ describe('StorageManager', () => {
           expect(deleted).toEqual({
             category: work,
             index: 2,
-            movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }]
+            movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
+            namesakes: []
           });
           expect(await storedCategories()).toEqual([uncategorized, malformed]);
           expect(await categoryOf('in-work')).toBe(DEFAULT_CATEGORY);
@@ -999,7 +1469,7 @@ describe('StorageManager', () => {
     });
 
     it('should keep the pinned flag when importing a single prompt', async () => {
-      await storageManager.importPrompt(buildPrompt({ id: 'single', pinned: true }));
+      await restoreOne(buildPrompt({ id: 'single', pinned: true }));
       const prompts = await storageManager.getPrompts();
       expect(prompts.find(p => p.id === 'single')?.pinned).toBe(true);
     });

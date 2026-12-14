@@ -3,11 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import manifest from '../../manifest.json';
 import { NATURAL_SORT_DIRECTION } from '../constants';
-import type { BusyResult } from '../hooks/useBusyButton';
+import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
   changeSiteSettings,
   defaultSiteSettings,
+  enabledCustomSite,
   enabledPlatforms,
   onSiteSettingsChanged,
   readSiteSettings,
@@ -54,9 +55,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // Interface mode states
+  // The mode "Open in" shows. Its save is busy until it ends, or its failure's hold has passed; a save
+  // that worked keeps the control locked 3 s more (settling)
   const [interfaceMode, setInterfaceMode] = useState<'popup' | 'sidepanel'>(DEFAULT_SETTINGS.interfaceMode as 'popup' | 'sidepanel');
-  const [interfaceModeChanging, setInterfaceModeChanging] = useState(false);
+  const { busy: interfaceModeSaving, run: runInterfaceModeSave } = useBusyButton();
+  const [interfaceModeSettling, setInterfaceModeSettling] = useState(false);
 
   // What the last import skipped, or why it stopped, until the user dismisses it
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
@@ -203,16 +206,18 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   /**
    * Makes one change to the Site settings. The module applies it to what storage holds and saves it;
    * the tabs follow storage, and Settings shows the result. A change that fails leaves the switch where storage has
-   * it and says so.
+   * it and says so. Resolves with the Site settings as the change saved them, or null when it failed.
    */
-  const changeSettings = useCallback(async (change: SiteSettingsChange) => {
+  const changeSettings = useCallback(async (change: SiteSettingsChange): Promise<SiteSettings | null> => {
     setSaving(true);
     const revision = siteSettingsRevision.current;
     try {
+      const saved = await changeSiteSettings(change);
       // What storage held after the write has already
       // been shown, from storage: this change, or a later one from another surface, which this
       // older answer must not replace
-      showSiteSettingsSince(revision, await changeSiteSettings(change));
+      showSiteSettingsSince(revision, saved);
+      return saved;
     } catch (error) {
       Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
       showToast("Couldn't save the setting", 'error');
@@ -222,6 +227,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       } catch {
         // Storage cannot be read either: what is shown stays
       }
+      return null;
     } finally {
       setSaving(false);
     }
@@ -237,39 +243,67 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     });
   }, [storageManager, showToast]);
 
-  // Handle interface mode change
-  const handleInterfaceModeChange = useCallback(async (mode: 'popup' | 'sidepanel') => {
+  // Saves the mode "Open in" shows, as the Loading State of docs/DESIGN_GUIDELINES.md says
+  // (useBusyButton): busy from the press; a save that works shows the mode at once, the control then
+  // locked 3 s more; a save that fails frees it no sooner than RETRY_FAILURE_HOLD_MS after the press,
+  // with the Notification and the mode storage holds (My-Prompt-Manager-y563)
+  const handleInterfaceModeChange = useCallback((mode: 'popup' | 'sidepanel') => runInterfaceModeSave(async (): Promise<BusyResult> => {
+    setSaving(true);
     try {
-      setSaving(true);
-      setInterfaceModeChanging(true);
-
       await chrome.storage.local.set({ interfaceMode: mode });
       setInterfaceMode(mode);
-
+      setInterfaceModeSettling(true);
       setTimeout(() => {
-        setInterfaceModeChanging(false);
+        setInterfaceModeSettling(false);
       }, 3000);
+      return undefined;
     } catch (error) {
-      Logger.error('Failed to save interface mode', toError(error));
+      Logger.error('Failed to save interface mode', toError(error), { component: 'SettingsView', operation: 'saveInterfaceMode', mode });
+      // What storage holds, as loadSettings reads it; unread, the mode shown stays
+      let stored: 'popup' | 'sidepanel' | null = null;
+      try {
+        const result = await chrome.storage.local.get('interfaceMode');
+        stored = (result.interfaceMode as 'popup' | 'sidepanel' | undefined) ?? (DEFAULT_SETTINGS.interfaceMode as 'popup' | 'sidepanel');
+      } catch {
+        // Storage cannot be read either: the mode shown stays
+      }
+      return () => {
+        if (stored) {
+          setInterfaceMode(stored);
+        }
+        showToast("Couldn't save the setting", 'error', { sub: 'Open in' });
+      };
     } finally {
       setSaving(false);
     }
-  }, []);
+  }), [runInterfaceModeSave, showToast]);
 
   const handleSiteToggle = useCallback((hostname: string, enabled: boolean) => {
     void changeSettings({ type: 'setPlatformEnabled', hostname, enabled });
   }, [changeSettings]);
 
-  const handleCustomSiteToggleCallback = useCallback((hostname: string, enabled: boolean) => {
-    void changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
+  // Resolves once saved, with whether the Custom site is saved as on: then it asks for its open tabs'
+  // origins (SiteIntegrationSection). Not when the save failed, nor when another surface removed the
+  // site before this change had the Site settings lock, which leaves nothing to turn on
+  // (My-Prompt-Manager-yizu)
+  const handleCustomSiteToggleCallback = useCallback(async (hostname: string, enabled: boolean) => {
+    const saved = await changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
+    return saved !== null && enabledCustomSite(saved, hostname) !== null;
   }, [changeSettings]);
 
   const handleRemoveCustomSiteCallback = useCallback((hostname: string) => {
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  const handleAddCustomSiteCallback = useCallback((site: Omit<CustomSite, 'dateAdded'>) => {
-    void changeSettings({ type: 'addCustomSite', site });
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
+  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
+  // closes only once the site is saved, handing the keyboard to the site's row
+  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
+  // (My-Prompt-Manager-0qbx)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
+    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+      throw new Error(`The custom site ${site.hostname} was not saved`);
+    }
   }, [changeSettings]);
 
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {
@@ -313,7 +347,12 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       // Import categories first (prompts reference categories)
       await importEach(data.categories, 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
       const namesBefore = new Set((await storageManager.getCategories()).map((category) => category.name));
-      await importEach(data.prompts, 'prompts', (prompt) => prompt.id, (prompt) => prompt.title, (prompt) => storageManager.importPrompt(prompt));
+      // The Prompts in one batch, which checks the Library cap without measuring the whole Library
+      // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does
+      await storageManager.importPrompts(data.prompts, {
+        imported: () => { imported.prompts += 1; },
+        refused: (prompt, error) => { skipped.push({ key: `prompts:${prompt.id}`, label: prompt.title, reason: error.message }); }
+      });
       createdCategories = (await storageManager.getCategories()).filter((category) => !namesBefore.has(category.name)).length;
     } catch (error) {
       Logger.error('Import failed', toError(error));
@@ -440,7 +479,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
             interfaceMode={interfaceMode}
             onInterfaceModeChange={handleInterfaceModeChangeCallback}
             saving={saving}
-            interfaceModeChanging={interfaceModeChanging}
+            interfaceModeChanging={interfaceModeSaving || interfaceModeSettling}
           />
 
           <LibrarySection

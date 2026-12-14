@@ -4,9 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
+import { buildDeletedCategory } from '../../test/builders';
 import { getChromeMock, getMockPromptManager, getMockStorageManager } from '../../test/mocks';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
-import type { AppError, Category, DeletedCategory, Prompt } from '../../types';
+import type { AppError, Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
   { id: 'default', name: 'Uncategorized', color: '#888888' },
@@ -97,6 +98,9 @@ describe('App prompt workflows', () => {
   it('edits an existing prompt and shows a confirmation toast', async () => {
     const storageMock = getMockStorageManager();
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
+    // StorageManager.updatePrompt reads the Prompt from storage, raw, to count what its write puts back
+    // (My-Prompt-Manager-7cnp)
+    await chrome.storage.local.set({ prompts: [basePrompt] });
     const promptMock = getMockPromptManager();
 
     await renderApp();
@@ -253,7 +257,7 @@ describe('App prompt workflows', () => {
   it('keeps the Library filter at hand while the Undo of a deleted Category is written, from the Library: a pill pressed meanwhile changes the filter, and the Category comes back as before', async () => {
     const storageMock = getMockStorageManager();
     const work = defaultCategories[1];
-    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] };
+    const deleted = buildDeletedCategory(work, { movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] });
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
     vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
     let finishRestore: () => void = () => undefined;
@@ -353,7 +357,39 @@ describe('App prompt workflows', () => {
     await userEvent.click(within(warning).getByRole('button', { name: 'Continue' }));
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Quota reached');
+    // The editor's reason comes with its idle Save, the failure's hold passed (Loading State, My-Prompt-Manager-9lfg)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Quota reached');
+    expect(screen.getByLabelText('Content')).toHaveValue('Some content');
+  });
+
+  // My-Prompt-Manager-khzm: the real save, its quota check passed, and Chrome refusing the write itself,
+  // as when another context fills the store between the two, with the message Chrome 158 gives
+  it('opens the storage warning over the Add form when Chrome itself refuses the save past its quota', async () => {
+    const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
+    vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
+      if ('prompts' in items) {
+        throw new Error('Resource::kQuotaBytes quota exceeded');
+      }
+      await write(items);
+    });
+
+    await renderApp();
+
+    const emptyState = await screen.findByTestId('library-empty');
+    await userEvent.click(await within(emptyState).findByRole('button', { name: /write your first prompt/i }));
+    await userEvent.type(screen.getByLabelText('Content'), 'Some content');
+    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+
+    const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+    expect(within(warning).getByText('Storage quota exceeded. Please delete some prompts to free up space.')).toBeInTheDocument();
+    expect(getMockStorageManager().savePrompt).toHaveBeenCalledTimes(1);
+    expect(await chrome.storage.local.get('prompts')).toEqual({});
+
+    await userEvent.click(within(warning).getByRole('button', { name: 'Continue' }));
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // The editor's reason comes with its idle Save, the failure's hold passed (Loading State, My-Prompt-Manager-9lfg)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Storage quota exceeded. Please delete some prompts to free up space.');
     expect(screen.getByLabelText('Content')).toHaveValue('Some content');
   });
 
@@ -367,7 +403,8 @@ describe('App prompt workflows', () => {
     const emptyState = await screen.findByTestId('library-empty');
     await userEvent.click(await within(emptyState).findByRole('button', { name: /write your first prompt/i }));
     await userEvent.type(screen.getByLabelText('Content'), 'Some content');
-    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    const save = await screen.findByRole('button', { name: 'Save' });
+    await userEvent.click(save);
 
     const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
     await waitFor(() => { expect(within(warning).getByRole('button', { name: 'Continue' })).toHaveFocus(); });
@@ -375,7 +412,10 @@ describe('App prompt workflows', () => {
     await userEvent.keyboard('{Escape}');
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+    // Save takes it back busy or idle: it keeps the keyboard while the failure's hold lasts (My-Prompt-Manager-9lfg)
+    expect(save).toHaveFocus();
+    await waitFor(() => { expect(save).toHaveAccessibleName('Save'); });
+    expect(save).toHaveFocus();
   });
 
   it('gives the keyboard back to Add category when the storage warning of a refused Category closes', async () => {
@@ -394,10 +434,25 @@ describe('App prompt workflows', () => {
     const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
     expect(within(warning).getByText('Quota reached')).toBeInTheDocument();
     await waitFor(() => { expect(within(warning).getByRole('button', { name: 'Continue' })).toHaveFocus(); });
+    // Escape once React has drawn the end of Create's action, the sheet's button no longer "Creating...". Pressed
+    // while that render is under way, the act of user-event stops at the sheet's useActionState state, a promise:
+    // already resolved, but act counts the read of any promise in a render as a suspension. It leaves React
+    // waiting on work it never runs, and the warning and the sheet stay (My-Prompt-Manager-j3zt).
+    // The wait takes 4 to 8 ms, 29 to 69 ms after Create, at loads of 27 to 39 on 10 cores. React draws that
+    // end in slices: a process stopped for a second inside one wakes with the wait's 1 s due, and Node runs the
+    // wait's timer before React's next slice. 3 s, as the wait for the sheet to leave below
+    await waitFor(() => { expect(screen.queryByRole('button', { name: 'Creating...' })).not.toBeInTheDocument(); }, { timeout: 3000 });
 
     await userEvent.keyboard('{Escape}');
 
-    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+    expect(warning).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    // Add category keeps the keyboard once the sheet has left, MOTION.categorySheetOut (280 ms) after Create:
+    // 295 to 334 ms after Create, 235 to 259 ms of this wait, at loads of 55 to 77 on 10 cores. A process
+    // stopped for a second across the exit wakes with the exit's timer and the wait's 1 s both due: Node runs
+    // them together, and the wait ends before React draws the exit. 3 s, as waitForSheetToLeave in
+    // App.whatsNew.test.tsx
+    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); }, { timeout: 3000 });
     expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
   });
 
@@ -487,7 +542,7 @@ describe('App prompt workflows', () => {
   it('deletes a Category at once and puts it back, with its Prompts, from the Undo of its Notification', async () => {
     const storageMock = getMockStorageManager();
     const work = defaultCategories[1];
-    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] };
+    const deleted = buildDeletedCategory(work, { movedPrompts: [{ id: 'prompt-1', updatedAt: 1, movedAt: 2 }] });
     vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
     vi.mocked(storageMock.restoreCategory).mockResolvedValue(work);
 
@@ -512,7 +567,7 @@ describe('App prompt workflows', () => {
   it('keeps the Undo of a deletion on screen when the Prompts cannot be read again after it', async () => {
     const storageMock = getMockStorageManager();
     const work = defaultCategories[1];
-    const deleted: DeletedCategory = { category: work, index: 1, movedPrompts: [] };
+    const deleted = buildDeletedCategory(work);
     vi.mocked(storageMock.deleteCategory).mockResolvedValue(deleted);
     vi.mocked(storageMock.restoreCategory).mockResolvedValue(work);
 
@@ -564,7 +619,7 @@ describe('App prompt workflows', () => {
   it('asks before deleting a Category when the Notifications are off, as there is no Undo', async () => {
     const storageMock = getMockStorageManager();
     await getChromeMock().storage.local.set({ toast_settings: { enabled: false } });
-    vi.mocked(storageMock.deleteCategory).mockResolvedValue({ category: defaultCategories[1], index: 1, movedPrompts: [] });
+    vi.mocked(storageMock.deleteCategory).mockResolvedValue(buildDeletedCategory(defaultCategories[1]));
 
     await renderApp();
     await userEvent.click(screen.getByRole('tab', { name: 'Categories' }));
@@ -581,7 +636,7 @@ describe('App prompt workflows', () => {
   it('opens the storage warning, not an alert, when storage stops a Settings import', async () => {
     const storageMock = getMockStorageManager();
     const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
-    vi.mocked(storageMock.importPrompt).mockRejectedValue(quotaError);
+    vi.mocked(storageMock.importPrompts).mockRejectedValue(quotaError);
     // jsdom has no alert(): give it one to watch
     const alertMock = vi.fn();
     window.alert = alertMock;

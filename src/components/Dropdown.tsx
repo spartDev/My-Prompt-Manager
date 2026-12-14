@@ -24,9 +24,21 @@ interface DropdownContextValue {
 }
 
 const DropdownContext = createContext<DropdownContextValue>({
-  close: () => {},
+  close: () => {
+    // Outside a Dropdown there is no menu to close
+  },
   isOpen: false
 });
+
+/**
+ * A menu item's focus in forced colors (My-Prompt-Manager-rkko). Outside them it is a fill (focus:bg-muted),
+ * which forced colors force to Canvas as the menu's: the item shows nothing there. It draws a 2px outline
+ * in Highlight wherever that fill shows, on any focus, 2px inside its box: the menu clips what lies past
+ * its edges (overflow-hidden), and 2px in keeps the ring off the menu's border and clear of its rounded
+ * corners. The style comes first, as it undoes the item's focus:outline-none
+ */
+const ITEM_FORCED_COLORS_FOCUS =
+  'forced-colors:focus:outline-solid forced-colors:focus:outline-2 forced-colors:focus:-outline-offset-4 forced-colors:focus:outline-[Highlight]';
 
 // Export hook for custom content to use
 export const useDropdown = () => useContext(DropdownContext);
@@ -337,6 +349,7 @@ export const Dropdown: FC<DropdownProps> = ({
 
   // Render dropdown content
   const dropdownContent = isOpen ? (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the role is menu or dialog, which both take aria-label; the rule reads a role set by an expression as none
     <div
       ref={contentRef}
       id={dropdownId}
@@ -383,6 +396,7 @@ export const Dropdown: FC<DropdownProps> = ({
                   'hover:bg-muted',
                   'focus:bg-muted',
                   'focus:outline-none transition-colors',
+                  ITEM_FORCED_COLORS_FOCUS,
                   'disabled:opacity-50 disabled:cursor-not-allowed',
                   item.disabled && 'hover:bg-transparent',
                   item.className,

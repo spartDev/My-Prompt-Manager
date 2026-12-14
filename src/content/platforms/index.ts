@@ -8,6 +8,7 @@ export { ClaudeStrategy } from './claude-strategy';
 export { CopilotStrategy } from './copilot-strategy';
 export { DefaultStrategy } from './default-strategy';
 export { GeminiStrategy } from './gemini-strategy';
+export { LexicalStrategy } from './lexical-strategy';
 export { M365CopilotStrategy } from './m365copilot-strategy';
 export { MistralStrategy } from './mistral-strategy';
 export { PerplexityStrategy } from './perplexity-strategy';

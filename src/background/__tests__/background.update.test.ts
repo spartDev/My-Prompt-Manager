@@ -266,6 +266,90 @@ describe('background: the content script in the open tabs of the Platforms, on i
     });
   });
 
+  // The logs of the pass are true of a first install as of an update (My-Prompt-Manager-2dqm): a first
+  // install injects into tabs that never had the content script, so nothing there is re-injected and
+  // no tab is orphaned, and a tab that already has it is counted as ready, not as injected
+  const LOG_CASES = [
+    ['install', INSTALL],
+    ['update', UPDATE]
+  ] as const;
+
+  /** Every word of the pass's logs, message and context, so a test can say what they never claim */
+  const passLogs = (Logger: typeof import('../../utils/logger')): string =>
+    JSON.stringify([...vi.mocked(Logger.info).mock.calls, ...vi.mocked(Logger.warn).mock.calls]);
+
+  it.each(LOG_CASES)("'%s' logs the tabs that have the content script once the pass is done, injected or already there, and never says re-injected", async (reason, details) => {
+    openTabs([CLAUDE_TAB, CHATGPT_TAB]);
+    // The ChatGPT tab already has the content script: a function run there finds its marker
+    vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number }; func?: () => unknown }) =>
+      [{ result: injection.target.tabId === CHATGPT_TAB.id ? true : injection.func ? injection.func() : undefined }]) as never);
+    const { onInstalled, Logger } = await loadBackground();
+
+    onInstalled(details);
+
+    await vi.waitFor(() => {
+      expect(injectedTabs()).toEqual([CLAUDE_TAB.id]);
+      expect(Logger.info).toHaveBeenCalledWith(`Content script ready in 2 open tabs after extension ${reason}`, {
+        component: 'ContentScriptInjector',
+        totalTabs: 2
+      });
+    });
+    expect(Logger.warn).not.toHaveBeenCalled();
+    expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan/i);
+  });
+
+  it.each(LOG_CASES)("'%s' logs the tabs it could not inject into with each one's reason, and never calls them orphaned", async (reason, details) => {
+    openTabs([CLAUDE_TAB, CHATGPT_TAB]);
+    // Chrome refuses the content script's file in the Claude tab: it closed during the pass
+    vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number }; files?: string[]; func?: () => unknown }) => {
+      if (injection.files && injection.target.tabId === CLAUDE_TAB.id) {
+        throw new Error(`No tab with id: ${String(CLAUDE_TAB.id)}`);
+      }
+      return [{ result: injection.func ? injection.func() : undefined }];
+    }) as never);
+    const { onInstalled, Logger } = await loadBackground();
+
+    onInstalled(details);
+
+    await vi.waitFor(() => {
+      expect(Logger.warn).toHaveBeenCalledWith(`Could not inject the content script into 1 of 2 open tabs after extension ${reason}`, {
+        component: 'ContentScriptInjector',
+        failedCount: 1,
+        totalTabs: 2,
+        failedTabs: [{ tabId: CLAUDE_TAB.id, hostname: 'claude.ai', status: 'complete', discarded: false, cause: `No tab with id: ${String(CLAUDE_TAB.id)}` }]
+      });
+    });
+    expect(Logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Content script ready'), expect.anything());
+    expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan|refresh/i);
+  });
+
+  // A Platform tab not loaded yet fails the injector's test of the tab, and within 10s of the worker's
+  // start, as an install always is, the injector classes that as a tab orphaned by an update: the log
+  // gives the tab's state and what failed, never the advice a click on such a tab shows
+  const DISCARDED_CLAUDE_TAB = { id: 7, url: 'https://claude.ai/new', status: 'unloaded', discarded: true } as chrome.tabs.Tab;
+  const LOADING_CHATGPT_TAB = { id: 8, url: 'https://chatgpt.com/', status: 'loading', discarded: false } as chrome.tabs.Tab;
+
+  it.each(LOG_CASES)("'%s' logs a tab Memory Saver discarded and one still loading with their state and what failed, never as reloaded or orphaned", async (reason, details) => {
+    openTabs([DISCARDED_CLAUDE_TAB, LOADING_CHATGPT_TAB]);
+    const { onInstalled, Logger } = await loadBackground();
+
+    onInstalled(details);
+
+    await vi.waitFor(() => {
+      expect(Logger.warn).toHaveBeenCalledWith(`Could not inject the content script into 2 of 2 open tabs after extension ${reason}`, {
+        component: 'ContentScriptInjector',
+        failedCount: 2,
+        totalTabs: 2,
+        failedTabs: [
+          { tabId: DISCARDED_CLAUDE_TAB.id, hostname: 'claude.ai', status: 'unloaded', discarded: true, cause: `Cannot inject into tab ${String(DISCARDED_CLAUDE_TAB.id)} for claude.ai - tab access denied` },
+          { tabId: LOADING_CHATGPT_TAB.id, hostname: 'chatgpt.com', status: 'loading', discarded: false, cause: `Cannot inject into tab ${String(LOADING_CHATGPT_TAB.id)} for chatgpt.com - tab access denied` }
+        ]
+      });
+    });
+    expect(injectedTabs()).toEqual([]);
+    expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan|refresh|reload/i);
+  });
+
   it.each([
     { reason: 'chrome_update' },
     { reason: 'shared_module_update', id: 'shared-module-id' }
