@@ -34,7 +34,7 @@
 | <img src="" width="380"> | <img src="" width="380"> |
 
 ## Review rounds
-<!-- One "### <reviewer>, round <n> (<commit>)" per round of review comments, one bullet per finding: "what it found → the commit that answers it → the link of your reply". A thread GitHub returned with no comment goes under "### No comment": "<thread id>: no comment, resolved". Delete when there was none. -->
+<!-- One "### <reviewer>, round <n> (<commit>)" per round of review comments, one bullet per finding: "what it found → the commit that answers it → the link of your reply". A thread GitHub returned with no comment goes under "### No comment": "<thread id>: no comment, open until the owner says", then what the owner said and what was done. Delete when there was none. -->
 
 ## Checklist
 - [ ] `npm test`: <files> files, <tests> tests

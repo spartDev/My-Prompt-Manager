@@ -30,7 +30,7 @@ const AddMethodChooser: FC<AddMethodChooserProps> = ({ onManualClick, onImportCl
         <button
           type="button"
           onClick={onManualClick}
-          className="group flex flex-row items-start gap-3 rounded-lg border-2 border-default bg-card px-4 py-4 text-left transition-all hover:border-accent hover:shadow-md"
+          className="group flex flex-row items-start gap-3 rounded-lg border-2 border-default bg-card px-4 py-4 text-left transition-all hover:border-accent hover:shadow-md focus-primary"
         >
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-accent group-hover:bg-accent-selected transition-colors">
             <svg className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
@@ -47,7 +47,7 @@ const AddMethodChooser: FC<AddMethodChooserProps> = ({ onManualClick, onImportCl
         <button
           type="button"
           onClick={onImportClick}
-          className="group flex flex-row items-start gap-3 rounded-lg border-2 border-default bg-card px-4 py-4 text-left transition-all hover:border-accent hover:shadow-md"
+          className="group flex flex-row items-start gap-3 rounded-lg border-2 border-default bg-card px-4 py-4 text-left transition-all hover:border-accent hover:shadow-md focus-primary"
         >
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-accent group-hover:bg-accent-selected transition-colors">
             <svg className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
@@ -69,7 +69,7 @@ const AddMethodChooser: FC<AddMethodChooserProps> = ({ onManualClick, onImportCl
       <button
         type="button"
         onClick={onCancel}
-        className="mt-6 text-sm text-secondary hover:text-primary underline transition-colors"
+        className="mt-6 text-sm text-secondary hover:text-primary underline transition-colors focus-interactive"
       >
         Cancel
       </button>

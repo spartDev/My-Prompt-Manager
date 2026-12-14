@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { expectCostRatioUnder } from '../../test/utils/costRatio';
 import type { Prompt, SortOrder } from '../../types';
 import { PromptManager } from '../promptManager';
 
@@ -203,23 +204,25 @@ describe('PromptManager - Sorting', () => {
   });
 
   describe('Performance', () => {
-    it('should handle large arrays efficiently', () => {
-      // Create 1000 prompts
+    it('sorts 1,000 Prompts by title in about the time a plain sort by localeCompare takes', async () => {
+      // The clock of beforeEach is fake, performance.now() included: it would stand still
+      vi.useRealTimers();
       const largeArray: Prompt[] = Array.from({ length: 1000 }, (_, i) => ({
         id: `prompt-${i}`,
-        title: `Title ${Math.random().toString(36).substring(7)}`,
+        title: `Title ${(i * 7919) % 1000}`,
         content: 'Content',
         category: 'Test',
-        createdAt: Math.floor(Math.random() * 10000),
-        updatedAt: Math.floor(Math.random() * 10000)
+        createdAt: i,
+        updatedAt: i
       }));
+      const plainSort = () => [...largeArray].sort((a, b) => a.title.localeCompare(b.title));
+      const byTitle = () => manager.sortPrompts(largeArray, 'title', 'asc');
+      expect(byTitle()).toEqual(plainSort());
 
-      const startTime = performance.now();
-      const sorted = manager.sortPrompts(largeArray, 'title', 'asc');
-      const endTime = performance.now();
-
-      expect(sorted.length).toBe(1000);
-      expect(endTime - startTime).toBeLessThan(50); // Should sort in < 50ms
+      // 1.03 to 1.41 at loads of 22 to 190 on 10 cores. Over 3 when localeCompare is given options at each
+      // comparison (76.5 to 81.7) or the sort compares each pair it passes (insertion, 18.3 to 18.7); a
+      // smaller slowdown passes: 1.5 with toLowerCase on both titles
+      await expectCostRatioUnder(3, byTitle, plainSort);
     });
   });
 

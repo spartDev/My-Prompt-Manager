@@ -25,11 +25,17 @@
 
 ## Data Flow Architecture
 ```
-Chrome Storage API ← → StorageManager (singleton)
-                       ↓
-                   PromptManager (business logic)
-                       ↓
-    React Hooks ← → Components ← → Content Scripts
+Chrome Storage API (storage.local)
+    │
+    ├─► StorageManager (singleton): the only writer of prompts, categories and settings
+    │       ↓
+    │   PromptManager (business logic)
+    │       ↓
+    │   React Hooks ← → Components (popup and side panel)
+    │
+    └─► Content Scripts: read storage directly, without StorageManager, and write no chrome.storage key
+            (the Prompts and Categories with getPrompts() and getCategories() in
+            src/content/utils/storage.ts; the theme, the Site settings and the icon placement repairs)
 ```
 
 ## Content Script Strategy Pattern

@@ -51,8 +51,11 @@ cd                   # Change directory
 localStorage.setItem('prompt-library-debug', 'true');
 location.reload();
 
-// Check debug interface
-window.__promptLibraryDebug?.activeStrategy
-window.__promptLibraryDebug?.foundElements
-window.__promptLibraryDebug?.testInsertion?.('test content')
+// The debug interface (src/content/index.ts) lives in the content script's isolated world:
+// pick the extension's context in the console's menu of contexts first
+window.__promptLibraryDebug?.isInitialized(); // is the content script running?
+window.__promptLibraryDebug?.getInstance();   // the injector, and through it the platform manager and its strategies
+window.__promptLibraryDebug?.reinitialize();  // clean up, then start again
+window.__promptLibraryDebug?.cleanup();       // remove the button and stop
+window.__promptLibraryDebug?.getLogger();     // error, warn, info, debug
 ```

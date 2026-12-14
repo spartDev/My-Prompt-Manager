@@ -166,11 +166,6 @@ function listRewrittenByEarlierRelease(stored: Record<string, unknown>): string[
   return same ? null : list;
 }
 
-/** Whether the upgrade pass has a store to write back: a list of an earlier release, or one it rewrote */
-function needsUpgrade(stored: unknown): boolean {
-  return isEnabledListStore(stored) || (isRecord(stored) && listRewrittenByEarlierRelease(stored) !== null);
-}
-
 /**
  * The Site settings a stored value stands for. A value that is not an object gives the defaults;
  * a field that is missing or of the wrong type takes its default; an entry of a list or of the
@@ -215,6 +210,11 @@ export function enabledCustomSite(settings: SiteSettings, hostname: string): Cus
   return settings.customSites.find((site) => site.hostname === hostname && site.enabled) ?? null;
 }
 
+/** Whether a hostname is a Custom site's, turned on or off: one the user added, at a host no Platform has */
+function isCustomSiteHost(settings: SiteSettings, hostname: string): boolean {
+  return getPlatformByHostname(hostname) === undefined && settings.customSites.some((site) => site.hostname === hostname);
+}
+
 /** The choice of the user for a hostname, own entries only: `constructor` must not read what every object inherits */
 function choiceOf(settings: SiteSettings, hostname: string): boolean | undefined {
   return Object.hasOwn(settings.platformChoices, hostname) ? settings.platformChoices[hostname] : undefined;
@@ -244,17 +244,37 @@ export function isPlatformEnabled(settings: SiteSettings, hostname: string): boo
 /**
  * The hostnames of the Platforms that are on, highest priority first, each followed by the other
  * hosts it is served on, then any other hostname the user has turned on (one kept from a list an
- * earlier release stored)
+ * earlier release stored) but a Custom site's, where the Custom site's switch decides
+ * (`isHostnameEnabled`)
  */
 export function enabledPlatforms(settings: SiteSettings): string[] {
   const platforms = getPlatformsByPriority().flatMap(platformHostnames);
-  const others = Object.keys(settings.platformChoices).filter((hostname) => !platforms.includes(hostname));
+  const others = Object.keys(settings.platformChoices)
+    .filter((hostname) => !platforms.includes(hostname) && !isCustomSiteHost(settings, hostname));
   return [...platforms, ...others].filter((hostname) => isPlatformEnabled(settings, hostname));
 }
 
-/** Whether the extension works on a hostname: a Platform that is on, or a Custom site that is on */
+/**
+ * Whether the extension works on a hostname. One switch decides at each host:
+ * - at a Platform's host, the Platform's (`isPlatformEnabled`), even over a Custom site there, which
+ *   `parseSiteSettings` drops and Settings refuses to add.
+ * - at a Custom site's host, the Custom site's own, whatever a Platform choice for the same hostname
+ *   says. Such a choice names no Platform: an earlier release kept it on its list, or a Platform a
+ *   later release removed left it behind (ticket My-Prompt-Manager-d5dz). Removing the Custom site
+ *   removes that choice with it (`applySiteSettingsChange`), so the host is off from then on. No
+ *   such choice is written either (`asStored`), nor the hostname on the list written for a rollback
+ *   (`storedShape`), and the upgrade pass drops both from a store that holds them
+ *   (`upgradeStoredSiteSettings`: 2.0.0 and 2.0.1 wrote them, and a release before the Platform
+ *   choices leaves them when, after a rollback, it adds a Custom site at a hostname of its list that
+ *   is no Platform's). So after a rollback from this release to one before the Platform choices,
+ *   removing there a Custom site stored before the rollback, which saves the Platform choices back
+ *   as they were, leaves the host off too once updated again.
+ * - at any other host, a Platform choice kept for its hostname in the same way; with none, it is off.
+ */
 export function isHostnameEnabled(settings: SiteSettings, hostname: string): boolean {
-  return isPlatformEnabled(settings, hostname) || enabledCustomSite(settings, hostname) !== null;
+  return isCustomSiteHost(settings, hostname)
+    ? enabledCustomSite(settings, hostname) !== null
+    : isPlatformEnabled(settings, hostname);
 }
 
 /** Every hostname the extension works on: the Platforms that are on, then the Custom sites that are on */
@@ -275,17 +295,34 @@ export async function readSiteSettings(): Promise<SiteSettings> {
 }
 
 /**
- * What storage holds for the Site settings: the Site settings, and beside them the list of the
- * Platforms that are on, which a release before the Platform choices reads, so a rollback to it
- * keeps the Platforms the user turned off off, with a copy of that list that such a release keeps
- * unchanged, so the switches it makes are seen on the next update (`listRewrittenByEarlierRelease`).
- * Both can go once no rollback to v1.9.0 or earlier is possible.
+ * The Site settings as they are stored: without a Platform choice for a Custom site's hostname.
+ * The Custom site's switch decides there (`isHostnameEnabled`), so leaving it out changes nothing
+ * the extension works on. A release before the Platform choices removes a Custom site saving the
+ * Platform choices back as they were, so a stored one would turn the host on once updated again
+ * (ticket My-Prompt-Manager-y0bh). A Platform's own choice is kept, and so is the choice for a
+ * hostname no Custom site has, such as one an earlier release kept on (ticket My-Prompt-Manager-dx8).
+ */
+function asStored(settings: SiteSettings): SiteSettings {
+  const platformChoices = Object.fromEntries(
+    Object.entries(settings.platformChoices).filter(([hostname]) => !isCustomSiteHost(settings, hostname))
+  );
+  return { ...settings, platformChoices };
+}
+
+/**
+ * What storage holds for the Site settings: the Site settings as they are stored (`asStored`), and
+ * beside them the list of the Platforms that are on, which a release before the Platform choices
+ * reads, so a rollback to it keeps the Platforms the user turned off off, with a copy of that list
+ * that such a release keeps unchanged, so the switches it makes are seen on the next update
+ * (`listRewrittenByEarlierRelease`). Both can go once no rollback to v1.9.0 or earlier is possible.
  */
 function storedShape(settings: SiteSettings): SiteSettings & { enabledSites: string[]; enabledSitesWritten: string[] } {
+  const stored = asStored(settings);
   // An earlier release switches the hosts it knows only: a host it does not know, left on its list,
-  // would no longer follow its Platform once updated again
-  const enabledSites = enabledPlatforms(settings).filter((hostname) => !followsItsPlatform(hostname));
-  return { ...settings, enabledSites, enabledSitesWritten: [...enabledSites] };
+  // would no longer follow its Platform once updated again. A Custom site's hostname is not on it
+  // (`enabledPlatforms`): such a release turns on a hostname of its list whatever the site's switch
+  const enabledSites = enabledPlatforms(stored).filter((hostname) => !followsItsPlatform(hostname));
+  return { ...stored, enabledSites, enabledSitesWritten: [...enabledSites] };
 }
 
 /** One change the user makes to the Site settings */
@@ -324,8 +361,18 @@ export function applySiteSettingsChange(settings: SiteSettings, change: SiteSett
           { ...change.site, dateAdded: now }
         ]
       };
-    case 'removeCustomSite':
-      return { ...settings, customSites: settings.customSites.filter((site) => site.hostname !== change.hostname) };
+    case 'removeCustomSite': {
+      const customSites = settings.customSites.filter((site) => site.hostname !== change.hostname);
+      if (!isCustomSiteHost(settings, change.hostname)) {
+        return { ...settings, customSites };
+      }
+      // A Platform choice for the Custom site's hostname names no Platform (`isHostnameEnabled`): it
+      // goes with the site, or it would turn the host on (ticket My-Prompt-Manager-hg2b)
+      const platformChoices = Object.fromEntries(
+        Object.entries(settings.platformChoices).filter(([hostname]) => hostname !== change.hostname)
+      );
+      return { ...settings, platformChoices, customSites };
+    }
     case 'setCustomSiteEnabled':
       return {
         ...settings,
@@ -372,19 +419,55 @@ export function changeSiteSettings(change: SiteSettingsChange): Promise<SiteSett
 
     const before = await readSiteSettings();
     const after = applySiteSettingsChange(before, change, Date.now());
-    if (JSON.stringify(after) !== JSON.stringify(before)) {
-      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: storedShape(after) });
+    if (JSON.stringify(after) === JSON.stringify(before)) {
+      return after;
     }
-    return after;
+    // Resolves with what it stores, a Platform choice for a Custom site's hostname left out
+    const saved = asStored(after);
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: storedShape(saved) });
+    return saved;
   });
 }
 
 /**
- * The upgrade of stored data for the Site settings: a store an earlier release wrote with the list
- * of the Platforms that were on, or one whose list it changed after a rollback, is written back as
- * the Platform choices it stands for, under the Site settings lock. Resolves with whether it wrote. Writes nothing on any other store, so it
- * is safe to run any number of times. The tabs see the write, and change nothing on it: what the
- * extension works on is the same before and after. Rejects when storage cannot be read or written, leaving the store as it was.
+ * Whether a stored value holds, at a Custom site's host, a Platform choice or an entry of the list
+ * written for a rollback, neither of which is written any more (`asStored`, `storedShape`). 2.0.0
+ * and 2.0.1 wrote them, and a release before the Platform choices leaves them when, after a
+ * rollback, it adds a Custom site at a hostname of its list that is no Platform's. Such a release
+ * turns on a hostname of its list whatever the Custom site's switch, and removes a Custom site
+ * saving the Platform choices back as they were, so a choice kept would turn the host on once
+ * updated again (ticket My-Prompt-Manager-rxpt). Neither a Platform's own choice, even with a Custom
+ * site stored at its host, nor the choice for a hostname no Custom site has counts (ticket
+ * My-Prompt-Manager-dx8).
+ */
+function holdsEntryAtCustomSiteHost(stored: Record<string, unknown>): boolean {
+  const settings = parseSiteSettings(stored);
+  const atCustomSiteHost = (hostname: string) => isCustomSiteHost(settings, hostname);
+  return Object.keys(settings.platformChoices).some(atCustomSiteHost) ||
+    (hostnamesOf(stored.enabledSites) ?? []).some(atCustomSiteHost);
+}
+
+/**
+ * Whether the upgrade pass has a store to write back: a list of an earlier release, one such a
+ * release changed after a rollback, or a store with a Platform choice or a list entry at a Custom
+ * site's host
+ */
+function needsUpgrade(stored: unknown): boolean {
+  return isRecord(stored) &&
+    (isEnabledListStore(stored) || listRewrittenByEarlierRelease(stored) !== null || holdsEntryAtCustomSiteHost(stored));
+}
+
+/**
+ * The upgrade of stored data for the Site settings, under the Site settings lock: a store an earlier
+ * release wrote with the list of the Platforms that were on, or one whose list such a release
+ * changed after a rollback, is written back as the Platform choices it stands for, and a store with
+ * a Platform choice or a list entry at a Custom site's host (2.0.0 and 2.0.1 wrote them, and a
+ * release before the Platform choices leaves them when, after a rollback, it adds a Custom site at a
+ * hostname of its list that is no Platform's) is written back without them. Each is written as a
+ * change writes it (`storedShape`), so without a choice or a list entry at a Custom site's host.
+ * Resolves with whether it wrote. Writes nothing on any other store, so it is safe to run any number
+ * of times. The tabs see the write, and change nothing on it: what the extension works on is the
+ * same before and after. Rejects when storage cannot be read or written, leaving the store as it was.
  */
 export function upgradeStoredSiteSettings(): Promise<boolean> {
   return withSiteSettingsLock(async () => {

@@ -3,13 +3,20 @@
  *
  * One row per site in one card: logo, name, domain and switch. A site switched off keeps its logo, greyed
  * and dimmed. Custom sites follow the Platforms, with Export and Remove in a ⋯ menu; the last row adds one.
+ * The Add a custom site form refuses a scheme typed without its colon, and reads http: and https: with no
+ * slash as Chrome does (My-Prompt-Manager-igta). Its error is an alert that describes the field, which it
+ * marks invalid (My-Prompt-Manager-v4yo).
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
-import type { Locator, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { animationsDone } from '../utils/focusRing';
+import { readWhileHovering } from '../utils/hover';
+import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/site-integration';
@@ -20,7 +27,7 @@ const EXPECTED = {
   light: {
     app: 'rgb(244, 241, 250)', card: 'rgb(255, 255, 255)', border: 'rgb(236, 230, 245)', divider: 'rgb(240, 235, 248)', muted: 'rgb(241, 237, 248)',
     primary: 'rgb(29, 21, 48)', secondary: 'rgb(92, 83, 112)', tertiary: 'rgb(111, 103, 135)', success: 'rgb(6, 95, 70)',
-    accentSubtle: 'rgb(241, 235, 253)', accentText: 'rgb(91, 33, 182)', dangerText: 'rgb(153, 27, 27)',
+    accentSubtle: 'rgb(241, 235, 253)', accentText: 'rgb(91, 33, 182)', accentBorder: 'rgb(196, 181, 253)', dangerText: 'rgb(153, 27, 27)',
     raised: 'rgb(248, 246, 252)', strong: 'rgb(220, 212, 234)', faint: 'rgb(181, 173, 200)', accent: 'rgb(109, 40, 217)',
     subtle: 'rgb(244, 241, 250)', input: 'rgb(143, 135, 165)', dangerSubtle: 'rgb(253, 236, 236)', dangerBorder: 'rgb(246, 207, 207)',
     backdrop: 'rgba(42, 33, 64, 0.45)'
@@ -28,7 +35,7 @@ const EXPECTED = {
   dark: {
     app: 'rgb(18, 14, 27)', card: 'rgb(35, 28, 52)', border: 'rgb(53, 44, 76)', divider: 'rgb(47, 39, 68)', muted: 'rgb(46, 38, 69)',
     primary: 'rgb(241, 237, 249)', secondary: 'rgb(188, 179, 208)', tertiary: 'rgb(163, 154, 187)', success: 'rgb(110, 231, 183)',
-    accentSubtle: 'rgb(47, 35, 80)', accentText: 'rgb(196, 181, 253)', dangerText: 'rgb(252, 165, 165)',
+    accentSubtle: 'rgb(47, 35, 80)', accentText: 'rgb(196, 181, 253)', accentBorder: 'rgb(109, 79, 196)', dangerText: 'rgb(252, 165, 165)',
     raised: 'rgb(27, 21, 40)', strong: 'rgb(65, 55, 90)', faint: 'rgb(125, 116, 149)', accent: 'rgb(132, 75, 242)',
     subtle: 'rgb(43, 35, 64)', input: 'rgb(118, 108, 142)', dangerSubtle: 'rgb(58, 21, 24)', dangerBorder: 'rgb(94, 34, 40)',
     backdrop: 'rgba(7, 5, 12, 0.7)'
@@ -104,6 +111,232 @@ const expectInside = async (element: Locator, card: Locator) => {
   expect(inner.x, 'left edge').toBeGreaterThanOrEqual(outer.x);
   expect(inner.x + inner.width, 'right edge').toBeLessThanOrEqual(outer.x + outer.width);
 };
+
+/**
+ * Notes each chrome.permissions.request of the page in `window.__permissionRequests`, and answers no
+ * without asking Chrome: Playwright cannot answer Chrome's prompt, and these tests read what was asked
+ */
+const recordPermissionRequests = (page: Page) =>
+  page.addInitScript(() => {
+    const asked: string[][] = [];
+    (window as unknown as { __permissionRequests: string[][] }).__permissionRequests = asked;
+    Object.defineProperty(chrome.permissions, 'request', {
+      configurable: true,
+      value: (permissions: chrome.permissions.Permissions) => {
+        asked.push(permissions.origins ?? []);
+        return Promise.resolve(false);
+      }
+    });
+  });
+
+/** Refuses every write to the clipboard, as Chrome does when the page may not write to it */
+const refuseTheClipboard = (page: Page) =>
+  page.addInitScript(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable: true,
+      value: () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'))
+    });
+  });
+
+const permissionRequests = (page: Page): Promise<string[][]> =>
+  page.evaluate(() => (window as unknown as { __permissionRequests: string[][] }).__permissionRequests);
+
+interface HeldPermissions {
+  __permissionRequests: string[][];
+  __answerPermission: (granted: boolean) => void;
+}
+
+/**
+ * Notes each chrome.permissions.request of the page in `window.__permissionRequests` and holds it, as
+ * Chrome's prompt waits for the person, until the test answers it with `answerPermission`
+ */
+const holdPermissionRequests = (page: Page) =>
+  page.addInitScript(() => {
+    const asked: string[][] = [];
+    const answers: ((granted: boolean) => void)[] = [];
+    const held = window as unknown as HeldPermissions;
+    held.__permissionRequests = asked;
+    held.__answerPermission = (granted) => { answers.shift()?.(granted); };
+    Object.defineProperty(chrome.permissions, 'request', {
+      configurable: true,
+      value: (permissions: chrome.permissions.Permissions) => {
+        asked.push(permissions.origins ?? []);
+        return new Promise<boolean>((resolve) => { answers.push(resolve); });
+      }
+    });
+  });
+
+/**
+ * A grant `answerPermission` gives is the page's alone: the form then sends REQUEST_PERMISSION, and the
+ * service worker asks Chrome for the origin itself, a prompt nobody answers in a test. Allowed ahead
+ * of time from chrome://extensions, its request resolves true at once, as after a person's Allow
+ */
+const allowTheServiceWorkersRequest = (context: BrowserContext, extensionId: string) =>
+  allowSiteAccessWhenAsked(context, extensionId, ['https://chat.example.com/*']);
+
+/** Answers the oldest request `holdPermissionRequests` holds */
+const answerPermission = (page: Page, granted: boolean) =>
+  page.evaluate((answer) => { (window as unknown as HeldPermissions).__answerPermission(answer); }, granted);
+
+/** Chrome grants this page's own origin to nothing: the Element picker asks Chrome for it */
+const grantNothingYet = (page: Page) =>
+  page.addInitScript(() => {
+    Object.defineProperty(chrome.permissions, 'contains', { configurable: true, value: () => Promise.resolve(false) });
+  });
+
+/** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
+const opacityDown = (locator: Locator): Promise<number> =>
+  locator.evaluate((element) => {
+    let product = 1;
+    for (let node: Element | null = element; node !== null; node = node.parentElement) {
+      product *= Number(getComputedStyle(node).opacity);
+    }
+    return product;
+  });
+
+/** Whether `locator` is under the pointer, and its fill there once its own transitions have ended */
+const fillUnderThePointer = (locator: Locator) => () =>
+  locator.evaluate(async (element) => {
+    await Promise.all(element.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
+    return { hovered: element.matches(':hover'), fill: getComputedStyle(element).backgroundColor };
+  });
+
+/** Resolves after two animation frames of the page: whatever its next rendering update does has been done */
+const afterTwoFrames = (page: Page) =>
+  page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(); }); }); }));
+
+/**
+ * A press of the pointer on the middle of `locator`, as a person makes it. Playwright's click() waits
+ * for a button to be enabled, and takes an aria-disabled one for disabled
+ */
+const pressWithThePointer = async (locator: Locator): Promise<void> => {
+  const box = await locator.boundingBox();
+  if (!box) {
+    throw new Error('The control to press is not on the screen');
+  }
+  await locator.page().mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+};
+
+/**
+ * Marks the element of `locator`, so that a later read can tell the same element from a new one: a
+ * screen reader announces an alert as it enters the page, not the same one left in place
+ */
+const markAsSeen = (locator: Locator) => locator.evaluate((element) => { element.setAttribute('data-seen', ''); });
+
+/**
+ * Types an address in the Website URL field. The form fills that field with the current tab's address
+ * when Chrome gives it, if the field is still empty; under load that lands in the middle of a fill and
+ * leaves the extension page's own address before the one typed. So fill again until the field holds
+ * the address alone: once it does, the form no longer fills it
+ */
+const fillAddress = async (field: Locator, address: string) => {
+  await expect(async () => {
+    await field.fill(address);
+    await expect(field).toHaveValue(address, { timeout: 1000 });
+  }).toPass();
+};
+
+/** Chrome's own accessibility tree, the one a screen reader reads: its nodes of a role, not ignored */
+const chromeAccessibilityNodes = async (page: Page, role: string) => {
+  const cdp = await page.context().newCDPSession(page);
+  const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
+    nodes: {
+      ignored: boolean;
+      role?: { value?: string };
+      name?: { value?: string };
+      description?: { value?: string };
+      properties?: { name: string; value: { value?: unknown } }[];
+    }[];
+  };
+  await cdp.detach();
+  return nodes
+    .filter((node) => !node.ignored && node.role?.value === role)
+    .map((node) => ({
+      name: String(node.name?.value ?? ''),
+      description: String(node.description?.value ?? ''),
+      properties: Object.fromEntries((node.properties ?? []).map((property) => [property.name, property.value.value]))
+    }));
+};
+
+/**
+ * The node of Chrome's own accessibility tree for the one element `selector` finds: its role and live
+ * properties, where several alerts can be in the page at once (a failure's Notification is one too)
+ */
+const chromeAccessibilityNodeOf = async (page: Page, selector: string) => {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    expect(nodeId, `an element for ${selector}`).toBeGreaterThan(0);
+    const { nodes } = await cdp.send('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+    const [node] = nodes;
+    return {
+      ignored: node.ignored,
+      role: String(node.role?.value ?? ''),
+      properties: Object.fromEntries((node.properties ?? []).map((property) => [property.name, property.value.value as unknown]))
+    };
+  } finally {
+    await cdp.detach();
+  }
+};
+
+const storedCustomSites = async (storage: ExtensionStorage, only: { enabled?: boolean } = {}): Promise<string[]> =>
+  ((await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings?.customSites ?? [])
+    .filter(site => only.enabled === undefined || site.enabled === only.enabled)
+    .map(site => site.hostname);
+
+/**
+ * The configuration code of { hostname: 'custom-site.example', displayName: 'Local chat' }, as
+ * ConfigurationEncoder.encode writes it: the code tests/e2e/content/custom-site-http.spec.ts imports
+ */
+const LOCAL_CHAT_CODE =
+  'N4IgbiBcIIwHQAYQBoQAsogMYFcDOALgPYC2AtHgJYECmcNAHgIYkAOANjSiAHaYAyRLE3YACLGiYFuWTACYAzABMA7HIAcCACwqYCLACMAZiq0gAvkA';
+
+/**
+ * The two ways a previewed code is imported: Replace & Import, for Notion's own code, which the clipboard
+ * refused and left in the import field (`refuseTheClipboard`); Import Configuration, for Local chat's,
+ * a site not added yet. With the Site settings each needs, and the origins each asks Chrome for
+ */
+const IMPORTS = {
+  'Replace & Import': { slug: 'replace', sites: { customSites: customSites.slice(0, 1) }, origins: ['https://notion.so/*', 'http://notion.so/*'] },
+  'Import Configuration': { slug: 'import', sites: {}, origins: ['https://custom-site.example/*', 'http://custom-site.example/*'] }
+} as const;
+
+/** Brings the code `confirm` imports into the import drawer, and opens its preview */
+const openThePreview = async (section: Locator, confirm: keyof typeof IMPORTS) => {
+  const page = section.page();
+  const drawer = page.locator('#custom-site-import-drawer');
+  const code = drawer.getByLabel('Encoded configuration string');
+  if (confirm === 'Replace & Import') {
+    await siteRow(section, 'Notion').getByRole('button', { name: 'More actions for Notion' }).click();
+    await page.getByRole('menuitem', { name: 'Export configuration' }).click();
+  } else {
+    await (await openAddMethod(section, 'Import Configuration')).click();
+    await code.fill(LOCAL_CHAT_CODE);
+  }
+  await expect(code).not.toHaveValue('');
+  await drawer.getByRole('button', { name: 'Preview Configuration' }).click();
+  // The click leaves the pointer where the modal then puts its buttons: move it off
+  await page.mouse.move(0, 0);
+  const dialog = page.getByRole('dialog', { name: 'Review Configuration' });
+  await expect(dialog).toBeVisible();
+  return { drawer, code, dialog };
+};
+
+/**
+ * Whether a person sees `locator`: the element on top at its middle is it or inside it, not a layer
+ * drawn over it, and it is wholly within the viewport. A Notification or an alert of the page under the
+ * import's preview answers false (My-Prompt-Manager-xcyv)
+ */
+const seenOnScreen = (locator: Locator) =>
+  locator.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return {
+      onTop: hit !== null && (hit === element || element.contains(hit)),
+      inView: box.top >= 0 && box.left >= 0 && box.bottom <= window.innerHeight && box.right <= window.innerWidth
+    };
+  });
 
 /** The color painted behind an element: its own background, else the first opaque one above it */
 const backdropOf = (locator: Locator) =>
@@ -261,6 +494,725 @@ test.describe('Site integration Settings on the tokens', () => {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-form-${theme}.png` });
     });
 
+    // My-Prompt-Manager-igta: https//chat.example.com was read as https://https//chat.example.com, so
+    // Chrome was asked for https://https/* and the site "https" was added and turned on
+    for (const surface of ['popup', 'sidepanel'] as const) {
+      test(`a scheme typed without its colon is refused with the form's error, Chrome asked nothing (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await recordPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'https//chat.example.com');
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+
+        const error = section.getByText('Please enter a valid URL', { exact: true });
+        await expect(error).toBeVisible();
+        await expect(error).toHaveCSS('color', colors.dangerText);
+        await expect(url).toHaveCSS('border-top-color', ERROR_BORDER);
+        await expect(url).toHaveValue('https//chat.example.com');
+        await expect(section.getByRole('button', { name: 'Add Site', exact: true })).toBeEnabled();
+        expect(await permissionRequests(page)).toEqual([]);
+        expect(await storedCustomSites(storage)).toEqual([]);
+
+        await url.evaluate(field => { field.scrollIntoView({ block: 'center' }); });
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/scheme-without-colon-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-v4yo: the error was a plain paragraph, so a screen reader heard nothing after a
+      // refused Add Site, and the field was not marked invalid
+      test(`a refused address marks the field invalid, described by the error, which is an alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'https//chat.example.com');
+        await expect(url).not.toHaveAttribute('aria-invalid');
+        await expect(url).not.toHaveAttribute('aria-describedby');
+        await expect(section.getByRole('alert')).toHaveCount(0);
+
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+
+        // The field's block: its label, the field and the error under it
+        await expect(url.locator('..')).toMatchAriaSnapshot(`
+          - textbox "Website URL *" [invalid]: https//chat.example.com
+          - alert: Please enter a valid URL
+        `);
+        await expect(url).toHaveAttribute('aria-invalid', 'true');
+        await expect(url).toHaveAccessibleDescription('Please enter a valid URL');
+
+        // As Chrome gives it to a screen reader: the field invalid and described by the error, which is
+        // read out at once as it shows (an alert is assertive)
+        const [field, ...others] = (await chromeAccessibilityNodes(page, 'textbox')).filter((node) => node.name === 'Website URL *');
+        expect(others).toEqual([]);
+        expect(field).toMatchObject({ description: 'Please enter a valid URL', properties: { invalid: 'true' } });
+        const alerts = await chromeAccessibilityNodes(page, 'alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].properties).toMatchObject({ live: 'assertive' });
+
+        // Corrected, the address is no longer refused: nothing is marked
+        await fillAddress(url, 'chat.example.com');
+        await expect(url).not.toHaveAttribute('aria-invalid');
+        await expect(url).not.toHaveAttribute('aria-describedby');
+        await expect(section.getByRole('alert')).toHaveCount(0);
+      });
+
+      // My-Prompt-Manager-klsg: Add Site was disabled while Chrome asked for the permission, and Chrome
+      // takes the keyboard from a disabled button: pressed with Enter, then refused, it left the keyboard
+      // on the page. It follows the Loading State, Cancel and Pick Element waiting with it
+      test(`Add Site pressed with Enter keeps the keyboard while Chrome asks, aria-disabled at full strength, Cancel and Pick Element waiting; refused, the idle Add Site keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'chat.example.com');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        const busy = section.getByRole('button', { name: 'Adding Site...', exact: true });
+        const cancel = section.getByRole('button', { name: 'Cancel', exact: true });
+        const pick = section.getByRole('button', { name: 'Pick Element', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+
+        // Chrome's prompt is open: the test holds it. Read once the busy state is drawn: Chrome moves the
+        // keyboard off a disabled button as it next updates the rendering, not as it is disabled
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+        await expect(busy).toBeVisible();
+        await afterTwoFrames(page);
+        await expect(busy).toBeFocused();
+        await expectNeverOnTheDocument(page, '"Adding Site..."');
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((button) => (button as HTMLButtonElement).disabled), 'Add Site disabled').toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expect(await opacityDown(busy), 'Add Site busy: its opacity times its ancestors\'').toBe(1);
+        await expect(busy).toHaveCSS('cursor', 'wait');
+        await expect(busy).toHaveCSS('background-color', colors.accent);
+        for (const waiting of [cancel, pick]) {
+          await expect(waiting).toHaveAttribute('aria-disabled', 'true');
+          expect(await waiting.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(false);
+          expect(await opacityDown(waiting)).toBe(1);
+          await expect(waiting).toHaveCSS('cursor', 'wait');
+        }
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-busy-${surface}-${theme}.png` });
+
+        // No hover change, and a press or Enter asks Chrome nothing more; Cancel, reached with Tab, waits
+        // too: Enter on it leaves the form open, the keyboard on it
+        await readWhileHovering(busy, fillUnderThePointer(busy)).toEqual({ hovered: true, fill: colors.accent });
+        await pressWithThePointer(busy);
+        await pressWithThePointer(cancel);
+        await expect(cancel).toBeFocused();
+        await busy.focus();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Tab');
+        await expect(cancel).toBeFocused();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Shift+Tab');
+        await expect(busy).toBeFocused();
+        expect(await permissionRequests(page)).toHaveLength(1);
+
+        await answerPermission(page, false);
+
+        // Refused: the reason beside Add Site (My-Prompt-Manager-rifi), the idle Add Site with the
+        // keyboard, nothing added
+        await expect(section.getByRole('alert')).toHaveText('Permission denied. Cannot add custom site without permission.');
+        await expect(addSite).toBeFocused();
+        await expect(addSite).not.toHaveAttribute('aria-disabled');
+        await expect(addSite.locator('.animate-spin')).toHaveCount(0);
+        await expect(url).toHaveAttribute('aria-invalid', 'true');
+        for (const waiting of [cancel, pick]) {
+          await expect(waiting).not.toHaveAttribute('aria-disabled');
+        }
+        await expectNeverOnTheDocument(page, 'Add Site, refused');
+        expect(await storedCustomSites(storage)).toEqual([]);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-${surface}-${theme}.png` });
+        // The address Chrome refused, still marked, while Add Site keeps the keyboard below (whether it
+        // stays marked is the owner's to decide, My-Prompt-Manager-phat)
+        await url.evaluate((field) => { field.scrollIntoView({ block: 'center' }); });
+        await expect(addSite).toBeFocused();
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-address-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-rifi: in the popup, the reason Chrome refused showed under the address, while the
+      // keyboard stayed on Add Site at the bottom of the form: with Add Site in the middle of the view, the
+      // address and its reason were scrolled out above it; with Add Site at the bottom edge, where Tab
+      // brings it, the reason pushed it out below. A sighted user saw nothing happen. It shows beside Add
+      // Site, both in view
+      for (const [where, block] of [['the middle', 'center'], ['the bottom edge', 'end']] as const) {
+        test(`Chrome refuses: the reason is in view beside Add Site, which keeps the keyboard, pressed at ${where} of the view (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+          await recordPermissionRequests(page);
+          const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+          await (await openAddMethod(section, 'Manual Configuration')).click();
+
+          await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+          const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+          await addSite.evaluate((button, at) => { button.scrollIntoView({ block: at }); }, block);
+          await addSite.focus();
+          await page.keyboard.press('Enter');
+
+          const reason = section.getByRole('alert');
+          await expect(reason).toHaveText('Permission denied. Cannot add custom site without permission.');
+          await expect(addSite).toBeFocused();
+
+          // Both drawn within what the Section's scroll box shows
+          const view = page.locator('[data-scroll-container]').filter({ has: section });
+          const [shown, reasonBox, addSiteBox] = await Promise.all([view.boundingBox(), reason.boundingBox(), addSite.boundingBox()]);
+          expect(shown, 'the scroll box').not.toBeNull();
+          expect(reasonBox, 'the reason').not.toBeNull();
+          expect(addSiteBox, 'Add Site').not.toBeNull();
+          if (!shown || !reasonBox || !addSiteBox) {return;}
+          for (const [what, box] of [['the reason', reasonBox], ['Add Site', addSiteBox]] as const) {
+            expect(box.y, `${what}'s top`).toBeGreaterThanOrEqual(shown.y);
+            expect(box.y + box.height, `${what}'s bottom`).toBeLessThanOrEqual(shown.y + shown.height);
+          }
+
+          // In the danger box, describing Add Site; Chrome asked once
+          await expect(reason.locator('p')).toHaveCSS('color', colors.dangerText);
+          await expect(reason).toHaveCSS('background-color', colors.dangerSubtle);
+          await expect(addSite).toHaveAccessibleDescription('Permission denied. Cannot add custom site without permission.');
+          expect(await permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-in-view-${block}-${surface}-${theme}.png` });
+        });
+      }
+
+      // My-Prompt-Manager-0qbx: a save that failed said "Please enter a valid URL", and in the extension
+      // the form closed at once, the address lost. It waits for the save, and keeps the address
+      test(`a site Chrome grants that storage cannot save: the reason beside Add Site names the failure, the address kept and not marked, the keyboard on Add Site (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'chat.example.com');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+
+        // Storage refuses every write from now on, as it does when the quota is reached
+        await page.evaluate(() => {
+          chrome.storage.local.set = () => Promise.reject(new Error('QUOTA_BYTES quota exceeded'));
+        });
+        await answerPermission(page, true);
+
+        await expect(section.getByRole('alert')).toHaveText("Couldn't save the site. Please try again.");
+        await expect(page.getByRole('alert').filter({ hasText: "Couldn't save the setting" })).toBeVisible();
+        await expect(addSite).toBeFocused();
+        await expect(addSite).toHaveAccessibleDescription("Couldn't save the site. Please try again.");
+        await expect(url).toHaveValue('chat.example.com');
+        await expect(url).not.toHaveAttribute('aria-invalid');
+        await expect(url).not.toHaveAttribute('aria-describedby');
+        await expect(url).toHaveCSS('border-top-color', colors.input);
+        await expectNeverOnTheDocument(page, 'Add Site, its site not saved');
+        expect(await storedCustomSites(storage)).toEqual([]);
+        await page.mouse.move(0, 0);
+        const notification = page.getByRole('alert').filter({ hasText: "Couldn't save the setting" });
+        await notification.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-save-failed-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-hwzy: a permission Chrome granted closed the form, and the keyboard it had fell to
+      // the page. It goes to the switch of the site added, as the new Category row of the Prompt editor
+      // gives it to the chip of the Category it created
+      test(`Chrome grants: the form closes once the site is saved, and the keyboard goes to the switch of the site added, never on the document (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Chat Example');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+
+        await answerPermission(page, true);
+
+        const added = section.getByRole('switch', { name: 'Chat Example', exact: true });
+        await expect(added).toBeFocused();
+        await expect(added).toHaveAttribute('aria-checked', 'true');
+        await expect(section.getByRole('button', { name: 'Add Site', exact: true })).toHaveCount(0);
+        await expect(section.getByRole('button', { name: 'Adding Site...', exact: true })).toHaveCount(0);
+        await expectNeverOnTheDocument(page, 'the switch of the site added');
+        // Its ring drawn, as for any keyboard focus: in the accent once its fade in has ended
+        expect(await added.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        expect(await storedCustomSites(storage)).toEqual(['chat.example.com']);
+        await page.mouse.move(0, 0);
+        await animationsDone(page);
+        await expect(added).toHaveCSS('outline-style', 'solid');
+        await expect(added).toHaveCSS('outline-width', '2px');
+        await expect(added).toHaveCSS('outline-color', colors.accent);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-granted-${surface}-${theme}.png` });
+      });
+
+      // PR #815 review: an Enter held on Add Site went on repeating once the switch of the site added had
+      // the keyboard, and its repeats pressed that switch, saving the site off
+      test(`Enter held on Add Site: its repeats press nothing once the switch of the site added has the keyboard, the site stays on; a fresh Enter turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Chat Example');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await page.keyboard.down('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+        await answerPermission(page, true);
+        const added = section.getByRole('switch', { name: 'Chat Example', exact: true });
+        await expect(added).toBeFocused();
+
+        // The key's auto-repeat, on the switch now, then the key let go
+        await page.keyboard.down('Enter');
+        await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter');
+        // Long enough for a save the repeats would have started to be made
+        await page.waitForTimeout(500);
+
+        await expect(added).toHaveAttribute('aria-checked', 'true');
+        await expect(added).toBeFocused();
+        expect(await storedCustomSites(storage, { enabled: true })).toEqual(['chat.example.com']);
+
+        await page.keyboard.press('Enter');
+
+        await expect(added).toHaveAttribute('aria-checked', 'false');
+        await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
+      });
+
+      // My-Prompt-Manager-tsut: while Add Site waited for Chrome, 'Add a custom site' took the form away and
+      // a new form could ask Chrome again, and the fields stayed editable though the site added is what
+      // they held at the press
+      test(`while Chrome asks, 'Add a custom site' waits with Add Site and the fields are readOnly, each keeping the keyboard, a press or a key doing nothing (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        const name = section.getByLabel('Display Name');
+        await fillAddress(url, 'chat.example.com');
+        await name.fill('Chat Example');
+        const row = section.getByRole('button', { name: /Add a custom site/ });
+        const busy = section.getByRole('button', { name: 'Adding Site...', exact: true });
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+        await expect(busy).toBeVisible();
+
+        // Back from "Adding Site..." with the keyboard: Pick Element, the name, the address, then the row
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Shift+Tab');
+        await expect(name).toBeFocused();
+        await expect(name).toHaveAttribute('readonly');
+        await page.keyboard.type('x');
+        await expect(name).toHaveValue('Chat Example');
+        await page.keyboard.press('Shift+Tab');
+        await expect(url).toBeFocused();
+        await expect(url).toHaveAttribute('readonly');
+        await page.keyboard.type('x');
+        await expect(url).toHaveValue('chat.example.com');
+        await page.keyboard.press('Shift+Tab');
+        await expect(row).toBeFocused();
+        await expect(row).toHaveAttribute('aria-disabled', 'true');
+        expect(await row.evaluate((button) => (button as HTMLButtonElement).disabled), 'the row disabled').toBe(false);
+        expect(await opacityDown(row), 'the row: its opacity times its ancestors\'').toBe(1);
+        await expect(row).toHaveCSS('cursor', 'wait');
+        await expect(row).toHaveCSS('color', colors.accentText);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-waiting-row-${surface}-${theme}.png` });
+
+        // No hover change, and Enter or a press opens nothing: the form stays, Chrome asked once
+        await readWhileHovering(row, fillUnderThePointer(row)).toEqual({ hovered: true, fill: TRANSPARENT });
+        await page.keyboard.press('Enter');
+        await pressWithThePointer(row);
+        await expect(row).toBeFocused();
+        await expect(section.getByText('Choose a method to continue')).toHaveCount(0);
+        await expect(busy).toBeVisible();
+        await expectNeverOnTheDocument(page, "'Add a custom site', waiting");
+        expect(await permissionRequests(page)).toHaveLength(1);
+
+        // Refused: the row and the fields are free again
+        await answerPermission(page, false);
+        await expect(section.getByRole('alert')).toHaveText('Permission denied. Cannot add custom site without permission.');
+        await expect(row).not.toHaveAttribute('aria-disabled');
+        await expect(url).not.toHaveAttribute('readonly');
+        await expect(name).not.toHaveAttribute('readonly');
+        expect(await storedCustomSites(storage)).toEqual([]);
+      });
+
+      // My-Prompt-Manager-hwzy: "Picking..." was disabled, and Chrome takes the keyboard from a disabled
+      // button, so Enter on Pick Element left it on the page. It follows the Loading State, as Add Site does
+      test(`Pick Element pressed with Enter keeps the keyboard while it picks, "Picking..." aria-disabled at full strength; refused, the idle Pick Element keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await grantNothingYet(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const pick = section.getByRole('button', { name: 'Pick Element', exact: true });
+        const picking = section.getByRole('button', { name: 'Picking...', exact: true });
+        await pick.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await pick.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+
+        // Chrome's prompt for this page's origin is open: the test holds it
+        await expect.poll(async () => (await permissionRequests(page)).length).toBe(1);
+        await expect(picking).toBeVisible();
+        await afterTwoFrames(page);
+        await expect(picking).toBeFocused();
+        await expectNeverOnTheDocument(page, '"Picking..."');
+        await expect(picking).toHaveAttribute('aria-disabled', 'true');
+        expect(await picking.evaluate((button) => (button as HTMLButtonElement).disabled), 'Pick Element disabled').toBe(false);
+        await expect(picking.locator('.animate-spin')).toBeVisible();
+        expect(await opacityDown(picking), '"Picking...": its opacity times its ancestors\'').toBe(1);
+        await expect(picking).toHaveCSS('cursor', 'wait');
+        await expect(picking).toHaveCSS('color', colors.secondary);
+        await expect(picking).toHaveCSS('background-color', colors.card);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/pick-element-busy-${surface}-${theme}.png` });
+
+        // No hover change, and Enter or a press asks Chrome nothing more
+        await readWhileHovering(picking, fillUnderThePointer(picking)).toEqual({ hovered: true, fill: colors.card });
+        await page.keyboard.press('Enter');
+        await pressWithThePointer(picking);
+        await expect(picking).toBeFocused();
+        expect(await permissionRequests(page)).toHaveLength(1);
+
+        await answerPermission(page, false);
+
+        // Refused: the reason, an alert, and the idle Pick Element with the keyboard
+        await expect(section.getByRole('alert')).toHaveText('Permission denied. Please grant access to use the element picker on this site.');
+        await expect(pick).toBeFocused();
+        await expect(pick).not.toHaveAttribute('aria-disabled');
+        await expect(pick.locator('.animate-spin')).toHaveCount(0);
+        await expectNeverOnTheDocument(page, 'Pick Element, refused');
+      });
+
+      // My-Prompt-Manager-b5qn: the error was a plain paragraph, so a screen reader heard nothing when the
+      // Element picker could not start. It describes Pick Element, which takes no entry and so is never
+      // marked invalid
+      test(`the Pick Element error is an alert that describes Pick Element, and a second failure a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await recordPermissionRequests(page);
+        await grantNothingYet(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const pick = section.getByRole('button', { name: 'Pick Element', exact: true });
+        await expect(pick).not.toHaveAttribute('aria-describedby');
+        await expect(section.getByRole('alert')).toHaveCount(0);
+
+        // Chrome refuses this page's origin (the test answers no), so the picker does not start
+        await pick.click();
+        const refused = 'Permission denied. Please grant access to use the element picker on this site.';
+        const card = section.getByRole('heading', { name: 'Custom Positioning' }).locator('../..');
+        await expect(card).toMatchAriaSnapshot(`
+          - heading "Custom Positioning" [level=5]
+          - button "Pick Element"
+          - paragraph
+          - alert:
+            - paragraph: ${refused}
+        `);
+        await expect(pick).toHaveAccessibleDescription(refused);
+        await expect(pick).not.toHaveAttribute('aria-invalid');
+
+        // As Chrome gives it to a screen reader: Pick Element described by the error, not invalid, and the
+        // error an alert, read out at once as it shows
+        const [button, ...others] = (await chromeAccessibilityNodes(page, 'button')).filter((node) => node.name === 'Pick Element');
+        expect(others).toEqual([]);
+        expect(button.description).toBe(refused);
+        expect(button.properties.invalid ?? 'false').toBe('false');
+        const alerts = await chromeAccessibilityNodes(page, 'alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].properties).toMatchObject({ live: 'assertive' });
+        await card.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/pick-element-error-${surface}-${theme}.png` });
+
+        // Pressed again and refused again: a new alert, so it is read out again
+        await markAsSeen(section.getByRole('alert'));
+        await pick.click();
+        await expect.poll(async () => (await permissionRequests(page)).length).toBe(2);
+        await expect(section.locator('[role="alert"][data-seen]')).toHaveCount(0);
+        await expect(section.getByRole('alert')).toHaveCount(1);
+        await expect(section.getByRole('alert')).toHaveText(refused);
+        await expect(pick).toHaveAccessibleDescription(refused);
+      });
+
+      test(`a refused configuration code marks the field invalid, described by the error, which is an alert, and a second refusal a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Import Configuration')).click();
+
+        const drawer = page.locator('#custom-site-import-drawer');
+        const code = drawer.getByLabel('Encoded configuration string');
+        await code.fill('not-a-configuration-code');
+        await expect(code).not.toHaveAttribute('aria-invalid');
+        await expect(code).not.toHaveAttribute('aria-describedby');
+        await expect(drawer.getByRole('alert')).toHaveCount(0);
+
+        const preview = drawer.getByRole('button', { name: 'Preview Configuration' });
+        await preview.click();
+        const invalid = 'Invalid configuration code. Please check the value and try again.';
+        // The code's card: its heading, Clear, the field and the error under it
+        await expect(code.locator('..')).toMatchAriaSnapshot(`
+          - heading "Configuration Code" [level=5]
+          - button "Clear"
+          - textbox "Encoded configuration string" [invalid]:
+            - text: not-a-configuration-code
+          - alert:
+            - paragraph: ${invalid}
+        `);
+        await expect(code).toHaveAttribute('aria-invalid', 'true');
+        await expect(code).toHaveAccessibleDescription(invalid);
+
+        // As Chrome gives it to a screen reader: the field invalid and described by the error, which is an
+        // alert, read out at once as it shows. The failure's Notification is an alert of its own
+        const [field, ...others] = (await chromeAccessibilityNodes(page, 'textbox')).filter((node) => node.name === 'Encoded configuration string');
+        expect(others).toEqual([]);
+        expect(field).toMatchObject({ description: invalid, properties: { invalid: 'true' } });
+        expect(await chromeAccessibilityNodeOf(page, '#custom-site-import-drawer [role="alert"]')).toMatchObject({ ignored: false, role: 'alert', properties: { live: 'assertive' } });
+        await code.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/import-error-${surface}-${theme}.png` });
+
+        // Pressed again on the same code: a new alert, so it is read out again
+        await markAsSeen(drawer.getByRole('alert'));
+        await preview.click();
+        await expect(drawer.locator('[role="alert"][data-seen]')).toHaveCount(0);
+        await expect(drawer.getByRole('alert')).toHaveCount(1);
+        await expect(drawer.getByRole('alert')).toHaveText(invalid);
+        await expect(code).toHaveAccessibleDescription(invalid);
+
+        // Changed, the code is no longer refused: nothing is marked
+        await code.fill('another-code');
+        await expect(code).not.toHaveAttribute('aria-invalid');
+        await expect(code).not.toHaveAttribute('aria-describedby');
+        await expect(drawer.getByRole('alert')).toHaveCount(0);
+      });
+
+      test(`an export the clipboard refuses leaves its code in the import field, said by a polite status in the accent colors, never an alert, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await refuseTheClipboard(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
+        await siteRow(section, 'Notion').getByRole('button', { name: 'More actions for Notion' }).click();
+        await page.getByRole('menuitem', { name: 'Export configuration' }).click();
+
+        const drawer = page.locator('#custom-site-import-drawer');
+        const code = drawer.getByLabel('Encoded configuration string');
+        const information = 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.';
+        const status = drawer.getByRole('status');
+        await expect(status).toHaveText(information);
+        await expect(code).not.toHaveValue('');
+        await expect(drawer.getByRole('alert')).toHaveCount(0);
+        await expect(code).not.toHaveAttribute('aria-invalid');
+        await expect(code).not.toHaveAttribute('aria-describedby');
+        // The code's card: its heading, Clear, the field and the information under it
+        await expect(code.locator('..')).toMatchAriaSnapshot(`
+          - heading "Configuration Code" [level=5]
+          - button "Clear"
+          - textbox "Encoded configuration string"
+          - status:
+            - paragraph: ${information}
+        `);
+
+        // As Chrome gives it to a screen reader: a polite status, read when the reader is idle; the field
+        // neither invalid nor described. The copy that failed has its own Notification
+        const [field, ...others] = (await chromeAccessibilityNodes(page, 'textbox')).filter((node) => node.name === 'Encoded configuration string');
+        expect(others).toEqual([]);
+        expect(field.description).toBe('');
+        expect(field.properties.invalid ?? 'false').toBe('false');
+        expect(await chromeAccessibilityNodeOf(page, '#custom-site-import-drawer [role="status"]')).toMatchObject({ ignored: false, role: 'status', properties: { live: 'polite' } });
+
+        // Information, in the accent colors of docs/DESIGN_GUIDELINES.md: not the danger box of an error
+        await expect(status).toHaveCSS('background-color', colors.accentSubtle);
+        await expect(status).toHaveCSS('border-top-color', colors.accentBorder);
+        await expect(status.getByText(information)).toHaveCSS('color', colors.accentText);
+        await status.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/export-fallback-${surface}-${theme}.png` });
+
+        // Changed, the code is no longer the one exported: the information goes, and nothing is marked
+        await code.fill('another-code');
+        await expect(drawer.getByRole('status')).toHaveCount(0);
+        await expect(drawer.getByRole('alert')).toHaveCount(0);
+        await expect(code).not.toHaveAttribute('aria-invalid');
+      });
+
+      // The field is marked only for a refusal of the code itself: a valid code whose import Chrome
+      // then refuses is an alert that marks nothing (My-Prompt-Manager-b5qn, review round 1). The alert
+      // is the preview's, beside the button it describes; the drawer under the preview has none
+      // (My-Prompt-Manager-xcyv)
+      test(`a valid code whose import Chrome refuses after Preview: an alert in the preview, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        // The clipboard refused, the export leaves a valid code in the field; Chrome answers no
+        await refuseTheClipboard(page);
+        await recordPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
+        const { drawer, code, dialog } = await openThePreview(section, 'Replace & Import');
+
+        await dialog.getByRole('button', { name: 'Replace & Import' }).click();
+        const refused = 'Permission denied. Please allow access to the site and try again.';
+        await expect(dialog.getByRole('alert')).toHaveText(refused);
+        await expect(drawer.getByRole('alert')).toHaveCount(0);
+        expect(await permissionRequests(page)).toEqual([['https://notion.so/*', 'http://notion.so/*']]);
+        await expect(code).not.toHaveAttribute('aria-invalid');
+        await expect(code).not.toHaveAttribute('aria-describedby');
+        // As Chrome gives it to a screen reader: an alert, read out at once as it shows
+        expect(await chromeAccessibilityNodeOf(page, '[role="dialog"] [role="alert"]')).toMatchObject({ ignored: false, role: 'alert', properties: { live: 'assertive' } });
+
+        // The preview closed takes its reason with it: the field neither invalid nor described, and no alert
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        await expect(code.locator('..')).toMatchAriaSnapshot(`
+          - heading "Configuration Code" [level=5]
+          - button "Clear"
+          - textbox "Encoded configuration string"
+        `);
+        await expect(drawer.getByRole('alert')).toHaveCount(0);
+        const [field, ...others] = (await chromeAccessibilityNodes(page, 'textbox')).filter((node) => node.name === 'Encoded configuration string');
+        expect(others).toEqual([]);
+        expect(field.description).toBe('');
+        expect(field.properties.invalid ?? 'false').toBe('false');
+      });
+
+      // My-Prompt-Manager-d24h: Replace & Import and Cancel were disabled while Chrome asked, and Chrome
+      // takes the keyboard from a disabled button: two frames after Enter it was on the page, and stayed
+      // there after the refusal. My-Prompt-Manager-xcyv: the refusal then showed in the drawer and in a
+      // Notification, both painted under the preview, so a sighted user saw no reason
+      for (const confirm of ['Replace & Import', 'Import Configuration'] as const) {
+        const { slug, sites, origins } = IMPORTS[confirm];
+
+        test(`${confirm} pressed with Enter keeps the keyboard while Chrome asks, aria-disabled at full strength, Cancel and Close waiting; refused, the reason is seen in the preview beside the idle ${confirm}, which keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+          await holdPermissionRequests(page);
+          await refuseTheClipboard(page);
+          const section = await openSiteIntegration(page, storage, extensionId, theme, sites, surface);
+          const { drawer, dialog } = await openThePreview(section, confirm);
+          const idle = dialog.getByRole('button', { name: confirm, exact: true });
+          const busy = dialog.getByRole('button', { name: 'Importing...', exact: true });
+          const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+          const close = dialog.getByRole('button', { name: 'Close preview', exact: true });
+          await idle.focus();
+          await watchTheKeyboard(page);
+          await page.keyboard.press('Enter');
+
+          // Chrome's prompt is open: the test holds it. Read once the busy state is drawn: Chrome moves the
+          // keyboard off a disabled button as it next updates the rendering, not as it is disabled
+          await expect.poll(() => permissionRequests(page)).toEqual([origins]);
+          await expect(busy).toBeVisible();
+          await afterTwoFrames(page);
+          await expect(busy).toBeFocused();
+          await expectNeverOnTheDocument(page, `"Importing..." (${confirm})`);
+          await expect(busy).toHaveAttribute('aria-disabled', 'true');
+          expect(await busy.evaluate((button) => (button as HTMLButtonElement).disabled), `${confirm} disabled`).toBe(false);
+          await expect(busy.locator('.animate-spin')).toBeVisible();
+          expect(await opacityDown(busy), `${confirm} busy: its opacity times its ancestors'`).toBe(1);
+          await expect(busy).toHaveCSS('cursor', 'wait');
+          await expect(busy).toHaveCSS('background-color', colors.accent);
+          for (const waiting of [cancel, close]) {
+            await expect(waiting).toHaveAttribute('aria-disabled', 'true');
+            expect(await waiting.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(false);
+            expect(await opacityDown(waiting)).toBe(1);
+            await expect(waiting).toHaveCSS('cursor', 'wait');
+          }
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/import-busy-${slug}-${surface}-${theme}.png` });
+
+          // No hover change, and a press, Enter or Escape asks Chrome nothing more and closes nothing
+          await readWhileHovering(busy, fillUnderThePointer(busy)).toEqual({ hovered: true, fill: colors.accent });
+          await pressWithThePointer(busy);
+          await pressWithThePointer(cancel);
+          await pressWithThePointer(close);
+          await busy.focus();
+          await page.keyboard.press('Enter');
+          await page.keyboard.press('Escape');
+          await expect(dialog).toBeVisible();
+          await expect(busy).toBeFocused();
+          expect(await permissionRequests(page)).toHaveLength(1);
+
+          await answerPermission(page, false);
+
+          // Refused: the reason beside the idle button, which keeps the keyboard, and the configuration
+          // kept for another try
+          const refused = 'Permission denied. Please allow access to the site and try again.';
+          const reason = dialog.getByRole('alert');
+          await expect(reason).toHaveText(refused);
+          await expect(idle).toBeFocused();
+          await expect(idle).not.toHaveAttribute('aria-disabled');
+          await expect(idle.locator('.animate-spin')).toHaveCount(0);
+          await expect(idle).toHaveAccessibleDescription(refused);
+          await expect(cancel).not.toHaveAttribute('aria-disabled');
+          await expectNeverOnTheDocument(page, `${confirm}, refused`);
+          // Seen: on top where it is drawn, and within the viewport, with the button it describes
+          expect(await seenOnScreen(reason.locator('p')), 'the reason').toEqual({ onTop: true, inView: true });
+          expect(await seenOnScreen(idle), confirm).toEqual({ onTop: true, inView: true });
+          await expect(reason.locator('p')).toHaveCSS('color', colors.dangerText);
+          await expect(reason).toHaveCSS('background-color', colors.dangerSubtle);
+          await expect(reason).toHaveCSS('border-top-color', colors.dangerBorder);
+          // The import's one alert: none in the drawer under it, no Notification of its own
+          await expect(drawer.getByRole('alert')).toHaveCount(0);
+          await expect(page.getByRole('alert').filter({ hasText: "Couldn't import configuration" })).toHaveCount(0);
+          expect(await storedCustomSites(storage)).toEqual(confirm === 'Replace & Import' ? ['notion.so'] : []);
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/import-refused-${slug}-${surface}-${theme}.png` });
+        });
+      }
+
+      // My-Prompt-Manager-xcyv: a save that failed said so in a Notification and in the drawer, under the
+      // preview; with Notifications off it said nothing at all. The reason shows in the preview whatever
+      // the setting, the preview and the configuration kept for another try
+      for (const notifications of ['on', 'off'] as const) {
+        test(`a site Chrome grants that storage cannot save, Notifications ${notifications}: the reason is seen in the preview beside the idle Replace & Import, which keeps the keyboard, and the previous site is kept (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+          const { origins } = IMPORTS['Replace & Import'];
+          await holdPermissionRequests(page);
+          await refuseTheClipboard(page);
+          await allowSiteAccessWhenAsked(context, extensionId, [...origins]);
+          await storage.seed({ toast_settings: { enabled: notifications === 'on' } });
+          const section = await openSiteIntegration(page, storage, extensionId, theme, IMPORTS['Replace & Import'].sites, surface);
+          const { drawer, dialog } = await openThePreview(section, 'Replace & Import');
+          const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+          await replace.focus();
+          await watchTheKeyboard(page);
+          await page.keyboard.press('Enter');
+          await expect.poll(() => permissionRequests(page)).toEqual([origins]);
+
+          // Storage refuses every write from now on, as it does when the quota is reached
+          await page.evaluate(() => {
+            chrome.storage.local.set = () => Promise.reject(new Error('QUOTA_BYTES quota exceeded'));
+          });
+          await answerPermission(page, true);
+
+          const failed = 'Failed to import configuration. Please try again.';
+          const reason = dialog.getByRole('alert');
+          await expect(reason).toHaveText(failed);
+          await expect(replace).toBeFocused();
+          await expect(replace).toHaveAccessibleDescription(failed);
+          await expectNeverOnTheDocument(page, 'Replace & Import, its site not saved');
+          expect(await seenOnScreen(reason.locator('p')), 'the reason').toEqual({ onTop: true, inView: true });
+          expect(await seenOnScreen(replace), 'Replace & Import').toEqual({ onTop: true, inView: true });
+          await expect(drawer.getByRole('alert')).toHaveCount(0);
+          await expect(page.getByRole('alert').filter({ hasText: "Couldn't import configuration" })).toHaveCount(0);
+          // Settings' own Notification of the save shows only with Notifications on
+          await expect(page.getByRole('alert').filter({ hasText: "Couldn't save the setting" })).toHaveCount(notifications === 'on' ? 1 : 0);
+          expect(await storedCustomSites(storage)).toEqual(['notion.so']);
+          await expect(section.getByRole('switch', { name: 'Notion', exact: true })).toHaveCount(1);
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/import-save-failed-notifications-${notifications}-${surface}-${theme}.png` });
+        });
+      }
+    }
+
     test(`the import drawer is a dashed panel with the code field on a card, and a bad code shows a danger box (${theme})`, async ({ page, storage, extensionId }) => {
       const section = await openSiteIntegration(page, storage, extensionId, theme);
       await (await openAddMethod(section, 'Import Configuration')).click();
@@ -294,6 +1246,75 @@ test.describe('Site integration Settings on the tokens', () => {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/import-drawer-${theme}.png` });
     });
   }
+
+  // My-Prompt-Manager-igta: http: and https: need no slash, as Chrome's own URL parser reads them
+  test('http:chat.example.com and https:chat.example.com ask Chrome for that host, over that scheme', async ({ page, storage, extensionId }) => {
+    await recordPermissionRequests(page);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    await (await openAddMethod(section, 'Manual Configuration')).click();
+
+    const url = section.getByLabel('Website URL *');
+    const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+    const denied = section.getByText('Permission denied. Cannot add custom site without permission.', { exact: true });
+    for (const address of ['http:chat.example.com', 'https:chat.example.com']) {
+      await fillAddress(url, address);
+      await expect(denied).toHaveCount(0);
+      await addSite.click();
+      // The test's answer to the request is no: this reads what was asked, the add is custom-site-http.spec.ts's
+      await expect(denied).toBeVisible();
+    }
+    expect(await permissionRequests(page)).toEqual([['http://chat.example.com/*'], ['https://chat.example.com/*']]);
+    expect(await storedCustomSites(storage)).toEqual([]);
+  });
+
+  // My-Prompt-Manager-d24h, its notes: while Add Site waits for Chrome, an export the clipboard refuses
+  // swaps the form for the import drawer, with the code. Its preview's Replace & Import asked Chrome a
+  // second time while the first request was open, and Chrome's grant of Add Site's site closed the drawer
+  // and the preview, clearing the code the user was copying by hand
+  test('while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it, and Add Site\'s grant leaves the drawer, its code and the preview', async ({ context, page, storage, extensionId }) => {
+    await holdPermissionRequests(page);
+    await refuseTheClipboard(page);
+    await allowTheServiceWorkersRequest(context, extensionId);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light', { customSites: customSites.slice(0, 1) });
+    await (await openAddMethod(section, 'Manual Configuration')).click();
+    await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+    await section.getByLabel('Display Name').fill('Chat Example');
+    await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+    await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+    await expect(section.getByRole('button', { name: 'Adding Site...', exact: true })).toBeVisible();
+
+    const { code, dialog } = await openThePreview(section, 'Replace & Import');
+    const exported = await code.inputValue();
+    const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+
+    // Waiting with Add Site: aria-disabled at full strength, no spinner; a press or Enter asks Chrome nothing
+    await expect(replace).toHaveAttribute('aria-disabled', 'true');
+    expect(await replace.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(false);
+    expect(await opacityDown(replace)).toBe(1);
+    await expect(replace).toHaveCSS('cursor', 'wait');
+    await expect(replace.locator('.animate-spin')).toHaveCount(0);
+    await pressWithThePointer(replace);
+    await replace.focus();
+    await page.keyboard.press('Enter');
+    expect(await permissionRequests(page)).toHaveLength(1);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: `${SCREENSHOT_DIR}/import-waits-for-add-site-popup-light.png` });
+
+    // Chrome grants Add Site's site: saved, and the drawer, its code and the preview stay
+    await answerPermission(page, true);
+    await expect.poll(() => storedCustomSites(storage)).toEqual(['notion.so', 'chat.example.com']);
+    await expect(section.getByRole('switch', { name: 'Chat Example', exact: true })).toHaveCount(1);
+    await expect(dialog).toBeVisible();
+    await expect(code).toHaveValue(exported);
+    await expect(replace).not.toHaveAttribute('aria-disabled');
+    await expect(replace).toBeFocused();
+
+    // Free: Replace & Import asks Chrome for its own site
+    await page.keyboard.press('Enter');
+    await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*'], ['https://notion.so/*', 'http://notion.so/*']]);
+    await answerPermission(page, false);
+    await expect(dialog.getByRole('alert')).toHaveText('Permission denied. Please allow access to the site and try again.');
+  });
 
   test('in a 320 px side panel, a custom site row and the Add Custom Site form stay inside their cards', async ({ page, storage, extensionId }) => {
     const section = await openSiteIntegration(page, storage, extensionId, 'light', { customSites }, 'sidepanel');

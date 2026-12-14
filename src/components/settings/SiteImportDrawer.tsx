@@ -9,6 +9,8 @@ interface SiteImportDrawerProps {
   onClear: () => void;
   loading?: boolean;
   error: string | null;
+  codeRefused?: boolean;
+  notice?: string | null;
 }
 
 const SiteImportDrawer: FC<SiteImportDrawerProps> = ({
@@ -18,6 +20,8 @@ const SiteImportDrawer: FC<SiteImportDrawerProps> = ({
   onClear,
   loading = false,
   error,
+  codeRefused = false,
+  notice = null,
 }) => {
   return (
     <div
@@ -51,6 +55,8 @@ const SiteImportDrawer: FC<SiteImportDrawerProps> = ({
           onClear={onClear}
           loading={loading}
           error={error}
+          codeRefused={codeRefused}
+          notice={notice}
         />
       </div>
     </div>

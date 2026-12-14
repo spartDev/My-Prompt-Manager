@@ -39,17 +39,35 @@ export interface Category {
   color?: string; // hex color code (optional)
 }
 
-/** What deleting a Category changed, kept so the deletion can be undone */
-export interface DeletedCategory {
-  category: Category;
+/**
+ * What deleting a Category changed, kept so the deletion can be undone.
+ *
+ * Declared as a class with a private member and a private constructor so it is nominal, as StoredPrompt
+ * is (ADR-001): an object literal or an object spread can never be assigned to it, and only
+ * StorageManager.deleteCategory makes one (My-Prompt-Manager-uqrd). restoreCategory gives back the name it
+ * carries as the Library held it, "" or over the limit included, which every other route refuses, so it
+ * must hold only what a deletion took. It widens to its fields, so the UI reads them as before.
+ */
+export declare class DeletedCategory {
+  private readonly _deleted: never;
+  private constructor();
+  readonly category: Category;
   /**
    * Its place among the stored entries under the categories key, those that are not a Category
    * counted: where restoreCategory puts it back in storage. Not its place on screen, as a read skips
    * those entries
    */
-  index: number;
+  readonly index: number;
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
-  movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
+  readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
+  /**
+   * The other Categories that held its name, ignoring case, when it was deleted, the name the Undo gives
+   * back, cleaned, each with its id and the very name it had then. One that holds the name at the Undo under
+   * that name is as it was, so the Undo does with the two what the upgrade pass would have done; any other,
+   * one renamed since included, took the name since, and the Undo is refused (restoreCategory,
+   * My-Prompt-Manager-7aim)
+   */
+  readonly namesakes: ReadonlyArray<{ readonly id: string; readonly name: string }>;
 }
 
 // Sort order types for prompts
@@ -79,18 +97,6 @@ export interface StorageData {
   prompts: Prompt[];
   categories: Category[];
   settings: Settings;
-}
-
-// Form data interfaces for components
-export interface PromptFormData {
-  title: string;
-  content: string;
-  category: string;
-}
-
-export interface CategoryFormData {
-  name: string;
-  color?: string;
 }
 
 // Custom site interface for site integration

@@ -30,6 +30,16 @@ const formatVariableCount = (count: number): string =>
  */
 const PREVIEW_MAX_LENGTH = 300;
 
+/**
+ * Whether a share failed because the Prompt is too large for a Share code: the encoder's refusal
+ * carries the code size_limit_exceeded in its details. No retry can make that code fit, so the
+ * Notification says why and what to do instead of "Please try again." (My-Prompt-Manager-lmur)
+ */
+const isTooLargeToShare = (err: unknown): boolean => {
+  const details: unknown = typeof err === 'object' && err !== null ? (err as { details?: unknown }).details : undefined;
+  return typeof details === 'object' && details !== null && (details as { type?: unknown }).type === 'size_limit_exceeded';
+};
+
 /** Bounded prefix of a Prompt's content for the card preview, with an ellipsis when cut. */
 const previewOf = (content: string): string =>
   content.length <= PREVIEW_MAX_LENGTH ? content : `${cutWithoutSplittingPairs(content, PREVIEW_MAX_LENGTH)}…`;
@@ -102,7 +112,14 @@ const PromptCard: FC<PromptCardProps> = ({
         operation: 'share',
         promptId: prompt.id
       });
-      showToast("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
+      // The reason is the message, which is never cut, and the sub fits beside it on one line in the
+      // popup and from 376px in the side panel; under 360px both wrap whole. A failure a retry can
+      // mend, the clipboard refusing, asks for one
+      if (isTooLargeToShare(err)) {
+        showToast('Prompt too large to share', 'error', { sub: 'Shorten it.' });
+      } else {
+        showToast("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
+      }
     } finally {
       setIsSharing(false);
     }

@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Profiler, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ALL_PROMPTS } from '../../services/libraryFilter';
@@ -175,6 +176,53 @@ describe('LibraryFilterBar', () => {
       rerender(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
 
       expect(document.body).toHaveFocus();
+    });
+  });
+
+  // My-Prompt-Manager-dfai: the editor's way back gives the active pill the keyboard in the commit that
+  // closes the editor, a commit before the Prompt it deleted comes back to the Prompts shown until its
+  // write lands, the Category of its pill with it
+  describe('the keyboard on the active pill, the filter changing with no press', () => {
+    /** The element with the keyboard at the end of each commit, read where keyboardAtCommits reads it */
+    const focusAtCommits = (): { wrap: (tree: ReactNode) => ReactElement; read: Element[] } => {
+      const read: Element[] = [];
+      return {
+        wrap: (tree) => <Profiler id="focus-at-commits" onRender={() => { if (document.activeElement) { read.push(document.activeElement); } }}>{tree}</Profiler>,
+        read
+      };
+    };
+
+    it('follows the active filter: on All, the Category back and active takes it in the commit that changes the filter', () => {
+      const focus = focusAtCommits();
+      const { rerender } = render(focus.wrap(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />));
+      act(() => { screen.getByRole('radio', { name: 'All' }).focus(); });
+      focus.read.length = 0;
+
+      rerender(focus.wrap(<LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />));
+
+      const workPill = screen.getByRole('radio', { name: 'Work' });
+      expect(focus.read).toEqual([workPill]);
+      expect(workPill).toHaveFocus();
+      expect(workPill).toHaveAttribute('tabindex', '0');
+    });
+
+    it('with the keyboard on another pill than the active one, or outside the row, nothing moves', () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        const { rerender } = render(<LibraryFilterBar categories={[work, personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+        const pinned = screen.getByRole('radio', { name: 'Pinned' });
+        act(() => { pinned.focus(); });
+
+        rerender(<LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />);
+        expect(pinned).toHaveFocus();
+
+        act(() => { elsewhere.focus(); });
+        rerender(<LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: personal.id }} onChange={vi.fn()} />);
+        expect(elsewhere).toHaveFocus();
+      } finally {
+        elsewhere.remove();
+      }
     });
   });
 
