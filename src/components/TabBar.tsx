@@ -1,6 +1,8 @@
 import type { FC, KeyboardEvent } from 'react';
 import { useLayoutEffect, useRef } from 'react';
 
+import { CHOSEN_FORCED_COLORS_MARK } from '../theme/forcedColors';
+
 import { AnalyticsTabIcon, CategoriesTabIcon, LibraryTabIcon, SettingsTabIcon } from './icons/TabBarIcons';
 
 /** A top-level destination reachable from the tab bar (see CONTEXT.md). */
@@ -18,12 +20,10 @@ export const SECTION_ORDER: readonly Section[] = TABS.map(({ section }) => secti
 
 /**
  * The active tab's mark in forced colors (My-Prompt-Manager-8r1d), which force its fill to Canvas as the
- * others': a 3px bar in Highlight under its label, 16px in from each side. Not a Highlight fill: Chrome
- * draws a Canvas backplate behind text there, on which a HighlightText label vanishes, and the tab's ring
- * with the keyboard, in Highlight too, would merge into it
+ * others': the bar in Highlight under its label that the active Library filter pill shows too, 16px in
+ * from each side
  */
-const ACTIVE_TAB_FORCED_COLORS_MARK =
-  "forced-colors:relative forced-colors:after:absolute forced-colors:after:inset-x-4 forced-colors:after:bottom-0.5 forced-colors:after:h-[3px] forced-colors:after:rounded-full forced-colors:after:bg-[Highlight] forced-colors:after:content-['']";
+const ACTIVE_TAB_FORCED_COLORS_MARK = `${CHOSEN_FORCED_COLORS_MARK} forced-colors:after:inset-x-4`;
 
 export interface TabBarProps {
   activeSection: Section;
