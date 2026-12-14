@@ -287,7 +287,11 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
   };
 
-  /** Settings' onCustomSiteToggle, saving the change */
+  /**
+   * Settings' onCustomSiteToggle when the change is saved with the site on: its true means "saved as on",
+   * as SettingsView resolves it (enabledCustomSite). Turning a site off, the switch asks for nothing
+   * whatever it resolves
+   */
   const saves = () => vi.fn((_hostname: string, _enabled: boolean) => Promise.resolve(true));
 
   beforeEach(() => {
