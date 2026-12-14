@@ -638,6 +638,62 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect(((await stored()).prompts as Array<{ category: string }>).map(prompt => prompt.category)).toEqual([research.name, research.name]);
     });
 
+    // My-Prompt-Manager-pdru: a Prompt moved, then edited from another window, gets its Category name
+    // back but keeps the edit's time (repointPrompt), so the Undo does not take back what the deletion's
+    // time added over the Prompt's own, whether the name is longer than Uncategorized or shorter
+    it.each(['Research and writing', 'W'])('puts back a deleted Category %s whose Prompt was edited meanwhile, adding what the deletion\'s later time had over the Prompt\'s own', async name => {
+      const research: Category = { id: 'research', name };
+      await chrome.storage.local.set({
+        prompts: [
+          buildPrompt({ id: 'research-1', title: 'Research 1', category: research.name }),
+          buildPrompt({ id: 'research-2', title: 'Research 2', category: research.name })
+        ],
+        categories: [defaultCategory, research]
+      });
+      // The deletion stamps each Prompt it moves with a time Chrome writes 5 bytes longer than theirs
+      vi.setSystemTime(LATER);
+      const beforeDeletion = await storedBytes();
+      const deleted: DeletedCategory = await storage.deleteCategory('research');
+      const freed = beforeDeletion - (await storedBytes());
+      // Another window edits a moved Prompt, which stays in the default Category: a title as long, at a
+      // time as long as the deletion's
+      vi.setSystemTime(LATER + 1);
+      await storage.updatePrompt('research-1', { title: 'Research 9' });
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.restoreCategory(deleted)).resolves.toEqual(research);
+
+      expect((await storedBytes()) - before).toBe(freed + LATER_OVER_BUILT);
+      expect((await stored()).prompts).toMatchObject([
+        { id: 'research-1', category: research.name, updatedAt: LATER + 1 },
+        { id: 'research-2', category: research.name, updatedAt: buildPrompt().updatedAt }
+      ]);
+    });
+
+    // My-Prompt-Manager-pdru: the Undo puts back only the Prompts still in the default Category, so what
+    // the deletion added to a Prompt deleted meanwhile from another window is not taken back
+    it('puts back a deleted Category whose Prompt was deleted meanwhile, adding what the deletion had added to that Prompt', async () => {
+      const short: Category = { id: 'short', name: 'W' };
+      await chrome.storage.local.set({
+        prompts: [buildPrompt({ id: 'short-1', title: 'Short 1', category: short.name })],
+        categories: [defaultCategory, short]
+      });
+      // The Prompt takes Uncategorized, 12 bytes longer than W, and a time Chrome writes 5 bytes longer
+      vi.setSystemTime(LATER);
+      const beforeDeletion = await storedBytes();
+      const deleted: DeletedCategory = await storage.deleteCategory('short');
+      const freed = beforeDeletion - (await storedBytes());
+      await storage.deletePrompt('short-1');
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.restoreCategory(deleted)).resolves.toEqual(short);
+
+      expect((await storedBytes()) - before).toBe(freed + 12 + LATER_OVER_BUILT);
+      expect((await stored()).prompts).toEqual([]);
+    });
+
     it('deletes a Category whose Prompts, moving to the default Category, add more bytes than the Category frees', async () => {
       // Work, 4 characters: each of its twenty Prompts takes Uncategorized, 9 bytes longer
       const prompts = Array.from({ length: 20 }, (_, i) => buildPrompt({ id: `work-${String(i)}`, title: `Work ${String(i)}`, category: 'Work' }));
@@ -650,6 +706,30 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       const grown = (await storedBytes()) - before;
       expect(grown).toBe(9 * 20 - (storedSize(work) + 1));
       expect(grown).toBeGreaterThan(0);
+    });
+
+    // My-Prompt-Manager-pdru: a Category stored with an empty name (a hand edit, an earlier Release) is
+    // read as it is, and so are its Prompts: each takes all 13 characters of Uncategorized
+    it('deletes a Category named "", each of its Prompts taking Uncategorized, 13 bytes longer', async () => {
+      const unnamed: Category = { id: 'unnamed', name: '' };
+      await chrome.storage.local.set({
+        prompts: [
+          buildPrompt({ id: 'unnamed-1', title: 'Unnamed 1', category: '' }),
+          buildPrompt({ id: 'unnamed-2', title: 'Unnamed 2', category: '' }),
+          buildPrompt({ id: 'unnamed-3', title: 'Unnamed 3', category: '' })
+        ],
+        categories: [defaultCategory, unnamed]
+      });
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.deleteCategory('unnamed')).resolves.toMatchObject({ category: unnamed, index: 1 });
+
+      // Three Prompts, so the deletion grows Chrome storage: a checked deletion would be refused
+      const grown = (await storedBytes()) - before;
+      expect(grown).toBe(3 * 13 - (storedSize(unnamed) + 1));
+      expect(grown).toBeGreaterThan(0);
+      expect(((await stored()).prompts as Array<{ category: string }>).map(prompt => prompt.category)).toEqual([DEFAULT_CATEGORY, DEFAULT_CATEGORY, DEFAULT_CATEGORY]);
     });
 
     it('pins a Prompt, which adds `,"pinned":true` to it', async () => {
@@ -684,6 +764,41 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       await expect(storage.incrementUsageCount('used')).resolves.toMatchObject({ usageCount: 10, lastUsedAt: LATER });
 
       expect((await storedBytes()) - before).toBe(1 + LATER_OVER_BUILT);
+    });
+
+    // My-Prompt-Manager-pdru: a Backup restores any count, and Chrome writes one past 2,147,483,647 as a
+    // double, so the count can gain more than a byte: 2147483647 to 2147483648.0, 1e+12 to
+    // 1.000000000001e+12, and 1e+15 to 1.000000000000001e+15, the most a use adds to the count
+    it.each([
+      [2_147_483_647, 2],
+      [1_000_000_000_000, 13],
+      [1_000_000_000_000_000, 16]
+    ])('counts a use of a Prompt used %i times, the count gaining %i bytes as Chrome writes it', async (count, added) => {
+      await chrome.storage.local.set({ prompts: [buildPrompt({ id: 'used', title: 'Used', usageCount: count })] });
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.incrementUsageCount('used')).resolves.toMatchObject({ usageCount: count + 1, lastUsedAt: NOW });
+
+      expect((await storedBytes()) - before).toBe(added);
+    });
+
+    // My-Prompt-Manager-pdru: from 2^53 a double holds only even counts, so a use adds 2 or nothing, and
+    // from 2^54, where it holds only multiples of 4, nothing. The counts are literals: count + 1 in the
+    // test would round as the code does
+    it.each([
+      [9_007_199_254_740_992, 9_007_199_254_740_992],
+      [9_007_199_254_740_994, 9_007_199_254_740_996],
+      [9_007_199_254_740_996, 9_007_199_254_740_996],
+      [18_014_398_509_481_982, 18_014_398_509_481_984],
+      [18_014_398_509_481_984, 18_014_398_509_481_984]
+    ])('counts a use of a Prompt used %i times, which stores the count %i', async (count, counted) => {
+      await chrome.storage.local.set({ prompts: [buildPrompt({ id: 'used', title: 'Used', usageCount: count })] });
+      pastThreshold();
+
+      await storage.incrementUsageCount('used');
+
+      expect((await stored()).prompts).toMatchObject([{ id: 'used', usageCount: counted, lastUsedAt: NOW }]);
     });
 
     // The time of the deletion, which each Prompt moved takes as updatedAt, counts as Chrome writes it

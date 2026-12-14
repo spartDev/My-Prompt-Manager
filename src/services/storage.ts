@@ -407,10 +407,12 @@ export class StorageManager {
 
         const updatedPrompt = recordUse(existingPrompts[promptIndex], Date.now());
 
-        // Not checked against the quota: a count adds a byte when it gains a digit, and lastUsedAt takes
-        // the time of the use, which Chrome writes in 18 bytes at most, as many more than the last use as
-        // that one is shorter (5 more than a last use at 1.7356896e+12); the Prompt is already inserted
-        // (docs/SERVICES_AND_HOOKS.md, quota)
+        // Not checked against the quota: a count adds a byte when it gains a digit below 2,147,483,647, and
+        // up to 16 past it, which a Backup can restore and Chrome writes as a double (2147483648.0, 2 bytes
+        // over 2147483647; 1.000000000000001e+15, 16 over 1e+15; from 2^53 a use adds 2 to the count or
+        // nothing, and from 2^54 nothing); lastUsedAt takes the time of the use, which Chrome writes in 18
+        // bytes at most, as many more than the last use as that one is shorter (5 more than a last use at
+        // 1.7356896e+12); the Prompt is already inserted (docs/SERVICES_AND_HOOKS.md, quota)
         existingPrompts[promptIndex] = updatedPrompt;
         await this.writePrompts(existingPrompts);
 
@@ -786,8 +788,9 @@ export class StorageManager {
    * Deletes a Category and moves its Prompts to the default Category, in one atomic write. Resolves
    * to what it changed, which restoreCategory takes to undo the deletion. Not checked against the
    * quota, even when the Prompts, taking a longer name, add more bytes than the Category frees: a
-   * deletion is how the user makes room. A Prompt's Category name grows by 12 bytes at most,
-   * Uncategorized over a name of one character, and its updatedAt takes the time of the deletion,
+   * deletion is how the user makes room. A Prompt's Category name grows by 13 bytes at most,
+   * Uncategorized over a Category named "", which a hand edit or an earlier Release can leave stored
+   * (12 at most over a name of one character), and its updatedAt takes the time of the deletion,
    * which Chrome writes in 18 bytes at most, as many more than the time it replaces as that one is
    * shorter (docs/SERVICES_AND_HOOKS.md, quota).
    */
@@ -879,7 +882,10 @@ export class StorageManager {
         });
 
         // Not checked against the quota: the Undo adds back what the deletion freed moments before (more
-        // only if a Prompt it moved left the default Category meanwhile, from another window), and a
+        // only if a Prompt it moved was moved elsewhere or deleted, or was edited, meanwhile, from another
+        // window: the Undo puts back only the Prompts still in the default Category, so what the deletion
+        // added to one moved elsewhere or deleted stays, and gives an edited one back its Category name but
+        // not its time, repointPrompt, so what the deletion's time added to it stays), and a
         // refusal would lose the Category: past 98% creating it is refused, so no Prompt could go back to
         // it (docs/SERVICES_AND_HOOKS.md, quota)
         if (returned === 0) {
