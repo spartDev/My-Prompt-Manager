@@ -14,7 +14,7 @@
  *   alpha of 0.8 there, so the ring is compared with Highlight over Canvas, not with its computed color.
  * - Every filled button on the screens read, a button drawn by its fill alone (outside forced colors,
  *   a fill apart from the surface behind it, and no border), shows a 1px edge in its label's color:
- *   ButtonText, GrayText on the unavailable Create and on Saved, which is disabled. Its fill is forced
+ *   ButtonText, GrayText on the unavailable Create and on Saved, which is aria-disabled. Its fill is forced
  *   to ButtonFace, Canvas in both palettes, and without the edge the button reads as a bare word. A
  *   button of each fill the edge's rule names, on its own screen: the Library (New, bg-accent; each
  *   card's Copy, bg-accent-subtle, and Share, bg-subtle), a search that finds nothing (Clear search,
@@ -482,11 +482,14 @@ test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-u
         await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
         await expect(confirmation).toHaveCount(0);
 
-        // Save once saved (bg-success-subtle, disabled: GrayText), the editor's timers stopped so it stays
+        // Save once saved (bg-success-subtle, aria-disabled: GrayText), the editor's timers stopped so it
+        // stays. Saved from the title with Cmd+S, which leaves the keyboard there: a click would leave it
+        // on Saved, which keeps it (My-Prompt-Manager-9lfg) and draws its focus ring in place of its edge
         const editor = new PromptFormPage(page);
         await editor.getTitleInput().fill('Draft an email');
         await stopTimers(page);
-        await editor.getSaveButton().click();
+        await page.keyboard.press('ControlOrMeta+s');
+        await expect(editor.getTitleInput()).toBeFocused();
         await expect(page.getByRole('button', { name: 'Saved', exact: true })).toBeVisible();
         await expectEdgesOn(page, 'saved', surface, theme, ['Saved']);
         await page.clock.resume();

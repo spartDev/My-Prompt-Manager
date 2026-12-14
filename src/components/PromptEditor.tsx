@@ -2,6 +2,7 @@ import type { FC } from 'react';
 import { useActionState, useEffect, useId, useRef, useState } from 'react';
 
 import { formatCharacterCount } from '../constants/validation';
+import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import { useLookalike } from '../hooks/useLookalike';
 import { PROMPT_LIMITS } from '../services/promptAdmission';
 import { MOTION, motionDuration } from '../theme/motion';
@@ -89,6 +90,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
     setImportCategory(categories.some(c => c.name === decoded.category) ? decoded.category : DEFAULT_CATEGORY);
   });
 
+  // Save keeps the keyboard while the save runs: the Loading State of docs/DESIGN_GUIDELINES.md, a
+  // failure held RETRY_FAILURE_HOLD_MS from the press (useBusyButton), as in the Category sheet
+  const { run: runSave } = useBusyButton();
+
   const isImport = mode === 'import';
   const hasChanges = isEdit
     ? title !== prompt.title || content !== prompt.content || category !== prompt.category
@@ -132,12 +137,23 @@ const PromptEditor: FC<PromptEditorProps> = ({
         category: data.category,
         ...(isEdit && { promptId: prompt.id })
       };
-      try {
-        await onSubmit(data);
-        Logger.info('Prompt form submitted successfully', context);
-      } catch (err) {
-        Logger.error('Failed to submit prompt form', toError(err), context);
-        return { general: (err as Error).message || 'Failed to save prompt' };
+      // The hook's own busy state, set inside the action, would wait for the action's end to show:
+      // isPending is the busy state shown. It lasts as long as runSave, a failure's hold included, and
+      // the failure is the action's state, so it comes with the idle Save
+      const outcome: { failure?: string } = {};
+      await runSave(async (): Promise<BusyResult> => {
+        try {
+          await onSubmit(data);
+          Logger.info('Prompt form submitted successfully', context);
+          return undefined;
+        } catch (err) {
+          Logger.error('Failed to submit prompt form', toError(err), context);
+          const failure = (err as Error).message || 'Failed to save prompt';
+          return () => { outcome.failure = failure; };
+        }
+      });
+      if (outcome.failure !== undefined) {
+        return { general: outcome.failure };
       }
 
       // Save shows "Saved" for a moment, still locked, then the editor closes (effect below). The
@@ -157,7 +173,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
     return () => { clearTimeout(timer); };
   }, [saved]);
 
+  // While the save runs, then while Saved shows, every control waits: aria-disabled and never
+  // disabled, the fields read-only, each keeping the keyboard at full strength with the busy cursor
+  // and no hover or press change; a press or a key does nothing (Loading State, My-Prompt-Manager-9lfg)
   const locked = isPending || saved;
+  // Save shows the spinner and "Saving…" until the save has ended, or its failure's hold has passed
+  const saving = isPending && !saved;
   // Nothing to point out once dismissed, while saving (the Library then holds this very Prompt) and
   // while a Share code is imported instead
   const found = useLookalike(content, library, prompt?.id);
@@ -165,6 +186,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const saveBlocked = isImport && (!shareCode.decoded || !!shareCode.error || shareCode.validating);
 
   const requestClose = () => {
+    // Closing would look like cancelling the save: the editor waits for it to end
     if (locked) { return; }
     if (hasChanges) {
       setConfirming('discard');
@@ -204,6 +226,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   }, []);
 
   const switchMode = (next: EditorMode) => {
+    if (locked) { return; }
     if (next === 'write') { shareCode.reset(); }
     setMode(next);
   };
@@ -214,7 +237,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
   let saveLabel = 'Save';
   if (saved) { saveLabel = 'Saved'; }
-  else if (isPending) { saveLabel = 'Saving…'; }
+  else if (saving) { saveLabel = 'Saving…'; }
   else if (isImport) { saveLabel = 'Import'; }
 
   return (
@@ -224,9 +247,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
         <button
           type="button"
           onClick={requestClose}
-          disabled={locked}
+          aria-disabled={locked ? true : undefined}
           aria-keyshortcuts="Escape"
-          className="justify-self-start h-9 px-3 rounded-full text-sm font-semibold text-accent hover:bg-muted transition-colors focus-interactive disabled:opacity-50"
+          className={cn(
+            'justify-self-start h-9 px-3 rounded-full text-sm font-semibold text-accent transition-colors focus-interactive',
+            locked ? 'cursor-wait' : 'hover:bg-muted'
+          )}
         >
           Cancel
         </button>
@@ -237,17 +263,28 @@ const PromptEditor: FC<PromptEditorProps> = ({
           ref={saveRef}
           type="submit"
           form={formId}
-          disabled={locked || saveBlocked}
+          // Import without a Share code that opens stays disabled: that is not a save running
+          disabled={saveBlocked && !locked}
+          aria-disabled={locked ? true : undefined}
+          // A press, Enter in a field (the form's implicit submission clicks Save) and Cmd+S, which
+          // clicks it too, save nothing more while it is busy
+          onClick={(event) => { if (locked) { event.preventDefault(); } }}
           aria-keyshortcuts="Meta+S Control+S"
           title={isImport ? 'Import (⌘S)' : 'Save (⌘S)'}
           className={cn(
-            'justify-self-end h-9 px-4 inline-flex items-center gap-1.5 rounded-full text-sm font-bold transition-save focus-primary disabled:cursor-not-allowed active:scale-94',
-            saved
-              ? 'bg-success-subtle text-success'
-              : 'bg-accent text-on-accent hover:bg-accent-hover disabled:opacity-50'
+            'justify-self-end h-9 inline-flex items-center gap-1.5 rounded-full text-sm font-bold transition-save focus-primary disabled:cursor-not-allowed',
+            // Busy, it gives 4px a side of its padding to the spinner, as the Category sheet's buttons do:
+            // at 320 px its column is narrower than "Saving…", and the heading moves less to make room
+            saving ? 'px-3' : 'px-4',
+            saved ? 'bg-success-subtle text-success' : 'bg-accent text-on-accent',
+            locked ? 'cursor-wait' : 'hover:bg-accent-hover disabled:opacity-50 active:scale-94'
           )}
         >
           {saved && <CheckIcon />}
+          {/* The spinner of the Loading State, in the label's color and not read out */}
+          {saving && (
+            <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+          )}
           {saveLabel}
         </button>
       </header>
@@ -271,7 +308,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 defaultValue={title}
                 onChange={(event) => { setTitle(event.target.value); }}
                 placeholder={isEdit ? 'Name your prompt' : 'Name your prompt (optional)'}
-                disabled={locked}
+                // The save that runs holds the text: an edit now would show, then be lost
+                readOnly={locked}
                 aria-invalid={!!errors?.title}
                 aria-describedby={errors?.title ? titleErrorId : undefined}
                 // No ring outside forced colors; in them, the outline in Highlight focus-input draws there (My-Prompt-Manager-uqdb)
@@ -292,8 +330,11 @@ const PromptEditor: FC<PromptEditorProps> = ({
             <button
               type="button"
               onClick={() => { switchMode(isImport ? 'write' : 'import'); }}
-              disabled={locked}
-              className="self-start -mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-accent hover:underline focus-interactive rounded disabled:opacity-50"
+              aria-disabled={locked ? true : undefined}
+              className={cn(
+                'self-start -mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-accent focus-interactive rounded',
+                locked ? 'cursor-wait' : 'hover:underline'
+              )}
             >
               {isImport ? 'Write a new prompt instead' : 'Paste a Share code'}
             </button>
@@ -308,7 +349,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 onChange={(event) => { shareCode.setCode(event.target.value); }}
                 placeholder="Paste the Share code you received"
                 rows={5}
-                disabled={locked}
+                readOnly={locked}
                 aria-invalid={!!shareCode.error}
                 aria-describedby={shareCodeStatusId}
                 className={cn(
@@ -341,7 +382,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                     value={importCategory}
                     onChange={setImportCategory}
                     onCreateCategory={onCreateCategory}
-                    disabled={locked}
+                    locked={locked}
                   />
                 </>
               )}
@@ -354,7 +395,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 value={category}
                 onChange={setCategory}
                 onCreateCategory={onCreateCategory}
-                disabled={locked}
+                locked={locked}
               />
 
               <div className="flex flex-col gap-1">
@@ -365,7 +406,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   value={content}
                   onChange={setContent}
                   placeholder="Write your prompt here."
-                  disabled={locked}
+                  readOnly={locked}
                   invalid={!!errors?.content}
                   describedBy={errors?.content ? contentErrorId : undefined}
                 />
@@ -379,7 +420,6 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   lookalike={lookalike}
                   yours={content}
                   onKeepBoth={() => { setKeepBoth(true); }}
-                  disabled={locked}
                 />
               )}
 
@@ -418,9 +458,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
           {isEdit && onDelete && (
             <button
               type="button"
-              onClick={() => { setConfirming('delete'); }}
-              disabled={locked}
-              className="self-center mt-2 px-3 py-1.5 rounded-lg text-sm font-medium text-danger hover:bg-danger-subtle transition-colors focus-danger disabled:opacity-50"
+              onClick={() => { if (!locked) { setConfirming('delete'); } }}
+              aria-disabled={locked ? true : undefined}
+              className={cn(
+                'self-center mt-2 px-3 py-1.5 rounded-lg text-sm font-medium text-danger transition-colors focus-danger',
+                locked ? 'cursor-wait' : 'hover:bg-danger-subtle'
+              )}
             >
               Delete prompt
             </button>

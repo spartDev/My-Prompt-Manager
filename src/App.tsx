@@ -270,7 +270,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   const handleFormSubmit = async (data: { title: string; content: string; category: string }) => {
-    // The form calls this before Save is disabled, so Save (or the field) still has the keyboard
+    // Save (or the field) has the keyboard as the form calls this, and keeps it while the save runs:
+    // the editor's controls wait aria-disabled or read-only, never disabled (My-Prompt-Manager-9lfg)
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     try {
       if (editor?.mode === 'edit') {
