@@ -33,6 +33,10 @@
  * Cmd+S on Keep both (My-Prompt-Manager-l5g8) gives the keyboard to "Saving…" as "This looks familiar"
  * leaves, never to the document; a new Category row opened before the save (My-Prompt-Manager-dhv0)
  * waits with the editor, its name read-only and its buttons aria-disabled, and creates no Category.
+ * While that row creates its Category (My-Prompt-Manager-3c3i; `categories` held), Add shows the
+ * spinner and "Adding…" and the row keeps the keyboard the same way, none dimmed; let go, the chip of
+ * the Category created takes the keyboard, never on the document. A save started while that create
+ * runs (My-Prompt-Manager-i5wa) waits for it, then saves the Prompt in the Category created.
  *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
@@ -41,7 +45,9 @@
  * sheet-save-busy-<surface>-<theme>.png, sheet-delete-busy-<surface>-<theme>.png,
  * sheet-cancel-busy-<surface>-<theme>.png and sheet-cancel-busy-forced-colors-<surface>-<theme>.png, and
  * editor-save-busy-<surface>-<theme>.png, editor-save-busy-forced-colors-<surface>-<theme>.png,
- * editor-keep-both-save-busy-<surface>-<theme>.png and editor-new-category-busy-<surface>-<theme>.png.
+ * editor-keep-both-save-busy-<surface>-<theme>.png, editor-new-category-busy-<surface>-<theme>.png,
+ * editor-new-category-adding-<surface>-<theme>.png, editor-new-category-created-<surface>-<theme>.png and
+ * editor-new-category-adding-save-busy-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -1016,6 +1022,171 @@ test.describe('Busy buttons that keep the keyboard', () => {
         const saved = (await storage.getPrompts()).find((prompt) => prompt.title === 'Weekly report');
         expect(saved?.category).toBe('Uncategorized');
         expect((await storage.getCategories()).map((category) => category.name)).not.toContain('Reviews');
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Add in the Prompt editor's new Category row while the Category is created (${surface.name}, ${theme}): the spinner and "Adding…", aria-disabled, the keyboard kept in the row at full strength, its ring whole and 3:1 or more, the busy cursor, no hover or press change; the name read-only, Change color and Cancel waiting, in GrayText in forced colors; Enter, typing, a press or Escape does nothing; then the Category created, its chip chosen with the keyboard, never on the document`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        await new LibraryPage(page).clickAddNewPrompt();
+        const sheet = page.getByTestId('editor-sheet');
+        const editor = new PromptFormPage(page);
+        await editor.expectCreateMode();
+        await sheet.getByRole('button', { name: 'New category', exact: true }).click();
+        const name = sheet.getByLabel('New category name', { exact: true });
+        await expect(name).toBeFocused();
+        await page.keyboard.type('Reviews');
+        const changeColor = sheet.getByRole('button', { name: /^Change color/ });
+        const colorLabel = await changeColor.getAttribute('aria-label');
+
+        // Enter in the name, the Category's write held: the keyboard is read at every frame and change of the document from the press
+        await holdNextWriteOf(page, 'categories');
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        // The name keeps the keyboard, read-only and never disabled, at full strength: Enter, typing and Escape change nothing
+        await expect(name).toBeFocused();
+        await expect(name).toHaveAttribute('readonly', '');
+        expect(await name.evaluate((element) => (element as HTMLInputElement).disabled)).toBe(false);
+        expect.soft(await opacityDown(name), `the new Category's name (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('x');
+        await page.keyboard.press('Escape');
+        await expect(name).toHaveValue('Reviews');
+        await expect(name).toBeFocused();
+        await expect(page.getByRole('dialog', { name: 'Discard changes?' })).toHaveCount(0);
+
+        // Add, reached with Tab: busy, measured first as the focused element, so a dimmed build reports its ratio
+        await page.keyboard.press('Tab');
+        const label = `New category Add busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = sheet.getByRole('button', { name: 'Adding…', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `editor-new-category-adding-${surface.name}-${theme}.png`) });
+
+        // No hover or press change, and Enter or a press adds nothing more: the keyboard kept
+        await readWhileHovering(busy, underThePointer(busy, 'background-color')).toEqual({ hovered: true, color: COLORS[theme].accent });
+        expect(await whilePressed(busy), `${label}: pressed`).toEqual({ active: true, scale: 'none', fill: COLORS[theme].accent });
+        await pressWithThePointer(busy);
+        await busy.focus();
+        await page.keyboard.press('Enter');
+        await expect(busy).toBeFocused();
+
+        // Cancel (Tab from Add) and Change color (Shift+Tab from the name) wait with it
+        const cancelNew = sheet.getByRole('button', { name: 'Cancel new category', exact: true });
+        const waiting = [
+          { title: 'Cancel new category', button: cancelNew, from: busy, key: 'Tab' },
+          { title: 'Change color', button: changeColor, from: name, key: 'Shift+Tab' }
+        ] as const;
+        for (const { title, button, from, key } of waiting) {
+          await from.focus();
+          await page.keyboard.press(key);
+          const buttonLabel = `${title} waiting for the Category (${surface.name}, ${theme})`;
+          const buttonMeasured = await measureFocused(page, buttonLabel);
+          await expect(button).toBeFocused();
+          expectFullStrength(buttonMeasured, buttonLabel);
+          await expect(button).toHaveAttribute('aria-disabled', 'true');
+          expect(await button.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+          await expect(button.locator('.animate-spin')).toHaveCount(0);
+          await page.keyboard.press('Enter');
+          await expect(button).toBeFocused();
+          await readWhileHovering(button, underThePointer(button, 'background-color')).toEqual({ hovered: true, color: NO_FILL });
+          await pressWithThePointer(button);
+          await expect(name).toBeVisible();
+        }
+        await expect(changeColor).toHaveAttribute('aria-label', colorLabel ?? '');
+
+        // In forced colors, Add, Cancel and Change color draw their label in GrayText, as a disabled button
+        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
+        const grayText = await page.evaluate(() => {
+          const probe = document.createElement('span');
+          probe.style.color = 'GrayText';
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        });
+        await animationsDone(page);
+        for (const [title, button] of [['Adding…', busy], ['Cancel new category', cancelNew], ['Change color', changeColor]] as const) {
+          await expect.soft(button, `${title} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
+        }
+        await page.emulateMedia({ forcedColors: 'none' });
+        expect((await storage.getCategories()).map((category) => category.name)).not.toContain('Reviews');
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        // Let go, the keyboard back in the name with Tab from Change color: the row closes and the chip of
+        // the Category created, chosen, takes the keyboard, its ring drawn as for any keyboard focus
+        await changeColor.focus();
+        await page.keyboard.press('Tab');
+        await expect(name).toBeFocused();
+        await releaseTheHeldWrite(page);
+        const reviews = editor.getCategorySelect().getByRole('radio', { name: 'Reviews', exact: true });
+        await expect(reviews).toBeFocused();
+        await expect(reviews).toHaveAttribute('aria-checked', 'true');
+        await expect(name).toHaveCount(0);
+        expect(await reviews.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        await expectNeverOnTheDocument(page, 'the chip of the Category created');
+        // Shot once the chips' color transitions and the Notification's entrance have ended
+        await animationsDone(page);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `editor-new-category-created-${surface.name}-${theme}.png`) });
+        expect((await storage.getCategories()).map((category) => category.name)).toContain('Reviews');
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`a new Category being created when Save is pressed in the Prompt editor (${surface.name}, ${theme}): the save waits for it, "Saving…" with Add busy at full strength, its ring whole and 3:1 or more, nothing written; then the Prompt saved in the Category created`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        await new LibraryPage(page).clickAddNewPrompt();
+        const sheet = page.getByTestId('editor-sheet');
+        const editor = new PromptFormPage(page);
+        await editor.expectCreateMode();
+        await editor.fillTitle('Weekly report');
+        await editor.fillContent('Summarize the week in five points.');
+        await sheet.getByRole('button', { name: 'New category', exact: true }).click();
+        const name = sheet.getByLabel('New category name', { exact: true });
+        await expect(name).toBeFocused();
+        await page.keyboard.type('Reviews');
+
+        // Enter starts the Category, its write held; Save pressed with the pointer meanwhile starts the save
+        await holdNextWriteOf(page, 'categories');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+        await pressWithThePointer(editor.getSaveButton());
+        const saving = sheet.getByRole('button', { name: 'Saving…', exact: true });
+        await expect(saving).toBeVisible();
+        await expect(saving).toBeFocused();
+
+        // Add, busy with the save, keeps its look: reached with Tab from the name, measured first as the focused element
+        await name.focus();
+        await page.keyboard.press('Tab');
+        const label = `New category Add busy during the save (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = sheet.getByRole('button', { name: 'Adding…', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `editor-new-category-adding-save-busy-${surface.name}-${theme}.png`) });
+
+        // The save waits for the Category: the chip chosen still the one at the press, no Prompt written
+        await expect(editor.getCategorySelect().getByRole('radio', { name: 'Uncategorized', exact: true })).toHaveAttribute('aria-checked', 'true');
+        await expect(saving).toBeVisible();
+        expect((await storage.getPrompts()).map((prompt) => prompt.title)).not.toContain('Weekly report');
+
+        await releaseTheHeldWrite(page);
+
+        // Saved in the Category created, which its chip chose
+        await expect(page.getByTestId('toast')).toContainText('Prompt created');
+        await editor.expectClosed();
+        const saved = (await storage.getPrompts()).find((prompt) => prompt.title === 'Weekly report');
+        expect(saved?.category).toBe('Reviews');
+        expect((await storage.getCategories()).map((category) => category.name)).toContain('Reviews');
         expect((await heldWrites(page))?.writes).toBe(1);
       });
     }
