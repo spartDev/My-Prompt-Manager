@@ -1336,19 +1336,24 @@ async function removeExpiredUsage(): Promise<void> {
 }
 
 /**
- * Write the Site settings an earlier release stored as the list of the Platforms that were on, or
- * whose list it changed after a rollback, back as the Platform choices, on extension update and again at every browser startup, like the pass
- * above. Until it runs, every reader already reads the list as those choices: it only spares later
- * releases from reading the old shape. A failure is logged here and never reaches the caller.
+ * Write back, on extension update and again at every browser startup like the pass above, the Site
+ * settings an earlier release stored as the list of the Platforms that were on, or whose list it
+ * changed after a rollback, as the Platform choices, and those with a Platform choice or a list entry
+ * at a Custom site's host without them (2.0.0 and 2.0.1 stored them, and a release before the
+ * Platform choices leaves them when, after a rollback, it adds a Custom site at a hostname of its
+ * list that is no Platform's). Until it runs, the extension already works on the same hosts: the
+ * write spares later releases from reading the old shape, and a host from being turned on when,
+ * after a rollback to a release before the Platform choices, a Custom site stored before the
+ * rollback is removed there. A failure is logged here and never reaches the caller.
  */
 async function upgradeSiteSettings(): Promise<void> {
   try {
     if (await upgradeStoredSiteSettings()) {
-      Logger.info("Stored the Site settings as Platform choices", { component: "Background" });
+      Logger.info("Upgraded the stored Site settings", { component: "Background" });
     }
   } catch (error) {
     Logger.error(
-      "Error storing the Site settings as Platform choices",
+      "Error upgrading the stored Site settings",
       toError(error),
       { component: "Background", phase: "site_settings_upgrade" },
     );
