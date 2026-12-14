@@ -329,6 +329,42 @@ describe('isHostnameEnabled', () => {
 
       expect(isHostnameEnabled(settings, 'claude.ai')).toBe(false);
     });
+
+    // Removing the Custom site ends the extension's work at its host: the Platform choice kept for
+    // its hostname must not turn the host on once the site is gone (ticket My-Prompt-Manager-hg2b)
+    it.each([
+      ['in the Platform choices', { platformChoices: { 'chat.example.com': true } }],
+      ['on the list of the Platforms that were on of an earlier release', { enabledSites: ['claude.ai', 'chat.example.com'] }]
+    ])('leaves the host off once the Custom site, switched on or off, is removed, with its hostname turned on %s', (_label, stored) => {
+      for (const enabled of [false, true]) {
+        const settings = parseSiteSettings({ ...stored, customSites: [customSite({ enabled })] });
+        expect(isHostnameEnabled(settings, 'chat.example.com')).toBe(enabled);
+
+        const removed = applySiteSettingsChange(settings, { type: 'removeCustomSite', hostname: 'chat.example.com' }, 0);
+
+        expect(isHostnameEnabled(removed, 'chat.example.com')).toBe(false);
+        expect(enabledPlatforms(removed)).not.toContain('chat.example.com');
+        expect(enabledHostnames(removed)).not.toContain('chat.example.com');
+      }
+    });
+
+    it('keeps on a hostname kept from the list of an earlier release where no Custom site is removed (ticket My-Prompt-Manager-dx8)', () => {
+      const settings = parseSiteSettings({ enabledSites: ['claude.ai', 'old-platform.example.com'], customSites: [customSite()] });
+
+      const otherRemoved = applySiteSettingsChange(settings, { type: 'removeCustomSite', hostname: 'chat.example.com' }, 0);
+      const noneRemoved = applySiteSettingsChange(settings, { type: 'removeCustomSite', hostname: 'old-platform.example.com' }, 0);
+
+      expect(isHostnameEnabled(otherRemoved, 'old-platform.example.com')).toBe(true);
+      expect(noneRemoved).toEqual(settings);
+    });
+
+    it('leaves the choice of the Platform when a Custom site at its host is removed from Site settings that were not read from storage', () => {
+      const settings: SiteSettings = { platformChoices: { 'claude.ai': false }, customSites: [customSite({ hostname: 'claude.ai' })], debugMode: false };
+
+      const removed = applySiteSettingsChange(settings, { type: 'removeCustomSite', hostname: 'claude.ai' }, 0);
+
+      expect(removed).toEqual({ ...settings, customSites: [] });
+    });
   });
 });
 
@@ -527,6 +563,17 @@ describe('changeSiteSettings', () => {
 
     await changeSiteSettings({ type: 'setDebugMode', enabled: true });
 
+    expect(await stored()).toMatchObject({ enabledSites: getDefaultEnabledPlatforms(), enabledSitesWritten: getDefaultEnabledPlatforms() });
+  });
+
+  it('stores the host of a removed Custom site off, and off the list for a rollback, whatever Platform choice its hostname kept (ticket My-Prompt-Manager-hg2b)', async () => {
+    await store({ platformChoices: { 'off.example.com': true }, customSites: [customSite({ hostname: 'off.example.com', enabled: false })], debugMode: false });
+
+    const settings = await changeSiteSettings({ type: 'removeCustomSite', hostname: 'off.example.com' });
+
+    expect(isHostnameEnabled(settings, 'off.example.com')).toBe(false);
+    expect(isHostnameEnabled(parseSiteSettings(await stored()), 'off.example.com')).toBe(false);
+    expect(enabledHostnames(parseSiteSettings(await stored()))).toEqual(getDefaultEnabledPlatforms());
     expect(await stored()).toMatchObject({ enabledSites: getDefaultEnabledPlatforms(), enabledSitesWritten: getDefaultEnabledPlatforms() });
   });
 
