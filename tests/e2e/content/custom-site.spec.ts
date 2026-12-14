@@ -16,6 +16,11 @@
  * flow around an Insertion runs again, and a Prompt with markup and line breaks arrives Verbatim,
  * with its one use counted (screenshots plaintext-only-inserted-light.png and -dark.png).
  *
+ * On a page whose only element the extension finds is the Send button the user picked, an
+ * <input type="submit"> (My-Prompt-Manager-ikk3), a Prompt chosen from the Prompts button is
+ * refused: the button keeps its label, the failure is said, and no use is counted (screenshots
+ * send-button-refused-light.png and -dark.png).
+ *
  * Also takes, light and dark, the custom-site screenshots el4.7 never took (test-results/custom-site/):
  * the selector with a keyboard-selected Prompt, the Variable form, the icon at rest, on hover and
  * with its focus ring.
@@ -27,7 +32,7 @@ import type { CustomSite } from '../../../src/types';
 import { DEFAULT_CATEGORY } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { expectInsertionFlow, expectKeyboardInsertionFlow, insertionPill } from '../fixtures/insertion-flow';
+import { expectInsertionFlow, expectKeyboardInsertionFlow, insertionPill, undoButton } from '../fixtures/insertion-flow';
 import { ENTER_COUNTER, enterKeys, promptRow, promptSelector } from '../fixtures/platform-pages';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -50,13 +55,16 @@ const PILL = {
  * The page's input field, #notes: a textarea, or an element whose contentEditable reads
  * 'plaintext-only', not 'true' (My-Prompt-Manager-etsf), which the [role="textbox"] of the
  * default strategy finds. It keeps its spaces and line breaks as typed, as a textarea does.
+ * Or no field at all, only a Send button, #send, which a Custom site's picked selector names
+ * (My-Prompt-Manager-ikk3).
  */
-type FieldKind = 'textarea' | 'plaintext-only';
+type FieldKind = 'textarea' | 'plaintext-only' | 'send-button';
 
 const FIELD_MARKUP: Record<FieldKind, string> = {
   textarea: '<label for="notes">Message</label>\n      <textarea id="notes"></textarea>',
   'plaintext-only':
     '<span id="notes-label">Message</span>\n      <div id="notes" class="field" contenteditable="plaintext-only" role="textbox" aria-labelledby="notes-label"></div>',
+  'send-button': '<input id="send" class="send" type="submit" value="Send" />',
 };
 
 // The dark screenshots are of a dark page, with the extension's theme set to dark
@@ -73,6 +81,8 @@ const pageBody = (theme: 'light' | 'dark', field: FieldKind = 'textarea') => /* 
       main { max-width: 640px; }
       textarea, .field { display: block; width: 100%; box-sizing: border-box; min-height: 140px; padding: 12px; font: inherit; border: 1px solid #cbd2d9; border-radius: 8px; }
       .field { background: #fff; white-space: pre-wrap; }
+      .send { padding: 8px 20px; font: inherit; color: inherit; background: #fff; border: 1px solid #cbd2d9; border-radius: 8px; }
+      .dark .send { background: #1f2329; border-color: #3e4c59; }
     </style>
   </head>
   <body>
@@ -374,6 +384,46 @@ test.describe('Content script on a custom site whose input field is contentedita
       await expect(pill).toContainText(`Inserted “${verbatim.title}”`);
       await target.screenshot({ path: `${SCREENSHOT_DIR}/plaintext-only-inserted-${theme}.png`, animations: 'disabled' });
       await expect.poll(usesOf(storage, verbatim.id)).toBe(1);
+    });
+  }
+});
+
+// My-Prompt-Manager-ikk3: the element the user picked on a Custom site can be a Send button, whose
+// label took the Prompt ('SendSummarize the thread...') while the Insertion was confirmed and counted
+test.describe('Content script on a custom site whose picked element is a Send button', () => {
+  const sendButtonSite: CustomSite = {
+    ...customSite,
+    positioning: { mode: 'custom', selector: '#send', placement: 'after' },
+  };
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`PROOF: a Prompt chosen from the Prompts button is refused, the failure is said, and no use is counted (${theme})`, async ({
+      context,
+      storage,
+    }) => {
+      await seedLibrary(storage, { prompts: [summarize], settings: { theme } });
+      await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [sendButtonSite] } });
+      const usageCount = async () => (await storage.getPrompts()).find((prompt) => prompt.id === summarize.id)?.usageCount ?? 0;
+      const target = await openCustomSite(context, theme, 'send-button');
+      const send = target.locator('#send');
+      const icon = target.locator(ICON);
+      await expect(icon).toBeVisible();
+
+      await icon.click();
+      const selector = promptSelector(target);
+      await expect(selector).toBeVisible();
+      await promptRow(target, summarize.id).click();
+
+      await expect(selector).toBeHidden();
+      const pill = insertionPill(target);
+      await expect(pill).toHaveAttribute('data-kind', 'failed');
+      await expect(pill).toHaveText(`Couldn't insert “${summarize.title}”`);
+      await expect(undoButton(target)).toHaveCount(0);
+      await expect(send).toHaveValue('Send');
+      await target.screenshot({ path: `${SCREENSHOT_DIR}/send-button-refused-${theme}.png`, animations: 'disabled' });
+      // A failed Insertion counts no use: the report of one has landed well within this wait
+      await target.waitForTimeout(400);
+      expect(await usageCount()).toBe(0);
     });
   }
 });

@@ -234,8 +234,12 @@ export class YourPlatformStrategy extends PlatformStrategy {
    */
   async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
-      // A <textarea> or an <input>: through the native value setter, then input and change
+      // A <textarea> or an <input>: through the native value setter, then input and change.
+      // One that takes no Prompt (a button, a password, a disabled field) fails, left as it was
       if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+        if (!PlatformStrategy.takesPrompt(element)) {
+          return { success: false, error: 'The input field holds no editable text' };
+        }
         return this.insertIntoTextControl(element, content)
           ? { success: true, method: 'your-platform-textarea' }
           : { success: false, error: 'The input field did not keep the text' };
@@ -417,7 +421,7 @@ The API also has `reinitialize()`, `cleanup()` and `getLogger()` (`src/content/i
 
 ## Platform Strategy Patterns
 
-**The rule every pattern follows:** an Insertion puts the Prompt where the caret of the input field is, in place of the text selected there. The text before and after stays, and a field with no caret takes the Prompt at its end (see `CONTEXT.md`, Insertion). A strategy never sets the whole value of the field and never clears it: it calls `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, or `insertIntoReactTextarea()` in a `ReactPlatformStrategy`. Some strategies first take the editor's own path, at the editor's selection, and fall back on those helpers: `LexicalStrategy` pastes, `GeminiStrategy` goes through its Quill instance, and `ClaudeStrategy` through ProseMirror. The selector controller selects the caret again right before it calls the strategy, so a strategy inserts at the field's current selection and does not look for the caret itself. Only `restore()`, which Undo calls, replaces the whole field. When you add a Platform, add it to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and to the stand-in pages that `tests/e2e/content/caret-insertion.spec.ts` runs on (`tests/e2e/fixtures/platform-pages.ts`).
+**The rule every pattern follows:** an Insertion puts the Prompt where the caret of the input field is, in place of the text selected there. The text before and after stays, and a field with no caret takes the Prompt at its end (see `CONTEXT.md`, Insertion). A strategy never sets the whole value of the field and never clears it: it calls `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, or `insertIntoReactTextarea()` in a `ReactPlatformStrategy`. A strategy that can be handed an `<input>` asks `PlatformStrategy.takesPrompt()` first, before it moves the focus, as `DefaultStrategy`, `LexicalStrategy` and the template below do. It fails the Insertion, leaving the field as it was, on an `<input>` the user types no text in (a button, a checkbox), on a password field, whose value is masked and a credential, and on a field the user cannot type in, disabled or read-only. Some strategies first take the editor's own path, at the editor's selection, and fall back on those helpers: `LexicalStrategy` pastes, `GeminiStrategy` goes through its Quill instance, and `ClaudeStrategy` through ProseMirror. The selector controller selects the caret again right before it calls the strategy, so a strategy inserts at the field's current selection and does not look for the caret itself. Only `restore()`, which Undo calls, replaces the whole field. When you add a Platform, add it to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and to the stand-in pages that `tests/e2e/content/caret-insertion.spec.ts` runs on (`tests/e2e/fixtures/platform-pages.ts`).
 
 ### Pattern 1: Simple Textarea Platform
 
@@ -694,8 +698,12 @@ Until a release fixes the chain, a user can repair it: the Platform's row in Set
 ```typescript
 // Call the base helper that matches the field. Both insert where the caret is:
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
-  // A <textarea> or an <input>: native value setter, then input and change
+  // A <textarea> or an <input>: native value setter, then input and change. One that takes no
+  // Prompt (a button, a password, a disabled field) fails, left as it was
   if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+    if (!PlatformStrategy.takesPrompt(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
+    }
     return this.insertIntoTextControl(element, content)
       ? { success: true, method: 'your-platform-textarea' }
       : { success: false, error: 'The input field did not keep the text' };

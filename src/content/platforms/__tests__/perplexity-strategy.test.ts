@@ -372,6 +372,40 @@ describe('PerplexityStrategy', () => {
       expect(result.success).toBe(false);
     });
 
+    // My-Prompt-Manager-ikk3: the rule DefaultStrategy follows (takesPrompt in base-strategy.ts)
+    it.each([
+      ['an <input type="submit">', () => Object.assign(document.createElement('input'), { type: 'submit', value: 'Send' })],
+      ['an <input type="checkbox">', () => Object.assign(document.createElement('input'), { type: 'checkbox', value: 'on' })],
+      ['an <input type="hidden">', () => Object.assign(document.createElement('input'), { type: 'hidden', value: 'draft-42' })],
+      ['an <input type="password">', () => Object.assign(document.createElement('input'), { type: 'password', value: 'held' })],
+      ['a disabled <textarea>', () => Object.assign(document.createElement('textarea'), { disabled: true, value: 'held' })],
+      ['a read-only <textarea>', () => Object.assign(document.createElement('textarea'), { readOnly: true, value: 'held' })]
+    ])('fails on %s, and leaves it as it was', async (_name, make: () => HTMLInputElement | HTMLTextAreaElement) => {
+      const field = make();
+      const value = field.value;
+      document.body.appendChild(field);
+      const heard = vi.fn();
+      field.addEventListener('input', heard);
+      field.addEventListener('change', heard);
+
+      const result = await strategy.insert(field, 'PROMPT');
+
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(field.value).toBe(value);
+      expect(heard).not.toHaveBeenCalled();
+      field.remove();
+    });
+
+    it('sets the value of an <input> the user types text in', async () => {
+      const input = document.createElement('input');
+      input.type = 'search';
+
+      const result = await strategy.insert(input, 'PROMPT');
+
+      expect(result).toEqual({ success: true, method: 'perplexity-value' });
+      expect(input.value).toBe('PROMPT');
+    });
+
     it('fails without throwing when the page throws', async () => {
       const plain = document.createElement('div');
       plain.setAttribute('contenteditable', 'true');
