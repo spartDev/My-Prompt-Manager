@@ -47,6 +47,21 @@ export const ignoreHeldEnter = (): void => {
 };
 
 /**
+ * The keydown of a button that an Enter held down presses once: each auto-repeat is prevented, so it
+ * presses nothing, and a fresh Enter, once the key is let go, presses again. A busy button that is never
+ * `disabled` keeps the keyboard, so the repeats of the Enter that pressed it would press it again each
+ * time its work ends: a Settings switch toggled back and forth while the key is down
+ * (My-Prompt-Manager-6bvn), a Prompt card's Share shared again (My-Prompt-Manager-zowi). The card's
+ * Copy takes it too. Space presses a button on its keyup, so a held Space presses it once anyway.
+ * Unlike `ignoreHeldEnter`, it guards only the button it is given to, as long as it has it
+ */
+export const ignoreRepeatedEnter = (event: Pick<KeyboardEvent, 'key' | 'repeat' | 'preventDefault'>): void => {
+  if (event.key === 'Enter' && event.repeat) {
+    event.preventDefault();
+  }
+};
+
+/**
  * Ignores the auto-repeat of an Escape held down, from now until it is let go, as `ignoreHeldEnter`
  * does for Enter. The Prompt editor's new Category row takes Escape to itself: it closes the row,
  * handing the keyboard to "New category", or does nothing while the row creates its Category, which

@@ -20,7 +20,6 @@ const INTERFACE_MODE_OPTIONS = [
 interface AppearanceSectionProps {
   interfaceMode: 'popup' | 'sidepanel';
   onInterfaceModeChange: (mode: 'popup' | 'sidepanel') => void;
-  saving?: boolean;
   /**
    * The mode chosen is being saved: from the press until the save ends, or its failure's hold has
    * passed, and 3 s more after a save that worked (SettingsView)
@@ -32,7 +31,6 @@ interface AppearanceSectionProps {
 const AppearanceSection: FC<AppearanceSectionProps> = ({
   interfaceMode,
   onInterfaceModeChange,
-  saving = false,
   interfaceModeChanging = false
 }) => {
   const { theme, setTheme } = useThemeContext();
@@ -54,7 +52,8 @@ const AppearanceSection: FC<AppearanceSectionProps> = ({
           />
         }
       />
-      {/* Locked while Settings saves, and while the mode chosen is saved; a save that fails frees it with a Notification */}
+      {/* Locked while the mode chosen is saved, and no other save: it is stored under a key of its own, which
+          no change of the Site settings writes (My-Prompt-Manager-6bvn); a save that fails frees it with a Notification */}
       <SettingsRow
         label="Open in"
         labelId={modeLabelId}
@@ -72,7 +71,7 @@ const AppearanceSection: FC<AppearanceSectionProps> = ({
               value={interfaceMode}
               onChange={onInterfaceModeChange}
               labelledBy={modeLabelId}
-              locked={saving || interfaceModeChanging}
+              locked={interfaceModeChanging}
             />
           </div>
         }

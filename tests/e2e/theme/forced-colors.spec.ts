@@ -42,8 +42,10 @@
  *   colors force their fills to Canvas: Settings' Claude, off, its edge and knob in ButtonText and the
  *   end of its track Canvas; ChatGPT, on, the start of its track Highlight and its knob HighlightText;
  *   the active tab, Settings, a mark in Highlight, the three others none; ChatGPT's switch with the
- *   keyboard, the 2px ring of focus-interactive in Highlight. And the same two switches while a change
- *   saves, disabled: in GrayText, as Chrome draws a disabled button, but for the knob on, in Canvas.
+ *   keyboard, the 2px ring of focus-interactive in Highlight. And the same two switches while their own
+ *   changes save, behind Google Gemini's held write, busy (aria-disabled, My-Prompt-Manager-6bvn): in
+ *   GrayText, as Chrome draws a disabled button, but for the knob on, in Canvas; ChatGPT's, busy with the
+ *   keyboard, the same ring of focus-interactive in Highlight.
  * - A keyboard focus drawn as a ring-2 outside forced colors, which they drop, draws a 2px outline in
  *   Highlight where the ring is (My-Prompt-Manager-cyom): the Library filter's All, the first card's
  *   title (its ring on its ::after, round the card), the Library tab and the editor's chosen Category
@@ -57,7 +59,7 @@
  *   other item none, and each drawn otherwise with the keyboard than without, read from the pixels.
  *
  * Each screen is shot outside forced colors and in them, but the third group's and ChatGPT's switch with
- * the keyboard (switch-keyboard), shot in them only.
+ * the keyboard (switch-keyboard, and switch-keyboard-saving while its change saves), shot in them only.
  * Screenshots in FORCED_COLORS_SCREENSHOTS (test-results/forced-colors when unset):
  * <screen>-<surface>-<theme>.png outside forced colors, <screen>-forced-colors-<surface>-<theme>.png
  * in them.
@@ -748,10 +750,10 @@ type SwitchColor = 'ButtonText' | 'GrayText' | 'Highlight' | 'HighlightText' | '
 
 /**
  * A switch in forced colors (My-Prompt-Manager-8r1d), its computed colors and its pixels. Off: a 1px edge
- * round its track and its knob, in ButtonText; on: its track Highlight, its knob HighlightText. Disabled,
- * as Settings leaves every switch of AI sites while any change of the Site settings or of "Open in"
- * saves, GrayText, as Chrome draws a disabled button: its edge, its knob off, its track on, the knob on
- * then Canvas; the whole under the switch's opacity-50. Each read where its box puts it: a 4 x 4 block
+ * round its track and its knob, in ButtonText; on: its track Highlight, its knob HighlightText. Busy
+ * (aria-disabled), as Settings leaves a switch while its own change saves (My-Prompt-Manager-6bvn),
+ * GrayText, as Chrome draws a disabled button: its edge, its knob off, its track on, the knob on then
+ * Canvas, at full strength. Each read where its box puts it: a 4 x 4 block
  * at the knob's middle, and one at the track's other end, where the knob is not (the track's fill on,
  * Canvas off), each drawn under the switch's opacity over Canvas; the edge by edgeAsDrawn, off only, as
  * the fill inside an on switch's edge reads as ink. Returns the colors at the middle of the two blocks
@@ -776,7 +778,7 @@ const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemCo
     const middleY = knob.top + knob.height / 2;
     return {
       checked: element.getAttribute('aria-checked') === 'true',
-      disabled: (element as HTMLButtonElement).disabled,
+      busy: element.getAttribute('aria-disabled') === 'true',
       opacity,
       computed: { edge: style.outlineColor, track: style.backgroundColor, knob: getComputedStyle(knobElement).backgroundColor },
       track: { x: track.left, y: track.top, width: track.width, height: track.height },
@@ -791,7 +793,7 @@ const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemCo
     HighlightText: palette.highlightText,
     Canvas: palette.canvas
   };
-  const names: { edge: SwitchColor; knob: SwitchColor; track: SwitchColor | null } = geometry.disabled
+  const names: { edge: SwitchColor; knob: SwitchColor; track: SwitchColor | null } = geometry.busy
     ? { edge: 'GrayText', knob: geometry.checked ? 'Canvas' : 'GrayText', track: geometry.checked ? 'GrayText' : null }
     : { edge: 'ButtonText', knob: geometry.checked ? 'HighlightText' : 'ButtonText', track: geometry.checked ? 'Highlight' : null };
   // As drawn: under the switch's opacity, over the Canvas of the card behind it
@@ -818,9 +820,9 @@ const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemCo
 
 /**
  * Holds the next write of the Site settings (`promptLibrarySettings`) until `releaseSiteSettingsWrite`,
- * so a change made in Settings stays saving while it is read: every switch of AI sites is disabled
- * meanwhile (SettingsView's `saving`). Patched on the page once it is up, so the writes of its start go
- * through
+ * so a change made in Settings stays saving while it is read, with the Site settings lock: its switch is
+ * busy meanwhile, and a change of another switch waits its turn, busy too (My-Prompt-Manager-6bvn).
+ * Patched on the page once it is up, so the writes of its start go through
  */
 const holdNextSiteSettingsWrite = (page: Page): Promise<void> =>
   page.evaluate(() => {
@@ -929,24 +931,37 @@ test.describe('Forced colors: a switch shows its state, and the active Section t
         await shoot(page, 'switch-keyboard', surface, theme, true);
       });
 
-      test(`Settings' AI sites while a change saves: Claude off and ChatGPT on, disabled, in GrayText (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+      test(`Settings' AI sites while their changes save: Claude off and ChatGPT on, busy, in GrayText, and ChatGPT's with the keyboard (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { settings: { theme } });
         await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [] } });
         await open(page, extensionId, surface);
         await new SettingsPage(page).openFromLibrary();
         const off = page.getByRole('switch', { name: 'Claude', exact: true });
         const on = page.getByRole('switch', { name: 'ChatGPT', exact: true });
+        const gemini = page.getByRole('switch', { name: 'Google Gemini', exact: true });
         await expect(off).toHaveAttribute('aria-checked', 'false');
         await expect(on).toHaveAttribute('aria-checked', 'true');
         await page.getByRole('region', { name: 'AI sites' }).evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
 
-        // Google Gemini turned on, its write held: every switch of AI sites waits, disabled, while it saves
+        // Google Gemini turned on, its write held with the Site settings lock: only its switch waits
+        // (My-Prompt-Manager-6bvn). Claude and ChatGPT, still free, are switched too: their changes wait
+        // their turn behind it, each switch busy, aria-disabled and never disabled, still as storage has it
         await holdNextSiteSettingsWrite(page);
-        await page.getByRole('switch', { name: 'Google Gemini', exact: true }).click();
-        await expect(off).toBeDisabled();
-        await expect(on).toBeDisabled();
-        // The two rows back where the screen had them: the click scrolls Gemini into view, again with
-        // another alignment each time a try of it fails, as on a loaded machine
+        await gemini.click();
+        await expect(gemini).toHaveAttribute('aria-disabled', 'true');
+        for (const toggle of [off, on]) {
+          await expect(toggle).not.toHaveAttribute('aria-disabled');
+          await toggle.click();
+          await expect(toggle).toHaveAttribute('aria-disabled', 'true');
+          // Never disabled (Playwright's toBeEnabled takes aria-disabled for disabled)
+          expect(await toggle.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        }
+        await expect(off).toHaveAttribute('aria-checked', 'false');
+        await expect(on).toHaveAttribute('aria-checked', 'true');
+        // No switch with the keyboard, so none draws its ring; the two rows back where the screen had them:
+        // the clicks scroll each switch into view, again with another alignment each time a try fails, as
+        // on a loaded machine
+        await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
         await page.getByRole('region', { name: 'AI sites' }).evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
         await forcedColors(page, theme, false);
         await shoot(page, 'switches-saving', surface, theme, false);
@@ -954,17 +969,36 @@ test.describe('Forced colors: a switch shows its state, and the active Section t
         const palette = await systemColors(page);
         test.info().annotations.push({ type: 'palette', description: JSON.stringify(palette) });
 
-        const label = `while a change saves (${surface.name}, ${theme} palette)`;
+        const label = `while their changes save (${surface.name}, ${theme} palette)`;
         const drawnOff = await expectSwitchDrawn(page, off, palette, `Claude's switch, off ${label}`);
         const drawnOn = await expectSwitchDrawn(page, on, palette, `ChatGPT's switch, on ${label}`);
         expect.soft(drawnOn.knob, `${label}: the knob, on and off`).not.toBe(drawnOff.knob);
         expect.soft(drawnOn.free, `${label}: the track where the knob is not, on and off`).not.toBe(drawnOff.free);
         await shoot(page, 'switches-saving', surface, theme, true);
 
-        // Let go, the save ends and the switches are live again, Gemini on
+        // With the keyboard, ChatGPT's busy switch draws the ring of focus-interactive in place of its
+        // GrayText edge: 2px, 1px off its track, in Highlight. Reached by Shift+Tab from Gemini, after the
+        // pointer's last click
+        await on.focus();
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Shift+Tab');
+        await expect(on).toBeFocused();
+        expect(await on.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        await expect(on).toHaveAttribute('aria-disabled', 'true');
+        await page.getByRole('region', { name: 'AI sites' }).evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
+        await expectHighlightRing(page, on, { width: 2, reach: 3 }, palette, `ChatGPT's busy switch with the keyboard ${label}`);
+        await shoot(page, 'switch-keyboard-saving', surface, theme, true);
+
+        // Let go: the three changes saved in turn, each applied to what the one before stored, and every
+        // switch free again
         await releaseSiteSettingsWrite(page);
-        await expect(on).toBeEnabled();
-        await expect(page.getByRole('switch', { name: 'Google Gemini', exact: true })).toHaveAttribute('aria-checked', 'true');
+        await expect(gemini).toHaveAttribute('aria-checked', 'true');
+        await expect(off).toHaveAttribute('aria-checked', 'true');
+        await expect(on).toHaveAttribute('aria-checked', 'false');
+        for (const toggle of [gemini, off, on]) {
+          await expect(toggle).not.toHaveAttribute('aria-disabled');
+        }
+        await expect(on).toBeFocused();
       });
     }
   }

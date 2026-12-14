@@ -50,14 +50,75 @@ describe('Switch', () => {
     expect(toggle).not.toHaveAttribute('aria-label');
   });
 
-  it('does not change while disabled', async () => {
+  // My-Prompt-Manager-6bvn: disabled while its change saved, it lost the keyboard to the document in
+  // Chrome. Busy, as the Loading State says: aria-disabled, never disabled, at full strength
+  it('busy: aria-disabled, never disabled, keeps the keyboard; a click, Space or Enter asks for nothing', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
-    render(<Switch checked={false} onChange={onChange} disabled ariaLabel="Debug mode" />);
+    render(<Switch checked={false} onChange={onChange} busy ariaLabel="Debug mode" />);
+    const toggle = screen.getByRole('switch', { name: 'Debug mode' });
 
-    await user.click(screen.getByRole('switch'));
-    expect(screen.getByRole('switch')).toBeDisabled();
+    expect(toggle).toBeEnabled();
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    // One busy pattern for every control that keeps the keyboard: aria-disabled and the spinner, no aria-busy
+    expect(toggle).not.toHaveAttribute('aria-busy');
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.click(toggle);
+    await user.keyboard(' ');
+    await user.keyboard('{Enter}');
     expect(onChange).not.toHaveBeenCalled();
+    expect(toggle).toHaveFocus();
+  });
+
+  // My-Prompt-Manager-6bvn: never disabled, it keeps the keyboard, so an Enter held down would toggle it at
+  // each repeat its save lets through
+  it('toggles once for an Enter held down, its repeats ignored, and again for a fresh Enter; once for a held Space, which acts on its keyup', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Switch checked={false} onChange={onChange} ariaLabel="Debug mode" />);
+    const toggle = screen.getByRole('switch', { name: 'Debug mode' });
+    await user.tab();
+
+    await user.keyboard('{Enter>6/}');
+    expect(onChange).toHaveBeenCalledTimes(1);
+    await user.keyboard('{Enter}');
+    expect(onChange).toHaveBeenCalledTimes(2);
+
+    await user.keyboard('[Space>6/]');
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(toggle).toHaveFocus();
+  });
+
+  it('busy, it shows a spinner in its knob, the busy cursor, and is never dimmed; idle, none of it', () => {
+    const { rerender } = render(<Switch checked onChange={vi.fn()} busy ariaLabel="Debug mode" />);
+    const toggle = screen.getByRole('switch');
+    const knob = toggle.firstElementChild;
+
+    const spinner = screen.getByTestId('switch-spinner');
+    expect(knob).toContainElement(spinner);
+    // The accent of the on track, on the knob's white: 7.10:1 in light, 4.92:1 in dark; one color in
+    // forced colors, so not drawn there
+    expect(spinner).toHaveClass('text-(--background-color-accent)', 'border-t-current', 'animate-spin', 'forced-colors:hidden');
+    expect(toggle).toHaveClass('aria-disabled:cursor-wait');
+    expect(toggle.className).not.toMatch(/opacity/);
+    // Its colors at full strength: the accent track when on
+    expect(toggle).toHaveClass('bg-accent');
+
+    rerender(<Switch checked onChange={vi.fn()} ariaLabel="Debug mode" />);
+    expect(screen.queryByTestId('switch-spinner')).not.toBeInTheDocument();
+    expect(toggle).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('busy, in forced colors: GrayText for its edge, its track on and its knob off, Canvas for its knob on, its edge left to the focus ring with the keyboard', () => {
+    const { rerender } = render(<Switch checked onChange={vi.fn()} busy ariaLabel="Debug mode" />);
+    const toggle = screen.getByRole('switch');
+
+    expect(toggle).toHaveClass('forced-colors:aria-disabled:not-focus:outline-[GrayText]', 'forced-colors:aria-disabled:bg-[GrayText]');
+    expect(toggle.firstElementChild).toHaveClass('forced-colors:group-aria-disabled:bg-[Canvas]');
+
+    rerender(<Switch checked={false} onChange={vi.fn()} busy ariaLabel="Debug mode" />);
+    expect(toggle.firstElementChild).toHaveClass('forced-colors:group-aria-disabled:bg-[GrayText]');
   });
 
   it('colors and moves from the tokens: accent when on, field outline when off, knob on the spring', () => {
