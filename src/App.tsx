@@ -184,21 +184,55 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
-  const editorShown = editorSheet.shown !== null;
-  useEffect(() => {
-    if (editorShown) { return; }
-    const trigger = editorTriggerRef.current;
-    editorTriggerRef.current = null;
-    if (trigger?.isConnected) {
-      trigger.focus();
-    } else if (trigger && currentView === 'library') {
-      // Deleted, or edited out of the active Library filter: focus goes to that filter's pill
+  // The editor closes (Cancel, Discard, Save once "Saved" has shown, Delete prompt). The commit that
+  // closes it makes its sheet inert for the 340 ms of its exit, which takes the keyboard off its
+  // controls, and the Section beneath reachable again: the keyboard is handed on in that same commit, so
+  // it is never on the document on the way (My-Prompt-Manager-dfai). What opened the editor, still
+  // there, takes it back in the layout effect below. When that has gone (its Prompt deleted, the empty
+  // state's main action once the first Prompt is written, a card edited out of the active Library
+  // filter), or when no element had the keyboard as the editor opened (after the Welcome's Start empty),
+  // the Section is asked in the same render and takes it in its own layout effect: in the Library, the
+  // active Library filter's pill, or "Write your first prompt"; in Analytics, the first Most used row left
+  const editorOpen = editor !== null;
+  const editorReturnRef = useRef<HTMLElement | null>(null);
+  const askTheSectionForTheKeyboard = useCallback(() => {
+    if (currentView === 'library') {
       setFocusLibraryFilter(true);
-    } else if (trigger && currentView === 'analytics') {
-      // Deleted from a Most used row: focus goes to the rows left
+    } else if (currentView === 'analytics') {
       setFocusAnalytics(true);
     }
-  }, [editorShown, currentView]);
+  }, [currentView]);
+  // `openerLeaves`: the commit that closes the editor removes what opened it, as Delete prompt's removes
+  // the Prompt's card or Most used row
+  const closeEditor = (openerLeaves = false): void => {
+    const opener = editorTriggerRef.current;
+    editorTriggerRef.current = null;
+    setEditor(null);
+    // No opener noted: the editor was already closing, nothing to hand on
+    if (opener === null) { return; }
+    // The landing has the keyboard before the key that closed the editor is let go: an Enter held on
+    // Cancel, Discard or Delete's confirmation would press it with its repeats, and Edit, New or a Most
+    // used row would open the editor again
+    ignoreHeldEnter();
+    if (!openerLeaves && opener !== document.body && opener.isConnected) {
+      editorReturnRef.current = opener;
+    } else {
+      askTheSectionForTheKeyboard();
+    }
+  };
+  useLayoutEffect(() => {
+    if (editorOpen) { return; }
+    const opener = editorReturnRef.current;
+    editorReturnRef.current = null;
+    if (opener === null) { return; }
+    if (opener.isConnected) {
+      opener.focus();
+    } else {
+      // Removed by an update rendered with the close: the Section takes it in the commit that follows,
+      // run before the browser draws a frame
+      askTheSectionForTheKeyboard();
+    }
+  }, [editorOpen, askTheSectionForTheKeyboard]);
 
   const handleDeletePrompt = async (id: string) => {
     const title = prompts.find(p => p.id === id)?.title;
@@ -245,8 +279,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
+  // The Prompt's card or Most used row leaves in the commit that closes the editor: the deletion takes it
+  // out of the Prompts shown at once (useOptimistic), and the Library shows its loading state meanwhile
   const handleDeleteFromEdit = (id: string) => {
-    setEditor(null);
+    closeEditor(true);
     void handleDeletePrompt(id);
   };
 
@@ -313,7 +349,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   const handleEditorClose = () => {
-    setEditor(null);
+    closeEditor();
     const notice = savedNoticeRef.current;
     savedNoticeRef.current = null;
     if (notice) {
@@ -447,7 +483,6 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     handleSelectSection('library');
     setFocusSearch(true);
   }, [handleSelectSection]);
-  const editorOpen = editor !== null;
   useEffect(() => {
     if (isPickerMode || welcomeShown) { return; }
     const handleKeyDown = (event: KeyboardEvent) => {

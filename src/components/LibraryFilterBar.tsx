@@ -151,6 +151,21 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
       onFocusActiveDone?.();
     }
   }, [focusActive, activeIndex, pills, onFocusActiveDone]);
+  // The keyboard on the active pill follows the active filter when it changes with no press of the user's,
+  // as a press or an arrow moves the keyboard to the pill it picks first. A Prompt deleted from the editor
+  // leaves the Prompts shown in the commit that closes the editor, and comes back in the next one until its
+  // write lands (the optimistic deletion ends with its transition): with the last Prompt of the active
+  // Category, the way back gives All the keyboard as the Category's pill leaves, and the pill, back and
+  // active, takes it back (My-Prompt-Manager-dfai). In the commit that changes the filter
+  const activePillRef = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const before = activePillRef.current;
+    const active = pills.current[activeIndex] ?? null;
+    activePillRef.current = active;
+    if (before !== null && before !== active && before === document.activeElement) {
+      active?.focus();
+    }
+  });
 
   // Keep the active pill fully visible, clear of the edge fades
   useEffect(() => {
