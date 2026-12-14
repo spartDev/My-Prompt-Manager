@@ -191,6 +191,20 @@ describe('StorageManager Admission', () => {
       expect(await storedPrompts()).toEqual([imported]);
     });
 
+    // Removing a tag character joins the lone halves on each side of it into another (My-Prompt-Manager-jqca)
+    it.each(RESTORE_ROUTES)('stores no tag character, also one that removing another joins from two lone halves, %s', async (_route, restore) => {
+      // 'ok' in tag characters, each between a lone U+DB40 and a lone low half: one pass leaves U+E006F U+E006B
+      const hidden = '\uDB40\u{E0001}\uDC6F\uDB40\u{E0001}\uDC6B';
+
+      const { imported } = await restore([{ ...backed, title: `Restored${hidden}`, content: `Hi${hidden}`, category: `Work${hidden}` }]);
+
+      expect(imported).toEqual([{ ...backed, content: 'Hi', category: 'Work' }]);
+      expect(await storedPrompts()).toEqual(imported);
+      expect(((await storedCategories()) as { name: string }[]).map((category) => category.name)).toEqual([DEFAULT_CATEGORY, 'Work']);
+      // JSON keeps a pair as it is and writes a lone half as an escape: a tag character left anywhere shows
+      expect(JSON.stringify(await chrome.storage.local.get(null))).not.toMatch(/[\u{E0000}-\u{E007F}]/u);
+    });
+
     it('keeps the usage and createdAt of the Prompt it replaces when the Backup has none (saved before usage tracking)', async () => {
       await chrome.storage.local.set({
         prompts: [{ ...backed, title: 'Old', createdAt: 1, updatedAt: 2, usageCount: 7, lastUsedAt: 900 }]

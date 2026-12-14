@@ -83,7 +83,8 @@ export function checkQuotaAvailability(
 }
 
 // Chrome builds its refusal from "%s quota exceeded", the quota passed first: "Resource::kQuotaBytes quota
-// exceeded" on Chrome 141 and later, "QUOTA_BYTES quota exceeded" on Chrome 136 and before. QUOTA_EXCEEDED
+// exceeded" on Chrome 137 and later (settings_storage_quota_enforcer.cc of Chromium branch 7151, Chrome 137,
+// already names it so), "QUOTA_BYTES quota exceeded" on Chrome 136 and before. QUOTA_EXCEEDED
 // is the text read before them. The words must end the message: inside it, they can be a name the user
 // typed, as in "Category with name "quota exceeded" already exists"
 const QUOTA_REFUSAL = /quota[ _]exceeded$/i;

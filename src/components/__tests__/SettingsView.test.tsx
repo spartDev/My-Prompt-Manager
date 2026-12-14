@@ -9,6 +9,7 @@ import { AdmissionRefusedError } from '../../services/promptAdmission';
 import { changeSiteSettings, enabledPlatforms, parseSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import type { ImportPromptsReport } from '../../services/storage';
 import { getChromeMockFunctions, getMockStorageManager, triggerChromeStorageChange } from '../../test/mocks';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_SETTINGS, type Prompt } from '../../types';
 import SettingsView from '../SettingsView';
@@ -677,6 +678,206 @@ describe('SettingsView', () => {
       expect(claude).toHaveAttribute('aria-checked', 'true');
     });
 
+    // My-Prompt-Manager-6bvn: Settings disabled every switch of AI sites, Debug mode's, and locked "Open
+    // in", while any change of the Site settings saved. Chrome takes the keyboard from a disabled button,
+    // so Space on a switch left it on the document. A switch now waits for its own change alone, busy
+    // and aria-disabled, never disabled, keeping the keyboard; the others stay free, as
+    // changeSiteSettings applies each change under the Site settings lock to what storage holds then
+    describe('a switch while its own change saves (My-Prompt-Manager-6bvn)', () => {
+      /**
+       * Storage as the fake of setup.ts keeps it, which the beforeEach replaced with fixed answers: each
+       * change then reads what the one before it wrote
+       */
+      const restoreTheStorageFake = async () => {
+        vi.mocked(chrome.storage.local.get).mockReset();
+        vi.mocked(chrome.storage.local.set).mockReset();
+        await chrome.storage.local.set({
+          [SITE_SETTINGS_KEY]: { enabledSites: ['chatgpt.com'], customSites: [] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+      };
+
+      const storedPlatforms = async () =>
+        enabledPlatforms(parseSiteSettings((await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY]));
+
+      // Settings, with where the keyboard is at the end of each commit
+      const renderWatched = async (showToastMock = vi.fn()) => {
+        const keyboard = keyboardAtCommits();
+        render(keyboard.wrap(
+          <ThemeProvider>
+            <SettingsView showToast={showToastMock} toastSettings={{ enabled: true }} onToastSettingsChange={vi.fn()} onStorageRefused={vi.fn()} />
+          </ThemeProvider>
+        ));
+        await screen.findByRole('heading', { name: /settings/i });
+        return keyboard;
+      };
+
+      // Busy as the Loading State says: aria-disabled, never disabled, the spinner in its knob
+      const expectBusy = (control: HTMLElement) => {
+        expect(control).toBeEnabled();
+        expect(control).toHaveAttribute('aria-disabled', 'true');
+        expect(within(control).getByTestId('switch-spinner')).toBeInTheDocument();
+      };
+      const expectFree = (control: HTMLElement) => {
+        expect(control).toBeEnabled();
+        expect(control).not.toHaveAttribute('aria-disabled');
+        expect(within(control).queryByTestId('switch-spinner')).not.toBeInTheDocument();
+      };
+
+      it.each([
+        { name: 'Claude', from: 'false', to: 'true' },
+        { name: 'Debug mode', from: 'false', to: 'true' }
+      ])('Space on $name: the keyboard stays on it through the save, never on the document, the switch busy until it is saved', async ({ name, from, to }) => {
+        await restoreTheStorageFake();
+        const keyboard = await renderWatched();
+        const user = userEvent.setup();
+        const toggle = await screen.findByRole('switch', { name });
+        expect(toggle).toHaveAttribute('aria-checked', from);
+        act(() => { toggle.focus(); });
+
+        // The write held, released whatever happens: it would keep the Site settings lock from every later test
+        const held = pauseWrite(SITE_SETTINGS_KEY);
+        try {
+          keyboard.start();
+          await user.keyboard(' ');
+          await held.reached;
+
+          // Where the keyboard is at each commit of the press: on the switch, never on the document, nor
+          // on a disabled switch, which Chrome takes it off at its next rendering update
+          expect(keyboard.commits()).toBeGreaterThan(0);
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(keyboard.onDocument()).toEqual([]);
+          expect(toggle).toHaveFocus();
+          expectBusy(toggle);
+          expect(toggle).toHaveAttribute('aria-checked', from);
+          // Space again while it saves: refused, the keyboard kept
+          await user.keyboard(' ');
+          expect(toggle).toHaveFocus();
+          expectBusy(toggle);
+
+          held.resume();
+          await waitFor(() => { expect(toggle).toHaveAttribute('aria-checked', to); });
+          await waitFor(() => { expectFree(toggle); });
+          expect(toggle).toHaveFocus();
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(keyboard.onDocument()).toEqual([]);
+        } finally {
+          held.resume();
+        }
+      });
+
+      it('the other switches and "Open in" stay free while one saves, and keep a keyboard they hold: a change made meanwhile waits its turn, and neither is lost', async () => {
+        await restoreTheStorageFake();
+        const keyboard = await renderWatched();
+        const user = userEvent.setup();
+        const claude = await screen.findByRole('switch', { name: 'Claude' });
+        const chatGpt = screen.getByRole('switch', { name: 'ChatGPT' });
+        const debugMode = screen.getByRole('switch', { name: 'Debug mode' });
+        const modes = screen.getByRole('radiogroup', { name: 'Open in' });
+
+        const held = pauseWrite(SITE_SETTINGS_KEY);
+        try {
+          await user.click(claude);
+          await held.reached;
+          expectBusy(claude);
+          expectFree(chatGpt);
+          expectFree(debugMode);
+          expect(modes).not.toHaveAttribute('aria-disabled');
+          for (const radio of within(modes).getAllByRole('radio')) {
+            expect(radio).not.toHaveAttribute('aria-disabled');
+          }
+
+          // ChatGPT, with the keyboard, turned off: its change waits for Claude's, which holds the lock,
+          // and its switch waits with it, keeping the keyboard
+          act(() => { chatGpt.focus(); });
+          keyboard.start();
+          await user.keyboard(' ');
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(chatGpt).toHaveFocus();
+          expectBusy(chatGpt);
+          expect(chatGpt).toHaveAttribute('aria-checked', 'true');
+
+          held.resume();
+          await waitFor(() => {
+            expect(claude).toHaveAttribute('aria-checked', 'true');
+            expect(chatGpt).toHaveAttribute('aria-checked', 'false');
+          });
+          await waitFor(() => {
+            expectFree(claude);
+            expectFree(chatGpt);
+          });
+          expect(chatGpt).toHaveFocus();
+          // Each change applied to what the other stored
+          expect(await storedPlatforms()).toEqual(['claude.ai']);
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(keyboard.onDocument()).toEqual([]);
+        } finally {
+          held.resume();
+        }
+      });
+
+      // Never disabled, the switch keeps the keyboard: the repeats of an Enter held down, each let through
+      // once the save before it has ended, would toggle it back and forth. Space acts on its keyup
+      it.each([
+        { held: 'an Enter', keys: '{Enter>6/}' },
+        { held: 'a Space', keys: '[Space>6/]' }
+      ])('$held held down on a switch whose save ends at once changes it once, the keyboard kept on it', async ({ keys }) => {
+        await restoreTheStorageFake();
+        const keyboard = await renderWatched();
+        const user = userEvent.setup();
+        const claude = await screen.findByRole('switch', { name: 'Claude' });
+        act(() => { claude.focus(); });
+        const set = vi.mocked(chrome.storage.local.set);
+        set.mockClear();
+
+        keyboard.start();
+        await user.keyboard(keys);
+        await waitFor(() => { expectFree(claude); });
+
+        const siteSettingsWrites = set.mock.calls.filter(([items]) => SITE_SETTINGS_KEY in items);
+        expect(siteSettingsWrites).toHaveLength(1);
+        expect(claude).toHaveAttribute('aria-checked', 'true');
+        expect((await storedPlatforms()).sort()).toEqual(['chatgpt.com', 'claude.ai']);
+        expect(claude).toHaveFocus();
+        expect(keyboard.onDisabled()).toEqual([]);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it(`a change that fails holds its switch busy, with the keyboard, ${String(RETRY_FAILURE_HOLD_MS)} ms from the press, then says so with the idle switch where storage has it`, async () => {
+        const showToastMock = vi.fn();
+        (getChromeMockFunctions().storage.local.set as Mock).mockRejectedValue(new Error('quota'));
+        const keyboard = await renderWatched(showToastMock);
+        const user = userEvent.setup();
+        const claude = await screen.findByRole('switch', { name: 'Claude' });
+        // What shows as the Notification is shown: the switch still busy, its hold passed
+        const atNotification: { after: number; busy: string | null }[] = [];
+        let pressedAt = 0;
+        showToastMock.mockImplementation(() => {
+          atNotification.push({ after: performance.now() - pressedAt, busy: claude.getAttribute('aria-disabled') });
+        });
+        act(() => { claude.focus(); });
+        keyboard.start();
+
+        pressedAt = performance.now();
+        await user.keyboard(' ');
+        expectBusy(claude);
+
+        await waitFor(() => {
+          expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        });
+        // Within a timer's 1 ms rounding of the hold, in the task that ends the busy state
+        expect(atNotification).toHaveLength(1);
+        expect(atNotification[0].after).toBeGreaterThanOrEqual(RETRY_FAILURE_HOLD_MS - 1);
+        expect(atNotification[0].busy).toBe('true');
+        expectFree(claude);
+        expect(claude).toHaveAttribute('aria-checked', 'false');
+        expect(claude).toHaveFocus();
+        expect(keyboard.onDisabled()).toEqual([]);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+    });
+
     // My-Prompt-Manager-0qbx and My-Prompt-Manager-hwzy: Add a custom site's form waits for the save
     // (handleAddCustomSiteCallback). It closed at once, and a save that failed lost the address; saved,
     // the site's row is there as the form closes, for the keyboard to land on its switch
@@ -853,6 +1054,37 @@ describe('SettingsView', () => {
         }
       });
 
+      // My-Prompt-Manager-6bvn: the switch shows what storage holds until its change is saved, so a
+      // second press meanwhile would send the same change again, and ask Chrome a second time
+      it('changes nothing for a second press while its switch waits, and asks Chrome once', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let finishTheWrite: () => void = () => undefined;
+        (chromeMock.storage.local.set as Mock).mockImplementation(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+
+        // The write held would keep the Site settings lock from every later test: released whatever happens
+        try {
+          await renderSettings();
+          const myAi = await screen.findByRole('switch', { name: 'My AI' });
+          await userEvent.click(myAi);
+          await waitFor(() => {
+            expect(siteSettingsWrites()).toHaveLength(1);
+          });
+          expect(myAi).toHaveAttribute('aria-disabled', 'true');
+          await userEvent.click(myAi);
+
+          await act(async () => { finishTheWrite(); });
+          await waitFor(() => {
+            expect(chromeMock.permissions.request).toHaveBeenCalledTimes(1);
+          });
+          await waitPastTheDebounce();
+          expect(chromeMock.permissions.request).toHaveBeenCalledTimes(1);
+          expect(siteSettingsWrites()).toHaveLength(1);
+          expect(myAi).not.toHaveAttribute('aria-disabled');
+        } finally {
+          finishTheWrite();
+        }
+      });
+
       it('asks Chrome for nothing when the save fails', async () => {
         const chromeMock = getChromeMockFunctions();
         const showToastMock = vi.fn();
@@ -894,13 +1126,15 @@ describe('SettingsView', () => {
         const removed = changeSiteSettings({ type: 'removeCustomSite', hostname: MY_AI.hostname });
         await theOtherWrite.reached;
         await userEvent.click(myAi);
-        // The switches wait for this change, which waits for the lock
-        expect(chatGpt).toBeDisabled();
+        // My AI's switch waits for this change, which waits for the lock; the others stay free
+        // (My-Prompt-Manager-6bvn)
+        expect(myAi).toHaveAttribute('aria-disabled', 'true');
+        expect(chatGpt).not.toHaveAttribute('aria-disabled');
         theOtherWrite.resume();
         await act(async () => { await removed; });
 
         await waitFor(() => {
-          expect(chatGpt).toBeEnabled();
+          expect(myAi).not.toBeInTheDocument();
         });
         await waitPastTheDebounce();
         expect(screen.queryByRole('switch', { name: 'My AI' })).not.toBeInTheDocument();

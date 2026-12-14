@@ -129,8 +129,9 @@ const MARKUP: readonly string[] = ['"', '\\', '<b>', '</script>', '&amp;', '{{na
 
 /**
  * A lone surrogate: half of a pair, alone. Not U+DB40 or U+D83C: beside a lone low half, once Admission
- * removes a Hidden character between them, those make a tag character, which is Hidden and which
- * Admission leaves (My-Prompt-Manager-jqca), or the black flag, which could start a flag
+ * removes a Hidden character between them, those make a tag character, which Admission removes too, or
+ * the black flag, which could start a flag. Either way Admission would not keep the `visible` text that
+ * pastedText builds from its pieces. `anyText` draws both, as it has no model of what Admission keeps
  */
 export const loneSurrogate: fc.Arbitrary<string> = fc
   .oneof(
@@ -296,11 +297,20 @@ export const refusalOf = (field: PromptField, text: PastedText): 'empty' | 'too_
 };
 
 /**
- * Any string: every code point, Hidden characters, lone surrogates, U+D83C included, but a lone U+DB40.
- * A lone U+DB40, then a Hidden character, then a low half from U+DC00 to U+DC7F, make a tag character
- * once Admission removes the Hidden character between them, and Admission leaves it: a bug,
- * My-Prompt-Manager-jqca, whose fix puts U+DB40 back here. fast-check's 'binary' unit draws no lone
- * surrogate (its alphabet skips U+D800 to U+DFFF), so the last unit below is the only one that does
+ * Tag characters nested in lone halves: one to three lone U+DB40, a Hidden character, then as many low
+ * halves from U+DC00 to U+DC7F. Removing the Hidden character joins the innermost U+DB40 and low half
+ * into a tag character, removing that one joins the next two, and so on, one level each time
+ * (My-Prompt-Manager-jqca)
+ */
+const nestedTagCharacters: fc.Arbitrary<string> = fc
+  .tuple(hiddenCharacter, fc.array(fc.integer({ min: 0xdc00, max: 0xdc7f }), { minLength: 1, maxLength: 3 }))
+  .map(([hidden, lowHalves]) => `${'\uDB40'.repeat(lowHalves.length)}${hidden}${String.fromCharCode(...lowHalves)}`);
+
+/**
+ * Any string: every code point, Hidden characters, lone surrogates, U+DB40 and U+D83C included, and tag
+ * characters nested in lone halves, which Admission removes level by level. fast-check's 'binary' unit
+ * draws no lone surrogate (its alphabet skips U+D800 to U+DFFF) and loneSurrogate, in visiblePiece, no
+ * U+DB40 or U+D83C: only the last two units below draw a lone U+DB40, and only the fourth a lone U+D83C
  */
 export const anyText = (maxLength: number): fc.Arbitrary<string> =>
   fc.string({
@@ -308,13 +318,8 @@ export const anyText = (maxLength: number): fc.Arbitrary<string> =>
       { weight: 3, arbitrary: fc.string({ unit: 'binary', minLength: 1, maxLength: 1 }) },
       { weight: 2, arbitrary: visiblePiece },
       { weight: 2, arbitrary: hiddenCharacter },
-      {
-        weight: 1,
-        arbitrary: fc
-          .integer({ min: 0xd800, max: 0xdfff })
-          .filter((unit) => unit !== 0xdb40)
-          .map((unit) => String.fromCharCode(unit))
-      }
+      { weight: 1, arbitrary: fc.integer({ min: 0xd800, max: 0xdfff }).map((unit) => String.fromCharCode(unit)) },
+      { weight: 1, arbitrary: nestedTagCharacters }
     ),
     maxLength
   });

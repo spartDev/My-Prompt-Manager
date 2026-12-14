@@ -289,4 +289,16 @@ describe('ImportSection', () => {
       expect(screen.getByText('Configuration Code')).toBeInTheDocument();
     });
   });
+
+  // A ring of the focus classes, not Chrome's default one (My-Prompt-Manager-4i65): Clear on the code's bg-card,
+  // Preview Configuration and Cancel on the import drawer's bg-raised
+  describe('Focus rings', () => {
+    it('draws the focus ring of the project: focus-interactive on Clear and Cancel, focus-primary on Preview Configuration', () => {
+      render(<ImportSection {...defaultProps} value="a-configuration-code" />);
+
+      expect(screen.getByRole('button', { name: 'Clear' })).toHaveClass('focus-interactive');
+      expect(screen.getByRole('button', { name: 'Preview Configuration' })).toHaveClass('focus-primary');
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('focus-interactive');
+    });
+  });
 });

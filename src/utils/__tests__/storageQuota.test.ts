@@ -17,7 +17,7 @@ describe('StorageQuota Utils', () => {
   // extension page of the built extension (tests/e2e/storage/chrome-quota-refusal.spec.ts)
   describe('isQuotaRefusal', () => {
     it.each([
-      ['Chrome 141 and later (recorded on Google Chrome 158 and Chromium 141)', 'Resource::kQuotaBytes quota exceeded'],
+      ['Chrome 137 and later (recorded on Google Chrome 158 and Chromium 141)', 'Resource::kQuotaBytes quota exceeded'],
       ['Chrome 136 and before (recorded on Chromium 133 and 136)', 'QUOTA_BYTES quota exceeded'],
       // Chrome builds each from "%s quota exceeded": this one is chrome.storage.sync's, never local's
       ['the quota of one item, in the same form', 'Resource::kQuotaBytesPerItem quota exceeded'],

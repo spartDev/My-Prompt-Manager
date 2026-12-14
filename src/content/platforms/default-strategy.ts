@@ -31,8 +31,9 @@ export class DefaultStrategy extends PlatformStrategy {
   }
 
   /**
-   * Inserts content using generic methods
-   * Works with standard textarea, input, and contenteditable elements
+   * Inserts content where the caret of the input field is: into a textarea or an input through
+   * its value, into any editable element through the editing command. An element that is neither
+   * takes no text, and the Insertion fails: a success there would count a use for nothing inserted
    */
   insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
@@ -44,12 +45,18 @@ export class DefaultStrategy extends PlatformStrategy {
         if (!this.insertIntoTextControl(element as HTMLInputElement | HTMLTextAreaElement, content)) {
           return Promise.resolve({ success: false, error: 'The input field did not keep the text' });
         }
-      } else if (element.contentEditable === 'true' || element.contentEditable === 'TRUE') {
-        // Through the editing command, so an editor behind the field keeps the line breaks
+      } else if (element.isContentEditable || element.getAttribute('contenteditable') === 'true') {
+        // Every editable element, contenteditable="plaintext-only" included, whose contentEditable
+        // reads 'plaintext-only', not 'true': the test of the base restore() and of the
+        // add-platform skill. Through the editing command, so an editor behind the field keeps the
+        // line breaks
         const result = this.insertEditableText(element, content, 'default');
         if (!result.success) {
           return Promise.resolve(result);
         }
+      } else {
+        this._warn('The element holds no editable text', { tagName: element.tagName });
+        return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
       }
 
       this._debug('Default insertion successful');

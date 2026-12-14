@@ -123,6 +123,10 @@ const CONTROL_MARKS: Array<[mark: string, background: string]> = [
   ['--outline-color-accent', 'app'],
   ['--outline-color-accent', 'callout'],
   ['--outline-color-accent', 'danger-subtle'],
+  // The dashed panels of Add a custom site are bg-raised: the method chooser's tiles and Cancel, the form's Add Site
+  // and Cancel, the import drawer's Preview Configuration and Cancel draw their ring on it. 3.60:1 in dark, where a
+  // raised a little lighter drops it under (My-Prompt-Manager-4i65)
+  ['--outline-color-accent', 'raised'],
   // focus-danger: Delete in the Category sheet and the editor, the confirmations' destructive buttons on bg-card;
   // Clear history on Analytics' bg-app. None sits on bg-subtle (My-Prompt-Manager-343i)
   ['--outline-color-danger', 'card'],

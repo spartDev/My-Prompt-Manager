@@ -39,9 +39,9 @@ function isRetained(entry: unknown, cutoff: number): entry is UsageEvent {
  * UsageTracker - Singleton service for tracking prompt usage analytics
  *
  * Records usage events when prompts are inserted into AI platforms.
- * Keeps the insertions of the retention period (USAGE_RETENTION_DAYS) and no older ones: each
- * insertion removes the older ones (record), and the service worker removes them at every browser
- * startup and on an extension update (cleanup).
+ * Keeps the insertions of the retention period (USAGE_RETENTION_DAYS). The older ones are removed at
+ * each insertion (record), and at every browser startup and on an extension update, when the service
+ * worker calls cleanup; between those moments an older one can stay in storage.
  * All data stays local in Chrome storage.
  */
 export class UsageTracker {

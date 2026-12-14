@@ -391,6 +391,21 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
     ]);
   });
 
+  it('stores no tag character from a Share code that nests one in lone halves two levels deep (My-Prompt-Manager-jqca)', async () => {
+    // Removing U+E0001 joins U+DB40 and U+DC6F into U+E006F, and removing that one U+DB40 and U+DC6B into
+    // U+E006B: one pass at the preview and one at the save left that last one stored
+    const nested = '\uDB40\uDB40\u{E0001}\uDC6F\uDC6B';
+    const code = LZString.compressToEncodedURIComponent(
+      JSON.stringify({ title: `Nested${nested}`, content: `Hi${nested}`, category: 'Work' })
+    );
+
+    await openShareCode(code);
+
+    expect(await storedPrompts()).toEqual([expect.objectContaining({ title: 'Nested', content: 'Hi', category: 'Work' })]);
+    // JSON keeps a pair as it is and writes a lone half as an escape: a tag character left anywhere shows
+    expect(JSON.stringify(await chrome.storage.local.get(null))).not.toMatch(/[\u{E0000}-\u{E007F}]/u);
+  });
+
   it('tells the user straight away when a Share code holds a Prompt that Admission would refuse', async () => {
     const code = encode({ ...testPrompt, content: 'x'.repeat(20_001) });
     const { props, user } = renderForm();
