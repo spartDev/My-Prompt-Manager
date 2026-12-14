@@ -215,6 +215,11 @@ export function enabledCustomSite(settings: SiteSettings, hostname: string): Cus
   return settings.customSites.find((site) => site.hostname === hostname && site.enabled) ?? null;
 }
 
+/** Whether a hostname is a Custom site's, turned on or off: one the user added, at a host no Platform has */
+function isCustomSiteHost(settings: SiteSettings, hostname: string): boolean {
+  return getPlatformByHostname(hostname) === undefined && settings.customSites.some((site) => site.hostname === hostname);
+}
+
 /** The choice of the user for a hostname, own entries only: `constructor` must not read what every object inherits */
 function choiceOf(settings: SiteSettings, hostname: string): boolean | undefined {
   return Object.hasOwn(settings.platformChoices, hostname) ? settings.platformChoices[hostname] : undefined;
@@ -244,17 +249,29 @@ export function isPlatformEnabled(settings: SiteSettings, hostname: string): boo
 /**
  * The hostnames of the Platforms that are on, highest priority first, each followed by the other
  * hosts it is served on, then any other hostname the user has turned on (one kept from a list an
- * earlier release stored)
+ * earlier release stored) but a Custom site's, where the Custom site's switch decides
+ * (`isHostnameEnabled`)
  */
 export function enabledPlatforms(settings: SiteSettings): string[] {
   const platforms = getPlatformsByPriority().flatMap(platformHostnames);
-  const others = Object.keys(settings.platformChoices).filter((hostname) => !platforms.includes(hostname));
+  const others = Object.keys(settings.platformChoices)
+    .filter((hostname) => !platforms.includes(hostname) && !isCustomSiteHost(settings, hostname));
   return [...platforms, ...others].filter((hostname) => isPlatformEnabled(settings, hostname));
 }
 
-/** Whether the extension works on a hostname: a Platform that is on, or a Custom site that is on */
+/**
+ * Whether the extension works on a hostname. One switch decides at each host:
+ * - at a Platform's host, the Platform's (`isPlatformEnabled`), even over a Custom site there, which
+ *   `parseSiteSettings` drops and Settings refuses to add.
+ * - at a Custom site's host, the Custom site's own, whatever a Platform choice for the same hostname
+ *   says. Such a choice names no Platform: an earlier release kept it on its list, or a Platform a
+ *   later release removed left it behind (ticket My-Prompt-Manager-d5dz).
+ * - at any other host, a Platform choice kept for its hostname in the same way; with none, it is off.
+ */
 export function isHostnameEnabled(settings: SiteSettings, hostname: string): boolean {
-  return isPlatformEnabled(settings, hostname) || enabledCustomSite(settings, hostname) !== null;
+  return isCustomSiteHost(settings, hostname)
+    ? enabledCustomSite(settings, hostname) !== null
+    : isPlatformEnabled(settings, hostname);
 }
 
 /** Every hostname the extension works on: the Platforms that are on, then the Custom sites that are on */
@@ -283,7 +300,8 @@ export async function readSiteSettings(): Promise<SiteSettings> {
  */
 function storedShape(settings: SiteSettings): SiteSettings & { enabledSites: string[]; enabledSitesWritten: string[] } {
   // An earlier release switches the hosts it knows only: a host it does not know, left on its list,
-  // would no longer follow its Platform once updated again
+  // would no longer follow its Platform once updated again. A Custom site's hostname is not on it
+  // (`enabledPlatforms`): such a release turns on a hostname of its list whatever the site's switch
   const enabledSites = enabledPlatforms(settings).filter((hostname) => !followsItsPlatform(hostname));
   return { ...settings, enabledSites, enabledSitesWritten: [...enabledSites] };
 }
