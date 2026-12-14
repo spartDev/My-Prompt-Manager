@@ -1,10 +1,3 @@
-/**
- * @vitest-environment jsdom
- *
- * jsdom, not happy-dom: the encoder cleans text with DOMPurify, which happy-dom parses unlike a
- * browser (it empties "Tom & Jerry <3" and keeps the <b> of "x <b>y</b>"), where jsdom gives what
- * Chrome gives ("Tom &amp; Jerry &lt;3", "x y").
- */
 import fc from 'fast-check';
 import { compressToEncodedURIComponent } from 'lz-string';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,11 +7,11 @@ import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '..
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../configurationEncoder';
 
 /**
- * Configuration codes (a Custom site shared as text) as properties: a code loses nothing of the
- * configuration the encoder carried; that configuration is the Custom site cleaned as
- * docs/ARCHITECTURE.md (Configuration security) says, checked against a model of its own; the encoder
- * refuses a site only when it is not valid or not safe; and decoding any other string refuses it with
- * the encoder's own error, never an unexpected one.
+ * Configuration codes (a Custom site shared as text) as properties: a code gives back the Custom site as
+ * typed, cleaned only as docs/ARCHITECTURE.md (Configuration security) says, checked against a model
+ * of its own, never against the encoder's own cleaning; the encoder refuses a site only when it is not
+ * valid or not safe; and decoding any other string refuses it with the encoder's own error, never an
+ * unexpected one.
  */
 
 /**
@@ -38,7 +31,7 @@ const siteText = (maxLength: number): fc.Arbitrary<string> =>
   fc.oneof(
     { weight: 3, arbitrary: pastedText(8).map((text) => text.raw) },
     { weight: 2, arbitrary: anyText(maxLength) },
-    { weight: 1, arbitrary: fc.constantFrom('Tom & Jerry <3', 'Chat <b>beta</b>', '  Padded  ', 'a'.repeat(maxLength)) },
+    { weight: 1, arbitrary: fc.constantFrom('Tom & Jerry <3', 'Q&A <beta>', 'Chat <b>beta</b>', '  Padded  ', 'a'.repeat(maxLength)) },
     { weight: 1, arbitrary: spaceAtCut }
   );
 
@@ -126,24 +119,9 @@ const customSite: fc.Arbitrary<CustomSite> = fc.record(
 );
 
 /**
- * The configuration the encoder carries, as its own validation cleans the Custom site: the first
- * property compares with it to say a code loses nothing, not what the cleaning should give, which the
- * second says from a model of its own (expectedConfiguration)
- */
-const carriedBy = (site: CustomSite): CustomSiteConfiguration =>
-  ConfigurationEncoder.validate({ hostname: site.hostname, displayName: site.displayName, positioning: site.positioning })
-    .sanitizedConfig;
-
-/**
- * Text with no "<": DOMPurify leaves it as it is. Text with one loses its tags and has its "&", "<" and
- * ">" written as HTML entities ("Tom &amp; Jerry &lt;3"), a bug (My-Prompt-Manager-13zv) the model does
- * not hold as right, so the model is only for text without "<"
- */
-const plainText = (maxLength: number): fc.Arbitrary<string> => siteText(maxLength).filter((text) => !text.includes('<'));
-
-/**
- * Text as the encoder must clean it (docs/ARCHITECTURE.md, Configuration security), for text without
- * "<": trimmed, cut to the field's length, trimmed again, and none when nothing is left
+ * Text as the encoder must clean it (docs/ARCHITECTURE.md, Configuration security): trimmed, cut to the
+ * field's length, trimmed again, and none when nothing is left. Nothing else: no tag removed, no
+ * character escaped ("Tom & Jerry <3" stays so, My-Prompt-Manager-13zv)
  */
 const cleaned = (text: unknown, maxLength = Number.POSITIVE_INFINITY): string | undefined => {
   if (typeof text !== 'string') {
@@ -253,10 +231,22 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
   return expected;
 };
 
-/** Selectors the encoder takes: no script, no event handler, no control character, 300 characters at most */
-const SAFE_SELECTORS = ['#prompt-textarea', 'div > button', 'form textarea[name="q"]', '.composer .send', 'main [data-testid="composer"]'];
+/**
+ * Selectors the encoder takes: no script, no event handler, no control character, no "<" but in a quoted
+ * value or escaped, 300 characters at most
+ */
+const SAFE_SELECTORS = [
+  '#prompt-textarea',
+  'div > button',
+  'main > div:nth-of-type(2) > textarea',
+  'form textarea[name="q"]',
+  '.composer .send',
+  'main [data-testid="composer"]',
+  '#a\\<b',
+  'textarea[data-placeholder="Ask <anything>"]'
+];
 
-/** Selectors the encoder refuses as unsafe (none with "<", which DOMPurify would change first) */
+/** Selectors the encoder refuses as unsafe, a bare "<" included: it refuses them, never rewrites them */
 const UNSAFE_SELECTORS = [
   'a[href="javascript:alert(1)"]',
   'a[href="vbscript:run"]',
@@ -265,7 +255,16 @@ const UNSAFE_SELECTORS = [
   'p`x`',
   'div\n> p',
   'div\t.x',
-  `#${'x'.repeat(300)}`
+  `#${'x'.repeat(300)}`,
+  '<img src=x>',
+  'div<p',
+  'p[title="a<b]',
+  `#a${String.fromCharCode(0)}b`,
+  // A quote in a comment or an unquoted url() opens no quoted value: the "<" after it is bare
+  'p/*"*/<img src=x>/*"*/',
+  "p/*'*/<b>/*'*/",
+  'p[title="x"]/*"*/<b/*"*/',
+  'p url(a")<img src=x>"'
 ];
 
 /** Hostnames that are not a public domain */
@@ -281,7 +280,7 @@ const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
     hostname: fc
       .tuple(fc.constantFrom(...SPACE_AROUND), fc.mixedCase(fc.domain()), fc.constantFrom(...SPACE_AROUND))
       .map(([before, domain, after]) => `${before}${domain}${after}`),
-    displayName: plainText(100).filter((name) => cleaned(name, 80) !== undefined),
+    displayName: siteText(100).filter((name) => cleaned(name, 80) !== undefined),
     enabled: fc.boolean(),
     dateAdded: fc.nat(),
     positioning: fc
@@ -294,14 +293,14 @@ const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
               .map(([space, chosen]) => `${space}${chosen}${space}`),
             fc.constantFrom('', '   ')
           ),
-          fingerprint: fingerprintOf(plainText),
+          fingerprint,
           placement: fc.constantFrom(...PLACEMENTS),
           offset: fc.record({ x: fc.integer({ min: -600, max: 600 }), y: fc.integer({ min: -600, max: 600 }) }),
           zIndex: fc.oneof(
             fc.integer({ min: -10, max: Z_INDEX_MAX }),
             fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY)
           ),
-          description: plainText(200)
+          description: siteText(200)
         },
         { requiredKeys: ['mode', 'placement'] }
       )
@@ -355,7 +354,7 @@ describe('Configuration codes, for any Custom site and any string', () => {
     vi.restoreAllMocks();
   });
 
-  it('loses nothing: gives back exactly the configuration the encoder carried, for any Custom site it accepts', async () => {
+  it('gives back the Custom site as typed, trimmed and cut to its lengths, for any Custom site the encoder accepts', async () => {
     await fc.assert(
       fc.asyncProperty(customSite, async (site) => {
         let code: string;
@@ -368,7 +367,7 @@ describe('Configuration codes, for any Custom site and any string', () => {
           return;
         }
 
-        expect(await ConfigurationEncoder.decode(code)).toEqual(carriedBy(site));
+        expect(await ConfigurationEncoder.decode(code)).toEqual(expectedConfiguration(site));
       }),
       runs(200)
     );

@@ -797,6 +797,34 @@ const previewTheCodeOf = async (site: CustomSite) => {
   return { user, preview: await screen.findByRole('dialog', { name: 'Review Configuration' }) };
 };
 
+// My-Prompt-Manager-13zv: a configuration code gave its text back as HTML, "Tom &amp; Jerry &lt;3", which
+// the preview showed, then the list once the site was imported
+describe('SiteIntegrationSection - the text of a configuration code, as typed', () => {
+  beforeEach(() => {
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('the preview shows the display name and the description as typed, and the list the name once imported', async () => {
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf({
+      hostname: 'cartoons.example.com',
+      displayName: 'Tom & Jerry <3',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: { mode: 'custom', selector: '#composer', placement: 'after', description: 'Q&A <beta>' }
+    });
+
+    expect(within(preview).getByText('Tom & Jerry <3', { exact: true })).toBeInTheDocument();
+    expect(within(preview).getByText('Q&A <beta>', { exact: true })).toBeInTheDocument();
+
+    await user.click(within(preview).getByRole('button', { name: 'Import Configuration' }));
+
+    expect(await screen.findByRole('switch', { name: 'Tom & Jerry <3' })).toBeInTheDocument();
+    expect(screen.getByText('cartoons.example.com', { exact: true })).toBeInTheDocument();
+  });
+});
+
 // My-Prompt-Manager-d24h: Import Configuration and Cancel were disabled while Chrome asked, and Chrome
 // takes the keyboard from a disabled button: it fell to the page. They follow the Loading State, and a
 // press meanwhile asks Chrome nothing more

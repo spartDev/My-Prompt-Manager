@@ -293,6 +293,14 @@ const LOCAL_CHAT_CODE =
   'N4IgbiBcIIwHQAYQBoQAsogMYFcDOALgPYC2AtHgJYECmcNAHgIYkAOANjSiAHaYAyRLE3YACLGiYFuWTACYAzABMA7HIAcCACwqYCLACMAZiq0gAvkA';
 
 /**
+ * The configuration code of { hostname: 'custom-site.example', displayName: 'Tom & Jerry <3' }, its
+ * button after #composer with the description 'Q&A <beta>', as ConfigurationEncoder.encode writes it
+ * (My-Prompt-Manager-13zv)
+ */
+const TYPED_TEXT_CODE =
+  'N4IgbiBcIIwHQAYQBoQAsogMYFcDOALgPYC2AtHgJYECmcNAHgIYkAOANjSiAHaYAqpAAQAyIQCkaAJykBPIQB4AzN1ZRQHTEwBmtKdzyYAxFlKsieadwAmmAIoiAgooBGNAkwB8IAL6osmACs2gBsABwATGEA7GFhTEraYdZxvkA';
+
+/**
  * The two ways a previewed code is imported: Replace & Import, for Notion's own code, which the clipboard
  * refused and left in the import field (`refuseTheClipboard`); Import Configuration, for Local chat's,
  * a site not added yet. With the Site settings each needs, and the origins each asks Chrome for
@@ -1211,6 +1219,30 @@ test.describe('Site integration Settings on the tokens', () => {
           await page.screenshot({ path: `${SCREENSHOT_DIR}/import-save-failed-notifications-${notifications}-${surface}-${theme}.png` });
         });
       }
+
+      // My-Prompt-Manager-13zv: a configuration code gave its text back as HTML, "Tom &amp; Jerry &lt;3",
+      // which the preview showed, then the list and storage once the site was imported
+      test(`a code's display name and description show as typed in the preview, and the site is listed and stored so once imported (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await allowSiteAccessWhenAsked(context, extensionId, [...IMPORTS['Import Configuration'].origins]);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Import Configuration')).click();
+        const drawer = page.locator('#custom-site-import-drawer');
+        await drawer.getByLabel('Encoded configuration string').fill(TYPED_TEXT_CODE);
+        await drawer.getByRole('button', { name: 'Preview Configuration' }).click();
+        await page.mouse.move(0, 0);
+        const dialog = page.getByRole('dialog', { name: 'Review Configuration' });
+
+        await expect(dialog.getByText('Tom & Jerry <3', { exact: true })).toBeVisible();
+        await expect(dialog.getByText('Q&A <beta>', { exact: true })).toBeVisible();
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/import-typed-text-${surface}-${theme}.png` });
+
+        await dialog.getByRole('button', { name: 'Import Configuration', exact: true }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(section.getByRole('switch', { name: 'Tom & Jerry <3', exact: true })).toBeVisible();
+        const { promptLibrarySettings } = await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings');
+        expect(promptLibrarySettings?.customSites?.map((site) => [site.displayName, site.positioning?.description])).toEqual([['Tom & Jerry <3', 'Q&A <beta>']]);
+      });
     }
 
     test(`the import drawer is a dashed panel with the code field on a card, and a bad code shows a danger box (${theme})`, async ({ page, storage, extensionId }) => {
