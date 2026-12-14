@@ -485,7 +485,7 @@ localStorage.setItem('prompt-library-debug', 'true');
 // Then reload the page
 ```
 
-A development build also turns it on at `localhost`. A release build (`npm run build`, the build the e2e suite and `live:check` load) reads neither: the page owns its localStorage, so `src/content/utils/logger.ts` reads the flag only when `import.meta.env.DEV` is true, and the release build drops that code (ticket My-Prompt-Manager-j3i6). There, the Debug mode switch in Settings → Advanced is the only way: it turns on the same logging on every Platform, and also shows the Welcome, then What's new, at every opening of the popup and side panel. The localStorage flag does not: the popup reads Debug mode only from the stored Site settings.
+A development build also turns it on at `localhost`. A release build (`npm run build`, the build the e2e suite and `live:check` load) reads neither: the page owns its localStorage, so `src/content/utils/logger.ts` reads the flag only when `import.meta.env.DEV` is true, and the release build drops that code (ticket My-Prompt-Manager-j3i6). There, the Debug mode switch in Settings → Advanced is the only way: it turns on the same logging on every Platform and Custom site, and also shows the Welcome, then What's new, at every opening of the popup and side panel. The localStorage flag does not: the popup reads Debug mode only from the stored Site settings.
 
 ### Debug Interface
 
