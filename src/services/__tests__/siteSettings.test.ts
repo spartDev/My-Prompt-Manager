@@ -289,6 +289,47 @@ describe('isHostnameEnabled', () => {
 
     expect(isHostnameEnabled(malformed, 'chat.example.com')).toBe(false);
   });
+
+  // A Platform choice for a hostname that is no Platform's: one an earlier release kept on its list,
+  // one a Platform a later release removed left behind. At a Custom site's host, the Custom site's
+  // own switch decides (ticket My-Prompt-Manager-d5dz)
+  describe('at the host of a Custom site, which a Platform choice also names', () => {
+    it.each([
+      ['in the Platform choices', { platformChoices: { 'off.example.com': true } }],
+      ['on the list of the Platforms that were on of an earlier release', { enabledSites: ['claude.ai', 'off.example.com'] }]
+    ])('keeps a Custom site switched off off, with its hostname turned on %s', (_label, stored) => {
+      const settings = parseSiteSettings({ ...stored, customSites: [customSite({ hostname: 'off.example.com', enabled: false })] });
+
+      expect(isHostnameEnabled(settings, 'off.example.com')).toBe(false);
+      expect(enabledPlatforms(settings)).not.toContain('off.example.com');
+      expect(enabledHostnames(settings)).not.toContain('off.example.com');
+    });
+
+    it('keeps a Custom site switched on on, once, with its hostname turned off or on in the Platform choices', () => {
+      for (const choice of [false, true]) {
+        const settings = parseSiteSettings({ platformChoices: { 'on.example.com': choice }, customSites: [customSite({ hostname: 'on.example.com' })] });
+
+        expect(isHostnameEnabled(settings, 'on.example.com')).toBe(true);
+        expect(enabledHostnames(settings)).toEqual([...getDefaultEnabledPlatforms(), 'on.example.com']);
+      }
+    });
+
+    it('follows the switch of the Custom site, not the Platform choice', () => {
+      const stale = parseSiteSettings({ platformChoices: { 'chat.example.com': true }, customSites: [customSite({ enabled: false })] });
+
+      const on = applySiteSettingsChange(stale, { type: 'setCustomSiteEnabled', hostname: 'chat.example.com', enabled: true }, 0);
+      expect(isHostnameEnabled(on, 'chat.example.com')).toBe(true);
+      const off = applySiteSettingsChange(on, { type: 'setCustomSiteEnabled', hostname: 'chat.example.com', enabled: false }, 0);
+      expect(isHostnameEnabled(off, 'chat.example.com')).toBe(false);
+    });
+
+    it('leaves the switch to the Platform at its host, even over a Custom site there in Site settings that were not read from storage', () => {
+      // parseSiteSettings drops such a Custom site, and Settings refuses to add one
+      const settings: SiteSettings = { platformChoices: { 'claude.ai': false }, customSites: [customSite({ hostname: 'claude.ai' })], debugMode: false };
+
+      expect(isHostnameEnabled(settings, 'claude.ai')).toBe(false);
+    });
+  });
 });
 
 describe('enabledCustomSite', () => {
@@ -478,6 +519,15 @@ describe('changeSiteSettings', () => {
 
     // An earlier release reads only this list: the Platforms the user turned off stay off there
     expect(await stored()).toMatchObject({ enabledSites: ['claude.ai', 'chatgpt.com', 'gemini.google.com'] });
+  });
+
+  it('leaves off the list for a rollback the hostname of a Custom site, which an earlier release would turn on whatever its switch', async () => {
+    // v1.9.0 turns on a hostname of the list, or a Custom site that is on
+    await store({ platformChoices: { 'off.example.com': true }, customSites: [customSite({ hostname: 'off.example.com', enabled: false })], debugMode: false });
+
+    await changeSiteSettings({ type: 'setDebugMode', enabled: true });
+
+    expect(await stored()).toMatchObject({ enabledSites: getDefaultEnabledPlatforms(), enabledSitesWritten: getDefaultEnabledPlatforms() });
   });
 
   it('writes a store of an earlier release, the list of the Platforms that were on, as Platform choices on its next change', async () => {
