@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 
-import type { BrowserContext, Page, Worker } from 'playwright';
+import { type BrowserContext, type BrowserType, errors, type Page, type Worker } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SUPPORTED_PLATFORMS } from '../../src/config/platforms';
@@ -13,9 +13,11 @@ import {
   CASE_FIELDS,
   CASES,
   type CaseResult,
+  CONNECT_TIMEOUT_MS,
   checkPlatform,
   cleanUp,
   cleanUpNote,
+  connectBrowser,
   DEADLINE_CLOSE_MS,
   DEADLINE_WRITE_MS,
   extensionIdFrom,
@@ -179,19 +181,104 @@ describe('extensionIdOf', () => {
   // A throwaway RSA public key (its SubjectPublicKeyInfo, base64), made for this test, and the ID
   // Chrome for Testing 158 gave an unpacked extension whose manifest held it as its key, bare,
   // wrapped in PEM lines, and with a line break inside the BEGIN marker alike: Chromium first takes
-  // out each run of whitespace that holds a line break, then strips the PEM header and footer
+  // out each run of whitespace that holds a line break, spaces and tabs around it included, then
+  // strips the PEM header and footer
   const KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAygVAWKQde4W6QCPCAbjJI86whxBOFTCCWSbEJZmurlNG16Cs5ycNSD5Ou/xfN1E/IQqF8KqH'
     + '+xLsQwmxMdGg08u8s9XcVQSvZMDsOUXKxAlrH/DMS7jzCScz4yi+LS9lZn720kTWEaJ2j+RDzW8i6VzTvqs7OQFb7XmOueAcUhusgkn11lnKBe9ImOMCZZGW3OGu8xyG'
     + 'cE7VH/3QKIkFFpcT2v0cVAgqLoXcND0+GWmAr8EDyWL7j2uAymrKXDPam6dWI72cJWeeALrLZffiiQLavz1S62efzABcdqL7ad7uk6YeM9f7h7aipLrpbMEuczEkbmQn'
     + 'x0LwXAoN8++2AwIDAQAB';
   const CHROMIUM_ID = 'ifabknjaajoobcgfbgnliljhgaahjnjc';
+  const LINES = KEY.match(/.{1,64}/g) ?? [];
 
   it.each([
     ['bare', KEY],
-    ['wrapped in PEM lines', ['-----BEGIN PUBLIC KEY-----', ...(KEY.match(/.{1,64}/g) ?? []), '-----END PUBLIC KEY-----', ''].join('\n')],
-    ['in PEM lines whose BEGIN marker a line break splits', ['-----BEGIN PUBLIC KEY', '-----', ...(KEY.match(/.{1,64}/g) ?? []), '-----END PUBLIC KEY-----', ''].join('\n')]
+    ['wrapped in PEM lines', ['-----BEGIN PUBLIC KEY-----', ...LINES, '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines whose BEGIN marker a line break splits', ['-----BEGIN PUBLIC KEY', '-----', ...LINES, '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines whose BEGIN marker a space, a tab and a line break split', ['-----BEGIN PUBLIC KEY \t', '-----', ...LINES, '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines that end with spaces and tabs', ['-----BEGIN PUBLIC KEY-----  ', ...LINES.map((line) => `${line} \t`), '-----END PUBLIC KEY-----'].join('\r\n')]
   ])('gives the ID Chromium gives a manifest\'s key %s', (_form, key) => {
     expect(extensionIdOf(build({ key }))).toBe(CHROMIUM_ID);
+  });
+
+  /** What extensionIdOf throws for the build in dist: the key's error, or 'no error' */
+  const errorOf = (dist: string): string => {
+    try {
+      extensionIdOf(dist);
+      return 'no error';
+    } catch (err: unknown) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  // Chromium's base64 is strict: none of these loads in Chrome for Testing 158 ("Value 'key' is
+  // missing or invalid."), so the browser at --cdp would hold no build, and the run would wrongly
+  // point at --load-extension
+  it('stops before the browser is touched, naming the key, when Chromium refuses it: a space each side of the base64', () => {
+    const dist = build({ key: `-----BEGIN PUBLIC KEY----- ${KEY} -----END PUBLIC KEY-----` });
+
+    const message = errorOf(dist);
+
+    expect(message).toBe(`The manifest's key in ${path.join(dist, 'manifest.json')} is one Chromium refuses: its base64 is not as Chromium `
+      + 'decodes it (A-Z, a-z, 0-9, + and / alone, padded with = to a multiple of 4, not empty: no space or tab, and no line break unless '
+      + `the key is wrapped in PEM lines). Chromium then loads no extension from ${dist} (Chromium's error: "Value 'key' is missing `
+      + 'or invalid."): correct the key or remove it, then build again. Nothing checked.');
+    expect(message).not.toContain('--load-extension');
+  });
+
+  const BASE64 = 'its base64 is not as Chromium decodes it';
+  const NO_WRAPPER = 'it begins with -----BEGIN, but no KEY----- follows, or no -----END follows that';
+  const NOT_A_STRING = 'it is not a string';
+  /** KEY in PEM lines, this text inside its first line, after 10 characters */
+  const pemWithInside = (inside: string): string =>
+    ['-----BEGIN PUBLIC KEY-----', `${KEY.slice(0, 10)}${inside}${KEY.slice(10, 64)}`, ...LINES.slice(1), '-----END PUBLIC KEY-----'].join('\n');
+
+  it.each([
+    ['a space inside a line of PEM', pemWithInside(' '), BASE64],
+    ['a tab inside a line of PEM', pemWithInside('\t'), BASE64],
+    ['a no-break space inside a line of PEM', pemWithInside(' '), BASE64],
+    ['bare, a line break at its end', `${KEY}\n`, BASE64],
+    ['bare, a space before it', ` ${KEY}`, BASE64],
+    ['bare, in base64url', KEY.replaceAll('+', '-').replaceAll('/', '_'), BASE64],
+    ['bare, not padded to a multiple of 4', 'YQ', BASE64],
+    ['bare, = before its end', 'YQ==YQ==', BASE64],
+    ['empty', '', BASE64],
+    ['in PEM lines around nothing', '-----BEGIN PUBLIC KEY----------END PUBLIC KEY-----', BASE64],
+    ['in PEM lines whose BEGIN is lowercase', ['-----begin PUBLIC KEY-----', ...LINES, '-----END PUBLIC KEY-----'].join('\n'), BASE64],
+    ['in PEM lines with no END', ['-----BEGIN PUBLIC KEY-----', ...LINES].join('\n'), NO_WRAPPER],
+    ['in PEM lines whose END comes before KEY-----', '-----BEGIN -----END KEY-----', NO_WRAPPER],
+    ['a number', 42, NOT_A_STRING],
+    ['null', null, NOT_A_STRING]
+  ])('stops, naming the key, on a key Chromium refuses: %s', (_form, key, why) => {
+    const dist = build({ key });
+
+    const message = errorOf(dist);
+
+    expect(message).toContain(`The manifest's key in ${path.join(dist, 'manifest.json')} is one Chromium refuses: ${why}`);
+    expect(message).toContain(`Chromium then loads no extension from ${dist}`);
+  });
+
+  // The limit counts the UTF-8 bytes of the key once the JSON is read, line breaks and the text
+  // after -----END included: a line break the file writes as \n is 1 byte (Chrome for Testing 158
+  // loaded 102400 bytes, refused 102401). build() writes each line break as \n
+  const pemOfBytes = (bytes: number, after: string): string => {
+    const base64 = Buffer.alloc(76_725, 7).toString('base64');
+    const key = `-----BEGIN PUBLIC KEY-----${base64}-----END PUBLIC KEY-----`;
+    return key + 'x'.repeat(bytes - key.length - Buffer.byteLength(after)) + after;
+  };
+
+  it.each([
+    ['102400 bytes', pemOfBytes(102_400, ''), true],
+    ['102400 bytes, the last a line break the file writes as \\n (2 characters there)', pemOfBytes(102_400, '\n'), true],
+    ['102400 characters, one of them é: 102401 bytes', pemOfBytes(102_401, 'é'), false],
+    ['102401 bytes, the last a line break', pemOfBytes(102_401, '\n'), false]
+  ])('reads a key up to 102400 bytes long, as Chromium does: %s', (_form, key, read) => {
+    const dist = build({ key });
+
+    if (read) {
+      expect(extensionIdOf(dist)).toBe(extensionIdFrom(Buffer.alloc(76_725, 7)));
+    } else {
+      expect(errorOf(dist)).toContain(`is one Chromium refuses: it is 102401 bytes long, and Chromium takes 102400 at most.`);
+    }
   });
 
   it('names the folder when it holds no build', () => {
@@ -202,7 +289,8 @@ describe('extensionIdOf', () => {
 /**
  * A browser connected over CDP, with no browser: the service workers running, and those that
  * start when a tab opens a page of an extension it loaded. A page of an extension it did not load
- * is refused, as Chromium refuses it (net::ERR_BLOCKED_BY_CLIENT)
+ * is refused, as Chromium refuses it (net::ERR_BLOCKED_BY_CLIENT). A wait for a worker ends at its
+ * timeout, or at once when its signal aborts, as Playwright's waitForEvent does
  */
 function fakeBrowser({ running = [], loaded, wakes = [] }: { running?: string[]; loaded: string[]; wakes?: string[] }) {
   const worker = (url: string) => ({ url: () => url }) as unknown as Worker;
@@ -225,10 +313,18 @@ function fakeBrowser({ running = [], loaded, wakes = [] }: { running?: string[];
   };
   const context = {
     serviceWorkers: () => [...workers],
-    waitForEvent: (_event: string, { predicate, timeout }: { predicate: (worker: Worker) => boolean; timeout: number }) =>
+    waitForEvent: (_event: string, { predicate, timeout, signal }: { predicate: (worker: Worker) => boolean; timeout: number; signal?: AbortSignal }) =>
       new Promise<Worker>((resolve, reject) => {
         waiting = { predicate, resolve };
-        setTimeout(() => { reject(new Error(`Timeout ${String(timeout)}ms exceeded while waiting for event "serviceworker"`)); }, timeout);
+        const timer = setTimeout(() => { reject(new Error(`Timeout ${String(timeout)}ms exceeded while waiting for event "serviceworker"`)); }, timeout);
+        const abort = () => {
+          clearTimeout(timer);
+          reject(new Error('The operation was aborted.'));
+        };
+        if (signal?.aborted) {
+          abort();
+        }
+        signal?.addEventListener('abort', abort, { once: true });
       }),
     newPage: vi.fn(() => Promise.resolve(page))
   } as unknown as BrowserContext;
@@ -351,6 +447,34 @@ describe('ScriptTabs: an interrupted run (--cdp)', () => {
     expect(caseTab.close).toHaveBeenCalled();
     expect(manifestTab.close).toHaveBeenCalled();
     expect(maintainersTab.close).not.toHaveBeenCalled();
+    await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
+  });
+
+  it('aborts its signal as the stop begins, and refuses a tab or a case from then on, while the case\'s cleanup has not ended', async () => {
+    const { context } = browserWithCase();
+    const tabs = new ScriptTabs();
+    const page = await tabs.open(context);
+    // Keys that never end: the cleanup waits for them
+    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: [], keys: new Promise<void>(() => undefined) });
+    let stopped = false;
+
+    void tabs.stop().then(() => { stopped = true; });
+
+    expect(tabs.signal.aborted).toBe(true);
+    await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
+    expect(() => { tabs.begin(page, 'chatgpt', 'icon-steady', { typed: false, owned: [] }); }).toThrow('interrupted: case not run');
+    expect(stopped).toBe(false);
+  });
+
+  it('aborts its signal at closeAll, called alone, and opens no tab after', async () => {
+    const { context, caseTab } = browserWithCase();
+    const tabs = new ScriptTabs();
+    await tabs.open(context);
+
+    await tabs.closeAll();
+
+    expect(tabs.signal.aborted).toBe(true);
+    expect(caseTab.close).toHaveBeenCalled();
     await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
   });
 
@@ -798,7 +922,7 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
   it('says at the deadline that the run did not stop when the cleanup ended and main has not begun to disconnect', async () => {
     vi.useFakeTimers();
     const events: string[] = [];
-    // No case under way: main waits for something that heeds no stop, such as the build's service worker
+    // No case under way: main waits on a step that neither the closed tabs nor the stop's signal end
     const { tabs, tab } = await scriptTabs(events);
     const signals = new EventEmitter();
     const exit = vi.fn();
@@ -1001,6 +1125,82 @@ describe('requireBuild', () => {
       `The browser at http://127.0.0.1:9222 has loaded the build /checkout/dist (extension ${ID}), but its service worker did not start within 0.01 s`
     );
     expect(page.close).toHaveBeenCalled();
+  });
+
+  // Ctrl-C while the worker does not start: the wait no longer runs on to --timeout (20 s by
+  // default), past STOP_DEADLINE_MS, whose line would then say the run did not stop
+  it('ends its wait for the service worker at once when the run stops, the manifest\'s tab closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { context, page } = fakeBrowser({ loaded: [ID] });
+      const tabs = new ScriptTabs();
+      let ended: string | undefined;
+      void requireBuild(context, BUILD, 20_000, tabs).then(
+        () => { ended = 'a worker'; },
+        (err: unknown) => { ended = err instanceof Error ? err.message : String(err); }
+      );
+      // The manifest's tab opened: the wait for the worker is under way
+      await vi.advanceTimersByTimeAsync(0);
+      expect(page.goto).toHaveBeenCalledWith(`chrome-extension://${ID}/manifest.json`);
+
+      await tabs.stop();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(ended).toBe('interrupted: the service worker no longer awaited');
+      expect(page.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('connectBrowser', () => {
+  const CDP = 'http://127.0.0.1:9222';
+  /** Playwright's call log of a connect, one line per step it reached (as Chrome for Testing 158 gave them) */
+  const callLog = (...steps: string[]): string =>
+    ['browserType.connectOverCDP: Timeout 30000ms exceeded.', 'Call log:', ...steps.map((step) => `  - ${step}`)].join('\n');
+  const PREPARING = '<ws preparing> retrieving websocket url from http://127.0.0.1:9222';
+  const CONNECTING = '<ws connecting> ws://127.0.0.1:9222/devtools/browser/abc';
+  const CONNECTED = '<ws connected> ws://127.0.0.1:9222/devtools/browser/abc';
+  const connectFailing = (err: Error) => vi.fn(() => Promise.reject(err));
+
+  // A dialog already open in a tab of the browser, which Chromium does not report, or a page stuck
+  // in a script: every command to that tab waits, Page.enable included, so connectOverCDP never
+  // gets through to the tabs, once connected to the browser (Chrome for Testing 158, headed and headless)
+  it('says that a tab with a dialog open or a page that does not respond holds the connect, and what to do, when the connect times out once connected to the browser', async () => {
+    const timeout = new errors.TimeoutError(callLog(PREPARING, CONNECTING, CONNECTED));
+    const connectOverCDP = connectFailing(timeout);
+
+    const connecting = connectBrowser(CDP, { connectOverCDP } as unknown as Pick<BrowserType, 'connectOverCDP'>);
+
+    await expect(connecting).rejects.toThrow(
+      'The browser at http://127.0.0.1:9222 did not let the script into its tabs within 30 s: a tab answers nothing while it has a dialog '
+      + 'open (an alert, a confirm, a prompt, a "Leave site?") or while its page no longer responds. Answer the dialog in that tab, or close '
+      + 'the tab that does not respond, then run the check again. Nothing checked.'
+    );
+    await expect(connecting).rejects.not.toThrow('Timeout 30000ms exceeded');
+    await expect(connecting).rejects.toMatchObject({ cause: timeout });
+    expect(connectOverCDP).toHaveBeenCalledWith(CDP, { timeout: CONNECT_TIMEOUT_MS });
+    expect(CONNECT_TIMEOUT_MS).toBe(30_000);
+  });
+
+  // No tab was reached: a port that accepts the connection and never answers (a frozen browser, a
+  // wrong endpoint). Playwright's call log names the step that hung, so its error goes on as it is
+  it.each([
+    ['its debugging URL never answers', [PREPARING]],
+    ['its WebSocket never opens', [PREPARING, CONNECTING]]
+  ])('passes on as it is a connect that times out before it is connected to the browser: %s', async (_when, steps) => {
+    const timeout = new errors.TimeoutError(callLog(...steps));
+
+    await expect(connectBrowser(CDP, { connectOverCDP: connectFailing(timeout) } as unknown as Pick<BrowserType, 'connectOverCDP'>))
+      .rejects.toBe(timeout);
+  });
+
+  it('passes on any other error of the connect as it is: one that names no dialog', async () => {
+    const refused = new Error('browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9222');
+
+    await expect(connectBrowser(CDP, { connectOverCDP: connectFailing(refused) } as unknown as Pick<BrowserType, 'connectOverCDP'>))
+      .rejects.toBe(refused);
   });
 });
 

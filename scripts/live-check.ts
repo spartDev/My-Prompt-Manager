@@ -29,7 +29,7 @@ import { constants, homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { type BrowserContext, chromium, type ElementHandle, type JSHandle, type Page, type Worker } from 'playwright';
+import { type BrowserContext, type BrowserType, chromium, type ElementHandle, errors, type JSHandle, type Page, type Worker } from 'playwright';
 
 import { type PlatformDefinition, SUPPORTED_PLATFORMS } from '../src/config/platforms';
 import { IconPlacementController } from '../src/content/core/icon-placement';
@@ -863,7 +863,8 @@ interface RunningCase {
  * which see every tab of the maintainer's browser
  */
 export class ScriptTabs {
-  private stopping = false;
+  /** Aborted once the run is stopping (stop, closeAll) */
+  private readonly stopping = new AbortController();
   private readonly pages = new Set<Page>();
   /**
    * The tabs the browser has not given yet, each until it is in pages, or closed when it came once
@@ -876,14 +877,22 @@ export class ScriptTabs {
   /** Every case begun, in order, the one under way included: what notes reads */
   private readonly begun: RunningCase[] = [];
 
+  /**
+   * Aborted as the run starts stopping: a wait that no tab of the script's ends takes it, so that
+   * it ends at once too (requireBuild's for the service worker)
+   */
+  get signal(): AbortSignal {
+    return this.stopping.signal;
+  }
+
   /** Opens a tab of the script's own. Refused once the run is stopping, and a tab that comes after is closed */
   async open(context: BrowserContext): Promise<Page> {
-    if (this.stopping) {
+    if (this.signal.aborted) {
       throw new Error('interrupted: no tab opened');
     }
     const opening = context.newPage().then(async (page) => {
       this.pages.add(page);
-      if (!this.stopping) {
+      if (!this.signal.aborted) {
         return page;
       }
       await this.close(page);
@@ -915,7 +924,7 @@ export class ScriptTabs {
 
   /** Records the case about to run in one of these tabs, on the Platform of this id. Refused once the run is stopping */
   begin(page: Page, id: string, caseId: CaseId, progress: CaseProgress): void {
-    if (this.stopping) {
+    if (this.signal.aborted) {
       throw new Error('interrupted: case not run');
     }
     this.current = { page, id, caseId, progress };
@@ -952,7 +961,7 @@ export class ScriptTabs {
    * @param reported - The lines of the Platforms checked whole, which the run's last lines give
    */
   async stop(reported: readonly CaseResult[] = []): Promise<string> {
-    this.stopping = true;
+    this.stopping.abort();
     if (this.current) {
       this.current.progress.stopped = true;
     }
@@ -984,7 +993,7 @@ export class ScriptTabs {
    * closed (open): until then, a tab may still be open
    */
   async closeAll(): Promise<void> {
-    this.stopping = true;
+    this.stopping.abort();
     const closes = [...this.pages].map((page) => this.close(page));
     await Promise.allSettled([...closes, ...this.closing, ...this.opening]);
   }
@@ -1061,17 +1070,55 @@ const PEM_WRAPPED = /^-----BEGIN[\s\S]*?KEY-----([\s\S]*)-----END/;
  */
 const LINE_BREAKS = /[\t\n\v\f\r ]*[\n\r][\t\n\v\f\r ]*/g;
 
-/** The bytes of a manifest's key, as Chromium reads them: base64, its PEM wrapper stripped first when it has one */
-const keyBytesOf = (key: string): Buffer => {
-  const base64 = key.startsWith('-----BEGIN') ? PEM_WRAPPED.exec(key.replace(LINE_BREAKS, ''))?.[1] : undefined;
-  return Buffer.from(base64 ?? key, 'base64');
+/**
+ * Base64 as Chromium decodes a manifest's key (base::Base64Decode, strict): A-Z, a-z, 0-9, + and /
+ * alone, padded with = to a multiple of 4, and not empty. Node's decoder skips what it cannot read
+ * (a space, a base64url character, a missing =), so it gives an ID to a key Chromium refuses
+ */
+const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$/;
+
+/**
+ * The longest key Chromium reads, in UTF-8 bytes of the key once the manifest's JSON is read, its
+ * line breaks and any text after -----END included: a line break the file writes as \n counts 1.
+ * Chrome for Testing 158 refuses a key one byte longer
+ */
+const KEY_MAX_BYTES = 102_400;
+
+/**
+ * The bytes of a manifest's key, as Chromium reads them: base64, its PEM wrapper stripped first when
+ * it has one. Throws, naming the manifest, on a key Chromium refuses: it then loads no extension
+ * from the folder, and requireBuild would point at --load-extension rather than at the key
+ */
+const keyBytesOf = (key: unknown, dist: string): Buffer => {
+  const refuse = (why: string): never => {
+    throw new Error(`The manifest's key in ${path.join(dist, 'manifest.json')} is one Chromium refuses: ${why}. Chromium then loads no `
+      + `extension from ${dist} (Chromium's error: "Value 'key' is missing or invalid."): correct the key or remove it, then build `
+      + 'again. Nothing checked.');
+  };
+  if (typeof key !== 'string') {
+    return refuse('it is not a string');
+  }
+  const bytes = Buffer.byteLength(key);
+  if (bytes > KEY_MAX_BYTES) {
+    return refuse(`it is ${String(bytes)} bytes long, and Chromium takes ${String(KEY_MAX_BYTES)} at most`);
+  }
+  const base64 = key.startsWith('-----BEGIN') ? PEM_WRAPPED.exec(key.replace(LINE_BREAKS, ''))?.[1] : key;
+  if (base64 === undefined) {
+    return refuse('it begins with -----BEGIN, but no KEY----- follows, or no -----END follows that');
+  }
+  if (!STRICT_BASE64.test(base64)) {
+    return refuse('its base64 is not as Chromium decodes it (A-Z, a-z, 0-9, + and / alone, padded with = to a multiple of 4, not empty: '
+      + 'no space or tab, and no line break unless the key is wrapped in PEM lines)');
+  }
+  return Buffer.from(base64, 'base64');
 };
 
 /**
  * The ID Chromium gives the build in dist when --load-extension loads it: from the manifest's key
  * when it has one (keyBytesOf), else from the folder's path as the system resolves it, as Chromium
  * does: symbolic links resolved, and each name in its case on disk where the file system ignores
- * case (macOS), not as typed. Throws, naming the folder, when it holds no build
+ * case (macOS), not as typed. Throws, naming the folder, when it holds no build, and naming the
+ * key when Chromium refuses it
  */
 export function extensionIdOf(dist: string): string {
   const manifestPath = path.join(dist, 'manifest.json');
@@ -1079,7 +1126,7 @@ export function extensionIdOf(dist: string): string {
     throw new Error(`No build in ${dist}: run npm run build, then start the browser with it (docs/TESTING.md). Nothing checked.`);
   }
   const { key } = JSON.parse(readFileSync(manifestPath, 'utf8')) as { key?: unknown };
-  return extensionIdFrom(typeof key === 'string' ? keyBytesOf(key) : Buffer.from(realpathSync.native(dist)));
+  return extensionIdFrom(key === undefined ? Buffer.from(realpathSync.native(dist)) : keyBytesOf(key, dist));
 }
 
 /** The browser the cases run in, and how the script lets go of it */
@@ -1102,7 +1149,8 @@ export interface ExpectedBuild {
  * its service worker does not start within the timeout. The worker of an extension idle for 30 s is
  * stopped, and only a running one shows: when none shows, the extension's manifest opens in a tab of
  * the script's own, which wakes it (the background listens to chrome.tabs.onUpdated), and the tab
- * closes. Chromium refuses that tab when it has not loaded the extension
+ * closes. Chromium refuses that tab when it has not loaded the extension. The wait for the worker
+ * ends at once when the run stops (ScriptTabs.signal), as no tab of the script's holds it
  */
 export async function requireBuild(context: BrowserContext, build: ExpectedBuild, timeout: number, tabs = new ScriptTabs()): Promise<Worker> {
   const ofBuild = (worker: Worker): boolean => worker.url().startsWith(`chrome-extension://${build.id}/`);
@@ -1110,7 +1158,7 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
   if (running) {
     return running;
   }
-  const started = context.waitForEvent('serviceworker', { predicate: ofBuild, timeout }).catch(() => undefined);
+  const started = context.waitForEvent('serviceworker', { predicate: ofBuild, timeout, signal: tabs.signal }).catch(() => undefined);
   const page = await tabs.open(context);
   try {
     const opened = await page.goto(`chrome-extension://${build.id}/manifest.json`).then(() => true, () => false);
@@ -1119,6 +1167,9 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
         + `--disable-extensions-except=${build.dist} --load-extension=${build.dist}, as docs/TESTING.md says. Nothing checked.`);
     }
     const worker = (await started) ?? context.serviceWorkers().find(ofBuild);
+    if (!worker && tabs.signal.aborted) {
+      throw new Error('interrupted: the service worker no longer awaited');
+    }
     if (!worker) {
       throw new Error(`The browser at ${build.url} has loaded the build ${build.dist} (extension ${build.id}), but its service worker `
         + `did not start within ${String(timeout / 1000)} s: see the extension's errors on the browser's extensions page. Nothing checked.`);
@@ -1128,6 +1179,14 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
     await tabs.close(page);
   }
 }
+
+/**
+ * How long connectOverCDP may take to get into every tab of the browser, in ms: Playwright's own
+ * default, given so that the message of a connect that times out states it. Not shorter: the
+ * connect sends each tab of the maintainer's browser several commands and waits for every answer,
+ * and nothing measured how long a browser of many tabs on a slow machine takes
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
 
 /**
  * Connects to the browser the maintainer started (--cdp) and runs in its default context: its
@@ -1141,10 +1200,22 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
  * cancelled, a "Leave site?" accepted): a listener on the context that does nothing leaves the
  * maintainer's to the maintainer, once connectOverCDP has returned; one that opens before is
  * answered. One already open when it connects is not, as Chromium does not report it, and its tab
- * holds connectOverCDP until it times out. The script's own tabs answer theirs (openPage)
+ * answers no command until it closes, nor does the tab of a page stuck in a script: connectOverCDP
+ * then times out (CONNECT_TIMEOUT_MS), and the error says to answer the dialog or close that tab,
+ * which Chromium does not name. Only a timeout once connected to the browser: Playwright's call log
+ * then holds "<ws connected>". One before, at a URL that never answers, goes on as Playwright gave
+ * it, its call log naming the step that hung. The script's own tabs answer theirs (openPage)
  */
-async function connectBrowser(url: string): Promise<BrowserSession> {
-  const browser = await chromium.connectOverCDP(url);
+export async function connectBrowser(url: string, browserType: Pick<BrowserType, 'connectOverCDP'> = chromium): Promise<BrowserSession> {
+  const browser = await browserType.connectOverCDP(url, { timeout: CONNECT_TIMEOUT_MS }).catch((err: unknown) => {
+    if (err instanceof errors.TimeoutError && err.message.includes('<ws connected>')) {
+      throw new Error(`The browser at ${url} did not let the script into its tabs within ${String(CONNECT_TIMEOUT_MS / 1000)} s: `
+        + 'a tab answers nothing while it has a dialog open (an alert, a confirm, a prompt, a "Leave site?") or while its page no longer '
+        + 'responds. Answer the dialog in that tab, or close the tab that does not respond, then run the check again. Nothing checked.',
+      { cause: err });
+    }
+    throw err;
+  });
   const [context] = browser.contexts() as (BrowserContext | undefined)[];
   if (!context) {
     await browser.close();
@@ -1180,8 +1251,8 @@ type StopSignal = (typeof STOP_SIGNALS)[number];
 /**
  * The step of an interrupted run under way at STOP_DEADLINE_MS, which the Interrupted line names:
  * the cleanup (ScriptTabs.stop: the case under way ended, then the script's tabs closed), the run's
- * own step once the cleanup ended (one that heeds no stop, such as requireBuild's wait for the
- * service worker), or the disconnect main began after them (RunStop.disconnect)
+ * own step once the cleanup ended (one that neither the closed tabs nor ScriptTabs.signal ended),
+ * or the disconnect main began after them (RunStop.disconnect)
  */
 export type StopStep = 'cleanup' | 'run' | 'disconnect';
 
@@ -1362,7 +1433,7 @@ async function main(): Promise<number> {
     }
   }
 
-  // Read before connecting: a folder with no build stops the run before the browser is touched
+  // Read before connecting: a folder with no build, or a key Chromium refuses, stops the run before the browser is touched
   const expected = options.cdp === null ? null : { dist: options.dist, id: extensionIdOf(options.dist), url: options.cdp };
   const session = expected === null ? await launchBrowser(options) : await connectBrowser(expected.url);
   const { context } = session;
