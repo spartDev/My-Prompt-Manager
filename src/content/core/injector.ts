@@ -461,13 +461,18 @@ export class PromptLibraryInjector {
     this.eventManager.addTrackedEventListener(document, 'input', onSlash, true);
   }
 
+  /** Stops listening for the element picker's selector test; null while the injector does not listen */
+  private stopListeningForSelectorTests: (() => void) | null = null;
+
   /**
-   * Sets up the message listener for the element picker's selector test
+   * Sets up the message listener for the element picker's selector test, once: each start calls it,
+   * and a listener added at each would answer every test once per start. A full cleanup removes it.
    */
   private setupMessageListener(): void {
+    if (this.stopListeningForSelectorTests) {return;}
     debug('Setting up message listener', { hostname: this.state.hostname });
 
-    chrome.runtime.onMessage.addListener((message: Record<string, unknown>, _sender, sendResponse) => {
+    const listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message: Record<string, unknown>, _sender, sendResponse) => {
       debug('Received message', { action: message.action });
 
       if (message.action === 'testSelector') {
@@ -478,7 +483,9 @@ export class PromptLibraryInjector {
         sendResponse({ success: false, error: 'Unknown message action' });
       }
       return true; // Keep message channel open for async response
-    });
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    this.stopListeningForSelectorTests = () => { chrome.runtime.onMessage.removeListener(listener); };
 
     debug('Message listener setup completed');
   }
@@ -1933,6 +1940,10 @@ export class PromptLibraryInjector {
 
     // Clear caches
     this.selectorCache.clear();
+
+    // The next start sets it up again: a page the injector left answers no selector test
+    this.stopListeningForSelectorTests?.();
+    this.stopListeningForSelectorTests = null;
 
     this.repair.dispose();
     this.stopFollowingSiteSettings?.();
