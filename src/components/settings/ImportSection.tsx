@@ -1,4 +1,4 @@
-import type { ChangeEvent, FC } from 'react';
+import { type ChangeEvent, type FC, useId } from 'react';
 
 interface ImportSectionProps {
   value: string;
@@ -7,6 +7,11 @@ interface ImportSectionProps {
   onClear: () => void;
   loading?: boolean;
   error?: string | null;
+  // The error refuses the code itself: only then is the field marked invalid and described by it. A
+  // valid code whose import then fails (Chrome refuses the site, the save fails) is not refused
+  codeRefused?: boolean;
+  // Information about the code, which says nothing against it (an export the clipboard refused)
+  notice?: string | null;
 }
 
 const ImportSection: FC<ImportSectionProps> = ({
@@ -15,8 +20,12 @@ const ImportSection: FC<ImportSectionProps> = ({
   onPreview,
   onClear,
   loading = false,
-  error = null
+  error = null,
+  codeRefused = false,
+  notice = null
 }) => {
+  const errorId = useId();
+  const refused = Boolean(error) && codeRefused;
   const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
     onChange(event.target.value);
   };
@@ -46,11 +55,25 @@ const ImportSection: FC<ImportSectionProps> = ({
           rows={4}
           className="w-full resize-y min-h-[120px] px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary font-mono focus-input"
           aria-label="Encoded configuration string"
+          aria-invalid={refused ? true : undefined}
+          aria-describedby={refused ? errorId : undefined}
         />
 
+        {/* An alert, which a screen reader reads as it enters the page: each Preview clears the error
+            before it decodes (START_DECODE in SiteIntegrationSection), so each refusal is a new one
+            (My-Prompt-Manager-b5qn). The failed import of a valid code is an alert too, which marks
+            nothing */}
         {error && (
-          <div className="mt-3 p-3 bg-danger-subtle border border-danger rounded-lg">
+          <div id={errorId} role="alert" className="mt-3 p-3 bg-danger-subtle border border-danger rounded-lg">
             <p className="text-sm text-danger">{error}</p>
+          </div>
+        )}
+
+        {/* Information, read when the screen reader is idle: never an alert, and the field neither
+            invalid nor described by it */}
+        {notice && (
+          <div role="status" aria-live="polite" className="mt-3 p-3 bg-accent-subtle border border-accent rounded-lg">
+            <p className="text-sm text-accent">{notice}</p>
           </div>
         )}
 

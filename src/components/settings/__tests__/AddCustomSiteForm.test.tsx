@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Mock } from 'vitest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
 
@@ -314,6 +315,43 @@ describe('AddCustomSiteForm', () => {
       expect(
         screen.queryByText(/This usually happens when the page was already open/)
       ).not.toBeInTheDocument();
+    });
+
+    // My-Prompt-Manager-b5qn: the error was a plain paragraph, so a screen reader heard nothing when the
+    // Element picker could not start. It has no field: it describes Pick Element, which takes no entry
+    // and so is never marked invalid (aria-invalid is deprecated on a button in ARIA 1.2)
+    describe('the Pick Element error, for a screen reader', () => {
+      it('is an alert that describes Pick Element, which is not marked invalid', () => {
+        renderForm({ pickerState: { ...defaultPickerState, pickerError: 'No active tab found' } });
+
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent('No active tab found');
+        const pick = screen.getByRole('button', { name: 'Pick Element' });
+        expect(alert.id).not.toBe('');
+        expect(pick).toHaveAttribute('aria-describedby', alert.id);
+        expect(pick).toHaveAccessibleDescription('No active tab found');
+        expect(pick).not.toHaveAttribute('aria-invalid');
+        // Not the URL field's: it describes Pick Element alone
+        expect(screen.getByLabelText('Website URL *')).not.toHaveAttribute('aria-describedby');
+      });
+
+      it('says the refresh hint with the error, in the same alert', () => {
+        const error = 'Please refresh the page and try again';
+        renderForm({ pickerState: { ...defaultPickerState, pickerError: error } });
+
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        expect(screen.getByRole('alert')).toHaveTextContent(`${error}This usually happens when the page was already open`);
+        expect(screen.getByRole('button', { name: 'Pick Element' })).toHaveAccessibleDescription(
+          `${error} This usually happens when the page was already open before the extension was installed or updated.`
+        );
+      });
+
+      it('marks nothing when the picker has no error', () => {
+        renderForm();
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Pick Element' })).not.toHaveAttribute('aria-describedby');
+      });
     });
   });
 
@@ -902,96 +940,132 @@ describe('AddCustomSiteForm', () => {
     });
   });
 
+  // My-Prompt-Manager-klsg: Add Site was disabled while Chrome asked for the permission, and Chrome takes
+  // the keyboard from a disabled button: pressed with Enter, then refused, it left the keyboard on the
+  // page. It follows the Loading State of docs/DESIGN_GUIDELINES.md, Cancel and Pick Element waiting with
+  // it; a refusal shows no sooner than RETRY_FAILURE_HOLD_MS after the press, with the idle Add Site
   describe('Adding State', () => {
-    it('shows "Adding Site..." button text during submission', async () => {
-      // Make permission request hang so we can observe the adding state
-      (chrome.permissions.request as unknown as Mock).mockReturnValue(new Promise(() => undefined));
+    afterEach(() => { vi.useRealTimers(); });
 
-      renderForm();
+    /** Chrome's permission prompt, open until the test answers it */
+    const holdThePermission = (): ((granted: boolean) => void) => {
+      let answer: (granted: boolean) => void = () => undefined;
+      (chrome.permissions.request as unknown as Mock).mockReturnValue(new Promise<boolean>((resolve) => { answer = resolve; }));
+      return (granted) => { answer(granted); };
+    };
 
-      const urlInput = screen.getByLabelText('Website URL *');
-      await userEvent.type(urlInput, 'https://newsite.com');
+    /** The address typed, then Add Site pressed with Enter from the keyboard */
+    const pressAddSiteWithEnter = async (address: string) => {
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText('Website URL *'), address);
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
+      await user.keyboard('{Enter}');
+      return { user, addSite };
+    };
 
-      const addButton = screen.getByRole('button', { name: /add site/i });
-      fireEvent.click(addButton);
+    it('while Chrome asks: Add Site shows the spinner and "Adding Site...", aria-disabled and never disabled, at full strength, the keyboard kept; a press or Enter asks nothing more', async () => {
+      holdThePermission();
+      const { props } = renderForm();
 
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: /adding site/i })).toBeInTheDocument();
-      });
+      const { user, addSite } = await pressAddSiteWithEnter('https://newsite.com');
+
+      await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+      expect(addSite).toHaveAttribute('aria-disabled', 'true');
+      expect(addSite).toBeEnabled();
+      expect(addSite).toHaveFocus();
+      expect(addSite.querySelector('.animate-spin')).toBeInTheDocument();
+      expect(addSite.querySelector('.animate-spin')).toHaveAttribute('aria-hidden', 'true');
+      expect(addSite).toHaveClass('cursor-wait', 'bg-accent');
+      expect(addSite).not.toHaveClass('hover:bg-accent-hover');
+      expect(addSite.className).not.toMatch(/opacity/);
+
+      await user.click(addSite);
+      await user.keyboard('{Enter}');
+      expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+      expect(addSite).toHaveFocus();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
     });
 
-    it('disables add button during submission', async () => {
-      (chrome.permissions.request as unknown as Mock).mockReturnValue(new Promise(() => undefined));
+    it('while Chrome asks, Cancel and Pick Element wait with it: aria-disabled and never disabled, the busy cursor, a press doing nothing', async () => {
+      holdThePermission();
+      const { props } = renderForm();
 
-      renderForm();
+      const { user, addSite } = await pressAddSiteWithEnter('https://newsite.com');
+      await waitFor(() => { expect(addSite).toHaveAttribute('aria-disabled', 'true'); });
 
-      const urlInput = screen.getByLabelText('Website URL *');
-      await userEvent.type(urlInput, 'https://newsite.com');
-
-      const addButton = screen.getByRole('button', { name: /add site/i });
-      fireEvent.click(addButton);
-
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: /adding site/i })).toBeDisabled();
-      });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      const pick = screen.getByRole('button', { name: 'Pick Element' });
+      for (const waiting of [cancel, pick]) {
+        expect(waiting).toHaveAttribute('aria-disabled', 'true');
+        expect(waiting).toBeEnabled();
+        expect(waiting).toHaveClass('cursor-wait');
+        expect(waiting.querySelector('.animate-spin')).not.toBeInTheDocument();
+        await user.click(waiting);
+      }
+      // The keyboard reaches Cancel from "Adding Site...", and Enter on it does nothing either
+      act(() => { addSite.focus(); });
+      await user.tab();
+      expect(cancel).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(props.onCancel).not.toHaveBeenCalled();
+      expect(props.onStartElementPicker).not.toHaveBeenCalled();
     });
 
-    it('disables cancel button during submission', async () => {
-      (chrome.permissions.request as unknown as Mock).mockReturnValue(new Promise(() => undefined));
-
-      renderForm();
-
-      const urlInput = screen.getByLabelText('Website URL *');
-      await userEvent.type(urlInput, 'https://newsite.com');
-
-      const addButton = screen.getByRole('button', { name: /add site/i });
-      fireEvent.click(addButton);
-
-      await waitFor(() => {
-        const cancelButton = screen.getByRole('button', { name: /cancel/i });
-        expect(cancelButton).toBeDisabled();
-      });
-    });
-
-    it('disables picker button during submission', async () => {
-      (chrome.permissions.request as unknown as Mock).mockReturnValue(new Promise(() => undefined));
-
-      renderForm();
-
-      const urlInput = screen.getByLabelText('Website URL *');
-      await userEvent.type(urlInput, 'https://newsite.com');
-
-      const addButton = screen.getByRole('button', { name: /add site/i });
-      fireEvent.click(addButton);
-
-      await waitFor(() => {
-        const pickerButton = screen.getByRole('button', { name: /pick element/i });
-        expect(pickerButton).toBeDisabled();
-      });
-    });
-
-    it('resets adding state after permission denial', async () => {
+    it(`Chrome refuses: "Adding Site..." held ${String(RETRY_FAILURE_HOLD_MS)} ms from the press, nothing said; then the refusal with the idle Add Site, the keyboard on it`, async () => {
+      vi.useFakeTimers();
       (chrome.permissions.request as unknown as Mock).mockResolvedValue(false);
-
       renderForm();
-
       const urlInput = screen.getByLabelText('Website URL *');
-      await userEvent.type(urlInput, 'https://newsite.com');
+      fireEvent.change(urlInput, { target: { value: 'https://newsite.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
 
-      const addButton = screen.getByRole('button', { name: /add site/i });
-      fireEvent.click(addButton);
+      fireEvent.click(addSite);
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
 
-      await waitFor(() => {
-        expect(screen.getByText('Permission denied. Cannot add custom site without permission.')).toBeInTheDocument();
-      });
+      expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+      expect(addSite).toHaveAccessibleName('Adding Site...');
+      expect(addSite).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(urlInput).not.toHaveAttribute('aria-invalid');
 
-      // The "adding" state should be reset via the finally block.
-      // Since permission denial returns early before the finally, let's check the button is usable.
-      // Actually, the code returns before setAdding(false) in the finally block runs for the
-      // permission denied path. Let me re-read the source... The finally block always runs.
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: /add site/i })).not.toBeDisabled();
-      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(screen.getByRole('alert')).toHaveTextContent('Permission denied. Cannot add custom site without permission.');
+      expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).not.toHaveAttribute('aria-disabled');
+      expect(addSite.querySelector('.animate-spin')).not.toBeInTheDocument();
+      expect(addSite).toHaveFocus();
+      for (const name of ['Cancel', 'Pick Element']) {
+        expect(screen.getByRole('button', { name })).not.toHaveAttribute('aria-disabled');
+      }
+    });
+
+    it('Chrome grants: the site is added and the form closes as soon as it is done, not held', async () => {
+      vi.useFakeTimers();
+      const { props } = renderForm();
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      expect(props.onAddCustomSite).toHaveBeenCalledWith({ hostname: 'newsite.com', displayName: 'newsite.com', enabled: true });
+      expect(props.onCancel).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refusal before Chrome is asked (a site already added) shows at once, Add Site never busy', () => {
+      vi.useFakeTimers();
+      renderForm({ siteConfigs: { 'example.com': { name: 'Example' } } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://example.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+
+      fireEvent.click(addSite);
+
+      expect(screen.getByRole('alert')).toHaveTextContent('This site is already added');
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).not.toHaveAttribute('aria-disabled');
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
     });
   });
 
