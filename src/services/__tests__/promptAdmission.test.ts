@@ -10,7 +10,9 @@ import {
   admitNew,
   admitRestored,
   matchStoredCategory,
+  PROMPT_LIMITS,
   planCategoryMerge,
+  readmitCategoryName,
   readPrompts,
   recordUse,
   repointPrompt,
@@ -686,6 +688,39 @@ describe('matchStoredCategory (a restored Prompt takes the stored spelling of it
     expect(matchStoredCategory('Play', stored)).toBe('Play');
     expect(matchStoredCategory('   ', stored)).toBe('   ');
     expect(matchStoredCategory('work', undefined)).toBe('work');
+  });
+});
+
+// My-Prompt-Manager-1d9p: the upgrade pass keeps a stored name, cleaned, or merges its Category into
+// the default Category when cleaning empties the name; the Undo gives back the name the pass keeps and
+// refuses the one it merges away
+describe('readmitCategoryName (the Undo of a deleted Category admits its name as the upgrade pass admits a stored one)', () => {
+  const uncategorized = { id: 'default', name: DEFAULT_CATEGORY };
+  const overLimit = 'L'.repeat(PROMPT_LIMITS.category + 1);
+
+  it.each([
+    ['"" (which admit() refuses)', '', ''],
+    ['a name over the limit (which admit() refuses)', overLimit, overLimit],
+    ['a name over the limit with spaces and a Hidden character around it', ` ${overLimit}\u{200B} `, overLimit],
+    ['an admitted name', 'Work', 'Work'],
+    ['a name with spaces and a Hidden character around it', ' Work\u{200B} ', 'Work']
+  ])('gives back %s as the upgrade pass keeps it', (_, name, kept) => {
+    expect(scrubStoredCategories([uncategorized, { id: 'c1', name }]).entries).toEqual([uncategorized, { id: 'c1', name: kept }]);
+
+    expect(readmitCategoryName(name)).toEqual({ ok: true, text: kept });
+  });
+
+  it.each([
+    ['a space', ' '],
+    ['a zero-width space', '\u{200B}'],
+    ['spaces around a zero-width space', ' \u{200B} ']
+  ])('refuses a name of only %s, as admit() does, whose Category the upgrade pass merges into the default Category', (_, name) => {
+    const pass = scrubStoredCategories([uncategorized, { id: 'c1', name }]);
+    expect(pass.entries).toEqual([uncategorized]);
+    expect(pass.renames.get(name)).toBe(DEFAULT_CATEGORY);
+
+    expect(readmitCategoryName(name)).toEqual(admit({ category: name }));
+    expect(readmitCategoryName(name)).toMatchObject({ ok: false, errors: { category: { reason: 'empty', message: 'Category name is required' } } });
   });
 });
 

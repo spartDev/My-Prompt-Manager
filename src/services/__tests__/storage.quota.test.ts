@@ -694,6 +694,37 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect((await stored()).prompts).toEqual([]);
     });
 
+    // My-Prompt-Manager-grx9: nor is what the deletion added to a Prompt moved meanwhile to another
+    // Category, from another window: Uncategorized over the deleted Category's name, as Chrome writes both
+    // (中 takes 3 bytes), and the 5 bytes the deletion's later time adds here, so 18 bytes less the name's.
+    // Over a name of 18 bytes the Undo adds what the deletion freed, and over a longer one, less
+    it.each([
+      ['W', 17],
+      ['中', 15],
+      ['Eighteen-byte name', 0],
+      ['Research and writing', -2]
+    ])('puts back a deleted Category %s whose Prompt was moved elsewhere meanwhile, what the deletion added to that Prompt staying (%i bytes)', async (name, added) => {
+      const research: Category = { id: 'research', name };
+      expect(added).toBe(DEFAULT_CATEGORY.length - (storedSize(name) - '""'.length) + LATER_OVER_BUILT);
+      await chrome.storage.local.set({
+        prompts: [buildPrompt({ id: 'moved', title: 'Moved', category: research.name })],
+        categories: [defaultCategory, research, { id: 'notes', name: 'Notes' }]
+      });
+      vi.setSystemTime(LATER);
+      const beforeDeletion = await storedBytes();
+      const deleted: DeletedCategory = await storage.deleteCategory('research');
+      const freed = beforeDeletion - (await storedBytes());
+      vi.setSystemTime(LATER + 1);
+      await storage.updatePrompt('moved', { category: 'Notes' });
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.restoreCategory(deleted)).resolves.toEqual(research);
+
+      expect((await storedBytes()) - before).toBe(freed + added);
+      expect((await stored()).prompts).toMatchObject([{ id: 'moved', category: 'Notes', updatedAt: LATER + 1 }]);
+    });
+
     it('deletes a Category whose Prompts, moving to the default Category, add more bytes than the Category frees', async () => {
       // Work, 4 characters: each of its twenty Prompts takes Uncategorized, 9 bytes longer
       const prompts = Array.from({ length: 20 }, (_, i) => buildPrompt({ id: `work-${String(i)}`, title: `Work ${String(i)}`, category: 'Work' }));
@@ -783,9 +814,9 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect((await storedBytes()) - before).toBe(added);
     });
 
-    // My-Prompt-Manager-pdru: from 2^53 a double holds only even counts, so a use adds 2 or nothing, and
-    // from 2^54, where it holds only multiples of 4, nothing. The counts are literals: count + 1 in the
-    // test would round as the code does
+    // My-Prompt-Manager-pdru: from 2^53 a double holds only even counts, so a use raises the count by 2 or
+    // leaves it as it is, and from 2^54, where it holds only multiples of 4, leaves it as it is. The counts
+    // are literals: count + 1 in the test would round as the code does
     it.each([
       [9_007_199_254_740_992, 9_007_199_254_740_992],
       [9_007_199_254_740_994, 9_007_199_254_740_996],
