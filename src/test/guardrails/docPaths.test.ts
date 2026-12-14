@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -44,9 +44,72 @@ const REPOSITORY_FOLDERS = new Set(
 
 const withoutSlash = (route: string): string => path.posix.normalize(route).replace(/\/$/, '');
 
-/** A file or a folder the repository has */
-const inRepository = (file: string): boolean =>
-  REPOSITORY_FILE_SET.has(withoutSlash(file)) || REPOSITORY_FOLDERS.has(withoutSlash(file));
+/**
+ * A path that names a set of files (My-Prompt-Manager-k221): a glob, whose * stands for any part of one
+ * name and ** for any folders (docs/adr/ADR-*.md, .claude/skills/*, src/**), or a brace of alternatives
+ * (scripts/check-{deps,audit}.mjs)
+ */
+const isSet = (route: string): boolean => /[*{]/.test(route);
+
+const BRACE = /\{([^{},]*(?:,[^{},]*)+)\}/;
+
+/** The paths a brace stands for: scripts/check-{deps,audit}.mjs gives scripts/check-deps.mjs and scripts/check-audit.mjs */
+function alternativesOf(route: string): string[] {
+  const brace = BRACE.exec(route);
+  if (brace === null) {
+    return [route];
+  }
+  const before = route.slice(0, brace.index);
+  const after = route.slice(brace.index + brace[0].length);
+  return brace[1].split(',').flatMap((alternative) => alternativesOf(`${before}${alternative}${after}`));
+}
+
+const escaped = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+
+/**
+ * A glob as a pattern of a whole path: * stands for any part of one name, ** for anything, and ** with
+ * its slash for any folders, none included
+ */
+function globPattern(glob: string): RegExp {
+  const parts = glob.split(/(\*\*\/|\*\*|\*)/).map((part) => {
+    switch (part) {
+      case '**/':
+        return '(?:.*/)?';
+      case '**':
+        return '.*';
+      case '*':
+        return '[^/]*';
+      default:
+        return escaped(part);
+    }
+  });
+  return new RegExp(`^${parts.join('')}$`);
+}
+
+/**
+ * What the repository has that a path with no brace names: the path itself, or the files and the
+ * folders, written with their slash, that a glob matches; a glob written with a trailing slash matches
+ * folders only
+ */
+function matchesOf(alternative: string): string[] {
+  if (!alternative.includes('*')) {
+    const found = REPOSITORY_FILE_SET.has(withoutSlash(alternative)) || REPOSITORY_FOLDERS.has(withoutSlash(alternative));
+    return found ? [alternative] : [];
+  }
+  const pattern = globPattern(withoutSlash(alternative));
+  const folders = [...REPOSITORY_FOLDERS].filter((folder) => pattern.test(folder)).map((folder) => `${folder}/`);
+  return alternative.endsWith('/') ? folders : [...REPOSITORY_FILES.filter((file) => pattern.test(file)), ...folders];
+}
+
+/**
+ * A file or a folder the repository has. A brace outside a glob names each of its alternatives, and
+ * each must be there (public/icons/icon-{16,32,48,128}.png); in a glob, a brace only widens what the *
+ * matches, so the set needs one file or folder in all (the *.{test,spec}.{ts,tsx} of src/**)
+ */
+function inRepository(file: string): boolean {
+  const found = (alternative: string): boolean => matchesOf(alternative).length > 0;
+  return file.includes('*') ? alternativesOf(file).some(found) : alternativesOf(file).every(found);
+}
 
 const isFolder = (route: string): boolean => REPOSITORY_FOLDERS.has(withoutSlash(route));
 
@@ -57,13 +120,15 @@ const filesIn = (folder: string): string[] =>
 /**
  * The agent docs cite source files by path instead of copying the code (My-Prompt-Manager-uxu.3,
  * xds.4). A path that no longer exists sends an agent nowhere, so every path under a folder of the
- * repository root (src/, docs/, public/, .serena/…) cited by a routing file, or by a doc a routing
- * file routes to, must exist. The list of docs is read from the routing files themselves
- * (My-Prompt-Manager-zgcb): a new route is checked with no edit here. The routed docs are the docs/
- * paths the routing files name, the other .md files they name by a path from the root or, outside
- * the skills, alone at the root (CONTEXT.md), and the files a skill links in its own folder
- * (My-Prompt-Manager-q9p6, ewx9). README.md, which agents are sent to, is checked as well. Paths
- * from the repository root, as the repository has them.
+ * repository root (src/, docs/, public/, .serena/…) and every file of the root (playwright.config.ts)
+ * cited by a routing file, or by a doc a routing file routes to, must exist. A set of files must match:
+ * a brace outside a glob, one file or folder for each of its alternatives; a glob, read in code only
+ * and braces in it included, one in all. The list of docs is read from the
+ * routing files themselves (My-Prompt-Manager-zgcb): a new route is checked with no edit here. The
+ * routed docs are the docs/ paths the routing files name, the other .md files they name by a path
+ * from the root or, outside the skills, alone at the root (CONTEXT.md), and the files a skill links
+ * in its own folder (My-Prompt-Manager-q9p6, ewx9). README.md, which agents are sent to, is checked
+ * as well. Paths from the repository root, as the repository has them.
  */
 
 const isMarkdown = (file: string): boolean => /\.md$/i.test(file);
@@ -100,22 +165,126 @@ const HTML_TAGS = 'br|p|b|i|em|strong|code|kbd|sub|sup|span|details|summary|img|
 const SLOT = String.raw`<(?!(?:${HTML_TAGS})>)\w+>`;
 
 /**
+ * A brace of alternatives, {16,32} or {deps,audit}, kept in the path as written: one comma at least,
+ * and nothing but letters, digits, _, ., / and - in its alternatives
+ */
+const BRACE_SET = String.raw`\{[\w./-]*(?:,[\w./-]*)+\}`;
+
+/**
+ * In code, the * of a glob as well (My-Prompt-Manager-k221). In prose a path ends at its first *, as
+ * main's reader did, since emphasis may close there: **read docs/TESTING.md.** cites docs/TESTING.md.
+ */
+const GLOB_SET = String.raw`\*|${BRACE_SET}`;
+
+/** A pattern for the paths of prose, which hold no *, and one for those of code, which may */
+interface PathPattern {
+  prose: RegExp;
+  code: RegExp;
+}
+
+/** What follows a folder of the root in a path, and how the path ends, with the sets that part allows */
+const pathBody = (set: string): string => String.raw`(?:[\w./-]|${SLOT}|${set})*(?:[\w/]|${SLOT}|${set})`;
+
+/**
+ * A fenced code block: a command or a sample, which a shell runs from the repository root, so the
+ * ./CHANGELOG.md of a release snippet is no doc of the skill. Its docs/ routes are still read, by
+ * routesOf, and the paths in it are still cited.
+ */
+const FENCED_CODE = /^[ \t]*(([`~])\2{2,})[^\n]*\n[\s\S]*?^[ \t]*\1\2*[ \t]*$/gm;
+
+/** A code span: a run of backticks, and the same run closing it within the paragraph */
+const CODE_SPAN = /(?<!`)(?<ticks>`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\k<ticks>(?!`)/;
+
+/** The code of a doc: its fenced blocks, then its code spans */
+const CODE = new RegExp(`${FENCED_CODE.source}|${CODE_SPAN.source}`, 'gm');
+
+/**
  * A path from the repository root: not the end of a folder of another name, such as foo/src/ or
  * $ROOT/src/, nor a path under the home folder: ~/, $HOME/, ${HOME}/ or "$HOME"/. Any other ${…}/ or
  * "$…"/ before it is read as the root, as in chrome-extension://${extensionId}/src/sidepanel.html.
+ * Underscores that open emphasis, as in _src/a.ts_, are no name before it; foundIn keeps the path only
+ * if the same underscores close it.
  */
-const FROM_ROOT = String.raw`(?<![\w$-])(?<![~\w$-]/)(?<!\$\{HOME\}/)(?<!"\$HOME"/)`;
+const FROM_ROOT = String.raw`(?:(?<![\w$-])|(?<=(?<![\w$-])_{1,3}))(?<![~\w$-]/)(?<!\$\{HOME\}/)(?<!"\$HOME"/)`;
+
+/** How many underscores come in a row right before index in text */
+function underscoresBefore(text: string, index: number): number {
+  let length = 0;
+  while (text[index - length - 1] === '_') {
+    length += 1;
+  }
+  return length;
+}
+
+/** How many underscores come in a row from index in text */
+function underscoresFrom(text: string, index: number): number {
+  let length = 0;
+  while (text[index + length] === '_') {
+    length += 1;
+  }
+  return length;
+}
+
+/** Whether index falls in one of the ranges, which come in order and do not overlap */
+function isWithin(ranges: [number, number][], index: number): boolean {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const [start, end] = ranges[middle];
+    if (index < start) {
+      high = middle - 1;
+    } else if (index >= end) {
+      low = middle + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * What a pattern finds in a doc, as written, in text order: in its prose, paths that hold no *, and in
+ * its code, paths that may. No path runs from one into the other, since neither a backtick nor a line
+ * break is part of a path. In prose, a path in underscores (_src/a.ts_) is read without the ones that
+ * close it, as many as open it, and without a . or - before them, as at the end of a sentence; a path
+ * after underscores that close nothing, as in _docs/notes.md, is the end of another name and is not
+ * read. In code, an underscore is part of a name, so a path right after one is not read either.
+ */
+function foundIn(markdown: string, pattern: PathPattern): string[] {
+  const code = [...markdown.matchAll(CODE)].map((block): [number, number] => [block.index, block.index + block[0].length]);
+  const inProse = [...markdown.matchAll(pattern.prose)].filter((match) => !isWithin(code, match.index));
+  const inCode = [...markdown.matchAll(pattern.code)].filter((match) => isWithin(code, match.index));
+  return [...inProse, ...inCode]
+    .sort((first, second) => first.index - second.index)
+    .flatMap((match) => {
+      const found = match[0];
+      if (markdown[match.index - 1] !== '_') {
+        return [found];
+      }
+      if (isWithin(code, match.index)) {
+        return [];
+      }
+      const inside = underscoresBefore(found, found.length);
+      const closing = inside > 0 ? inside : underscoresFrom(markdown, match.index + found.length);
+      return closing === underscoresBefore(markdown, match.index) ? [found.slice(0, found.length - inside).replace(/[.-]+$/, '')] : [];
+    });
+}
 
 /**
  * docs/TESTING.md, docs/adr/ (a folder: every .md in it), ../../../docs/RELEASE_WORKFLOW.md (a link
  * from a skill, the repository's docs/ all the same), docs/plans/<ticket>-plan.md (kept whole, a
- * placeholder); not docs/ alone, which names the folder and no doc, nor a folder of another name that
- * ends in docs, such as tests/e2e/docs/
+ * placeholder), docs/adr/ADR-*.md and docs/{TESTING,COMPONENTS}.md (kept whole, a set of docs); not
+ * docs/ alone, which names the folder and no doc, nor a set whose first * comes right after docs/
+ * (docs/*.md, docs/**), which spans the whole folder as docs/ alone does, archived docs included, nor
+ * a folder of another name that ends in docs, such as tests/e2e/docs/
  */
-const ROUTE = new RegExp(String.raw`${FROM_ROOT}docs/(?:[\w./-]|${SLOT})*(?:[\w/]|${SLOT})`, 'g');
+const routePattern = (set: string): RegExp => new RegExp(String.raw`${FROM_ROOT}docs/(?!\*)${pathBody(set)}`, 'g');
+
+const ROUTE: PathPattern = { prose: routePattern(BRACE_SET), code: routePattern(GLOB_SET) };
 
 function routesOf(markdown: string): string[] {
-  return [...new Set(markdown.match(ROUTE) ?? [])].filter((route) => !isPlaceholder(route));
+  return [...new Set(foundIn(markdown, ROUTE))].filter((route) => route !== 'docs/' && !isPlaceholder(route));
 }
 
 /** The folder a route names, with its trailing slash, whether or not the route was written with it */
@@ -130,22 +299,23 @@ function folderOf(route: string): string | undefined {
  * The docs a route names: the .md files the repository has in a folder, or the .md file itself,
  * NOTES.MD included. A folder the repository does not have, and a route with no extension that names
  * no folder, stay, so that their "exists" case fails; a route to another kind of file, such as an
- * image, names no doc.
+ * image, names no doc. A set names each .md file it matches and the docs of each folder it matches,
+ * and stays as written when one of its alternatives matches nothing.
  */
 function docsOf(route: string): string[] {
+  if (isSet(route)) {
+    if (!inRepository(route)) {
+      return [route];
+    }
+    const matches = alternativesOf(route).flatMap(matchesOf);
+    return [...new Set(matches.flatMap((match) => (isFolder(match) ? docsOf(match) : [match].filter(isMarkdown))))];
+  }
   const folder = folderOf(route);
   if (folder !== undefined) {
     return isFolder(folder) ? filesIn(folder).filter(isMarkdown) : [folder];
   }
   return isMarkdown(route) || path.extname(route) === '' ? [route] : [];
 }
-
-/**
- * A fenced code block: a command or a sample, which a shell runs from the repository root, so the
- * ./CHANGELOG.md of a release snippet is no doc of the skill. Its docs/ routes are still read, by
- * routesOf, and the paths in it are still cited.
- */
-const FENCED_CODE = /^[ \t]*(([`~])\2{2,})[^\n]*\n[\s\S]*?^[ \t]*\1\2*[ \t]*$/gm;
 
 /** One name in a path: agent-brief, agent.brief, <ticket>-plan */
 const NAME = String.raw`(?:[\w-]|${SLOT})+(?:\.(?:[\w-]|${SLOT})+)*`;
@@ -256,14 +426,16 @@ const ROUTED_DOCS = [...new Set(ROUTING_FILES.flatMap((file) => docsRoutedBy(fil
 /**
  * CODING_STANDARDS.md and the docs it routes to by name each cite at least one path, so a regex that
  * stopped matching cannot pass the check below unseen. The docs of a routed folder (the ADRs, even
- * one also named alone), and those only AGENTS.md, a skill or an agent's brief routes to, may cite
- * none.
+ * one also named alone) or of a set (docs/adr/ADR-*.md), and those only AGENTS.md, a skill or an
+ * agent's brief routes to, may cite none.
  */
 const STANDARDS_ROUTES = routesOf(read('CODING_STANDARDS.md'));
 const ROUTED_FOLDERS = ROUTES.map(folderOf).filter((folder) => folder !== undefined);
 const CITING_DOCS = [
   'CODING_STANDARDS.md',
-  ...STANDARDS_ROUTES.filter((route) => isMarkdown(route) && !ROUTED_FOLDERS.some((folder) => route.startsWith(folder)))
+  ...STANDARDS_ROUTES.filter(
+    (route) => isMarkdown(route) && !isSet(route) && !ROUTED_FOLDERS.some((folder) => route.startsWith(folder))
+  )
 ];
 
 /**
@@ -285,6 +457,16 @@ const DOCS = docsToCheck(ROUTED_DOCS);
 const ROOT_FOLDERS = ['.agents', '.beads', '.claude', '.github', '.husky', '.kiro', '.serena', 'biome-plugins', 'docs', 'public', 'scripts', 'src', 'store-assets', 'tests'];
 
 /**
+ * The files at the repository root, which a doc cites by their name alone (My-Prompt-Manager-lhnj):
+ * `playwright.config.ts`, [the license](LICENSE), ./package.json. Written out as ROOT_FOLDERS is, and
+ * for the same reason: a file renamed or deleted keeps its old name here, so that a doc that still
+ * cites it fails; a case checks that the list names every file the root has. Only these names are
+ * read, letter for letter, so a word of prose with a dot (e.g., v1.9.0, Node.js) is never a file of
+ * the root, and a file of the root that git ignores (.env) is not checked.
+ */
+const ROOT_FILES = ['.gitattributes', '.gitignore', '.npmrc', '.nvmrc', 'AGENTS.md', 'CHANGELOG.md', 'CLAUDE.md', 'CODING_STANDARDS.md', 'CONTEXT.md', 'LICENSE', 'README.md', 'biome.json', 'chrome-web-store-listing.md', 'manifest.json', 'package-extension.cjs', 'package-lock.json', 'package.json', 'playwright.config.ts', 'postcss.config.js', 'privacy-policy-short.md', 'privacy-policy.md', 'renovate.json', 'tailwind.config.js', 'tsconfig.json', 'tsconfig.node.json', 'vite.config.ts', 'vitest.config.ts'];
+
+/**
  * src/services/storage.ts, ../tests/e2e/pages/ (a link from docs/), src/hooks/useNow.ts:10 (the line
  * is dropped), .claude/skills/design-system/SKILL.md, .github/workflows/release.yml,
  * scripts/pr-review.sh of `scripts/pr-review.sh reply` (a command: its arguments are dropped),
@@ -292,25 +474,39 @@ const ROOT_FOLDERS = ['.agents', '.beads', '.claude', '.github', '.husky', '.kir
  * docs/PR_COVERAGE_REPORTING.md,
  * src/sidepanel.html of chrome-extension://${extensionId}/src/sidepanel.html,
  * tests/e2e/codex-repro-<id>.spec.ts (a <placeholder> segment is kept, so that isPlaceholder sees
- * it); not a folder of another name that ends in src or scripts, such as foo/src/ or the
+ * it), scripts/check-{deps,audit}.mjs and, in code, .github/workflows/*.yml (a set, kept whole); and a
+ * file of rootFiles by its name alone, bare or after ./ or ../ (playwright.config.ts, ./package.json,
+ * ../tailwind.config.js), but not the end of another name or path (e2e.tsconfig.json,
+ * tests/e2e/README.md, LICENSE-MIT); the underscores that may follow it close an emphasis, which
+ * foundIn checks. Not a folder of another name that ends in src or scripts, such as foo/src/ or the
  * .claude/skills/dev-workflow/scripts/ of a skill, cited whole from .claude/, nor the .claude/ of ~/,
  * $HOME/, ${HOME}/ or "$HOME"/, which is not the repository's. Every one is from the repository root,
  * in a skill too: its scripts/launch.sh, ./scripts/launch.sh or ./scripts/notes/ is the root's
  * scripts/, so a skill names a file or a folder of its own scripts/ folder, a .md included, by its
  * whole path (My-Prompt-Manager-y5gg, 2lby).
  */
-const CITED_PATH = new RegExp(
-  String.raw`${FROM_ROOT}(?:${ROOT_FOLDERS.map((folder) => folder.replaceAll('.', String.raw`\.`)).join('|')})/(?:(?:[\w./-]|${SLOT})*(?:[\w/]|${SLOT}))?`,
-  'g'
-);
+function citedPathPattern(rootFiles: string[]): PathPattern {
+  const folders = ROOT_FOLDERS.map(escaped).join('|');
+  const rootFile = String.raw`(?<!\.)(?:${rootFiles.map(escaped).join('|')})(?=_*(?![\w/-]|\.[\w<]))`;
+  const pattern = (set: string): RegExp => {
+    const underFolder = String.raw`(?:${folders})/(?:${pathBody(set)})?`;
+    return new RegExp(String.raw`${FROM_ROOT}(?:${rootFiles.length > 0 ? `${underFolder}|${rootFile}` : underFolder})`, 'g');
+  };
+  return { prose: pattern(BRACE_SET), code: pattern(GLOB_SET) };
+}
 
-function citedPaths(markdown: string): string[] {
-  return [...new Set(markdown.match(CITED_PATH) ?? [])];
+const CITED_PATH = citedPathPattern(ROOT_FILES);
+
+/** The paths under a folder of the root alone, for a case that names no file of the root */
+const FOLDER_PATHS = citedPathPattern([]);
+
+function citedPaths(markdown: string, citedPath = CITED_PATH): string[] {
+  return [...new Set(foundIn(markdown, citedPath))];
 }
 
 /** The paths a doc cites that the repository does not have, from the root; a placeholder is skipped */
-function missingPathsOf(markdown: string): string[] {
-  return citedPaths(markdown).filter((file) => !isPlaceholder(file) && !inRepository(file));
+function missingPathsOf(markdown: string, citedPath = CITED_PATH): string[] {
+  return citedPaths(markdown, citedPath).filter((file) => !isPlaceholder(file) && !inRepository(file));
 }
 
 describe('Paths cited by the agent docs', () => {
@@ -368,7 +564,7 @@ describe('Paths cited by the agent docs', () => {
       'tests/e2e/README.md',
       '.claude/skills/x/brief.md'
     ]);
-    expect(citedPaths(skill)).toEqual(['docs/TESTING.md', 'tests/e2e/README.md', '.claude/skills/x/brief.md', 'docs/RELEASE_WORKFLOW.md']);
+    expect(citedPaths(skill, FOLDER_PATHS)).toEqual(['docs/TESTING.md', 'tests/e2e/README.md', '.claude/skills/x/brief.md', 'docs/RELEASE_WORKFLOW.md']);
     expect(skillDocsOf('tests/e2e', 'see README.md')).toEqual(['tests/e2e/README.md']);
     expect(ROUTED_DOCS).toEqual(
       expect.arrayContaining([
@@ -411,8 +607,8 @@ describe('Paths cited by the agent docs', () => {
     expect(skillDocsOf('.claude/skills/release', skill)).toEqual([]);
     expect(rootDocsOf(skill)).toEqual([]);
     expect(routesOf(skill)).toEqual(['docs/TESTING.md']);
-    expect(citedPaths(skill)).toEqual(['docs/plans/<ticket>-plan.md', 'docs/TESTING.md', 'src/x.ts', 'scripts/x.sh']);
-    expect(missingPathsOf(skill)).toEqual(['src/x.ts', 'scripts/x.sh']);
+    expect(citedPaths(skill, FOLDER_PATHS)).toEqual(['docs/plans/<ticket>-plan.md', 'docs/TESTING.md', 'src/x.ts', 'scripts/x.sh']);
+    expect(missingPathsOf(skill, FOLDER_PATHS)).toEqual(['src/x.ts', 'scripts/x.sh']);
   });
 
   it('tells an HTML tag from a placeholder by its name, wherever it is glued', () => {
@@ -500,6 +696,117 @@ describe('Paths cited by the agent docs', () => {
       'docs/images/gone.png'
     ]);
     expect(missingPathsOf(doc)).toEqual(['public/gone.png', '.serena/gone.md', 'docs/images/gone.png']);
+  });
+
+  it('reads a file of the root by its name alone, and no word of prose with a dot', () => {
+    const rootFiles = citedPathPattern(['playwright.config.ts', 'privacy-policy.md', 'LICENSE', 'tailwind.config.js', 'package.json', 'tsconfig.json', 'tsconfig.node.json', 'README.md']);
+    const doc = 'The config is `playwright.config.ts`, the [policy](privacy-policy.md#permissions), [the license](LICENSE), [the focus classes](../tailwind.config.js), `./package.json`, tsconfig.node.json:3 and tests/e2e/README.md; not e.g. v1.9.0 of Node.js, .env, ~/package.json, $HOME/.npmrc, e2e.tsconfig.json, LICENSE-MIT, README.md.bak nor privacy-policy-long.md.';
+
+    expect(citedPaths(doc, rootFiles)).toEqual([
+      'playwright.config.ts',
+      'privacy-policy.md',
+      'LICENSE',
+      'tailwind.config.js',
+      'package.json',
+      'tsconfig.node.json',
+      'tests/e2e/README.md'
+    ]);
+    expect(citedPaths(doc, FOLDER_PATHS)).toEqual(['tests/e2e/README.md']);
+  });
+
+  it('names a file of the root that the list has and the repository does not, as after a rename', () => {
+    const doc = 'The config is `gone.config.ts`.';
+
+    expect(missingPathsOf(doc)).toEqual([]);
+    expect(missingPathsOf(doc, citedPathPattern([...ROOT_FILES, 'gone.config.ts']))).toEqual(['gone.config.ts']);
+  });
+
+  it('lists every file the repository has at its root', () => {
+    // A worktree's node_modules, a link to the main checkout's folder, is no file
+    const rootFiles = REPOSITORY_FILES.filter((file) => !file.includes('/') && statSync(path.join(ROOT, file)).isFile());
+
+    expect(rootFiles.filter((file) => !ROOT_FILES.includes(file))).toEqual([]);
+  });
+
+  it('reads a glob or a brace path as written, and names it when one of its alternatives matches nothing', () => {
+    const doc = 'The icons are `public/icons/icon-*.png`, or public/icons/icon-{16,32,48,128}.png; the ADRs `docs/adr/ADR-*.md`, the skills `.claude/skills/*/SKILL.md`, the tests `src/**/*.test.ts`, the folders `.claude/*/` and scripts/check-deps.{mjs,d.mts}; not `public/icons/logo-*.png` nor scripts/check-{deps,audit}.mjs.';
+
+    expect(citedPaths(doc)).toEqual([
+      'public/icons/icon-*.png',
+      'public/icons/icon-{16,32,48,128}.png',
+      'docs/adr/ADR-*.md',
+      '.claude/skills/*/SKILL.md',
+      'src/**/*.test.ts',
+      '.claude/*/',
+      'scripts/check-deps.{mjs,d.mts}',
+      'public/icons/logo-*.png',
+      'scripts/check-{deps,audit}.mjs'
+    ]);
+    expect(missingPathsOf(doc)).toEqual(['public/icons/logo-*.png', 'scripts/check-{deps,audit}.mjs']);
+  });
+
+  it('follows a glob or a brace route to the docs it matches, and keeps one that matches none as written', () => {
+    expect(routesOf('Read `docs/adr/ADR-*.md`, docs/{TESTING,COMPONENTS}.md and `docs/adr/GONE-*.md`.')).toEqual([
+      'docs/adr/ADR-*.md',
+      'docs/{TESTING,COMPONENTS}.md',
+      'docs/adr/GONE-*.md'
+    ]);
+    expect(docsOf('docs/adr/ADR-*.md')).toContain('docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md');
+    expect(docsOf('docs/adr/ADR-*.md').every((doc) => doc.startsWith('docs/adr/ADR-'))).toBe(true);
+    expect(docsOf('docs/{TESTING,COMPONENTS}.md')).toEqual(['docs/TESTING.md', 'docs/COMPONENTS.md']);
+    expect(docsOf('docs/ad*/')).toEqual(docsOf('docs/adr/'));
+    expect(docsOf('.husky/*')).toEqual([]);
+    expect(docsOf('docs/adr/GONE-*.md')).toEqual(['docs/adr/GONE-*.md']);
+    expect(inRepository('docs/adr/GONE-*.md')).toBe(false);
+  });
+
+  it('routes no doc by a set whose first * comes right after docs/, as docs/ alone routes none, and still checks it', () => {
+    const skill = ['Grep `docs/*.md`, `docs/*/` and `docs/**` by hand, then read `docs/adr/ADR-*.md`.', '```bash', 'rg -n "Prompt" docs/**/*.md', '```'].join('\n');
+
+    expect(routesOf(skill)).toEqual(['docs/adr/ADR-*.md']);
+    expect(docsRoutedBy('.claude/skills/triage-beads/SKILL.md', skill)).toEqual(docsOf('docs/adr/ADR-*.md'));
+    expect(citedPaths(skill, FOLDER_PATHS)).toEqual(['docs/*.md', 'docs/*/', 'docs/**', 'docs/adr/ADR-*.md', 'docs/**/*.md']);
+    expect(missingPathsOf(skill, FOLDER_PATHS)).toEqual([]);
+  });
+
+  it('reads the * of a glob in a code span or a fenced block only, and ends a path of prose at its first *', () => {
+    const doc = ['Run `src/**/*.test.ts` and ``docs/adr/ADR-*.md``, then src/**/*.test.ts, **docs/**, *src/* and **docs/adr/**.', '```bash', 'rg -n "Prompt" docs/adr/*.md', '```'].join('\n');
+
+    expect(citedPaths(doc, FOLDER_PATHS)).toEqual(['src/**/*.test.ts', 'docs/adr/ADR-*.md', 'src/', 'docs/', 'docs/adr/', 'docs/adr/*.md']);
+    expect(routesOf(doc)).toEqual(['docs/adr/ADR-*.md', 'docs/adr/', 'docs/adr/*.md']);
+    expect(routesOf('**Before you write a test, read docs/TESTING.md.**')).toEqual(['docs/TESTING.md']);
+  });
+
+  it('reads a path of prose in underscores without the ones that close it, and none after underscores that close nothing or in code', () => {
+    const doc = 'Then _scripts/gone.sh_, __tests/gone.ts__, **_src/gone.ts_** and _docs/GONE.md_; my_src/x.ts, _docs/notes.md and `_src/x.ts_` name other files.';
+    const rootFiles = citedPathPattern(['package.json', 'LICENSE', 'README.md']);
+
+    expect(citedPaths(doc, FOLDER_PATHS)).toEqual(['scripts/gone.sh', 'tests/gone.ts', 'src/gone.ts', 'docs/GONE.md']);
+    expect(routesOf(doc)).toEqual(['docs/GONE.md']);
+    expect(missingPathsOf('Read _src/content/index.ts._ and __docs/TESTING.md.__', FOLDER_PATHS)).toEqual([]);
+    expect(routesOf('Read _src/content/index.ts._ and __docs/TESTING.md.__')).toEqual(['docs/TESTING.md']);
+    expect(citedPaths('See **package.json**, *LICENSE* and _README.md_; not _README.md nor my_LICENSE.', rootFiles)).toEqual(['package.json', 'LICENSE', 'README.md']);
+  });
+
+  it.each<{ line: string; missing: string[] }>([
+    { line: '**Before you write a test, read docs/TESTING.md.**', missing: [] },
+    { line: '_**src/components/PromptEditor.tsx**_', missing: [] },
+    { line: '*read src/content/index.ts.*', missing: [] },
+    { line: '**src/content/index.ts.**', missing: [] },
+    { line: '__*src/content/index.ts*__', missing: [] },
+    { line: '**Validate forms as src/components/PromptEditor.ts**', missing: ['src/components/PromptEditor.ts'] },
+    { line: '*edit src/components/PromptEditor.ts*', missing: ['src/components/PromptEditor.ts'] },
+    { line: '*src/components/PromptEditor.ts**', missing: ['src/components/PromptEditor.ts'] },
+    { line: 'src/components/PromptEditor.ts*', missing: ['src/components/PromptEditor.ts'] },
+    { line: '**src/content/index.ts and src/components/PromptEditor.ts**', missing: ['src/components/PromptEditor.ts'] }
+  ])('ends a path of prose at its first *, where emphasis may close: $line', ({ line, missing }) => {
+    expect(missingPathsOf(line, FOLDER_PATHS)).toEqual(missing);
+  });
+
+  it('needs each alternative of a brace outside a glob, and one file in all for a brace inside a glob', () => {
+    const doc = 'Vitest runs `src/**/*.{test,spec}.{ts,tsx}`, Biome `src/**/*.{ts,tsx,js,jsx}` and Playwright `tests/e2e/**/*.{spec,test}.ts`; the icons are public/icons/icon-{16,32,48,128}.png, not public/icons/icon-{16,64}.png nor `src/**/*.{mts,cts}`.';
+
+    expect(missingPathsOf(doc, FOLDER_PATHS)).toEqual(['public/icons/icon-{16,64}.png', 'src/**/*.{mts,cts}']);
   });
 
   it('lists every folder the repository has at its root, and checks no path under a folder of the root that git ignores', () => {
@@ -599,7 +906,7 @@ describe('Paths cited by the agent docs', () => {
     expect(citedPaths(read(doc)).length).toBeGreaterThan(0);
   });
 
-  it.each(DOCS)('every path under a folder of the root (src/, docs/, public/…) in %s exists', (doc) => {
+  it.each(DOCS)('every path under a folder of the root (src/, docs/, public/…) and every file of the root in %s exists', (doc) => {
     expect(missingPathsOf(read(doc))).toEqual([]);
   });
 });
