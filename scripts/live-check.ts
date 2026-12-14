@@ -1047,10 +1047,20 @@ export const extensionIdFrom = (bytes: Uint8Array): string =>
     .join('');
 
 /**
+ * A PEM wrapper as Chromium finds it around a manifest's key (Extension::ParsePEMKeyBytes): from
+ * -----BEGIN at the start to the first KEY----- after it, then from the last -----END on. The base64
+ * between them is the key
+ */
+const PEM_WRAPPED = /^-----BEGIN[\s\S]*?KEY-----([\s\S]*)-----END/;
+
+/** The bytes of a manifest's key, as Chromium reads them: base64, its PEM wrapper stripped first when it has one */
+const keyBytesOf = (key: string): Buffer => Buffer.from(PEM_WRAPPED.exec(key)?.[1] ?? key, 'base64');
+
+/**
  * The ID Chromium gives the build in dist when --load-extension loads it: from the manifest's key
- * when it has one, else from the folder's path as the system resolves it, as Chromium does: symbolic
- * links resolved, and each name in its case on disk where the file system ignores case (macOS), not
- * as typed. Throws, naming the folder, when it holds no build
+ * when it has one (keyBytesOf), else from the folder's path as the system resolves it, as Chromium
+ * does: symbolic links resolved, and each name in its case on disk where the file system ignores
+ * case (macOS), not as typed. Throws, naming the folder, when it holds no build
  */
 export function extensionIdOf(dist: string): string {
   const manifestPath = path.join(dist, 'manifest.json');
@@ -1058,7 +1068,7 @@ export function extensionIdOf(dist: string): string {
     throw new Error(`No build in ${dist}: run npm run build, then start the browser with it (docs/TESTING.md). Nothing checked.`);
   }
   const { key } = JSON.parse(readFileSync(manifestPath, 'utf8')) as { key?: unknown };
-  return extensionIdFrom(typeof key === 'string' ? Buffer.from(key, 'base64') : Buffer.from(realpathSync.native(dist)));
+  return extensionIdFrom(typeof key === 'string' ? keyBytesOf(key) : Buffer.from(realpathSync.native(dist)));
 }
 
 /** The browser the cases run in, and how the script lets go of it */

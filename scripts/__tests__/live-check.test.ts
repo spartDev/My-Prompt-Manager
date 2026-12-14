@@ -172,6 +172,22 @@ describe('extensionIdOf', () => {
     expect(extensionIdOf(build({ key }))).toBe(extensionIdFrom(Buffer.from('a public key')));
   });
 
+  // A throwaway RSA public key (its SubjectPublicKeyInfo, base64), made for this test, and the ID
+  // Chrome for Testing 158 gave an unpacked extension whose manifest held it as its key, bare and
+  // wrapped in PEM lines alike: Chromium strips the PEM header, footer and line breaks first
+  const KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAygVAWKQde4W6QCPCAbjJI86whxBOFTCCWSbEJZmurlNG16Cs5ycNSD5Ou/xfN1E/IQqF8KqH'
+    + '+xLsQwmxMdGg08u8s9XcVQSvZMDsOUXKxAlrH/DMS7jzCScz4yi+LS9lZn720kTWEaJ2j+RDzW8i6VzTvqs7OQFb7XmOueAcUhusgkn11lnKBe9ImOMCZZGW3OGu8xyG'
+    + 'cE7VH/3QKIkFFpcT2v0cVAgqLoXcND0+GWmAr8EDyWL7j2uAymrKXDPam6dWI72cJWeeALrLZffiiQLavz1S62efzABcdqL7ad7uk6YeM9f7h7aipLrpbMEuczEkbmQn'
+    + 'x0LwXAoN8++2AwIDAQAB';
+  const CHROMIUM_ID = 'ifabknjaajoobcgfbgnliljhgaahjnjc';
+
+  it.each([
+    ['bare', KEY],
+    ['wrapped in PEM lines', ['-----BEGIN PUBLIC KEY-----', ...(KEY.match(/.{1,64}/g) ?? []), '-----END PUBLIC KEY-----', ''].join('\n')]
+  ])('gives the ID Chromium gives a manifest\'s key %s', (_form, key) => {
+    expect(extensionIdOf(build({ key }))).toBe(CHROMIUM_ID);
+  });
+
   it('names the folder when it holds no build', () => {
     expect(() => extensionIdOf(folder)).toThrow(`No build in ${folder}: run npm run build, then start the browser with it`);
   });
