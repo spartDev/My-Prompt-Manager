@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { advisoriesOf, auditVerdict, WAIVERS, type Waiver } from '../audit.mjs';
+import { advisoriesOf, auditVerdict, WAIVERS } from '../audit.mjs';
 
 /** Shaped like `npm audit --json`: the vulnerable package carries the advisory, its dependents name it by string. */
 const advisory = (id: string, severity: string) => ({
@@ -14,7 +14,7 @@ const advisory = (id: string, severity: string) => ({
 type Vulnerability = { via: unknown[]; nodes?: string[] };
 const report = (vulnerabilities: Record<string, Vulnerability>) => ({ vulnerabilities });
 
-/** A fixture advisory, not a real one: the tests of the waivers do not depend on what `WAIVERS` holds. */
+/** A fixture advisory, not a real one: the tests of `auditVerdict` do not depend on what `WAIVERS` holds. */
 const ID = 'GHSA-test-redos';
 
 const GLOBBER = report({
@@ -132,34 +132,48 @@ describe('auditVerdict', () => {
   });
 });
 
+const WAIVER_KEYS = ['id', 'reason', 'until', 'devOnly'];
+
 /**
  * What is wrong with a waiver's shape. `auditVerdict` compares `until` to today as a string, so only a real
- * YYYY-MM-DD date expires on its day: '2027-2-17' sorts after '2027-12-31' and would waive all of 2027.
+ * YYYY-MM-DD date expires on its day: '2027-2-17' sorts after '2027-12-31' and would waive all of 2027. A key
+ * `auditVerdict` does not read is refused too: `devonly: true` leaves `devOnly` unset, so the waiver also covers
+ * the advisory where it reaches a runtime dependency. Typecheck sees neither: it reads `audit.d.mts`, not `WAIVERS`.
  */
-const problemsOf = (waiver: Waiver): string[] => {
+const problemsOf = (waiver: Record<string, unknown>): string[] => {
+  const { id, reason, until, devOnly } = waiver;
+  const name = String(id);
   const problems: string[] = [];
-  if (!/^GHSA(-[0-9a-z]{4}){3}$/.test(waiver.id)) {
-    problems.push(`id ${waiver.id} is not a GHSA id`);
+  if (typeof id !== 'string' || !/^GHSA(-[0-9a-z]{4}){3}$/.test(id)) {
+    problems.push(`id ${name} is not a GHSA id`);
   }
-  if (typeof waiver.reason !== 'string' || waiver.reason.trim() === '') {
-    problems.push(`${waiver.id} gives no reason`);
+  if (typeof reason !== 'string' || reason.trim() === '') {
+    problems.push(`${name} gives no reason`);
   }
-  const day = new Date(`${waiver.until}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(waiver.until) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== waiver.until) {
-    problems.push(`${waiver.id} until ${waiver.until} is not a YYYY-MM-DD date`);
+  const day = new Date(`${String(until)}T00:00:00Z`);
+  if (
+    typeof until !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(until) ||
+    Number.isNaN(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== until
+  ) {
+    problems.push(`${name} until ${String(until)} is not a YYYY-MM-DD date`);
   }
-  if (waiver.devOnly !== undefined && typeof waiver.devOnly !== 'boolean') {
-    problems.push(`${waiver.id} devOnly is not a boolean`);
+  if (devOnly !== undefined && typeof devOnly !== 'boolean') {
+    problems.push(`${name} devOnly is not a boolean`);
+  }
+  for (const key of Object.keys(waiver).filter((key) => !WAIVER_KEYS.includes(key))) {
+    problems.push(`${name} has the key ${key}, which the audit does not read`);
   }
   return problems;
 };
 
 describe('WAIVERS', () => {
-  it('names each advisory by its GHSA id, with a reason and a YYYY-MM-DD until', () => {
+  it('names each advisory by its lowercase GHSA id, with a reason, a YYYY-MM-DD until, a boolean devOnly if any, and no other key', () => {
     expect(WAIVERS.flatMap(problemsOf)).toEqual([]);
   });
 
-  it('reads as malformed a waiver whose id, reason or until is not of that shape', () => {
+  it('reads as malformed a waiver whose id, reason, until or devOnly is not of that shape, or that has another key', () => {
     const good = { id: 'GHSA-aaaa-bbbb-cccc', reason: 'no patched release', until: '2027-02-17' };
 
     expect(problemsOf(good)).toEqual([]);
@@ -167,5 +181,9 @@ describe('WAIVERS', () => {
     expect(problemsOf({ ...good, until: '2027-02-30' })).toHaveLength(1);
     expect(problemsOf({ ...good, id: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc' })).toHaveLength(1);
     expect(problemsOf({ ...good, reason: ' ' })).toHaveLength(1);
+    expect(problemsOf({ ...good, id: 'GHSA-AAAA-BBBB-CCCC' })).toHaveLength(1);
+    expect(problemsOf({ ...good, devOnly: true })).toEqual([]);
+    expect(problemsOf({ ...good, devOnly: 'yes' })).toHaveLength(1);
+    expect(problemsOf({ ...good, devonly: true })).toHaveLength(1);
   });
 });
