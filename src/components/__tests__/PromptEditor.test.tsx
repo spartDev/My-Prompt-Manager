@@ -1,9 +1,10 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
+import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { formatCharacterCount } from '../../constants/validation';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import * as promptEncoder from '../../services/promptEncoder';
@@ -247,7 +248,10 @@ describe('PromptEditor - save', () => {
     await userEvent.type(content(), 'My Content');
     await userEvent.click(save());
 
-    expect(await screen.findByRole('button', { name: 'Saved' })).toBeDisabled();
+    // Saved does nothing when pressed, and keeps the keyboard until the editor closes (My-Prompt-Manager-9lfg)
+    const saved = await screen.findByRole('button', { name: 'Saved' });
+    expect(saved).toHaveAttribute('aria-disabled', 'true');
+    expect(saved).not.toBeDisabled();
     expect(props.onSubmit).toHaveBeenCalledWith({ title: 'My Title', content: 'My Content', category: 'Uncategorized' });
     expect(props.onClose).not.toHaveBeenCalled();
     await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); }, { timeout: MOTION.savedPause + 500 });
@@ -356,6 +360,235 @@ describe('PromptEditor - save', () => {
 
     expect(await screen.findByText(/Title is required/)).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+// My-Prompt-Manager-9lfg: while its save runs, the editor follows the Loading State of
+// docs/DESIGN_GUIDELINES.md, as the Category sheet does (f4r4, shn5): Save shows the spinner and
+// "Saving…", Cancel and the other buttons wait with it, aria-disabled and never disabled, and the
+// fields are read-only. Each keeps the keyboard at full strength, and a press or a key does nothing
+describe('PromptEditor while its save runs', () => {
+  // A save still held when its test ends: React entangles every later transition with a pending
+  // action, so a test that fails before it lets one go would hold the next tests' too
+  const unsettled = new Set<() => void>();
+
+  /** A save that ends when the test chooses */
+  const heldSave = () => {
+    let settle: () => void = () => undefined;
+    const onSubmit = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; unsettled.add(resolve); }));
+    return { onSubmit, resolve: () => { settle(); } };
+  };
+
+  // The decoder mocked by the Share code test, restored after it
+  let decodeSpy: { mockRestore: () => void } | null = null;
+
+  afterEach(() => {
+    unsettled.forEach((settle) => { settle(); });
+    unsettled.clear();
+    vi.useRealTimers();
+    decodeSpy?.mockRestore();
+    decodeSpy = null;
+  });
+
+  /** An opacity utility of any variant (opacity-60, disabled:opacity-50) on the element or a box around it in the editor */
+  const dimmedBy = (element: HTMLElement): string[] => {
+    const found: string[] = [];
+    for (let node: HTMLElement | null = element; node !== null; node = node.parentElement) {
+      found.push(...Array.from(node.classList).filter(name => /^([\w-]+:)*opacity-/.test(name)));
+    }
+    return found;
+  };
+
+  /** aria-disabled and never disabled, at full strength (no opacity), the busy cursor, and no hover or press change */
+  const expectWaiting = (element: HTMLElement): void => {
+    expect(element).toHaveAttribute('aria-disabled', 'true');
+    expect(element).not.toHaveAttribute('disabled');
+    expect(dimmedBy(element)).toEqual([]);
+    expect(element).toHaveClass('cursor-wait');
+    expect(element.className).not.toMatch(/(^|\s)(hover|active):/);
+  };
+
+  /** Read-only and never disabled, at full strength (no opacity on it or its box) */
+  const expectReadOnly = (field: HTMLElement): void => {
+    expect(field).toHaveAttribute('readonly');
+    expect(field).not.toBeDisabled();
+    expect(dimmedBy(field)).toEqual([]);
+  };
+
+  it('keeps the keyboard on Save while the save runs: the spinner and "Saving…", aria-disabled and never disabled, at full strength; Enter, a press or Cmd+S saves nothing more', async () => {
+    const held = heldSave();
+    renderEditor({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+
+    // A keyboard user on Save, Enter
+    const button = save();
+    act(() => { button.focus(); });
+    await userEvent.keyboard('{Enter}');
+
+    expect(await screen.findByRole('button', { name: 'Saving…' })).toBe(button);
+    expect(button).toHaveFocus();
+    expectWaiting(button);
+    const spinner = button.querySelector('.animate-spin');
+    expect(spinner).not.toBeNull();
+    expect(spinner).toHaveAttribute('aria-hidden', 'true');
+    // Busy, not unavailable: it keeps its full colors
+    expect(button).toHaveClass('bg-accent', 'text-on-accent');
+
+    await userEvent.keyboard('{Enter}');
+    act(() => { button.click(); });
+    await userEvent.keyboard('{Meta>}s{/Meta}');
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+    expect(button).toHaveFocus();
+
+    // Saved: still pressed in vain, the keyboard still on it until the editor closes
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBe(button);
+    expectWaiting(button);
+    expect(button.querySelector('.animate-spin')).toBeNull();
+    expect(button).toHaveFocus();
+    // The presses while it was busy were dropped, not queued behind the save: none saves once it has ended
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes Cancel and Delete prompt wait with Save, aria-disabled at full strength, the keyboard kept on them; Enter on them or Escape neither leaves nor asks', async () => {
+    const held = heldSave();
+    const { props } = renderEdit({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+
+    for (const name of ['Cancel', 'Delete prompt']) {
+      const button = screen.getByRole('button', { name });
+      expectWaiting(button);
+      expect(button.querySelector('.animate-spin')).toBeNull();
+      act(() => { button.focus(); });
+      await userEvent.keyboard('{Enter}');
+      expect(button).toHaveFocus();
+    }
+    await userEvent.keyboard('{Escape}');
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('makes the title and the text read-only, and the Category chips, New category and "Paste a Share code" wait, none disabled or dimmed, the keyboard kept in them; typing, an arrow or a press changes nothing', async () => {
+    const held = heldSave();
+    renderEditor({ onSubmit: held.onSubmit });
+    await userEvent.type(title(), 'Notes');
+    await userEvent.type(content(), 'Body');
+
+    // Cmd+S from the title: the title keeps the keyboard, read-only
+    await userEvent.click(title());
+    await userEvent.keyboard('{Meta>}s{/Meta}');
+    await screen.findByRole('button', { name: 'Saving…' });
+    expect(title()).toHaveFocus();
+    expectReadOnly(title());
+    await userEvent.keyboard('x');
+    expect(title()).toHaveValue('Notes');
+
+    expectReadOnly(content());
+    act(() => { content().focus(); });
+    await userEvent.keyboard('y');
+    expect(content()).toHaveValue('Body');
+    expect(content()).toHaveFocus();
+
+    expect(categoryGroup()).toHaveAttribute('aria-disabled', 'true');
+    for (const radio of within(categoryGroup()).getAllByRole('radio')) {
+      expectWaiting(radio);
+    }
+    act(() => { chip('Uncategorized').focus(); });
+    await userEvent.keyboard('{ArrowRight}');
+    expect(chip('Uncategorized')).toHaveFocus();
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    act(() => { chip('Work').click(); });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'false');
+
+    for (const name of ['New category', 'Paste a Share code']) {
+      const button = screen.getByRole('button', { name });
+      expectWaiting(button);
+      act(() => { button.focus(); });
+      await userEvent.keyboard('{Enter}');
+      expect(button).toHaveFocus();
+    }
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Share code')).not.toBeInTheDocument();
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: 'Notes', content: 'Body', category: 'Uncategorized' });
+  });
+
+  it('frees every control as Save shows why when the save fails, the keyboard still on Save', async () => {
+    const onSubmit = vi.fn().mockRejectedValue(new Error('Storage is full'));
+    renderEditor({ onSubmit });
+    await userEvent.type(content(), 'Body');
+
+    const button = save();
+    act(() => { button.focus(); });
+    await userEvent.keyboard('{Enter}');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    expect(button).toHaveAccessibleName('Save');
+    expect(button).toHaveFocus();
+    for (const control of [button, screen.getByRole('button', { name: 'Cancel' }), chip('Work')]) {
+      expect(control).not.toHaveAttribute('aria-disabled');
+      expect(control).not.toHaveClass('cursor-wait');
+    }
+    expect(content()).not.toHaveAttribute('readonly');
+    expect(content()).toHaveValue('Body');
+  });
+
+  it(`holds Save busy until ${String(RETRY_FAILURE_HOLD_MS)} ms after the press when the save fails at once: the reason then shows with the idle Save`, async () => {
+    vi.useFakeTimers();
+    renderEditor({ onSubmit: vi.fn().mockRejectedValue(new Error('Storage is full')) });
+    fireEvent.change(content(), { target: { value: 'Body' } });
+
+    const button = save();
+    act(() => { button.focus(); });
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0); });
+    expect(button).toHaveAccessibleName('Saving…');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+    // Busy over the failure, which waits for the idle Save
+    expect(button).toHaveAccessibleName('Saving…');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Storage is full');
+    expect(button).toHaveAccessibleName('Save');
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(button).toHaveFocus();
+  });
+
+  it('ends the busy state of a save that works at once: Saved, with no hold', async () => {
+    vi.useFakeTimers();
+    const { props } = renderEditor();
+    fireEvent.change(content(), { target: { value: 'Body' } });
+
+    const button = save();
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0); });
+
+    expect(props.onSubmit).toHaveBeenCalledTimes(1);
+    expect(button).toHaveAccessibleName('Saved');
+  });
+
+  it('keeps the Share code read-only, not disabled, while it is imported', async () => {
+    decodeSpy = vi.spyOn(promptEncoder, 'decode').mockReturnValue({ title: 'Shared Title', content: 'Shared Content', category: 'Work' });
+    const held = heldSave();
+    renderEditor({ onSubmit: held.onSubmit });
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.type(screen.getByLabelText('Share code'), 'code');
+    await screen.findByText('Share code opened');
+
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+
+    expectReadOnly(screen.getByLabelText('Share code'));
+    expectWaiting(screen.getByRole('button', { name: 'Write a new prompt instead' }));
+    for (const radio of within(categoryGroup()).getAllByRole('radio')) {
+      expectWaiting(radio);
+    }
   });
 });
 

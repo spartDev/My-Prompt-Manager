@@ -353,7 +353,8 @@ describe('App prompt workflows', () => {
     await userEvent.click(within(warning).getByRole('button', { name: 'Continue' }));
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Quota reached');
+    // The editor's reason comes with its idle Save, the failure's hold passed (Loading State, My-Prompt-Manager-9lfg)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Quota reached');
     expect(screen.getByLabelText('Content')).toHaveValue('Some content');
   });
 
@@ -383,7 +384,8 @@ describe('App prompt workflows', () => {
     await userEvent.click(within(warning).getByRole('button', { name: 'Continue' }));
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('Storage quota exceeded. Please delete some prompts to free up space.');
+    // The editor's reason comes with its idle Save, the failure's hold passed (Loading State, My-Prompt-Manager-9lfg)
+    expect(await screen.findByRole('alert')).toHaveTextContent('Storage quota exceeded. Please delete some prompts to free up space.');
     expect(screen.getByLabelText('Content')).toHaveValue('Some content');
   });
 
@@ -397,7 +399,8 @@ describe('App prompt workflows', () => {
     const emptyState = await screen.findByTestId('library-empty');
     await userEvent.click(await within(emptyState).findByRole('button', { name: /write your first prompt/i }));
     await userEvent.type(screen.getByLabelText('Content'), 'Some content');
-    await userEvent.click(await screen.findByRole('button', { name: 'Save' }));
+    const save = await screen.findByRole('button', { name: 'Save' });
+    await userEvent.click(save);
 
     const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
     await waitFor(() => { expect(within(warning).getByRole('button', { name: 'Continue' })).toHaveFocus(); });
@@ -405,7 +408,10 @@ describe('App prompt workflows', () => {
     await userEvent.keyboard('{Escape}');
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+    // Save takes it back busy or idle: it keeps the keyboard while the failure's hold lasts (My-Prompt-Manager-9lfg)
+    expect(save).toHaveFocus();
+    await waitFor(() => { expect(save).toHaveAccessibleName('Save'); });
+    expect(save).toHaveFocus();
   });
 
   it('gives the keyboard back to Add category when the storage warning of a refused Category closes', async () => {

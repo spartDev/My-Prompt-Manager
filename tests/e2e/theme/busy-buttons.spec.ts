@@ -24,12 +24,20 @@
  * backdrop takes the busy cursor; a press on any of them does nothing. Refused, the save frees them,
  * and Cancel closes the sheet.
  *
+ * While the Prompt editor saves (My-Prompt-Manager-9lfg; `prompts` held), Save shows the spinner and
+ * "Saving…" and keeps the keyboard at full strength, its ring whole and 3:1 or more, with no hover or
+ * press change; Cancel waits with it the same way, and in forced colors both draw their label in
+ * GrayText, as every Category chip draws its label and its border, the chosen one included; the title, the text and the Category chips keep the keyboard too, the fields read-only and
+ * the chips aria-disabled, none of them dimmed. The header keeps "Saving…" within it, clear of the
+ * heading, at 320 px too. A press, Enter, Cmd+S or Escape does nothing; let go, the Prompt is saved.
+ *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
  * starter-busy-<surface>-<theme>.png, open-in-busy-<surface>-<theme>.png,
  * open-in-failed-<surface>-<theme>.png, sheet-create-busy-<surface>-<theme>.png,
- * sheet-save-busy-<surface>-<theme>.png, sheet-delete-busy-<surface>-<theme>.png, and
- * sheet-cancel-busy-<surface>-<theme>.png and sheet-cancel-busy-forced-colors-<surface>-<theme>.png.
+ * sheet-save-busy-<surface>-<theme>.png, sheet-delete-busy-<surface>-<theme>.png,
+ * sheet-cancel-busy-<surface>-<theme>.png and sheet-cancel-busy-forced-colors-<surface>-<theme>.png, and
+ * editor-save-busy-<surface>-<theme>.png and editor-save-busy-forced-colors-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -39,6 +47,8 @@ import type { Locator, Page } from '@playwright/test';
 import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
+import { LibraryPage } from '../pages/LibraryPage';
+import { PromptFormPage } from '../pages/PromptFormPage';
 import { animationsDone, type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -55,7 +65,7 @@ const FOCUS_CONTRAST = 3;
 /** focus-secondary (Import) and focus-interactive (a starter, a radio): a 2px outline, 1px off the control */
 const RING = { width: 2, offset: 1 };
 
-/** focus-primary (the sheet's Create and Save) and focus-danger (its Delete): a 2px outline, 2px off the button */
+/** focus-primary (the sheet's Create and Save, the editor's Save) and focus-danger (the sheet's Delete): a 2px outline, 2px off the button */
 const SHEET_RING = { width: 2, offset: 2 };
 
 const SURFACES = [
@@ -237,6 +247,30 @@ const pastTheContentBox = async (view: CategoryManagerPage, buttons: Record<stri
   }
   return past;
 };
+
+/**
+ * How far, in CSS pixels to a tenth, each part of the editor's header (Cancel, the heading, Save)
+ * reaches over the next one or past the header's content box: 0 when none does. "Saving…" and its
+ * spinner must not push Save over the heading or out of the header, at 320 px too. Also how far the
+ * heading's center is from the header's, negative to the left
+ */
+const editorHeaderOverlaps = (sheet: Locator): Promise<Record<string, number>> =>
+  sheet.locator('header').evaluate((header) => {
+    const style = getComputedStyle(header);
+    const box = header.getBoundingClientRect();
+    const left = box.left + parseFloat(style.paddingLeft);
+    const right = box.right - parseFloat(style.paddingRight);
+    const [cancel, heading, save] = Array.from(header.children).map((child) => child.getBoundingClientRect());
+    const tenth = (value: number): number => Math.round(value * 10) / 10;
+    const past = (value: number): number => tenth(Math.max(0, value));
+    return {
+      'Cancel past the left': past(left - cancel.left),
+      'Cancel over the heading': past(cancel.right - heading.left),
+      'the heading over Save': past(heading.right - save.left),
+      'Save past the right': past(save.right - right),
+      'heading off center': tenth((heading.left + heading.right - box.left - box.right) / 2)
+    };
+  });
 
 /** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
 const opacityDown = (locator: Locator): Promise<number> =>
@@ -706,6 +740,133 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await view.expectSheetClosed();
         await expect(view.getEditButton('Writing')).toBeFocused();
         expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Research', 'Uncategorized', 'Writing']);
+        expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Save in the Prompt editor while the Prompt is saved (${surface.name}, ${theme}): the spinner and "Saving…", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change; Cancel, the fields and the Category chips wait with it, keeping the keyboard, none dimmed; a press, Enter, Cmd+S or Escape does nothing; then the Prompt saved`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme);
+        await new LibraryPage(page).clickAddNewPrompt();
+        const sheet = page.getByTestId('editor-sheet');
+        const editor = new PromptFormPage(page);
+        await editor.expectCreateMode();
+        await editor.fillTitle('Weekly report');
+        await editor.fillContent('Summarize the week in five points.');
+
+        // A keyboard user on Save, Enter
+        const save = editor.getSaveButton();
+        await save.focus();
+        await holdNextWriteOf(page, 'prompts');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        // Measured first, as the focused element: a dimmed build reports its ratio here
+        const label = `Editor Save busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = sheet.getByRole('button', { name: 'Saving…', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        // "Saving…" and its spinner stay within the header, clear of the heading, at 320 px too. There the
+        // busy Save is wider than its third of the header, so the heading moves left to make room: noted
+        const header = await editorHeaderOverlaps(sheet);
+        test.info().annotations.push({ type: 'editor-header', description: JSON.stringify({ surface: surface.name, theme, ...header }) });
+        const { 'heading off center': _offCenter, ...overlaps } = header;
+        expect.soft(overlaps, `${label}: px over the next part or past the header`)
+          .toEqual({ 'Cancel past the left': 0, 'Cancel over the heading': 0, 'the heading over Save': 0, 'Save past the right': 0 });
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `editor-save-busy-${surface.name}-${theme}.png`) });
+
+        // No hover or press change, and a press, Enter or Cmd+S saves nothing more: the keyboard kept
+        await readWhileHovering(busy, underThePointer(busy, 'background-color')).toEqual({ hovered: true, color: COLORS[theme].accent });
+        expect(await whilePressed(busy), `${label}: pressed`).toEqual({ active: true, scale: 'none', fill: COLORS[theme].accent });
+        await pressWithThePointer(busy);
+        await busy.focus();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('ControlOrMeta+s');
+        await expect(busy).toBeFocused();
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        // Cancel waits with it, reached from Save with Shift+Tab: Enter on it or Escape neither leaves nor asks
+        await page.keyboard.press('Shift+Tab');
+        const cancel = sheet.getByRole('button', { name: 'Cancel', exact: true });
+        const cancelLabel = `Editor Cancel waiting (${surface.name}, ${theme})`;
+        const cancelMeasured = await measureFocused(page, cancelLabel);
+        await expect(cancel).toBeFocused();
+        expectFullStrength(cancelMeasured, cancelLabel);
+        await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+        expect(await cancel.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(cancel.locator('.animate-spin')).toHaveCount(0);
+        await readWhileHovering(cancel, underThePointer(cancel, 'background-color')).toEqual({ hovered: true, color: NO_FILL });
+        expect(await whilePressed(cancel), `${cancelLabel}: pressed`).toEqual({ active: true, scale: 'none', fill: NO_FILL });
+        await cancel.focus();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Escape');
+        await expect(cancel).toBeFocused();
+        await expect(page.getByRole('dialog', { name: 'Discard changes?' })).toHaveCount(0);
+
+        // The fields keep the keyboard, read-only and never disabled, at full strength: typing changes nothing
+        for (const [name, field] of [['Title', editor.getTitleInput()], ['Content', page.getByLabel('Content', { exact: true })]] as const) {
+          await field.focus();
+          await expect(field, name).toBeFocused();
+          await expect(field, name).toHaveAttribute('readonly', '');
+          expect(await field.evaluate((element) => (element as HTMLInputElement).disabled), name).toBe(false);
+          expect.soft(await opacityDown(field), `${name} (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+          await page.keyboard.type('x');
+          await expect(field, name).toBeFocused();
+        }
+        await expect(editor.getTitleInput()).toHaveValue('Weekly report');
+        await expect(page.getByLabel('Content', { exact: true })).toHaveValue('Summarize the week in five points.');
+
+        // The Category chips wait, aria-disabled and at full strength: an arrow keeps the keyboard and the choice
+        const chips = editor.getCategorySelect();
+        const chosen = chips.getByRole('radio', { name: 'Uncategorized', exact: true });
+        await expect(chips).toHaveAttribute('aria-disabled', 'true');
+        await chosen.focus();
+        await page.keyboard.press('ArrowRight');
+        await expect(chosen).toBeFocused();
+        await expect(chosen).toHaveAttribute('aria-checked', 'true');
+        for (const radio of await chips.getByRole('radio').all()) {
+          await expect(radio).toHaveAttribute('aria-disabled', 'true');
+          expect(await radio.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+          expect.soft(await opacityDown(radio), `a Category chip (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+          await expect.soft(radio).toHaveCSS('cursor', 'wait');
+        }
+
+        // In forced colors, Save and Cancel draw their label in GrayText, as a disabled button, and every
+        // Category chip its label and its border, the chosen one included, whose border is its Category's
+        // color outside forced colors; the keyboard back on Save
+        await busy.focus();
+        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
+        const grayText = await page.evaluate(() => {
+          const probe = document.createElement('span');
+          probe.style.color = 'GrayText';
+          document.body.append(probe);
+          const color = getComputedStyle(probe).color;
+          probe.remove();
+          return color;
+        });
+        // The color transitions still run there: read and shot once they have ended (Save's lasts 300 ms)
+        await animationsDone(page);
+        for (const [name, control] of [['Saving…', busy], ['Cancel', cancel]] as const) {
+          await expect.soft(control, `${name} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
+        }
+        for (const radio of await chips.getByRole('radio').all()) {
+          const name = `the chip ${await radio.getAttribute('title') ?? ''}${await radio.getAttribute('aria-checked') === 'true' ? ', chosen,' : ''} in forced colors (${surface.name}, ${theme})`;
+          await expect.soft(radio, name).toHaveCSS('color', grayText);
+          await expect.soft(radio, `${name}: its border`).toHaveCSS('border-top-color', grayText);
+        }
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `editor-save-busy-forced-colors-${surface.name}-${theme}.png`) });
+        await page.emulateMedia({ forcedColors: 'none' });
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        await releaseTheHeldWrite(page);
+
+        // Saved, then the editor leaves with its Notification, the Prompt in storage
+        await expect(page.getByTestId('toast')).toContainText('Prompt created');
+        await editor.expectClosed();
+        expect((await storage.getPrompts()).map((prompt) => prompt.title)).toContain('Weekly report');
         expect((await heldWrites(page))?.writes).toBe(1);
       });
     }

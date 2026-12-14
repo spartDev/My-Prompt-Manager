@@ -9,14 +9,13 @@ export interface LookalikeCalloutProps {
   /** The text being written */
   yours: string;
   onKeepBoth: () => void;
-  disabled?: boolean;
 }
 
 /**
  * "This looks familiar" (Atelier 1C): the Prompt of the Library the text being written looks like,
  * with how alike they are and the first lines of both. Keep both dismisses it; it never blocks Save.
  */
-const LookalikeCallout: FC<LookalikeCalloutProps> = ({ lookalike, yours, onKeepBoth, disabled }) => {
+const LookalikeCallout: FC<LookalikeCalloutProps> = ({ lookalike, yours, onKeepBoth }) => {
   const titleId = useId();
   const sides = [
     { label: 'Yours', text: yours },
@@ -49,8 +48,7 @@ const LookalikeCallout: FC<LookalikeCalloutProps> = ({ lookalike, yours, onKeepB
       <button
         type="button"
         onClick={onKeepBoth}
-        disabled={disabled}
-        className="self-start h-[34px] px-3.5 rounded-full border-[1.5px] border-warning text-warning text-[13px] font-bold hover:bg-card transition-colors focus-interactive disabled:opacity-50"
+        className="self-start h-[34px] px-3.5 rounded-full border-[1.5px] border-warning text-warning text-[13px] font-bold hover:bg-card transition-colors focus-interactive"
       >
         Keep both
       </button>

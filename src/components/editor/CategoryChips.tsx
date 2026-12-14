@@ -15,10 +15,19 @@ export interface CategoryChipsProps {
   onChange: (name: string) => void;
   /** Creates a Category (through Admission) and resolves to it as stored; omit to hide "New category" */
   onCreateCategory?: (category: { name: string; color: string }) => Promise<Category>;
-  disabled?: boolean;
+  /**
+   * Busy while true (the editor's save runs), as the Loading State of docs/DESIGN_GUIDELINES.md says:
+   * every chip and "New category" aria-disabled and at full strength, keeping the keyboard, with the
+   * busy cursor and no hover or press change; a click or a key changes nothing
+   */
+  locked?: boolean;
 }
 
-/** Pale tint and colored text of a chosen chip, in both themes (the Category chip rule) */
+/**
+ * Pale tint, colored text and border of a chosen chip, in both themes (the Category chip rule). The
+ * border goes through a custom property, drawn by a class: an inline border-color would beat the
+ * GrayText of src/popup.css on a busy chip in forced colors (My-Prompt-Manager-9lfg)
+ */
 const chosenStyle = (color: string): CSSProperties => {
   const light = getSoftBadgeColors(color, 'light');
   const dark = getSoftBadgeColors(color, 'dark');
@@ -27,7 +36,7 @@ const chosenStyle = (color: string): CSSProperties => {
     '--chip-fg': light.text,
     '--chip-bg-dark': dark.background,
     '--chip-fg-dark': dark.text,
-    borderColor: color
+    '--chip-border': color
   } as CSSProperties;
 };
 
@@ -53,7 +62,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   value,
   onChange,
   onCreateCategory,
-  disabled = false
+  locked = false
 }) => {
   const labelId = useId();
   const nameId = useId();
@@ -70,7 +79,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     options: categories,
     selectedIndex,
     onSelect: (category) => { onChange(category.name); },
-    locked: disabled
+    locked
   });
 
   const newColor = PRESET_COLORS[colorIndex];
@@ -130,7 +139,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     <div className="flex flex-col gap-2">
       <span id={labelId} className="text-xs font-bold text-secondary">{label}</span>
       <div className="flex flex-wrap gap-1.5">
-        <div role="radiogroup" aria-labelledby={labelId} className="contents">
+        <div role="radiogroup" aria-labelledby={labelId} aria-disabled={locked ? true : undefined} className="contents">
           {categories.map((category, index) => {
             const checked = index === selectedIndex;
             const color = category.color || DEFAULT_CATEGORY_COLOR;
@@ -141,14 +150,15 @@ const CategoryChips: FC<CategoryChipsProps> = ({
                 type="button"
                 role="radio"
                 aria-checked={checked}
-                disabled={disabled}
+                aria-disabled={locked ? true : undefined}
                 title={category.name}
                 style={checked ? chosenStyle(color) : undefined}
                 className={cn(
-                  'h-8 max-w-full px-3 inline-flex items-center gap-1.5 rounded-full border-[1.5px] text-sm font-semibold transition-chip focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 disabled:cursor-not-allowed active:scale-92',
+                  'h-8 max-w-full px-3 inline-flex items-center gap-1.5 rounded-full border-[1.5px] text-sm font-semibold transition-chip focus:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                   checked
-                    ? 'bg-[var(--chip-bg)] text-[var(--chip-fg)] dark:bg-[var(--chip-bg-dark)] dark:text-[var(--chip-fg-dark)]'
-                    : 'bg-card border-default text-secondary hover:bg-muted'
+                    ? 'border-[color:var(--chip-border)] bg-[var(--chip-bg)] text-[var(--chip-fg)] dark:bg-[var(--chip-bg-dark)] dark:text-[var(--chip-fg-dark)]'
+                    : 'bg-card border-default text-secondary',
+                  locked ? 'cursor-wait' : cn('active:scale-92', !checked && 'hover:bg-muted')
                 )}
               >
                 {checked ? (
@@ -165,9 +175,12 @@ const CategoryChips: FC<CategoryChipsProps> = ({
         {onCreateCategory && !adding && (
           <button
             type="button"
-            onClick={openAdd}
-            disabled={disabled}
-            className="h-8 px-3 inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-dashed border-accent text-sm font-semibold text-accent hover:bg-accent-subtle transition-chip focus-interactive disabled:opacity-50 disabled:cursor-not-allowed active:scale-92"
+            onClick={() => { if (!locked) { openAdd(); } }}
+            aria-disabled={locked ? true : undefined}
+            className={cn(
+              'h-8 px-3 inline-flex items-center gap-1.5 rounded-full border-[1.5px] border-dashed border-accent text-sm font-semibold text-accent transition-chip focus-interactive',
+              locked ? 'cursor-wait' : 'hover:bg-accent-subtle active:scale-92'
+            )}
           >
             <PlusIcon />
             New category
