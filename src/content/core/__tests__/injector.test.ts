@@ -11,30 +11,57 @@
  
  
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import type { Prompt } from '../../types/index';
+import { ThemeManager } from '../../utils/theme-manager';
 import { AnchoredOverlay } from '../anchored-overlay';
 import { IconPlacementController } from '../icon-placement';
 import { PromptLibraryInjector } from '../injector';
 
-// Mock all dependencies
-vi.mock('../insertion-manager', () => ({
-  PlatformInsertionManager: vi.fn(function() {
+/**
+ * Every function the module mocks below make, and the `chrome.runtime.onMessage` of this file, each
+ * with its default given as `vi.fn(default)`. The top-level beforeEach resets them all:
+ * `vi.clearAllMocks()` clears their calls only, so what a test set with `mockResolvedValue` or
+ * `mockImplementation`, and a once-value it did not use, would reach the tests after it.
+ * `mockReset()` empties the once-values and brings the default back.
+ */
+const moduleMocks = vi.hoisted(() => {
+  const made: Mock[] = [];
+  const fn = <T extends (...args: any[]) => any>(byDefault?: T): Mock<T> => {
+    const mock = vi.fn(byDefault);
+    made.push(mock as Mock);
+    return mock;
+  };
+  /**
+   * A PlatformInsertionManager naming these selectors. Cleaned up, it names none until its
+   * strategies start again, as PlatformManager does: the injector's detection retries outlive its
+   * cleanup(), and would otherwise place a Prompts button in a field of the tests after it.
+   */
+  const insertionManager = (selectors = ['textarea', 'div[contenteditable="true"]']) => {
+    let started = true;
     return {
-      getAllSelectors: vi.fn().mockReturnValue(['textarea', 'div[contenteditable="true"]']),
+      getAllSelectors: vi.fn(() => (started ? selectors : [])),
       createIcon: vi.fn().mockReturnValue(document.createElement('button')),
       insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-      initializeStrategies: vi.fn(),
-      cleanup: vi.fn(),
+      initializeStrategies: vi.fn(() => { started = true; }),
+      cleanup: vi.fn(() => { started = false; }),
       getIconPlacement: vi.fn().mockReturnValue(undefined),
       getCustomSiteConfig: vi.fn().mockReturnValue(null)
     };
+  };
+  return { made, fn, insertionManager };
+});
+
+// Mock all dependencies
+vi.mock('../insertion-manager', () => ({
+  PlatformInsertionManager: moduleMocks.fn(function() {
+    return moduleMocks.insertionManager();
   })
 }));
 
 vi.mock('../../ui/event-manager', () => ({
-  EventManager: vi.fn(function() {
+  EventManager: moduleMocks.fn(function() {
     return {
       addTrackedEventListener: vi.fn(),
       removeTrackedListeners: vi.fn(),
@@ -44,15 +71,15 @@ vi.mock('../../ui/event-manager', () => ({
 }));
 
 vi.mock('../../ui/element-factory', () => {
-  const MockUIElementFactory = vi.fn(function() {
+  const MockUIElementFactory = moduleMocks.fn(function() {
     return {
       createFloatingIcon: vi.fn().mockReturnValue(document.createElement('button'))
     };
   });
   // Add static methods
-  (MockUIElementFactory as any).convertToAbsolutePositioning = vi.fn();
-  (MockUIElementFactory as any).convertToRelativePositioning = vi.fn();
-  return { UIElementFactory: MockUIElementFactory, fitPromptsPill: vi.fn(), syncPromptsPillTheme: vi.fn(), BAR_SEARCH_DEPTH: 6 };
+  (MockUIElementFactory as any).convertToAbsolutePositioning = moduleMocks.fn();
+  (MockUIElementFactory as any).convertToRelativePositioning = moduleMocks.fn();
+  return { UIElementFactory: MockUIElementFactory, fitPromptsPill: moduleMocks.fn(), syncPromptsPillTheme: moduleMocks.fn(), BAR_SEARCH_DEPTH: 6 };
 });
 
 // The Prompt selector's controller, replaced by a recorder: the injector's part is to wire it
@@ -61,7 +88,7 @@ const selectorMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../../selector/controller', () => ({
-  PromptSelectorController: vi.fn(function(callbacks: unknown) {
+  PromptSelectorController: moduleMocks.fn(function(callbacks: unknown) {
     const instance = { callbacks, toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
     selectorMock.instances.push(instance);
     return instance;
@@ -70,62 +97,58 @@ vi.mock('../../selector/controller', () => ({
 
 vi.mock('../../selector/font', () => ({
   SELECTOR_FONT_FAMILY: 'MPM Schibsted Grotesk',
-  loadSelectorFont: vi.fn().mockResolvedValue(true)
+  loadSelectorFont: moduleMocks.fn(() => Promise.resolve(true))
 }));
 
 vi.mock('../../utils/storage', () => ({
-  getCategories: vi.fn().mockResolvedValue([]),
-  getPrompts: vi.fn().mockResolvedValue([]),
-  isSiteEnabled: vi.fn().mockImplementation((hostname) => {
-    // Make sure localhost is enabled for tests
-    return Promise.resolve(hostname === 'localhost' || hostname === 'test.com');
-  }),
-  getSettings: vi.fn().mockResolvedValue({
+  getCategories: moduleMocks.fn(() => Promise.resolve([])),
+  getPrompts: moduleMocks.fn(() => Promise.resolve([])),
+  // Make sure localhost is enabled for tests
+  isSiteEnabled: moduleMocks.fn((hostname: string) => Promise.resolve(hostname === 'localhost' || hostname === 'test.com')),
+  getSettings: moduleMocks.fn(() => Promise.resolve({
     platformChoices: { 'test.com': true, localhost: true },
     customSites: [],
     debugMode: false
-  }),
-  getDefaultSettings: vi.fn().mockReturnValue({
+  })),
+  getDefaultSettings: moduleMocks.fn(() => ({
     platformChoices: { 'test.com': true, localhost: true },
     customSites: [],
     debugMode: false
-  })
+  }))
 }));
 
 vi.mock('../../utils/styles', () => ({
-  injectCSS: vi.fn(),
-  isInjected: vi.fn()
+  injectCSS: moduleMocks.fn(),
+  isInjected: moduleMocks.fn()
 }));
 
 vi.mock('../../utils/logger', () => ({
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-  debug: vi.fn(),
-  isDebugMode: vi.fn().mockReturnValue(false),
-  showDebugNotification: vi.fn(),
-  refreshDebugMode: vi.fn()
+  info: moduleMocks.fn(),
+  warn: moduleMocks.fn(),
+  error: moduleMocks.fn(),
+  debug: moduleMocks.fn(),
+  isDebugMode: moduleMocks.fn(() => false),
+  showDebugNotification: moduleMocks.fn(),
+  refreshDebugMode: moduleMocks.fn()
 }));
 
 vi.mock('../../utils/dom', () => ({
   DOMUtils: {
-    supportsCSSAnchorPositioning: vi.fn().mockReturnValue(false),
-    insertBefore: vi.fn().mockReturnValue(true),
-    insertAfter: vi.fn().mockReturnValue(true),
-    prependChild: vi.fn().mockReturnValue(true),
-    appendChild: vi.fn().mockReturnValue(true)
+    supportsCSSAnchorPositioning: moduleMocks.fn(() => false),
+    insertBefore: moduleMocks.fn(() => true),
+    insertAfter: moduleMocks.fn(() => true),
+    prependChild: moduleMocks.fn(() => true),
+    appendChild: moduleMocks.fn(() => true)
   }
 }));
 
-vi.mock('../../utils/element-fingerprint', () => ({
-  getElementFingerprintGenerator: vi.fn().mockReturnValue({
-    findElement: vi.fn().mockReturnValue(null),
-    generateFingerprint: vi.fn()
-  })
-}));
+vi.mock('../../utils/element-fingerprint', () => {
+  const generator = { findElement: moduleMocks.fn(() => null), generateFingerprint: moduleMocks.fn() };
+  return { getElementFingerprintGenerator: moduleMocks.fn(() => generator) };
+});
 
 vi.mock('../../../config/platforms', () => ({
-  getPlatformByHostname: vi.fn().mockReturnValue(null)
+  getPlatformByHostname: moduleMocks.fn(() => null)
 }));
 
 // Mock DOM methods
@@ -158,9 +181,9 @@ Object.defineProperty(global, 'chrome', {
     runtime: {
       ...global.chrome?.runtime,
       onMessage: {
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        hasListener: vi.fn()
+        addListener: moduleMocks.fn(),
+        removeListener: moduleMocks.fn(),
+        hasListener: moduleMocks.fn()
       }
     }
   },
@@ -189,8 +212,11 @@ describe('PromptLibraryInjector', () => {
   beforeEach(() => {
     // Reset all mocks
     vi.clearAllMocks();
+    for (const mock of moduleMocks.made) {
+      mock.mockReset();
+    }
     selectorMock.instances.length = 0;
-    
+
     // Create a mock textarea
     mockTextarea = document.createElement('textarea');
     mockTextarea.style.width = '100px';
@@ -211,8 +237,19 @@ describe('PromptLibraryInjector', () => {
   });
 
   afterEach(async () => {
+    // What a test puts back at its end, put back here too when it fails before it: its fake
+    // timers, its stubbed ResizeObserver, its spies on the prototypes the injector uses
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     injector.cleanup();
-    document.body.removeChild(mockTextarea);
+    // The page as the next test finds it: empty, the selection in none of this test's editors. A
+    // test may leave an element of its own, and the selector test's label stays 3 s
+    document.body.replaceChildren();
+    document.getSelection()?.removeAllRanges();
+    // The theme manager is one for the whole file: an injector a test did not clean up must not
+    // hear the theme in the tests after it
+    ThemeManager.getInstance().cleanup();
     // Wait for any pending timeouts to complete
     await new Promise(resolve => setTimeout(resolve, 150));
   });
@@ -1067,10 +1104,14 @@ describe('PromptLibraryInjector', () => {
     it('should handle initialization errors gracefully', async () => {
       // Create a new injector that will fail during initialization
       const failingInjector = new PromptLibraryInjector();
-      
+
       // The error should be caught and logged, but not thrown
-      expect(() => failingInjector.initialize()).not.toThrow();
-      
+      let starting: Promise<void> = Promise.resolve();
+      expect(() => { starting = failingInjector.initialize(); }).not.toThrow();
+
+      // Cleaned up once its start is done: cleaned up during it, the injector goes on starting,
+      // and its detection and theme observer run through the tests after this one
+      await starting;
       failingInjector.cleanup();
     });
 
@@ -1147,7 +1188,6 @@ describe('PromptLibraryInjector', () => {
 
       // Make initializeStrategies throw
       const { PlatformInsertionManager } = await import('../insertion-manager');
-      const originalImpl = vi.mocked(PlatformInsertionManager).getMockImplementation();
 
       vi.mocked(PlatformInsertionManager).mockImplementation(function() {
         return {
@@ -1165,23 +1205,6 @@ describe('PromptLibraryInjector', () => {
       await expect(errorInjector.initialize()).rejects.toThrow('Strategy init failed');
 
       errorInjector.cleanup();
-
-      // Restore the original mock implementation so subsequent tests work
-      if (originalImpl) {
-        vi.mocked(PlatformInsertionManager).mockImplementation(originalImpl);
-      } else {
-        vi.mocked(PlatformInsertionManager).mockImplementation(function() {
-          return {
-            getAllSelectors: vi.fn().mockReturnValue(['textarea', 'div[contenteditable="true"]']),
-            createIcon: vi.fn().mockReturnValue(document.createElement('button')),
-            insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-            initializeStrategies: vi.fn(),
-            cleanup: vi.fn(),
-            getIconPlacement: vi.fn().mockReturnValue(undefined),
-            getCustomSiteConfig: vi.fn().mockReturnValue(null)
-          } as any;
-        } as any);
-      }
     });
   });
 
@@ -1826,24 +1849,11 @@ describe('PromptLibraryInjector', () => {
   describe('invalid selector handling in detection', () => {
     it('should handle invalid CSS selectors gracefully during detection', async () => {
       const { PlatformInsertionManager } = await import('../insertion-manager');
-      const { isSiteEnabled } = await import('../../utils/storage');
       const Logger = await import('../../utils/logger');
 
-      // Ensure isSiteEnabled returns true (may have been mocked to reject in prior test)
-      vi.mocked(isSiteEnabled).mockResolvedValue(true);
-
       // Override to return an invalid selector
-      const originalImpl = vi.mocked(PlatformInsertionManager).getMockImplementation();
       vi.mocked(PlatformInsertionManager).mockImplementation(function() {
-        return {
-          getAllSelectors: vi.fn().mockReturnValue(['[invalid-selector', 'textarea']),
-          createIcon: vi.fn().mockReturnValue(document.createElement('button')),
-          insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-          initializeStrategies: vi.fn(),
-          cleanup: vi.fn(),
-          getIconPlacement: vi.fn().mockReturnValue(undefined),
-          getCustomSiteConfig: vi.fn().mockReturnValue(null)
-        } as any;
+        return moduleMocks.insertionManager(['[invalid-selector', 'textarea']) as any;
       } as any);
 
       const selectorInjector = new PromptLibraryInjector();
@@ -1859,23 +1869,6 @@ describe('PromptLibraryInjector', () => {
       );
 
       selectorInjector.cleanup();
-
-      // Restore
-      if (originalImpl) {
-        vi.mocked(PlatformInsertionManager).mockImplementation(originalImpl);
-      } else {
-        vi.mocked(PlatformInsertionManager).mockImplementation(function() {
-          return {
-            getAllSelectors: vi.fn().mockReturnValue(['textarea', 'div[contenteditable="true"]']),
-            createIcon: vi.fn().mockReturnValue(document.createElement('button')),
-            insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-            initializeStrategies: vi.fn(),
-            cleanup: vi.fn(),
-            getIconPlacement: vi.fn().mockReturnValue(undefined),
-            getCustomSiteConfig: vi.fn().mockReturnValue(null)
-          } as any;
-        } as any);
-      }
     });
   });
 
