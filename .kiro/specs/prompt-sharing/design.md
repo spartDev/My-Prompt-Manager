@@ -44,7 +44,7 @@ graph TD
 - `validate(promptData: SharedPromptData): PromptValidationResult` - Validate decoded prompt
 
 **Security Features**:
-- Input sanitization using DOMPurify
+- No sanitization: Prompt text is Verbatim, and Admission checks it when the decoded Prompt is saved
 - Checksum validation for data integrity
 - Size limits to prevent abuse
 - XSS protection for all text fields
@@ -146,7 +146,7 @@ The encoded prompt will contain only essential, non-sensitive data:
 - Title: 1-100 characters, sanitized
 - Content: 1-10000 characters, sanitized
 - Category: 1-50 characters, sanitized
-- All fields: XSS protection via DOMPurify
+- All fields: Verbatim, shown only as React text, never through an HTML sink
 
 ## Error Handling
 
@@ -252,16 +252,7 @@ The encoded prompt will contain only essential, non-sensitive data:
 
 ### Input Sanitization
 
-```typescript
-// All text fields sanitized before encoding
-const sanitizePromptData = (data: SharedPromptData): SharedPromptData => {
-  return {
-    title: DOMPurify.sanitize(data.title.trim(), { ALLOWED_TAGS: [] }),
-    content: DOMPurify.sanitize(data.content.trim(), { ALLOWED_TAGS: [] }),
-    category: DOMPurify.sanitize(data.category.trim(), { ALLOWED_TAGS: [] })
-  };
-};
-```
+No text field is sanitized or escaped: Prompt text is Verbatim (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`). Encoding carries the title, content and category exactly as given, and decoding only parses. Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name and checks the lengths when the decoded Prompt is saved.
 
 ### Validation Pipeline
 

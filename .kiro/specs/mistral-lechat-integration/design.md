@@ -165,7 +165,7 @@ async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
 
 ### Content Sanitization
 
-- All user-generated content MUST be sanitized using DOMPurify before DOM insertion
+- All user-generated content MUST reach the page through text sinks only (`textContent`, `value`, `execCommand('insertText')`), never `innerHTML`; Prompt text is Verbatim, never sanitized
 - Follow CSP-compliant event handling patterns
 - Validate all imported configuration data
 

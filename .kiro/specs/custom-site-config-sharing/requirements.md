@@ -61,7 +61,7 @@ This feature enables users to share their custom website configurations for My P
 
 #### Acceptance Criteria
 
-1. WHEN importing a configuration THEN the system SHALL sanitize all user-provided content using DOMPurify
+1. WHEN importing a configuration THEN the system SHALL keep all user-provided text as typed (trimmed and cut to its length, never escaped or rewritten) and show it only as text, never through an HTML sink
 2. WHEN processing custom selectors THEN the system SHALL validate that they contain only safe CSS selector syntax
 3. IF a configuration contains potentially dangerous content THEN the system SHALL warn the user and require explicit confirmation
 4. WHEN applying imported configurations THEN the system SHALL use the same security measures as manually created configurations

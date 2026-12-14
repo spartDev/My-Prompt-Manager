@@ -131,7 +131,7 @@ This feature implements a comprehensive user notification system that informs us
 #### Acceptance Criteria
 
 1. WHEN version information is processed THEN the system SHALL validate it against the Chrome extension manifest data
-2. WHEN changelog content is displayed THEN it SHALL be sanitized using DOMPurify to prevent XSS attacks
+2. WHEN changelog content is displayed THEN it SHALL be rendered as React text, never through an HTML sink, so markup in it is shown, never run (the release notes are typed data in the bundle, `src/whatsNew/releaseNotes.ts`)
 3. WHEN external changelog data is fetched THEN the system SHALL verify the source URL matches expected domains only
 4. IF version numbers don't match expected semantic versioning format THEN the system SHALL reject the update notification
 5. WHEN displaying update content THEN the system SHALL strip all executable code and limit to safe HTML elements only
