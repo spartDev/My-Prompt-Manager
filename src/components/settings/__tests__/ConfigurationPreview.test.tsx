@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { type ComponentProps, type FC, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -302,35 +302,153 @@ describe('ConfigurationPreview', () => {
     });
   });
 
+  // My-Prompt-Manager-d24h: Replace & Import and Cancel were disabled while Chrome asked, and Chrome
+  // takes the keyboard from a disabled button: it fell to the page. The Loading State of
+  // docs/DESIGN_GUIDELINES.md instead: aria-disabled, at full strength, the keyboard kept
   describe('Processing State', () => {
-    it('shows "Importing..." when isProcessing is true', () => {
+    it('shows "Importing..." with the spinner of the Loading State, not read out', () => {
       render(<ConfigurationPreview {...defaultProps} isProcessing={true} />);
 
-      expect(screen.getByRole('button', { name: /importing/i })).toBeInTheDocument();
+      const importing = screen.getByRole('button', { name: 'Importing...' });
+      const spinner = importing.querySelector('.animate-spin');
+      expect(spinner).not.toBeNull();
+      expect(spinner).toHaveAttribute('aria-hidden', 'true');
     });
 
-    it('disables Import button when isProcessing is true', () => {
+    it('busy: Import, Cancel and Close wait, aria-disabled and never disabled, the busy cursor and no hover change, in the keyboard\'s path', async () => {
+      const user = userEvent.setup();
       render(<ConfigurationPreview {...defaultProps} isProcessing={true} />);
+      const importing = screen.getByRole('button', { name: 'Importing...' });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+      const close = screen.getByRole('button', { name: 'Close preview' });
 
-      const importButton = screen.getByRole('button', { name: /importing/i });
-      expect(importButton).toBeDisabled();
+      for (const waiting of [importing, cancel, close]) {
+        expect(waiting).toHaveAttribute('aria-disabled', 'true');
+        expect(waiting).toBeEnabled();
+        expect(waiting).toHaveClass('cursor-wait');
+        expect(waiting.className).not.toMatch(/hover:|opacity|disabled:/);
+      }
+      // Tab and Shift+Tab still wrap over the three
+      await waitFor(() => { expect(close).toHaveFocus(); });
+      await user.tab();
+      expect(cancel).toHaveFocus();
+      await user.tab();
+      expect(importing).toHaveFocus();
+      await user.tab({ shift: true });
+      expect(cancel).toHaveFocus();
     });
 
-    it('disables Cancel button when isProcessing is true', () => {
+    it('busy: a press on Import, Cancel, Close or the backdrop, Enter on Import, or Escape, does nothing', async () => {
+      const user = userEvent.setup();
       render(<ConfigurationPreview {...defaultProps} isProcessing={true} />);
+      const importing = screen.getByRole('button', { name: 'Importing...' });
 
-      const cancelButton = screen.getByRole('button', { name: /cancel/i });
-      expect(cancelButton).toBeDisabled();
+      await user.click(importing);
+      act(() => { importing.focus(); });
+      await user.keyboard('{Enter}');
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      await user.click(screen.getByRole('button', { name: 'Close preview' }));
+      const backdrop = screen.getByRole('dialog').querySelector('[aria-hidden="true"]');
+      expect(backdrop).toHaveClass('cursor-wait');
+      if (backdrop) {
+        fireEvent.click(backdrop);
+      }
+      act(() => { importing.focus(); });
+      await user.keyboard('{Escape}');
+
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+      expect(mockOnClose).not.toHaveBeenCalled();
+      expect(importing).toHaveFocus();
     });
 
-    it('buttons are enabled when isProcessing is false', () => {
+    it('idle: none waits, each has its hover', () => {
       render(<ConfigurationPreview {...defaultProps} isProcessing={false} />);
 
       const importButton = screen.getByRole('button', { name: /import configuration/i });
       const cancelButton = screen.getByRole('button', { name: /cancel/i });
+      const close = screen.getByRole('button', { name: 'Close preview' });
 
-      expect(importButton).not.toBeDisabled();
-      expect(cancelButton).not.toBeDisabled();
+      for (const button of [importButton, cancelButton, close]) {
+        expect(button).toBeEnabled();
+        expect(button).not.toHaveAttribute('aria-disabled');
+        expect(button).not.toHaveClass('cursor-wait');
+      }
+      expect(importButton).toHaveClass('hover:bg-accent-hover');
+      expect(cancelButton).toHaveClass('hover:bg-muted');
+      expect(close).toHaveClass('hover:text-primary');
+    });
+
+    // A ring of the focus classes, not Chrome's default one (the lines of My-Prompt-Manager-4i65 this change touches)
+    it('draws the focus ring of the project: focus-interactive on Close, focus-secondary on Cancel, focus-primary on Import', () => {
+      render(<ConfigurationPreview {...defaultProps} />);
+
+      expect(screen.getByRole('button', { name: 'Close preview' })).toHaveClass('focus-interactive');
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('focus-secondary');
+      expect(screen.getByRole('button', { name: 'Import Configuration' })).toHaveClass('focus-primary');
+    });
+
+    // Add Site's request to Chrome is open (d24h): the import would ask Chrome a second time
+    it('waiting for another request to Chrome: Import is aria-disabled with no spinner and a press does nothing; Cancel and Close still close', async () => {
+      const user = userEvent.setup();
+      render(<ConfigurationPreview {...defaultProps} duplicate={true} waiting={true} />);
+      const replace = screen.getByRole('button', { name: 'Replace & Import' });
+
+      expect(replace).toHaveAttribute('aria-disabled', 'true');
+      expect(replace).toBeEnabled();
+      expect(replace).toHaveClass('cursor-wait');
+      expect(replace).not.toHaveClass('hover:bg-accent-hover');
+      expect(replace.querySelector('.animate-spin')).toBeNull();
+      await user.click(replace);
+      act(() => { replace.focus(); });
+      await user.keyboard('{Enter}');
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+      expect(replace).toHaveFocus();
+
+      expect(screen.getByRole('button', { name: 'Cancel' })).not.toHaveAttribute('aria-disabled');
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // My-Prompt-Manager-xcyv: a failed import's Notification and the drawer's alert paint under this modal,
+  // and with Notifications off nothing shows at all. The reason shows here, beside the button
+  describe('A failed import', () => {
+    const refused = 'Permission denied. Please allow access to the site and try again.';
+
+    it('shows the reason as an alert in the danger box, beside Replace & Import, which it describes', () => {
+      render(<ConfigurationPreview {...defaultProps} duplicate={true} error={refused} errorKey={1} />);
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(refused);
+      expect(alert).toHaveClass('bg-danger-subtle', 'border-danger');
+      expect(within(alert).getByText(refused)).toHaveClass('text-danger');
+      const replace = screen.getByRole('button', { name: 'Replace & Import' });
+      expect(replace).toHaveAccessibleDescription(refused);
+      expect(replace).not.toHaveAttribute('aria-disabled');
+      // In the footer, with the buttons, outside the content that scrolls
+      expect(alert.parentElement).toContainElement(replace);
+    });
+
+    it('shows nothing, and describes nothing, with no failure', () => {
+      render(<ConfigurationPreview {...defaultProps} />);
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Import Configuration' })).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('a second failure is a new alert, so a screen reader announces it again', () => {
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} error={refused} errorKey={1} />);
+      const first = screen.getByRole('alert');
+
+      rerender(<ConfigurationPreview {...defaultProps} isProcessing={true} error={refused} errorKey={1} />);
+      // Busy over the reason it tries past
+      expect(screen.getByRole('alert')).toBe(first);
+      expect(screen.getByRole('button', { name: 'Importing...' })).toHaveAccessibleDescription(refused);
+
+      rerender(<ConfigurationPreview {...defaultProps} error={refused} errorKey={2} />);
+      expect(first).not.toBeInTheDocument();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'Import Configuration' })).toHaveAccessibleDescription(refused);
     });
   });
 
