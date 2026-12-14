@@ -427,10 +427,25 @@ describe('App prompt workflows', () => {
     const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
     expect(within(warning).getByText('Quota reached')).toBeInTheDocument();
     await waitFor(() => { expect(within(warning).getByRole('button', { name: 'Continue' })).toHaveFocus(); });
+    // Escape once React has drawn the end of Create's action, the sheet's button no longer "Creating...". Pressed
+    // while that render is under way, the act of user-event stops at the sheet's useActionState state, a promise:
+    // already resolved, but act counts the read of any promise in a render as a suspension. It leaves React
+    // waiting on work it never runs, and the warning and the sheet stay (My-Prompt-Manager-j3zt).
+    // The wait takes 4 to 8 ms, 29 to 69 ms after Create, at loads of 27 to 39 on 10 cores. React draws that
+    // end in slices: a process stopped for a second inside one wakes with the wait's 1 s due, and Node runs the
+    // wait's timer before React's next slice. 3 s, as the wait for the sheet to leave below
+    await waitFor(() => { expect(screen.queryByRole('button', { name: 'Creating...' })).not.toBeInTheDocument(); }, { timeout: 3000 });
 
     await userEvent.keyboard('{Escape}');
 
-    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+    expect(warning).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    // Add category keeps the keyboard once the sheet has left, MOTION.categorySheetOut (280 ms) after Create:
+    // 295 to 334 ms after Create, 235 to 259 ms of this wait, at loads of 55 to 77 on 10 cores. A process
+    // stopped for a second across the exit wakes with the exit's timer and the wait's 1 s both due: Node runs
+    // them together, and the wait ends before React draws the exit. 3 s, as waitForSheetToLeave in
+    // App.whatsNew.test.tsx
+    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); }, { timeout: 3000 });
     expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
   });
 
