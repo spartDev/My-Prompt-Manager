@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
+import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
@@ -49,6 +50,93 @@ const content = () => screen.getByLabelText('Content');
 const save = () => screen.getByRole('button', { name: /^(save|import)$/i });
 const categoryGroup = () => screen.getByRole('radiogroup', { name: 'Category' });
 const chip = (name: string) => within(categoryGroup()).getByRole('radio', { name });
+const newCategoryName = () => screen.getByLabelText('New category name');
+const changeColor = () => screen.getByRole('button', { name: /^Change color/ });
+const cancelNewCategory = () => screen.getByRole('button', { name: 'Cancel new category' });
+
+/** An opacity utility of any variant (opacity-60, disabled:opacity-50) on the element or a box around it in the editor */
+const dimmedBy = (element: HTMLElement): string[] => {
+  const found: string[] = [];
+  for (let node: HTMLElement | null = element; node !== null; node = node.parentElement) {
+    found.push(...Array.from(node.classList).filter(name => /^([\w-]+:)*opacity-/.test(name)));
+  }
+  return found;
+};
+
+/** aria-disabled and never disabled, at full strength (no opacity), the busy cursor, and no hover or press change */
+const expectWaiting = (element: HTMLElement): void => {
+  expect(element).toHaveAttribute('aria-disabled', 'true');
+  expect(element).not.toHaveAttribute('disabled');
+  expect(dimmedBy(element)).toEqual([]);
+  expect(element).toHaveClass('cursor-wait');
+  expect(element.className).not.toMatch(/(^|\s)(hover|active):/);
+};
+
+/** Read-only and never disabled, at full strength (no opacity on it or its box) */
+const expectReadOnly = (field: HTMLElement): void => {
+  expect(field).toHaveAttribute('readonly');
+  expect(field).not.toBeDisabled();
+  expect(dimmedBy(field)).toEqual([]);
+};
+
+/** The creates of a new Category still held when their test ends, let go after it (refused) */
+const heldCreates = new Set<() => void>();
+afterEach(() => {
+  heldCreates.forEach((refuse) => { refuse(); });
+  heldCreates.clear();
+});
+
+/** The editor over Categories that grow: once mounted, `library.add` adds a Category to those it renders */
+const GrowingCategories = ({ editor, library }: { editor: Props; library: { add: (category: Category) => void } }) => {
+  const [list, setList] = useState<Category[]>(editor.categories);
+  useEffect(() => { library.add = (category) => { setList(previous => [...previous, category]); }; }, [library]);
+  return <PromptEditor {...editor} categories={list} />;
+};
+
+/** A create held by the test: `settle` adds the Category to the Categories, then resolves to it as stored (as useCategories does), `refuse` rejects with the reason */
+interface HeldCreate {
+  settle: () => void;
+  refuse: (reason: Error) => void;
+}
+
+/**
+ * The editor over Categories that grow as App's do, each create of its new-Category row held until the
+ * test chooses its outcome: `create` is the latest, `creates` each one by the name typed
+ */
+const renderWithHeldCreate = (props: Partial<Props> = {}, wrap: (tree: React.ReactNode) => React.ReactElement = (tree) => <>{tree}</>) => {
+  const create: HeldCreate = {
+    settle: () => undefined,
+    refuse: () => undefined
+  };
+  const creates = new Map<string, HeldCreate>();
+  // The Harness's own setter, so a Category created joins the Categories it renders
+  const library = { add: (_category: Category): void => undefined };
+  const onCreateCategory = vi.fn((data: { name: string; color: string }) => new Promise<Category>((resolve, reject) => {
+    const refuse = (reason: Error) => { heldCreates.delete(onEnd); reject(reason); };
+    const onEnd = () => { refuse(new Error('The test ended')); };
+    heldCreates.add(onEnd);
+    const held: HeldCreate = {
+      settle: () => {
+        heldCreates.delete(onEnd);
+        const created: Category = { id: `created-${data.name.trim()}`, name: data.name.trim(), color: data.color };
+        library.add(created);
+        resolve(created);
+      },
+      refuse
+    };
+    create.settle = held.settle;
+    create.refuse = held.refuse;
+    creates.set(data.name.trim(), held);
+  }));
+  const all: Props = {
+    categories: [...categories],
+    onSubmit: vi.fn().mockResolvedValue(undefined),
+    onClose: vi.fn(),
+    onCreateCategory,
+    ...props
+  };
+  return { ...render(wrap(<GrowingCategories editor={all} library={library} />)), props: all, create, creates, onCreateCategory };
+};
 
 describe('PromptEditor - header', () => {
   it('shows Cancel, "New prompt" and Save for a new Prompt', () => {
@@ -157,6 +245,150 @@ describe('PromptEditor - Category', () => {
     expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
     expect(props.onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+// My-Prompt-Manager-3c3i: while the row creates its Category, it keeps the keyboard as Loading State asks
+describe('PromptEditor - a new Category being created', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Opens the row and types a name, then starts its create with Enter in the name or a press on Add; `before` runs just before */
+  const startCreating = async (how: 'Enter' | 'Add', before: () => void = () => undefined) => {
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), 'Research');
+    before();
+    if (how === 'Enter') {
+      await userEvent.keyboard('{Enter}');
+    } else {
+      await userEvent.click(screen.getByRole('button', { name: 'Add' }));
+    }
+    return screen.findByRole('button', { name: 'Adding…' });
+  };
+
+  it('keeps the keyboard in the name while the Category is created: the name read-only, Add busy with the spinner and "Adding…", Change color and its Cancel waiting, none disabled or dimmed; Enter, typing, Escape or a press changes nothing', async () => {
+    const { onCreateCategory, props } = renderWithHeldCreate();
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), 'Research');
+    const colorName = changeColor().getAttribute('aria-label');
+    await userEvent.keyboard('{Enter}');
+
+    const add = await screen.findByRole('button', { name: 'Adding…' });
+    const name = newCategoryName();
+    expect(name).toHaveFocus();
+    expectReadOnly(name);
+    // Busy, not unavailable: the spinner, and its full colors
+    expectWaiting(add);
+    const spinner = add.querySelector('.animate-spin');
+    expect(spinner).not.toBeNull();
+    expect(spinner).toHaveAttribute('aria-hidden', 'true');
+    expect(add).toHaveClass('bg-accent', 'text-on-accent');
+    for (const button of [changeColor(), cancelNewCategory()]) {
+      expectWaiting(button);
+      expect(button.querySelector('.animate-spin')).toBeNull();
+    }
+
+    // Enter adds nothing more, typing changes nothing, Escape neither closes the row nor leaves the editor
+    await userEvent.keyboard('{Enter}x{Escape}');
+    expect(name).toHaveValue('Research');
+    expect(name).toHaveFocus();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Each button keeps the keyboard; Enter on it, or a press, does nothing
+    for (const button of [add, changeColor(), cancelNewCategory()]) {
+      act(() => { button.focus(); });
+      await userEvent.keyboard('{Enter}');
+      expect(button).toHaveFocus();
+      act(() => { button.click(); });
+    }
+    expect(newCategoryName()).toBe(name);
+    expect(changeColor()).toHaveAttribute('aria-label', colorName);
+    expect(onCreateCategory).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the keyboard to the chip of the Category created as the row closes, in the commit that closes it: from Enter on, never on the document', async () => {
+    const keyboard = keyboardAtCommits();
+    const { create } = renderWithHeldCreate({}, keyboard.wrap);
+    await startCreating('Enter', keyboard.start);
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('keeps the keyboard on Add pressed with the pointer while the Category is created, then gives it to the chip of the Category created', async () => {
+    const keyboard = keyboardAtCommits();
+    const { create } = renderWithHeldCreate({}, keyboard.wrap);
+
+    const add = await startCreating('Add', keyboard.start);
+    expect(add).toHaveFocus();
+    expectWaiting(add);
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(chip('Research')).toHaveFocus(); });
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('leaves the keyboard where it was outside the row when the Category is created: a chip pressed meanwhile keeps it', async () => {
+    const { create } = renderWithHeldCreate();
+    await startCreating('Enter');
+    act(() => { chip('Work').focus(); });
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Work')).toHaveFocus();
+  });
+
+  it('leaves the keyboard on no element when it left the row for no element before the Category is created: the chip created does not take it', async () => {
+    const { create } = renderWithHeldCreate();
+    await startCreating('Enter');
+    // A press on the editor's empty surface: the keyboard leaves the name for no element
+    act(() => { newCategoryName().blur(); });
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it(`holds Add busy until ${String(RETRY_FAILURE_HOLD_MS)} ms after the press when the Category is refused at once: then the reason, the idle Add and the row live again, the keyboard still in the name`, async () => {
+    vi.useFakeTimers();
+    const onCreateCategory = vi.fn().mockRejectedValue(new Error('Category with name "Work" already exists'));
+    renderEditor({ onCreateCategory });
+    act(() => { screen.getByRole('button', { name: 'New category' }).click(); });
+    fireEvent.change(newCategoryName(), { target: { value: 'work' } });
+    const name = newCategoryName();
+
+    await act(async () => { fireEvent.keyDown(name, { key: 'Enter' }); await vi.advanceTimersByTimeAsync(0); });
+    const add = screen.getByRole('button', { name: 'Adding…' });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+    // Busy over the refusal, which waits for the idle Add
+    expect(add).toHaveAccessibleName('Adding…');
+    expectWaiting(add);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Category with name "Work" already exists');
+    expect(add).toHaveAccessibleName('Add');
+    expect(name).toHaveFocus();
+    expect(name).not.toHaveAttribute('readonly');
+    expect(name).toHaveValue('work');
+    for (const button of [add, changeColor(), cancelNewCategory()]) {
+      expect(button).not.toHaveAttribute('aria-disabled');
+      expect(button).not.toHaveClass('cursor-wait');
+    }
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
   });
 });
 
@@ -392,31 +624,6 @@ describe('PromptEditor while its save runs', () => {
     decodeSpy = null;
   });
 
-  /** An opacity utility of any variant (opacity-60, disabled:opacity-50) on the element or a box around it in the editor */
-  const dimmedBy = (element: HTMLElement): string[] => {
-    const found: string[] = [];
-    for (let node: HTMLElement | null = element; node !== null; node = node.parentElement) {
-      found.push(...Array.from(node.classList).filter(name => /^([\w-]+:)*opacity-/.test(name)));
-    }
-    return found;
-  };
-
-  /** aria-disabled and never disabled, at full strength (no opacity), the busy cursor, and no hover or press change */
-  const expectWaiting = (element: HTMLElement): void => {
-    expect(element).toHaveAttribute('aria-disabled', 'true');
-    expect(element).not.toHaveAttribute('disabled');
-    expect(dimmedBy(element)).toEqual([]);
-    expect(element).toHaveClass('cursor-wait');
-    expect(element.className).not.toMatch(/(^|\s)(hover|active):/);
-  };
-
-  /** Read-only and never disabled, at full strength (no opacity on it or its box) */
-  const expectReadOnly = (field: HTMLElement): void => {
-    expect(field).toHaveAttribute('readonly');
-    expect(field).not.toBeDisabled();
-    expect(dimmedBy(field)).toEqual([]);
-  };
-
   it('keeps the keyboard on Save while the save runs: the spinner and "Saving…", aria-disabled and never disabled, at full strength; Enter, a press or Cmd+S saves nothing more', async () => {
     const held = heldSave();
     renderEditor({ onSubmit: held.onSubmit });
@@ -561,6 +768,41 @@ describe('PromptEditor while its save runs', () => {
     expect(button).toHaveAccessibleName('Save');
     expect(button).not.toHaveAttribute('aria-disabled');
     expect(button).toHaveFocus();
+  });
+
+  it(`holds Save busy until ${String(RETRY_FAILURE_HOLD_MS)} ms after the new Category it waited for is created when the save then fails at once: the hold counts from the write, not the press`, async () => {
+    vi.useFakeTimers();
+    const onSubmit = vi.fn().mockRejectedValue(new Error('Storage is full'));
+    const { create } = renderWithHeldCreate({ onSubmit });
+    fireEvent.change(content(), { target: { value: 'Body' } });
+    act(() => { screen.getByRole('button', { name: 'New category' }).click(); });
+    fireEvent.change(newCategoryName(), { target: { value: 'Research' } });
+    await act(async () => { fireEvent.keyDown(newCategoryName(), { key: 'Enter' }); await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button', { name: 'Adding…' })).toBeInTheDocument();
+
+    const button = save();
+    await act(async () => { button.click(); await vi.advanceTimersByTimeAsync(0); });
+    expect(button).toHaveAccessibleName('Saving…');
+
+    // The create outlasts a hold counted from the press
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * RETRY_FAILURE_HOLD_MS); });
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(button).toHaveAccessibleName('Saving…');
+
+    await act(async () => { create.settle(); await vi.advanceTimersByTimeAsync(0); });
+    expect(onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Research' });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+    // Busy over the failure, which waits for the idle Save
+    expect(button).toHaveAccessibleName('Saving…');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByRole('alert')).toHaveTextContent('Storage is full');
+    expect(button).toHaveAccessibleName('Save');
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
   });
 
   it('ends the busy state of a save that works at once: Saved, with no hold', async () => {
@@ -720,6 +962,300 @@ describe('PromptEditor while its save runs', () => {
     expect(props.onCreateCategory).toHaveBeenCalledTimes(1);
     expect(props.onCreateCategory).toHaveBeenCalledWith(expect.objectContaining({ name: 'Research' }));
     await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+  });
+
+  // My-Prompt-Manager-i5wa: a new Category the row was creating when Save was pressed. The save waits for
+  // it, then writes it: the chosen chip is the Category the save writes, during the save and after
+  /** The row's create started with Enter, then Save pressed with the pointer while it runs */
+  const saveWhileCreating = async (held: ReturnType<typeof heldSave>) => {
+    const view = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), 'Research');
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('button', { name: 'Adding…' });
+    await userEvent.click(save());
+    const busy = await screen.findByRole('button', { name: 'Saving…' });
+    return { ...view, busy };
+  };
+
+  it('waits for the new Category the row is creating when Save is pressed, then saves the Prompt in it, its chip chosen: the chip chosen is the Category written, through Saving… and Saved', async () => {
+    const held = heldSave();
+    const { create, busy, props } = await saveWhileCreating(held);
+    expect(busy).toHaveFocus();
+
+    // The save waits for the Category: nothing written, the chip chosen the one at the press, Add busy at full strength
+    expect(held.onSubmit).not.toHaveBeenCalled();
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    const add = screen.getByRole('button', { name: 'Adding…' });
+    expectWaiting(add);
+    expect(add.querySelector('.animate-spin')).not.toBeNull();
+    expect(add).toHaveClass('bg-accent', 'text-on-accent');
+
+    // The Category created during the save: its chip chosen, the save writing it, the keyboard still on Save
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Research' });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(busy).toHaveAccessibleName('Saving…');
+    expect(busy).toHaveFocus();
+
+    // Saved, then the editor closes: the chip chosen still the Category written
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('never shows Saved while the row is creating its Category, so no create ends while Saved shows: the save let go first still waits, then saves the Category created', async () => {
+    const held = heldSave();
+    const { create, busy } = await saveWhileCreating(held);
+
+    // Let go of the save first, as a create slower than the write: nothing to let go, the save waits
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(screen.queryByRole('button', { name: 'Saved' })).not.toBeInTheDocument();
+    expect(busy).toHaveAccessibleName('Saving…');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Research' });
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('waits the same way for a save started with Cmd+S from the name while the Category is created: the name keeps the keyboard, then the chip of the Category created takes it as the row closes, never on the document, and the save writes it', async () => {
+    const held = heldSave();
+    const keyboard = keyboardAtCommits();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit }, keyboard.wrap);
+    await userEvent.type(content(), 'Body');
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), 'Research');
+    keyboard.start();
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('button', { name: 'Adding…' });
+
+    await userEvent.keyboard('{Meta>}s{/Meta}');
+    const busy = await screen.findByRole('button', { name: 'Saving…' });
+    expect(newCategoryName()).toHaveFocus();
+    expect(held.onSubmit).not.toHaveBeenCalled();
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Research' });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    // The chip waits with the rest of the editor, aria-disabled, and has the keyboard
+    expect(chip('Research')).toHaveFocus();
+    expectWaiting(chip('Research'));
+    expect(busy).toHaveAccessibleName('Saving…');
+
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('stops the save before any write when the Category the row was creating is refused: its reason in the row, the idle Save with the keyboard, the chip chosen unchanged, the row live again', async () => {
+    const held = heldSave();
+    const { create, busy, props } = await saveWhileCreating(held);
+
+    await act(async () => { create.refuse(new Error('Category with name "Research" already exists')); await Promise.resolve(); });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Category with name "Research" already exists');
+    await waitFor(() => { expect(busy).toHaveAccessibleName('Save'); });
+    expect(busy).not.toHaveAttribute('aria-disabled');
+    expect(busy).toHaveFocus();
+    expect(held.onSubmit).not.toHaveBeenCalled();
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    expect(newCategoryName()).toHaveValue('Research');
+    expect(newCategoryName()).not.toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: 'Add' })).not.toHaveAttribute('aria-disabled');
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it('waits for the new Category the import\'s chips are creating, then imports the shared Prompt into it', async () => {
+    decodeSpy = vi.spyOn(promptEncoder, 'decode').mockReturnValue({ title: 'Shared Title', content: 'Shared Content', category: 'Work' });
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.type(screen.getByLabelText('Share code'), 'code');
+    await screen.findByText('Share code opened');
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), 'Research');
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('button', { name: 'Adding…' });
+
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+    expect(held.onSubmit).not.toHaveBeenCalled();
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: 'Shared Title', content: 'Shared Content', category: 'Research' });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('does not make an import wait for a Category the written Prompt\'s row is creating: the shared Prompt goes into the Category its chips chose', async () => {
+    decodeSpy = vi.spyOn(promptEncoder, 'decode').mockReturnValue({ title: 'Shared Title', content: 'Shared Content', category: 'Work' });
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), 'Research');
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('button', { name: 'Adding…' });
+
+    // The row's create still runs as the user turns to a Share code, chooses a Category and imports it.
+    // A chip chosen first lets React run the effects of the commit that opened the code: a press right
+    // after that commit could run the action of the render before, which has no code to import
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.type(screen.getByLabelText('Share code'), 'code');
+    await screen.findByText('Share code opened');
+    await userEvent.click(chip('Personal'));
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: 'Shared Title', content: 'Shared Content', category: 'Personal' });
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  /** Opens the row, types `name` and starts its create with Enter; resolves once Add is busy */
+  const createInRow = async (name: string) => {
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(newCategoryName(), name);
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('button', { name: 'Adding…' });
+  };
+
+  it('saves the chip chosen after a Category the row created: a create that has ended holds no later save', async () => {
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await createInRow('Research');
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+
+    // Another chip chosen, then Save: it writes that chip
+    await userEvent.click(chip('Work'));
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Work' });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('saves after a Category the row could not create: a refused create stops no later save', async () => {
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await createInRow('Research');
+    await act(async () => { create.refuse(new Error('Category with name "Research" already exists')); await Promise.resolve(); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
+    expect(screen.getByRole('button', { name: 'Add' })).not.toHaveAttribute('aria-disabled');
+
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Uncategorized' });
+  });
+
+  it('waits, in an edit, for a new Category that is its only change, then writes it: never "No changes to save"', async () => {
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ prompt, onDelete: vi.fn(), onSubmit: held.onSubmit });
+    await createInRow('Research');
+
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+    expect(screen.queryByText('No changes to save')).not.toBeInTheDocument();
+    expect(held.onSubmit).not.toHaveBeenCalled();
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body', category: 'Research' });
+    expect(screen.queryByText('No changes to save')).not.toBeInTheDocument();
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('does not wait for a create whose chips have left: after a turn to a Share code and back, Save writes the chip chosen, and that create, ending later, chooses no chip', async () => {
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await createInRow('Research');
+
+    // The written Prompt's chips leave and come back, their row closed: no row shows the create
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Write a new prompt instead' }));
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Uncategorized' });
+
+    // The create ends during the save: its Category joins the chips, not chosen
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    await screen.findByRole('button', { name: 'Saved' });
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('waits only for the create its row shows: of two creates across a turn to a Share code and back, the save writes the second, and the first, ending while Saved shows, chooses no chip', async () => {
+    const held = heldSave();
+    const { creates } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await createInRow('First');
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Write a new prompt instead' }));
+    await createInRow('Second');
+
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+    expect(held.onSubmit).not.toHaveBeenCalled();
+    await act(async () => { creates.get('Second')?.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Second' });
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    await screen.findByRole('button', { name: 'Saved' });
+
+    // The first create ends while Saved shows: the chip chosen stays the Category written
+    await act(async () => { creates.get('First')?.settle(); await Promise.resolve(); });
+    expect(chip('Second')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('First')).toHaveAttribute('aria-checked', 'false');
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait for a create whose import chips left with the Share code cleared: pasted again, Import writes the chip chosen, and that create, ending later, chooses no chip', async () => {
+    decodeSpy = vi.spyOn(promptEncoder, 'decode').mockReturnValue({ title: 'Shared Title', content: 'Shared Content', category: 'Work' });
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.type(screen.getByLabelText('Share code'), 'code');
+    await screen.findByText('Share code opened');
+    await createInRow('Research');
+
+    // The code cleared takes the import's chips away with their row, with no change of mode; pasted again, they come back
+    await userEvent.clear(screen.getByLabelText('Share code'));
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Share code'), 'code');
+    await screen.findByText('Share code opened');
+    // A chip chosen first lets React run the effects of the commit that opened the code (as above)
+    await userEvent.click(chip('Personal'));
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: 'Shared Title', content: 'Shared Content', category: 'Personal' });
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
   });
 });
 

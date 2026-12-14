@@ -6,7 +6,7 @@ import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import { useLookalike } from '../hooks/useLookalike';
 import { PROMPT_LIMITS } from '../services/promptAdmission';
 import { MOTION, motionDuration } from '../theme/motion';
-import { DEFAULT_CATEGORY, type Prompt } from '../types';
+import { type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import type { PromptEditorProps } from '../types/components';
 import { type FieldErrors, Logger, toError, validatePromptFields } from '../utils';
 import { cn } from '../utils/cn';
@@ -95,6 +95,18 @@ const PromptEditor: FC<PromptEditorProps> = ({
   // failure held RETRY_FAILURE_HOLD_MS from the press (useBusyButton), as in the Category sheet
   const { run: runSave } = useBusyButton();
 
+  // The outcome of the create a new-Category row runs, which a save started meanwhile waits for
+  // (My-Prompt-Manager-i5wa), forgotten once known. Chips that leave first (the other mode, a Share code
+  // cleared or no longer opening) tell null at once: the editor forgets it then, and their row will
+  // choose no chip
+  const rowCreate = useRef<Promise<Category | null> | null>(null);
+  const noteCreate = (outcome: Promise<Category | null>) => {
+    rowCreate.current = outcome;
+    void outcome.then(() => {
+      if (rowCreate.current === outcome) { rowCreate.current = null; }
+    });
+  };
+
   const isImport = mode === 'import';
   const hasChanges = isEdit
     ? title !== prompt.title || content !== prompt.content || category !== prompt.category
@@ -126,10 +138,24 @@ const PromptEditor: FC<PromptEditorProps> = ({
         if (Object.keys(fieldErrors).length > 0) {
           return fieldErrors;
         }
-        if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
-          Logger.warn('Form validation failed: No changes to save', { component: 'PromptEditor', promptId: prompt.id });
-          return { general: 'No changes to save' };
+      }
+
+      // A new Category the row was creating at the press: the save waits for it, then writes it, the
+      // chip that row chooses, so the chip chosen is always the Category written. Refused, the save
+      // stops before any write, as a refusal does: the reason shows in the row, then the idle Save
+      const running = rowCreate.current;
+      if (running !== null) {
+        const created = await running;
+        if (created === null) {
+          Logger.warn('Save stopped: the new Category it waited for was not created', { component: 'PromptEditor', mode: isEdit ? 'edit' : mode });
+          return null;
         }
+        data = { ...data, category: created.name };
+      }
+
+      if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
+        Logger.warn('Form validation failed: No changes to save', { component: 'PromptEditor', promptId: prompt.id });
+        return { general: 'No changes to save' };
       }
 
       const context = {
@@ -388,6 +414,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                     value={importCategory}
                     onChange={setImportCategory}
                     onCreateCategory={onCreateCategory}
+                    onCreating={noteCreate}
                     locked={locked}
                   />
                 </>
@@ -401,6 +428,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 value={category}
                 onChange={setCategory}
                 onCreateCategory={onCreateCategory}
+                onCreating={noteCreate}
                 locked={locked}
               />
 
