@@ -66,7 +66,8 @@ function isSharedPromptData(value: unknown): value is SharedPromptData {
  *
  * @param prompt - The prompt to encode
  * @returns URL-safe compressed string
- * @throws {PromptEncoderError} If the encoded result is too large to share
+ * @throws {PromptEncoderError} If the encoded result is too large to share, its `details.type`
+ *   'size_limit_exceeded' in every build
  */
 export function encode(prompt: Prompt): string {
   try {
@@ -83,11 +84,13 @@ export function encode(prompt: Prompt): string {
     // decode takes (JSON writes a lone surrogate in six characters, so some 13,330 of them, fewer than
     // the 20,000 characters Admission admits, are too many)
     if (encoded.length > PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX || json.length > DECOMPRESSED_MAX) {
+      // The code size_limit_exceeded is in every build: the Prompt card reads it to say "Shorten it."
+      // rather than "Please try again." (My-Prompt-Manager-lmur); a development build adds the lengths
       const error = new PromptEncoderError({
         type: 'VALIDATION_ERROR',
         message: 'Prompt too large to share',
         details: process.env.NODE_ENV === 'development'
-          ? { encodedLength: encoded.length, max: PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX, decompressedLength: json.length, decompressedMax: DECOMPRESSED_MAX }
+          ? { type: 'size_limit_exceeded', encodedLength: encoded.length, max: PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX, decompressedLength: json.length, decompressedMax: DECOMPRESSED_MAX }
           : { type: 'size_limit_exceeded' }
       });
       Logger.error('Failed to encode prompt - size limit exceeded', error, {

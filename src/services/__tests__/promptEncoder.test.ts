@@ -5,7 +5,7 @@
  * strips tags, so XSS assertions would fail although real browsers strip it.
  */
 import LZString from 'lz-string';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { testEncoderRoundtrip } from '../../test/helpers/encoder-helpers';
 import type { Prompt } from '../../types';
@@ -102,6 +102,22 @@ describe('PromptEncoder', () => {
         content: prompt.content,
         category: prompt.category,
       });
+    });
+
+    // The Prompt card tells the size refusal apart by this code, to say "Shorten it." instead of "Please
+    // try again." (My-Prompt-Manager-lmur): a development build gives the lengths too, but keeps the code
+    it.each(['development', 'production'])('should mark the size refusal size_limit_exceeded in a %s build', (nodeEnv) => {
+      let seed = 1;
+      const noise = Array.from({ length: 60_000 }, () => {
+        seed = (seed * 48_271) % 2_147_483_647;
+        return String.fromCharCode(33 + (seed % 90));
+      }).join('');
+      vi.stubEnv('NODE_ENV', nodeEnv);
+      try {
+        expect(captureError(() => encode(createTestPrompt({ content: noise })))).toHaveProperty('details.type', 'size_limit_exceeded');
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('should throw when the encoded code would be too large to share', () => {
