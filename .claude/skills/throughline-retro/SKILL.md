@@ -16,6 +16,8 @@ The API listens on `127.0.0.1:5179`, whether the owner runs the built app or the
 - `/p/my-prompt-manager/metrics`;
 - `/p/my-prompt-manager/signals`.
 
+The project declares three handoff statuses (`bd config get status.custom`), the kanban's columns between in progress and closed: `in_review` (a reviewer has the ticket), `in_integration` (its pull request is open, for the CI and the bots) and `awaiting_human` (it waits on the owner). They count as work, so their time is part of the cycle time, and the dashboard splits it by status. Alan sets them at each handoff; a status he forgets leaves that time in development.
+
 The server recomputes after every beads write, so a call can take a minute. Allow it up to three minutes before you call it not answering: the Bash tool stops a command after two minutes by default, so pass it `timeout: 200000` for one call, or `400000` for the two chained.
 
 ```bash
@@ -47,15 +49,15 @@ The tiles cover the last 30 days. Each `trend` compares that period with the 30 
 | `drift` | yes | Its cycle time passed the 85th percentile of the last 90 days' deliveries of its type, or of the whole project when its type has fewer than 10 (`scope`). |
 | `longBlockage` | yes | It has been blocked since `since`. |
 | `stagnantReady` | yes | It has been ready for more than 14 days, since `since`; editing it does not reset that. |
-| `waitingValidation` | yes | It has waited for validation more than 24 h. This project declares no validation status, so it should not appear. |
-| `sendBackLoop` | yes | It was sent back three times or more. Send-backs leave a handoff status (review, integration or validation), and this project has none, so it should not appear either. |
+| `waitingValidation` | yes | It has waited in `awaiting_human` (the owner's decision, test or answer) more than 24 h. |
+| `sendBackLoop` | yes | It was sent back to `in_progress` three times or more from a handoff status (`in_review`, `in_integration` or `awaiting_human`): the third Changes requested of the review limit. |
 | `unusualWip` | no | `wip` is above `threshold`, the 85th percentile of the last 90 days. |
 | `stalledFlow` | no | At least three tickets are ready, and nothing has moved for more than 12 h. |
 | `risingStock` | no | Open tickets rose each of the last three weeks. |
 
 **What each signal changes:**
 - A ticket signal flags that ticket. Among tickets of the same priority, Alan ranks a flagged one first (`.claude/agents/alan.md`, "The Throughline dashboard"). At ranking time only `stagnantReady` can flag a ready ticket.
-- `unusualWip` means a ticket Alan can move goes before a new one; a ticket behind a gate does not hold the loop (`.claude/agents/alan.md`, "The Throughline dashboard").
+- `unusualWip` means a ticket Alan can move goes before a new one; a ticket waiting on the owner (`awaiting_human`) does not hold the loop (`.claude/agents/alan.md`, "The Throughline dashboard").
 - `stalledFlow` and `risingStock` go into the retrospective.
 - A flagged ticket that waits on the owner goes in the report's "Bloqué" line, with how long it has waited (`since`, for `longBlockage` and `stagnantReady`).
 

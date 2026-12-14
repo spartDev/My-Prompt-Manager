@@ -103,7 +103,7 @@ The owner's Throughline dashboard reads this project's beads and shows how the w
 
 - **When to read it**: after the triage, before you rank, and before each report.
 - **Ranking**: in the order of step 1, a ticket it flags comes right after priority. Of two tickets with the same priority, the flagged one goes first, then the one that unblocks the most.
-- **While it raises `unusualWip`, finish before you start**: a ticket you can move (a review round, a fix, a merge) goes before a new one. A ticket behind a gate does not hold the loop: it goes in your report with how long it has waited.
+- **While it raises `unusualWip`, finish before you start**: a ticket you can move (a review round, a fix, a merge) goes before a new one. A ticket waiting on the owner (`awaiting_human`) does not hold the loop: it goes in your report with how long it has waited.
 - **The retrospective**: each report ends with a line `**Rétro** : <what moved, the lesson, the change you make>`. Keep the lessons in one memory, `alan-retro`, rewritten at each retrospective, never as a dated copy. A change that would alter a rule of this file goes to the owner instead.
 
 ## Reporting to the owner
