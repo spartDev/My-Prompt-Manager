@@ -5,17 +5,19 @@
  * counts the write adds (docs/SERVICES_AND_HOOKS.md, "StorageManager: quota"). The first test sets values
  * from an extension page and reads Chrome's own count of each, getBytesInUse: storedSize
  * (src/utils/storageQuota.ts), which every count is made of, gives it to the byte, the numbers Chrome
- * writes as doubles included. The others make a real write from the popup, the time fixed, three times
- * over the same store: with room to spare, which measures how much Chrome storage grows; with room for
- * just that growth under 98%, where the write goes through; and with a byte less, where it is refused and
- * nothing is written. Counting a byte short, the extension would let the third through; a byte over, it
- * would refuse the second.
+ * writes as doubles included: each number of the table whose forms the unit test of storedSize checks
+ * (src/test/helpers/chrome-number-forms.ts, My-Prompt-Manager-4bam). The others make a real write from
+ * the popup, the time fixed, three times over the same store: with room to spare, which measures how
+ * much Chrome storage grows; with room for just that growth under 98%, where the write goes through; and
+ * with a byte less, where it is refused and nothing is written. Counting a byte short, the extension
+ * would let the third through; a byte over, it would refuse the second.
  */
 
 import type { Locator, Page } from '@playwright/test';
 
 import { readPrompt } from '../../../src/services/promptAdmission';
 import { defaultSiteSettings, SITE_SETTINGS_KEY } from '../../../src/services/siteSettings';
+import { CHROME_NUMBER_FORMS } from '../../../src/test/helpers/chrome-number-forms';
 import { DEFAULT_SETTINGS, type Settings } from '../../../src/types';
 import { QUOTA_THRESHOLDS, storedSize } from '../../../src/utils/storageQuota';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
@@ -200,25 +202,15 @@ test.describe('The quota counts what Chrome counts', () => {
   test('storedSize gives Chrome\'s own count of each value the quota measures', async ({ page, extensionId }) => {
     await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
     const values: Array<[string, unknown]> = [
-      ['a 32-bit integer', 2_147_483_647],
-      ['an integer past 32 bits, below 10^12', 2_147_483_648],
-      ['a time of 13 digits', 1_793_212_345_678],
-      ['a time that ends in a zero', 1_793_212_345_670],
-      ['a time that ends in zeros', 1_735_689_600_000],
-      ['a time with one digit', 1_000_000_000_000],
-      ['a time with a fraction', 1_793_212_345_678.5],
-      ['a negative time', -1_793_212_345_678],
-      ['the largest safe integer', Number.MAX_SAFE_INTEGER],
-      ['a number of 10^21', 1e21],
-      ['a fraction', 0.1],
-      ['a small number', 1e-7],
+      // Every number whose form the unit test of storedSize checks (My-Prompt-Manager-4bam)
+      ...CHROME_NUMBER_FORMS.map(([value, chrome]): [string, unknown] =>
+        [`the number ${Object.is(value, -0) ? '-0' : String(value)}, which Chrome writes ${chrome}`, value]),
       ['a Prompt stored before 1.8.0', beforeUsage('old')],
       ['that Prompt as read, with its usage fields', readPrompt(beforeUsage('old'))],
       ['a Prompt stored without a Category', withoutCategory],
       ['that Prompt as read, in Uncategorized', readPrompt(withoutCategory)],
       ['a Prompt as this Release stores it', current('now')],
       ['an empty list', []],
-      ['the number 0', 0],
       ['a string', 'abc'],
       ['null', null],
       ['an empty object', {}]

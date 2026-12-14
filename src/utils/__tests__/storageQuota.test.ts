@@ -1,6 +1,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { CHROME_NUMBER_FORMS } from '../../test/helpers/chrome-number-forms';
 import {
   checkQuotaAvailability,
   describeStorageUsage,
@@ -122,32 +123,12 @@ describe('StorageQuota Utils', () => {
     });
 
     // Chrome writes a number that is not a 32-bit integer as a double: from 10^12 on in exponent form,
-    // with no more digits than it needs, and a whole one below with ".0" after it. Each form here is what
-    // Chromium 158 counted from an extension page (tests/e2e/storage/quota-estimates.spec.ts,
-    // My-Prompt-Manager-7cnp): a timestamp that ends in zeros is shorter, so storedSize counts each one
-    // to the byte, not at its longest form, and the difference of two counts is exact too
-    it.each<[number, string]>([
-      [0, '0'],
-      [-0, '0'],
-      [2_147_483_647, '2147483647'],
-      [-2_147_483_648, '-2147483648'],
-      [2_147_483_648, '2147483648.0'],
-      [-2_147_483_649, '-2147483649.0'],
-      [999_999_999_999, '999999999999.0'],
-      [1_000_000_000_000, '1e+12'],
-      [1_793_212_345_678, '1.793212345678e+12'],
-      [1_793_212_345_670, '1.79321234567e+12'],
-      [1_793_212_345_000, '1.793212345e+12'],
-      [1_735_689_600_000, '1.7356896e+12'],
-      [1_700_000_000_000, '1.7e+12'],
-      [-1_793_212_345_678, '-1.793212345678e+12'],
-      [1_793_212_345_678.5, '1.7932123456785e+12'],
-      [9_007_199_254_740_991, '9.007199254740991e+15'],
-      [1e21, '1e+21'],
-      [1.5, '1.5'],
-      [3_000_000_000.5, '3000000000.5'],
-      [1e-7, '1e-7']
-    ])('counts %d as Chrome writes it, %s', (value, chrome) => {
+    // with no more digits than it needs, and a whole one below with ".0" after it. Each form is what
+    // Chromium 158 counted from an extension page: tests/e2e/storage/quota-estimates.spec.ts checks the
+    // same table against Chrome (My-Prompt-Manager-7cnp, My-Prompt-Manager-4bam). A timestamp that ends
+    // in zeros is shorter, so storedSize counts each one to the byte, not at its longest form, and the
+    // difference of two counts is exact too
+    it.each(CHROME_NUMBER_FORMS)('counts %d as Chrome writes it, %s', (value, chrome) => {
       expect(storedSize(value)).toBe(chrome.length);
       expect(storedSize({ createdAt: value })).toBe(`{"createdAt":${chrome}}`.length);
     });
