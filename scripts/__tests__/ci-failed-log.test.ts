@@ -713,6 +713,20 @@ esac
       expect(result.status).toBe(0);
     });
 
+    it("leaves out a run older than the 100 listed when a listed run bears its workflow's name, a name that holds a control character", () => {
+      // The rollup gives the name with its ESC; the runs of the commit give it with a space in its place.
+      const CI = { workflowName: `CI${ESC}[31m` };
+      fakeGh({
+        pr: { headRefOid: 'abc1234def', statusCheckRollup: [job(5, 50, 'build', 'FAILURE', '2026-12-07T14:00:00Z', CI), job(10, 1, 'build', 'SUCCESS', '2026-12-07T14:10:00Z', CI)] },
+        runs: [{ databaseId: 10, attempt: 1, workflowDatabaseId: 111, ...CI, status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/10` }],
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe('PR #1 at abc1234: all 1 checks passed.\n');
+      expect(result.status).toBe(0);
+    });
+
     it("keeps a run left out of the runs of the commit when no listed run bears its workflow's name, its workflow told apart by name", () => {
       // Run 90 of CodeQL is past the list's --limit; run 10 of Pull Request Checks is listed.
       fakeGh({
