@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -512,6 +512,41 @@ describe('PromptCard - Share Button', () => {
       expect(mockEncode).toHaveBeenCalledWith(mockPrompt);
       expect(mockShowToast).toHaveBeenCalledWith("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
     }, { timeout: 1000 });
+  });
+
+  // These two click with fireEvent: userEvent.setup() puts a clipboard of its own in place of the mock
+  it('says a Prompt too large to share is too large and to shorten it, never to try again', async () => {
+    // 20,000 CJK characters, the most content Admission admits: the real encoder makes a
+    // Share code of some 81,000 characters of them, twice the longest one may be, and refuses it
+    let seed = 1;
+    const content = Array.from({ length: 20_000 }, () => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return String.fromCharCode(0x4E_00 + (seed % 20_000));
+    }).join('');
+
+    render(<PromptCard {...getMockProps()} prompt={{ ...mockPrompt, content }} />);
+    fireEvent.click(screen.getByLabelText(/share test prompt/i));
+
+    await waitFor(() => {
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+    });
+    expect(mockShowToast).toHaveBeenCalledWith('Prompt too large to share', 'error', { sub: 'Shorten it.' });
+    const [message, , options] = mockShowToast.mock.calls[0];
+    expect(`${message} ${options?.sub ?? ''}`).not.toMatch(/try again/i);
+    expect(mockWriteText).not.toHaveBeenCalled();
+  });
+
+  it('asks to try again when the clipboard refuses the Share code', async () => {
+    mockEncode.mockReturnValue('encoded-string');
+    mockWriteText.mockRejectedValue(new DOMException('Document is not focused.', 'NotAllowedError'));
+
+    render(<PromptCard {...getMockProps()} />);
+    fireEvent.click(screen.getByLabelText(/share test prompt/i));
+
+    await waitFor(() => {
+      expect(mockWriteText).toHaveBeenCalledWith('encoded-string');
+      expect(mockShowToast).toHaveBeenCalledWith("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
+    });
   });
 
   it('should execute share handler successfully with valid encoding', async () => {
