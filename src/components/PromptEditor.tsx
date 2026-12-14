@@ -65,6 +65,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const shareCodeStatusId = useId();
   const saveRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const calloutRef = useRef<HTMLElement>(null);
   const formId = useId();
 
   // The title takes the keyboard as the editor opens, while the sheet is still rising. It must not
@@ -201,6 +202,11 @@ const PromptEditor: FC<PromptEditorProps> = ({
     if (confirming !== null || event.defaultPrevented) { return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
+      // "This looks familiar" leaves as the save starts, Keep both with it: the keyboard goes with the
+      // press to Save, which says "Saving…" and keeps it, never to the document (My-Prompt-Manager-l5g8)
+      if (event.target instanceof Node && calloutRef.current?.contains(event.target)) {
+        saveRef.current?.focus();
+      }
       // Pressing Save submits exactly like a click, through the form's action
       saveRef.current?.click();
     } else if (event.key === 'Escape') {
@@ -417,6 +423,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
               {lookalike && (
                 <LookalikeCallout
+                  ref={calloutRef}
                   lookalike={lookalike}
                   yours={content}
                   onKeepBoth={() => { setKeepBoth(true); }}
