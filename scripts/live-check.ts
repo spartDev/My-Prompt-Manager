@@ -843,6 +843,19 @@ export async function bypassServiceWorkers(context: BrowserContext, page: Page):
   await session.send('Network.setBypassServiceWorker', { bypass: true });
 }
 
+/**
+ * Has the tab the script opened for a case (openPage) count as focused and visible, whichever tab
+ * of the browser is in front, as Playwright has every tab of a browser it launches: in a browser the
+ * script connected to (--cdp, connectBrowser's noDefaults), a tab the maintainer brings in front of
+ * it would otherwise be hidden and draw nothing, and the case's first click would wait until it
+ * times out. Only that tab: the maintainer's keep their own focus, and requireBuild's manifest tab,
+ * which nothing clicks, gets none. Lasts while the tab is open
+ */
+export async function emulateFocus(context: BrowserContext, page: Page): Promise<void> {
+  const session = await context.newCDPSession(page);
+  await session.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+}
+
 /** A case run in a tab of the script's own: what an interrupted run cleans up, and names when it may keep a draft */
 interface RunningCase {
   page: Page;
@@ -1013,6 +1026,9 @@ async function openPage(tabs: ScriptTabs, context: BrowserContext, id: string, p
   }
   const page = await tabs.open(context);
   try {
+    if (options.cdp !== null) {
+      await emulateFocus(context, page);
+    }
     if (options.standIn) {
       await bypassServiceWorkers(context, page);
     }
@@ -1192,22 +1208,30 @@ export const CONNECT_TIMEOUT_MS = 30_000;
  * Connects to the browser the maintainer started (--cdp) and runs in its default context: its
  * profile, signed in. Letting go only disconnects (Playwright's browser.close() on a browser it
  * connected to): the browser and every tab the script did not open stay as they were.
- * Playwright sends the whole browser's downloads to a temporary folder of its own, under generated
- * names, and deletes that folder when it disconnects: the downloads are given back to the browser,
- * so one the maintainer makes in another tab meanwhile lands in their download folder. The session
- * that does it stays open until the disconnect. Playwright also answers at once every JavaScript
- * dialog no listener takes, in any tab (DialogManager: an alert closed, a confirm() or a prompt()
- * cancelled, a "Leave site?" accepted): a listener on the context that does nothing leaves the
- * maintainer's to the maintainer, once connectOverCDP has returned; one that opens before is
- * answered. One already open when it connects is not, as Chromium does not report it, and its tab
- * answers no command until it closes, nor does the tab of a page stuck in a script: connectOverCDP
- * then times out (CONNECT_TIMEOUT_MS), and the error says to answer the dialog or close that tab,
- * which Chromium does not name. Only a timeout once connected to the browser: Playwright's call log
- * then holds "<ws connected>". One before, at a URL that never answers, goes on as Playwright gave
- * it, its call log naming the step that hung. The script's own tabs answer theirs (openPage)
+ * noDefaults leaves the browser's own settings to every tab: Playwright's defaults would have each
+ * tab of the maintainer's read prefers-color-scheme: light and count as focused and visible, and
+ * would send the whole browser's downloads to a temporary folder Playwright deletes as it
+ * disconnects. The tabs the script opens for its cases count as focused and visible all the same
+ * (emulateFocus, in openPage), as a case's clicks need a tab that draws. Playwright also answers at
+ * once every JavaScript dialog no listener takes, in any tab (DialogManager: an alert closed, a
+ * confirm() or a prompt() cancelled, a "Leave site?" accepted): a listener on the context that does
+ * nothing leaves the maintainer's to the maintainer, once connectOverCDP has returned; one that
+ * opens before is answered. One already open when it connects is not, as Chromium does not report
+ * it, and its tab answers no command until it closes, nor does the tab of a page stuck in a script:
+ * connectOverCDP then times out (CONNECT_TIMEOUT_MS), and the error says to answer the dialog or
+ * close that tab, which Chromium does not name. Only a timeout once connected to the browser:
+ * Playwright's call log then holds "<ws connected>". One before, at a URL that never answers, goes
+ * on as Playwright gave it, its call log naming the step that hung. The script's own tabs answer
+ * theirs (openPage).
+ * The connect is said on out as it begins, since it may take CONNECT_TIMEOUT_MS
  */
-export async function connectBrowser(url: string, browserType: Pick<BrowserType, 'connectOverCDP'> = chromium): Promise<BrowserSession> {
-  const browser = await browserType.connectOverCDP(url, { timeout: CONNECT_TIMEOUT_MS }).catch((err: unknown) => {
+export async function connectBrowser(
+  url: string,
+  browserType: Pick<BrowserType, 'connectOverCDP'> = chromium,
+  out: NodeJS.WritableStream = process.stdout
+): Promise<BrowserSession> {
+  out.write(`Connecting to ${url}…\n`);
+  const browser = await browserType.connectOverCDP(url, { timeout: CONNECT_TIMEOUT_MS, noDefaults: true }).catch((err: unknown) => {
     if (err instanceof errors.TimeoutError && err.message.includes('<ws connected>')) {
       throw new Error(`The browser at ${url} did not let the script into its tabs within ${String(CONNECT_TIMEOUT_MS / 1000)} s: `
         + 'a tab answers nothing while it has a dialog open (an alert, a confirm, a prompt, a "Leave site?") or while its page no longer '
@@ -1222,13 +1246,6 @@ export async function connectBrowser(url: string, browserType: Pick<BrowserType,
     throw new Error(`The browser at ${url} has no profile open. Nothing checked.`);
   }
   context.on('dialog', () => undefined);
-  try {
-    const session = await browser.newBrowserCDPSession();
-    await session.send('Browser.setDownloadBehavior', { behavior: 'default' });
-  } catch (err: unknown) {
-    await browser.close();
-    throw err;
-  }
   return { context, close: () => browser.close() };
 }
 
@@ -1257,10 +1274,11 @@ type StopSignal = (typeof STOP_SIGNALS)[number];
 export type StopStep = 'cleanup' | 'run' | 'disconnect';
 
 /**
- * How an interrupted run's stop ended: in time, or cut short at STOP_DEADLINE_MS during a step,
- * the script's tabs then closed within DEADLINE_CLOSE_MS or not
+ * How an interrupted run's stop ended: in time, during the connect to the browser (RunStop.connect),
+ * before the script had a tab to close, or cut short at STOP_DEADLINE_MS during a step, the script's
+ * tabs then closed within DEADLINE_CLOSE_MS or not
  */
-export type StopEnd = 'in time' | { outlived: StopStep; tabsClosed: boolean };
+export type StopEnd = 'in time' | 'connect' | { outlived: StopStep; tabsClosed: boolean };
 
 const STOP_DEADLINE_S = String(STOP_DEADLINE_MS / 1000);
 
@@ -1276,6 +1294,10 @@ const stopEndOf = (end: StopEnd): string => {
   if (end === 'in time') {
     return TABS_CLOSED;
   }
+  if (end === 'connect') {
+    return 'during the connect to the browser, before the script opened a tab: a tab with a dialog open, or whose page no longer responds, '
+      + 'may have held it';
+  }
   const tabs = end.tabsClosed
     ? TABS_CLOSED
     : `the browser did not close the script's tabs within ${String(DEADLINE_CLOSE_MS / 1000)} s, so they may still be open`;
@@ -1290,7 +1312,8 @@ const stopEndOf = (end: StopEnd): string => {
 function interruptedLines(results: readonly CaseResult[], note: string, end: StopEnd): { stderr: string; stdout: string } {
   const checked = results.length > 0;
   return {
-    stderr: `Interrupted: ${stopEndOf(end)}${note}; the other tabs stay open. ${checked ? 'The Platforms checked before:' : 'Nothing checked.'}\n`,
+    stderr: `Interrupted: ${stopEndOf(end)}${note}; ${end === 'connect' ? 'the browser\'s' : 'the other'} tabs stay open. `
+      + `${checked ? 'The Platforms checked before:' : 'Nothing checked.'}\n`,
     stdout: checked ? formatReport(results) : ''
   };
 }
@@ -1311,6 +1334,13 @@ export interface Interruption {
 /** What stopOnSignals and main share: the interruption, once a signal came, and how far main has got */
 export interface RunStop {
   current: Interruption | null;
+  /**
+   * Main's connect to the browser (connectBrowser): calls connecting and gives what it gives. A
+   * signal during it ends the run at once, as no tab of the script's is open yet: the Interrupted
+   * line written, the script exits, and the connection, if it was made, ends with the process. The
+   * promise then never settles, so main goes no further
+   */
+  connect: <T>(connecting: () => Promise<T>) => Promise<T>;
   /**
    * Main's disconnect: calls close and resolves when it does. From the call on, once the cleanup
    * ended, the disconnect is the step STOP_DEADLINE_MS names (StopStep)
@@ -1357,6 +1387,10 @@ const written = (stream: NodeJS.WritableStream, text: string): Promise<void> =>
  *   then closed if the browser lets them within DEADLINE_CLOSE_MS, the run's last lines written,
  *   naming the step that took longer (StopStep) and the cases that may keep a draft
  *   (ScriptTabs.notes), and the script exits.
+ * - During the connect (RunStop.connect), which a tab of the browser can hold CONNECT_TIMEOUT_MS,
+ *   the script has no tab to close: the Interrupted line says so, and what may hold the connect,
+ *   and the script exits at once, its connection to the browser, if made, ending with it. A
+ *   signal after that says the script is exiting, as there is no cleanup to go on.
  * A launched Chromium needs none of it: Playwright closes it on SIGINT
  *
  * @param results - The lines of the Platforms checked whole, as main adds them: what the run's last
@@ -1366,9 +1400,25 @@ export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], 
   for (const stream of [io.stdout, io.stderr]) {
     stream.on('error', () => undefined);
   }
+  let connecting = false;
+  // Set by a signal during the connect: the script then only writes its last lines and exits
+  let leftConnect = false;
   let disconnecting = false;
   const interruption: RunStop = {
     current: null,
+    connect: async <T>(connect: () => Promise<T>): Promise<T> => {
+      connecting = true;
+      const settled = await connect().then((value) => ({ value }), (err: unknown) => ({ err }));
+      connecting = false;
+      if (interruption.current) {
+        // The signal's handler exits: neither the session nor the error of a connect it cut short is main's
+        return new Promise<T>(() => undefined);
+      }
+      if ('err' in settled) {
+        throw settled.err;
+      }
+      return settled.value;
+    },
     disconnect: (close) => {
       disconnecting = true;
       return close();
@@ -1387,11 +1437,21 @@ export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], 
   for (const signal of STOP_SIGNALS) {
     io.signals.on(signal, () => {
       if (interruption.current) {
-        io.stderr.write(`${signal} again: the cleanup goes on\n`);
+        io.stderr.write(leftConnect ? `${signal} again: the script is already exiting\n` : `${signal} again: the cleanup goes on\n`);
         return;
       }
       const code = 128 + constants.signals[signal];
       const stopped = tabs.stop(results);
+      if (connecting) {
+        leftConnect = true;
+        interruption.current = { code, stopped, report };
+        io.stderr.write(`\n${signal}: leaving the connect to the browser\n`);
+        void (async () => {
+          await Promise.race([report(await stopped, 'connect'), delay(DEADLINE_WRITE_MS)]);
+          io.exit(code);
+        })();
+        return;
+      }
       let cleanedUp = false;
       void stopped.then(() => { cleanedUp = true; });
       interruption.current = { code, stopped, report };
@@ -1435,7 +1495,13 @@ async function main(): Promise<number> {
 
   // Read before connecting: a folder with no build, or a key Chromium refuses, stops the run before the browser is touched
   const expected = options.cdp === null ? null : { dist: options.dist, id: extensionIdOf(options.dist), url: options.cdp };
-  const session = expected === null ? await launchBrowser(options) : await connectBrowser(expected.url);
+  const tabs = new ScriptTabs();
+  const results: CaseResult[] = [];
+  // Before the connect, which may take CONNECT_TIMEOUT_MS: a signal during it ends the run at once
+  const interruption = expected === null ? null : stopOnSignals(tabs, results);
+  const session = expected === null || interruption === null
+    ? await launchBrowser(options)
+    : await interruption.connect(() => connectBrowser(expected.url));
   const { context } = session;
   if (options.login) {
     for (const id of ids) {
@@ -1447,9 +1513,6 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const tabs = new ScriptTabs();
-  const results: CaseResult[] = [];
-  const interruption = expected === null ? null : stopOnSignals(tabs, results);
   try {
     if (expected !== null) {
       await requireBuild(context, expected, options.timeout, tabs);
