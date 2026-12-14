@@ -32,10 +32,12 @@ interface CategoryManagerProps {
   /** Told when the sheet opens and closes, so App can put what it draws outside this view (the tab bar) out of reach */
   onSheetOpenChange?: (open: boolean) => void;
   /**
-   * The Category an Undo brings back (My-Prompt-Manager-zqfe). Undo left with its Notification, the
-   * keyboard with it: the list of Categories takes it ("Create a category" with no Category of the
-   * user's) while the Category comes back, then the Category's row as it shows, if the keyboard is
-   * still where it waited; then onRestoreLanded
+   * The Category an Undo brings back (My-Prompt-Manager-zqfe), or, once the Undo has merged it into
+   * the Category that holds its name, that one (My-Prompt-Manager-yqhd). Undo left with its
+   * Notification, the keyboard with it: the list of Categories takes it ("Create a category" with no
+   * Category of the user's) while the Category comes back, then the Category's row as it shows, if
+   * the keyboard is still where it waited; the Default Category, whose row takes no keyboard, leaves it
+   * where it waited, or gives it there when it is on no element; then onRestoreLanded
    */
   restoringId?: string | null;
   onRestoreLanded?: () => void;
@@ -240,12 +242,23 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   // moved it meanwhile (My-Prompt-Manager-zqfe). With the keyboard on an element as Undo leaves, nothing
   // moves. The row back from Undo pops in and the list scrolls to it (above), so its focus does not
   // scroll; a row there as the Section shows (Error Loading Data's screen gone) scrolls into view.
+  // Merged into the Default Category, whose row takes no keyboard and which the empty Categories list in
+  // no row, the Undo lands where the keyboard waited, the list or "Create a category", which takes it when
+  // it is on no element (Error Loading Data's screen gone) (My-Prompt-Manager-yqhd).
   // Read at every commit while it waits, as the rows come back with the Categories
   const listRef = useRef<HTMLElement>(null);
   const restoreWaitRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (restoringId === null) {
       restoreWaitRef.current = null;
+      return;
+    }
+    if (categories.some(category => category.id === restoringId && category.name === DEFAULT_CATEGORY)) {
+      if (!keyboardOnAnElement()) {
+        (listRef.current ?? addButtonRef.current)?.focus({ preventScroll: true });
+      }
+      restoreWaitRef.current = null;
+      onRestoreLanded?.();
       return;
     }
     const row = rowRefs.current.get(restoringId);

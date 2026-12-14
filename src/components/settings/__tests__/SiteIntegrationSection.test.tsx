@@ -1,10 +1,12 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
+import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import type { CustomSite } from '../../../types';
 import SiteIntegrationSection from '../SiteIntegrationSection';
 
@@ -567,5 +569,184 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
     expect(chrome.tabs.query).not.toHaveBeenCalledWith({ url: '*://ollama.lan/*' });
     expect(chrome.permissions.request).not.toHaveBeenCalled();
+  });
+});
+
+/** Chrome's permission prompt, open until the test answers it */
+const holdThePermission = (): ((granted: boolean) => void) => {
+  let answer: (granted: boolean) => void = () => undefined;
+  (chrome.permissions.request as unknown as Mock).mockReturnValue(new Promise<boolean>((resolve) => { answer = resolve; }));
+  return (granted) => { answer(granted); };
+};
+
+/**
+ * Opens Add a custom site's form, types the address (and the name), then, `beforeEnter` called, presses
+ * Add Site with Enter from the keyboard
+ */
+const addASiteWithEnter = async (address: string, name?: string, beforeEnter: () => void = () => undefined) => {
+  const user = userEvent.setup();
+  await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+  await user.click(getAddButton());
+  await user.click(screen.getByText('Manual Configuration'));
+  const url = screen.getByLabelText('Website URL *');
+  await user.clear(url);
+  await user.type(url, address);
+  if (name !== undefined) {
+    await user.clear(screen.getByLabelText('Display Name'));
+    await user.type(screen.getByLabelText('Display Name'), name);
+  }
+  const addSite = screen.getByRole('button', { name: 'Add Site' });
+  act(() => { addSite.focus(); });
+  beforeEnter();
+  await user.keyboard('{Enter}');
+  return { user, addSite };
+};
+
+// My-Prompt-Manager-tsut: pressing 'Add a custom site' while Add Site waited for Chrome took the form
+// away, and a new form's Add Site started a second permission request while the first was pending
+describe('SiteIntegrationSection - Add a custom site while Add Site waits for Chrome', () => {
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('the row waits with Add Site: aria-disabled and never disabled, the busy cursor and no hover change, the keyboard kept; a press or Enter does nothing, so no second permission request starts', async () => {
+    const answer = holdThePermission();
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const row = getAddButton();
+    expect(row).not.toHaveAttribute('aria-disabled');
+    expect(row).toHaveClass('hover:bg-muted');
+
+    const { user, addSite } = await addASiteWithEnter('a.example.com');
+    await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+    expect(row).toBeEnabled();
+    expect(row).toHaveClass('cursor-wait');
+    expect(row).not.toHaveClass('hover:bg-muted');
+    act(() => { row.focus(); });
+    await user.keyboard('{Enter}');
+    await user.click(row);
+    expect(row).toHaveFocus();
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Adding Site...' })).toBe(addSite);
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+
+    // Refused: the row is free again, and opens the chooser
+    await act(async () => { answer(false); await new Promise((resolve) => { setTimeout(resolve, 350); }); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
+    expect(row).not.toHaveAttribute('aria-disabled');
+    await user.click(row);
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+});
+
+/** Settings as SettingsView holds them: a site added shows in the list once saved, a switch turned as saved */
+const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
+  const [sites, setSites] = useState<CustomSite[]>(initial);
+  return (
+    <SiteIntegrationSection
+      {...defaultProps}
+      customSites={sites}
+      onAddCustomSite={async (site) => {
+        await Promise.resolve();
+        setSites((previous) => [...previous, { ...site, dateAdded: 1_760_000_000_000 }]);
+      }}
+      onCustomSiteToggle={(hostname, enabled) => {
+        setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
+        return Promise.resolve(false);
+      }}
+    />
+  );
+};
+
+// My-Prompt-Manager-hwzy: a permission Chrome granted closed the form, and the keyboard it had fell to
+// the page. It goes to the switch of the site added, as the new Category row of the Prompt editor gives
+// it to the chip of the Category it created
+describe('SiteIntegrationSection - the keyboard once a custom site is added', () => {
+  beforeEach(() => {
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('Chrome grants: the form closes and the keyboard goes to the switch of the site added, in the commit that closes it, never on the document', async () => {
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsWithItsSites />));
+
+    const { addSite } = await addASiteWithEnter('chat.example.com', 'Chat', keyboard.start);
+    await waitFor(() => { expect(addSite).not.toBeInTheDocument(); });
+
+    const added = screen.getByRole('switch', { name: 'Chat' });
+    expect(added).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('the site added is the one of the current tab: Add a custom site turns off, and the keyboard stays on the switch of the site added', async () => {
+    (chrome.tabs.query as unknown as Mock).mockImplementation(async (query: chrome.tabs.QueryInfo) =>
+      (query.active ? [{ id: 1, url: 'https://example.com/chat', title: 'Example' }] : []));
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsWithItsSites />));
+
+    // The form fills the address and the name with the current tab's
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    await waitFor(() => { expect(screen.getByLabelText('Website URL *')).toHaveValue('https://example.com/chat'); });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+    keyboard.start();
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => { expect(getAddButton()).toBeDisabled(); });
+    expect(addSite).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Example' })).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  // PR #815 review: an Enter held on Add Site through a quick save went on repeating once the switch of
+  // the site added had the keyboard, and its repeats pressed that switch: the site was saved off
+  it('Enter held on Add Site: its repeats that reach the switch of the site added press nothing, the site stays on and the switch keeps the keyboard; a fresh Enter goes through', async () => {
+    render(<SettingsWithItsSites />);
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    await user.type(screen.getByLabelText('Website URL *'), 'chat.example.com');
+    await user.type(screen.getByLabelText('Display Name'), 'Chat');
+    act(() => { screen.getByRole('button', { name: 'Add Site' }).focus(); });
+
+    // Enter down on Add Site, held
+    await user.keyboard('{Enter>}');
+    const added = await screen.findByRole('switch', { name: 'Chat' });
+    await waitFor(() => { expect(added).toHaveFocus(); });
+
+    // The key's auto-repeat, on the switch now, then the key let go. happy-dom makes no click of a
+    // dispatched keydown, so the unit proof is defaultPrevented; the real proof is the e2e held-Enter
+    // test of tests/e2e/theme/site-integration.spec.ts, in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { added.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+
+    expect(added).toHaveAttribute('aria-checked', 'true');
+    expect(added).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(screen.getByRole('switch', { name: 'Chat' })).toHaveAttribute('aria-checked', 'false'); });
+  });
+
+  it('a keyboard the user moved out of the form stays where it is', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites initial={[{ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 }]} />);
+
+    await addASiteWithEnter('chat.example.com', 'Chat');
+    const wiki = screen.getByRole('switch', { name: 'Wiki' });
+    act(() => { wiki.focus(); });
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByRole('button', { name: /Adding Site/ })).not.toBeInTheDocument(); });
+    expect(screen.getByRole('switch', { name: 'Chat' })).toBeInTheDocument();
+    expect(wiki).toHaveFocus();
   });
 });

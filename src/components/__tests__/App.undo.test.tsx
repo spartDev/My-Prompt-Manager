@@ -17,6 +17,9 @@
  *
  * A Section changed during the wait ends it. An Enter held on Undo presses nothing more.
  *
+ * An Undo that merges the deleted Category into the Category holding its name (My-Prompt-Manager-yqhd):
+ * the row of the Category restoreCategory resolves to, and the landing ends there.
+ *
  * AC2: an Undo whose read of the Prompts fails shows Error Loading Data with the keyboard on Try again.
  *
  * StorageManager is the real one over the test storage. Each test reads the keyboard at every commit
@@ -57,14 +60,19 @@ const seed = async ({ prompts = LIBRARY, categories = [uncategorized, work, writ
 
 type User = ReturnType<typeof userEvent.setup>;
 
-/** Work deleted from its Category sheet, as stored; resolves to the Undo of the Notification that says so */
-const deleteWork = async (user: User): Promise<HTMLElement> => {
-  await user.click(await screen.findByRole('tab', { name: 'Categories' }));
-  await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+/** A Category deleted from its sheet, in Categories, as stored; resolves to the Undo of the Notification that says so */
+const deleteFromItsSheet = async (user: User, name: string): Promise<HTMLElement> => {
+  await user.click(await screen.findByRole('button', { name: `Edit category ${name}` }));
   await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
   const notification = await screen.findByTestId('toast');
   expect(notification).toHaveTextContent('Category deleted');
   return within(notification).getByRole('button', { name: 'Undo' });
+};
+
+/** Work deleted from its Category sheet, as stored; resolves to the Undo of the Notification that says so */
+const deleteWork = async (user: User): Promise<HTMLElement> => {
+  await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+  return deleteFromItsSheet(user, 'Work');
 };
 
 /**
@@ -599,6 +607,242 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       expect(await screen.findByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
       await waitFor(() => { expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus(); });
       expectNeverOnTheDocument(keyboard);
+    });
+  });
+});
+
+// My-Prompt-Manager-yqhd. Since My-Prompt-Manager-7aim the Undo can merge the deleted Category into the
+// Category that held its name at the deletion, where only cleaning made the names meet, and resolve to that
+// one: the deleted Category's row never comes back, so the keyboard waiting for it goes to the row of the
+// Category restoreCategory resolves to, and the landing ends there
+describe('App: the keyboard after an Undo that merges the deleted Category into the Category holding its name (My-Prompt-Manager-yqhd)', () => {
+  // Drafts and a zero-width space, which a hand edit can leave, beside drafts: cleaned, the names meet
+  const drafts: Category = { id: 'drafts', name: 'drafts', color: '#0F766E' };
+  const draftsToClean: Category = { id: 'drafts-to-clean', name: 'Drafts\u{200B}', color: '#2563EB' };
+  const MERGE_LIBRARY = {
+    prompts: [prompt('p1', 'Outline', draftsToClean.name), prompt('p2', 'Summarize', 'Writing'), prompt('p3', 'Notes', 'drafts')],
+    categories: [uncategorized, drafts, draftsToClean, writing]
+  };
+
+  /** What the mocked restoreCategory resolved to, the nth time it was called */
+  const restoreResult = (call = 0): Promise<Category> =>
+    vi.mocked(getMockStorageManager().restoreCategory).mock.results[call]?.value as Promise<Category>;
+
+  /** The Prompts the Undo moves back, written, and read by the Library again */
+  const storedCategoryOf = async (id: string): Promise<string | undefined> => {
+    const { prompts } = await chrome.storage.local.get('prompts') as { prompts: Prompt[] };
+    return prompts.find(stored => stored.id === id)?.category;
+  };
+
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  it('AC1: the list of Categories has the keyboard while the Prompts go back, then the row of drafts, the Category restoreCategory resolves to, in the commit that shows it', async () => {
+    await seed(MERGE_LIBRARY);
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+    const undo = await deleteFromItsSheet(user, draftsToClean.name);
+    const restore = nextRestore();
+
+    await pressUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+
+    await restore.release();
+
+    await expect(restoreResult()).resolves.toEqual(drafts);
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Edit category drafts' })).toHaveFocus(); });
+    expect(screen.queryByRole('button', { name: `Edit category ${draftsToClean.name}` })).not.toBeInTheDocument();
+    expect(await storedCategoryOf('p1')).toBe('drafts');
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('AC2: beside a namesake the Undo leaves as it was (Work beside work), the Category comes back as it was, and its own row takes the keyboard, not its namesake\'s', async () => {
+    const lowercaseWork: Category = { id: 'work-lowercase', name: 'work', color: '#0F766E' };
+    await seed({ categories: [uncategorized, work, lowercaseWork, writing] });
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    const restore = nextRestore();
+
+    await pressUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+
+    await restore.release();
+
+    await expect(restoreResult()).resolves.toEqual(work);
+    const row = await screen.findByRole('button', { name: 'Edit category Work' });
+    await waitFor(() => { expect(row).toHaveFocus(); });
+    expect(screen.getByRole('button', { name: 'Edit category work' })).not.toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  // A landing left waiting would keep the list as the place the keyboard waited, so the next Undo's
+  // keyboard would find no list to wait on and stay on the document until its row came back
+  it('AC4: the landing ends on the merge: the next Undo, of Writing, has the list of Categories then Writing\'s row take the keyboard, never on the document', async () => {
+    await seed(MERGE_LIBRARY);
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+    const merging = await deleteFromItsSheet(user, draftsToClean.name);
+    act(() => { merging.focus(); });
+    await user.keyboard('{Enter}');
+    await act(async () => { await restoreResult(); });
+    await waitFor(async () => { expect(await storedCategoryOf('p1')).toBe('drafts'); });
+    // The read of the Prompts that follows the Undo, drawn
+    await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+
+    const undo = await deleteFromItsSheet(user, 'Writing');
+    const restore = nextRestore();
+    await pressUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+
+    await restore.release();
+
+    const row = await screen.findByRole('button', { name: 'Edit category Writing' });
+    await waitFor(() => { expect(row).toHaveFocus(); });
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('AC4: a landing that the Section\'s change ended while the Prompts go back stays ended: the merge does not start it again, and the Library tab keeps the keyboard', async () => {
+    await seed(MERGE_LIBRARY);
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+    const undo = await deleteFromItsSheet(user, draftsToClean.name);
+    const restore = nextRestore();
+    await pressUndo(user, undo, keyboard);
+    expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+    act(() => { screen.getByRole('tab', { name: 'Categories' }).focus(); });
+
+    // The arrow keys select the tab they move to
+    await user.keyboard('{ArrowLeft}');
+
+    const libraryTab = screen.getByRole('tab', { name: 'Library' });
+    expect(libraryTab).toHaveAttribute('aria-selected', 'true');
+    expect(libraryTab).toHaveFocus();
+    await restore.release();
+    await expect(restoreResult()).resolves.toEqual(drafts);
+    await waitFor(async () => { expect(await storedCategoryOf('p1')).toBe('drafts'); });
+    // The read of the Prompts that follows the Undo, drawn
+    await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+    expect(libraryTab).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  // Uncategorized and a zero-width space holds its name, cleaned, with the Default Category: the Undo merges
+  // into the Default Category (Admission reserves no name), whose row takes no keyboard (it is neither
+  // renamed, recolored nor deleted), and the empty Categories show no row. The landing ends where the
+  // keyboard waited. Chrome cannot focus the Default Category's row, a div with no tabIndex, where
+  // happy-dom can: each test names the control that has the keyboard, and the e2e tests of
+  // tests/e2e/library/category-undo-keyboard.spec.ts read it in Chrome
+  describe('into the Default Category', () => {
+    const defaultToClean: Category = { id: 'default-to-clean', name: `${DEFAULT_CATEGORY}\u{200B}`, color: '#2563EB' };
+    const INTO_DEFAULT = {
+      prompts: [prompt('p1', 'Outline', defaultToClean.name), prompt('p2', 'Draft email', 'Work')],
+      categories: [uncategorized, defaultToClean, work]
+    };
+
+    it('beside Work: the list of Categories keeps the keyboard as the Prompts go into Uncategorized; the landing ends there, so the next Undo, of Work, waits on "Create a category", then Work\'s row', async () => {
+      await seed(INTO_DEFAULT);
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await renderApp(keyboard);
+      await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+      const merging = await deleteFromItsSheet(user, defaultToClean.name);
+      const restore = nextRestore();
+      await pressUndo(user, merging, keyboard);
+      const list = screen.getByRole('region', { name: 'Your Categories' });
+      expect(list).toHaveFocus();
+
+      await restore.release();
+
+      await expect(restoreResult()).resolves.toEqual(uncategorized);
+      await waitFor(async () => { expect(await storedCategoryOf('p1')).toBe(DEFAULT_CATEGORY); });
+      // The read of the Prompts that follows the Undo, drawn
+      await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+      expect(list).toHaveFocus();
+
+      const undo = await deleteFromItsSheet(user, 'Work');
+      const next = nextRestore();
+      await pressUndo(user, undo, keyboard);
+
+      expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+
+      await next.release();
+
+      const row = await screen.findByRole('button', { name: 'Edit category Work' });
+      await waitFor(() => { expect(row).toHaveFocus(); });
+      expectNeverOnTheDocument(keyboard);
+    });
+
+    it('over Error Loading Data (the read after the deletion refused): Try again in the commit that removes Undo; the read the Undo starts takes the screen away, and the list of Categories has the keyboard as they show', async () => {
+      await seed(INTO_DEFAULT);
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await renderApp(keyboard);
+      await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+      await user.click(await screen.findByRole('button', { name: `Edit category ${defaultToClean.name}` }));
+      const storageManager = getMockStorageManager();
+      const deleteCategory = (Object.getPrototypeOf(storageManager) as StorageManager).deleteCategory;
+      vi.mocked(storageManager.deleteCategory).mockImplementationOnce(async (id: string) => {
+        const deleted = await deleteCategory.call(storageManager, id);
+        storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+        return deleted;
+      });
+      await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+      expect(await screen.findByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
+      const undo = within(await screen.findByTestId('toast')).getByRole('button', { name: 'Undo' });
+      const restore = nextRestore();
+
+      await pressUndo(user, undo, keyboard);
+
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+
+      await restore.release();
+
+      await expect(restoreResult()).resolves.toEqual(uncategorized);
+      await waitFor(() => { expect(screen.queryByRole('heading', { name: ERROR_TITLE })).not.toBeInTheDocument(); });
+      await waitFor(() => { expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus(); });
+      expectNeverOnTheDocument(keyboard);
+    });
+
+    it('from the empty Categories: "Create a category" keeps the keyboard as the Prompts go into Uncategorized; the landing ends there, so a starter pressed then gives it to "Add category"', async () => {
+      await seed({ prompts: [prompt('p1', 'Outline', defaultToClean.name)], categories: [uncategorized, defaultToClean] });
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await renderApp(keyboard);
+      await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+      const undo = await deleteFromItsSheet(user, defaultToClean.name);
+      const restore = nextRestore();
+      await pressUndo(user, undo, keyboard);
+      const create = screen.getByRole('button', { name: 'Create a category' });
+      expect(create).toHaveFocus();
+
+      await restore.release();
+
+      await expect(restoreResult()).resolves.toEqual(uncategorized);
+      await waitFor(async () => { expect(await storedCategoryOf('p1')).toBe(DEFAULT_CATEGORY); });
+      // The read of the Prompts that follows the Undo, drawn
+      await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+      expect(create).toHaveFocus();
+      expectNeverOnTheDocument(keyboard);
+
+      act(() => { screen.getByRole('button', { name: 'Create category Work' }).focus(); });
+      await user.keyboard('{Enter}');
+
+      expect(await screen.findByRole('button', { name: 'Edit category Work' })).toBeInTheDocument();
+      // As waitForSheetToLeave: the starter's Category drawn as created, then the passive effect that gives
+      // "Add category" the keyboard, within 3 s under load
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus(); }, { timeout: 3000 });
     });
   });
 });
