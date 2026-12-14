@@ -467,7 +467,9 @@ describe('PromptLibraryInjector', () => {
         expect(mockTextarea.value).toBe('Draft ');
       });
 
-      describe('in an editor that writes its own DOM and puts back what is deleted behind its back', () => {
+      // Each wait under the test's timeout, so a regression names its expectation: up to 4 s for
+      // the editor's detection, 2 s for what the first // does, 4 s for the second, 10 s in all
+      describe('in an editor that writes its own DOM and puts back what is deleted behind its back', { timeout: 12_000 }, () => {
         /**
          * The detected field is such an editor, holding "Draft //", the caret after the //: it
          * cancels each deleteContentBackward and deletes the character before the caret itself,
@@ -475,12 +477,19 @@ describe('PromptLibraryInjector', () => {
          */
         const ownEditor = async ({ deletes = true, restores = false, deletesOnce = false, elsewhere = false } = {}) => {
           const { open } = await listen();
+          // The page's textarea hidden, as ChatGPT keeps one behind its editor: the editor is the
+          // only field the detection can see, so each of its passes picks it, whenever it runs
+          mockTextarea.style.display = 'none';
           const editor = document.createElement('div');
           editor.contentEditable = 'true';
           editor.setAttribute('data-lexical-editor', 'true');
           editor.innerHTML = '<p><span data-lexical-text="true">Draft //</span></p>';
+          editor.getBoundingClientRect = vi.fn().mockReturnValue({ top: 100, left: 100, right: 300, bottom: 150, width: 200, height: 50 });
           document.body.appendChild(editor);
-          (injector as any).state.currentTextarea = editor;
+          // Added to the page, the editor is detected 100 ms later: 100.2 to 151.3 ms over 30 picks,
+          // at loads of 11.7 to 13.0 on 10 cores. A 1.1 s stall of the event loop as this wait
+          // starts fails vi.waitFor's default 1 s, and passes at 4 s
+          await vi.waitFor(() => { expect((injector as any).state.currentTextarea).toBe(editor); }, { timeout: 4000 });
           const text = editor.querySelector('span')?.firstChild as Text;
           document.getSelection()?.collapse(text, 8);
           const sent: string[] = [];
@@ -541,9 +550,6 @@ describe('PromptLibraryInjector', () => {
           };
           return { open, editor, sent, typeSlash, again };
         };
-        afterEach(() => {
-          (injector as any).state.currentTextarea = mockTextarea;
-        });
 
         it('has the editor delete the //, once for all the slash\'s events, then opens the selector', async () => {
           const { open, editor, sent, typeSlash } = await ownEditor();
@@ -562,7 +568,10 @@ describe('PromptLibraryInjector', () => {
 
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
+          // The // is removed the older way at the next frame, a timer set only once a stall ends:
+          // a 1.1 s stall of the event loop as this wait starts fails at 1 s, and passes at 2 s,
+          // the test taking 1.5 s at a load of 14 on 10 cores
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 2000 });
           expect(sent).toHaveLength(2);
           expect(editor.textContent).toBe('Draft ');
           editor.remove();
@@ -587,14 +596,15 @@ describe('PromptLibraryInjector', () => {
           });
           try {
             typeSlash();
-            await vi.waitFor(() => { expect(execCommand).toHaveBeenCalled(); });
+            // The older way runs at the next frame: 2 s, as in the test above
+            await vi.waitFor(() => { expect(execCommand).toHaveBeenCalled(); }, { timeout: 2000 });
             await handled();
             expect(open).not.toHaveBeenCalled();
 
             again();
             typeSlash();
 
-            await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 5000 });
+            await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 4000 });
           } finally {
             execCommand.mockRestore();
             if (!hadModify) {
@@ -613,7 +623,7 @@ describe('PromptLibraryInjector', () => {
           again();
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 4000 });
           editor.remove();
         });
 
@@ -625,7 +635,7 @@ describe('PromptLibraryInjector', () => {
           again();
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 4000 });
           expect(sent).toHaveLength(2);
           expect(editor.textContent).toBe('Draft ');
           editor.remove();
@@ -762,7 +772,9 @@ describe('PromptLibraryInjector', () => {
         expect(selector().close).not.toHaveBeenCalled();
       });
 
-      describe('in a field the // was the whole text of an inline element of (Lexical, Perplexity)', () => {
+      // Each wait under the test's timeout: up to 4 s for the field's detection, 1 s for the
+      // opening, and the tests' own pauses of 150 ms at most, 5.2 s in all
+      describe('in a field the // was the whole text of an inline element of (Lexical, Perplexity)', { timeout: 10_000 }, () => {
         /**
          * The field after a // typed in it empty: the // is the text of an inline element. A
          * `beforeinput` that deletes backward, Lexical cancels, takes the selection out of its
@@ -772,11 +784,19 @@ describe('PromptLibraryInjector', () => {
          * out 20 ms later, with whatever was typed in it meanwhile, putting its caret back in the
          * paragraph (Lexical 0.38 to 0.45; perplexity.ai runs 0.41).
          */
-        const lexicalField = ({ lexical: marked = false } = {}) => {
+        const lexicalField = async ({ lexical: marked = false } = {}) => {
+          // The page's textarea hidden, as ChatGPT keeps one behind its editor: the field is the
+          // only one the detection can see, so each of its passes picks it, whenever it runs
+          mockTextarea.style.display = 'none';
           const field = document.createElement('div');
           field.contentEditable = 'true';
           field.innerHTML = '<p><span data-lexical-text="true">//</span></p>';
+          field.getBoundingClientRect = vi.fn().mockReturnValue({ top: 100, left: 100, right: 300, bottom: 150, width: 200, height: 50 });
           document.body.appendChild(field);
+          // Added to the page, the field is detected 100 ms later: 99.9 to 149.7 ms over 15 picks,
+          // at loads of 11.7 to 13.0 on 10 cores. A 1.1 s stall of the event loop as this wait
+          // starts fails vi.waitFor's default 1 s, and passes at 4 s
+          await vi.waitFor(() => { expect((injector as any).state.currentTextarea).toBe(field); }, { timeout: 4000 });
           const text = field.querySelector('span')?.firstChild as Text;
           const paragraph = field.querySelector('p') as HTMLElement;
           document.getSelection()?.collapse(text, 2);
@@ -820,7 +840,6 @@ describe('PromptLibraryInjector', () => {
               draw((field.querySelector('span')?.textContent ?? '') + key);
             }
           };
-          (injector as any).state.currentTextarea = field;
           return Object.assign(field, { type });
         };
         const typeSlash = async (field: HTMLElement): Promise<void> => {
@@ -832,7 +851,7 @@ describe('PromptLibraryInjector', () => {
           field.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, composed: true }));
           document.removeEventListener('keydown', heard);
         };
-        let lexical: ReturnType<typeof lexicalField> | null = null;
+        let lexical: Awaited<ReturnType<typeof lexicalField>> | null = null;
         afterEach(() => {
           lexical?.remove();
           lexical = null;
@@ -840,7 +859,7 @@ describe('PromptLibraryInjector', () => {
 
         it('opens the selector once the editor has taken the emptied text out: its focus comes back no more', async () => {
           const { open } = await listen();
-          lexical = lexicalField();
+          lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
@@ -854,7 +873,7 @@ describe('PromptLibraryInjector', () => {
 
         it('drops the opening when the user goes on typing while the editor tidies up', async () => {
           const { open } = await listen();
-          lexical = lexicalField();
+          lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
@@ -868,7 +887,7 @@ describe('PromptLibraryInjector', () => {
 
         it('drops the opening when the site is turned off while the editor tidies up', async () => {
           const { open } = await listen();
-          lexical = lexicalField();
+          lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
@@ -880,7 +899,7 @@ describe('PromptLibraryInjector', () => {
 
         it('in Lexical, opens the selector with no wait: Lexical took the // out itself', async () => {
           const { open } = await listen();
-          lexical = lexicalField({ lexical: true });
+          lexical = await lexicalField({ lexical: true });
 
           await typeSlash(lexical);
 
@@ -892,7 +911,7 @@ describe('PromptLibraryInjector', () => {
           const { open } = await listen();
           // The selector is still loading when the key comes
           open.mockReturnValue(new Promise(() => { /* still loading */ }));
-          lexical = lexicalField({ lexical: true });
+          lexical = await lexicalField({ lexical: true });
 
           await typeSlash(lexical);
           // The // is gone, a moment after the key, well within the 20 ms of an emptied text

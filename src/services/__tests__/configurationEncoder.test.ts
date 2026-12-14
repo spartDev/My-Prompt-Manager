@@ -386,4 +386,85 @@ describe('ConfigurationEncoder', () => {
       await roundTrip(site);
     });
   });
+
+  // My-Prompt-Manager-13zv: the cleaning gave back DOMPurify's HTML, so text holding a "<" came back
+  // with its tags removed and its "&", "<" and ">" as entities ("Tom &amp; Jerry &lt;3"). The popup
+  // showed and stored it so; the content script compared the fingerprint's text with the page's and
+  // found nothing
+  describe('text from a configuration code stays text, as typed', () => {
+    const roundTrip = async (site: CustomSite): Promise<CustomSiteConfiguration> =>
+      ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site));
+
+    it('a display name and a description holding "&", "<" and ">" come back as typed', async () => {
+      const decoded = await roundTrip({
+        ...baseCustomSite,
+        displayName: 'Tom & Jerry <3',
+        positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: 'Q&A <beta>' }
+      });
+
+      expect(decoded.displayName).toBe('Tom & Jerry <3');
+      expect(decoded.positioning?.description).toBe('Q&A <beta>');
+    });
+
+    it('the texts of a fingerprint come back as the page has them, so the content script still finds the element', async () => {
+      const fingerprint: ElementFingerprint = {
+        ...sampleFingerprint,
+        primary: { id: 'a&b<c>', ariaLabel: 'Send <Ctrl+Enter>' },
+        secondary: { tagName: 'textarea', placeholder: 'Ask <anything> & more' },
+        content: { textContent: 'if a < b && b > c' },
+        context: { parentId: 'x<y' },
+        attributes: { 'data-hint': '<b>bold</b>', 'aria-describedby': 'tip&nbsp;1' },
+        classPatterns: ['input']
+      };
+
+      const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', fingerprint, placement: 'after' } });
+
+      expect(decoded.positioning?.fingerprint).toEqual(fingerprint);
+    });
+
+    // The finding of the ticket: DOMPurify gives back text with no "<" as it is, so the picker's path
+    // selectors, whose child combinators hold a ">", came through unchanged
+    it('a selector with child combinators comes back as the Element picker wrote it', async () => {
+      const selector = 'main > div:nth-of-type(2) > textarea';
+      const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
+
+      expect(decoded.positioning?.selector).toBe(selector);
+    });
+
+    // A selector of the Element picker holding "<" came back without it: "#a\<b" as "#a\", which no
+    // browser parses, and a data attribute's value without its tag
+    it.each([
+      ['an id with "<", escaped as the Element picker writes it', '#a\\<b'],
+      ['a data attribute whose quoted value holds a tag', 'textarea[data-placeholder="Ask <anything>"]']
+    ])('a selector holding "<" in a value comes back unchanged: %s', async (_, selector) => {
+      const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
+
+      expect(decoded.positioning?.selector).toBe(selector);
+    });
+
+    it.each([
+      ['a tag', '<img src=x>'],
+      ['a "<" between two selectors', 'div<p'],
+      ['a "<" in a value whose quote never closes', 'p[title="a<b]'],
+      // A quote in a comment or an unquoted url() opens no quoted value for the browser
+      ['a "<" between quotes in comments', 'p/*"*/<img src=x>/*"*/'],
+      ['a "<" after a quote in an unquoted url()', 'p url(a")<img src=x>"']
+    ])('a selector holding a bare "<" is refused, never shared changed: %s', async (_, selector) => {
+      await expect(
+        ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } })
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining('positioning.selector') as unknown });
+    });
+
+    it('a stored description that is not text is none, and the site is still shared', async () => {
+      const site: CustomSite = {
+        ...baseCustomSite,
+        positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: 5 as unknown as string }
+      };
+
+      const decoded = await roundTrip(site);
+
+      expect(decoded.positioning?.description).toBeUndefined();
+      expect(decoded.positioning?.selector).toBe('#prompt-input');
+    });
+  });
 });

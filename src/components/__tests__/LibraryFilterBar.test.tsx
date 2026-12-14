@@ -132,7 +132,10 @@ describe('LibraryFilterBar', () => {
   });
 
   // Review round 1 of My-Prompt-Manager-xhtx: a pill can have the keyboard while the Library is read or
-  // written, and the write can empty its Category, which takes the pill away
+  // written, and a read that lands can empty its Category, which takes the pill away: since
+  // My-Prompt-Manager-y1k1 a Prompt deleted from the editor takes its pill away as the editor closes, and
+  // only the read of an Undo does, taking a deleted Category's Prompts back out of the Default Category
+  // (App.undo.test.tsx)
   describe('the pill with the keyboard leaves', () => {
     it('its Category gone, the filter back on All: All takes the keyboard in the commit that removes the pill', () => {
       const keyboard = keyboardAtCommits();
@@ -179,9 +182,9 @@ describe('LibraryFilterBar', () => {
     });
   });
 
-  // My-Prompt-Manager-dfai: the editor's way back gives the active pill the keyboard in the commit that
-  // closes the editor, a commit before the Prompt it deleted comes back to the Prompts shown until its
-  // write lands, the Category of its pill with it
+  // My-Prompt-Manager-dfai: the editor's way back gives the active pill, All, the keyboard in the commit
+  // that closes the editor, the last Prompt of the active Category deleted; a refused write brings that
+  // Prompt back with its Notification, the Category's pill with it, active (My-Prompt-Manager-y1k1)
   describe('the keyboard on the active pill, the filter changing with no press', () => {
     /** The element with the keyboard at the end of each commit, read where keyboardAtCommits reads it */
     const focusAtCommits = (): { wrap: (tree: ReactNode) => ReactElement; read: Element[] } => {

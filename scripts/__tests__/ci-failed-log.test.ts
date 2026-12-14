@@ -713,6 +713,20 @@ esac
       expect(result.status).toBe(0);
     });
 
+    it("leaves out a run older than the 100 listed when a listed run bears its workflow's name, a name that holds a control character", () => {
+      // The rollup gives the name with its ESC; the runs of the commit give it with a space in its place.
+      const CI = { workflowName: `CI${ESC}[31m` };
+      fakeGh({
+        pr: { headRefOid: 'abc1234def', statusCheckRollup: [job(5, 50, 'build', 'FAILURE', '2026-12-07T14:00:00Z', CI), job(10, 1, 'build', 'SUCCESS', '2026-12-07T14:10:00Z', CI)] },
+        runs: [{ databaseId: 10, attempt: 1, workflowDatabaseId: 111, ...CI, status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/10` }],
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe('PR #1 at abc1234: all 1 checks passed.\n');
+      expect(result.status).toBe(0);
+    });
+
     it("keeps a run left out of the runs of the commit when no listed run bears its workflow's name, its workflow told apart by name", () => {
       // Run 90 of CodeQL is past the list's --limit; run 10 of Pull Request Checks is listed.
       fakeGh({
@@ -1109,6 +1123,27 @@ esac
         expect(result.stdout).toBe(line(accent, 'Ring  ]0;owned            end, Lone \ufffd \ufffdA \ufffd\ufffd \ufffdA\ufffd \ufffdA \ufffdA'));
       });
 
+      it("matches a job to its check when a control character, from an escape or written raw, is in both names: each side reads it as a space", () => {
+        const result = goingOn(
+          `jobs:
+  ring:
+    name: "Ring\\e[31m"
+  csi:
+    name: "CSI\\u009b1m"
+  tabbed:
+    name: Tab\tbed
+  quoted:
+    name: "Quoted\ttab"
+  wait:
+    name: Wait
+`,
+          [`Ring${ESC}[31m`, 'CSI\u009b1m', 'Tab\tbed', 'Quoted\ttab'],
+          `Ring${ESC}[31m`
+        );
+
+        expect(result.stdout).toBe(line('Ring [31m', 'Wait'));
+      });
+
       it('reads a workflow file whose lines end in CRLF', () => {
         const result = goingOn('jobs:\r\n  build:\r\n    name: Build\r\n  test:\r\n    name: "Test"\r\n    needs: build\r\n', ['Build'], 'Build');
 
@@ -1502,6 +1537,95 @@ esac
         // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are what this test looks for
         expect(output).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
       }
+    });
+  });
+
+  /**
+   * A fork's PR runs its own workflow file, whose job and workflow names GitHub keeps as they are: a "\e" in a
+   * double-quoted name is a real ESC in the check's name. Each control character of a name prints as a space.
+   */
+  describe('control characters in the name of a check or a workflow', () => {
+    const BEL = '\u0007';
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are what this test looks for
+    const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
+
+    it('reach the terminal from none of the lines that name a check: failed, cancelled, still running, or not an Actions job', () => {
+      fakeGh({
+        pr: {
+          headRefOid: 'abc1234def',
+          statusCheckRollup: [
+            job(1, 2, `Unit${ESC}[31m tests${BEL}`, 'FAILURE', '2026-12-07T14:11:30Z'),
+            job(1, 3, `Lint${ESC}]0;owned${BEL}`, 'CANCELLED', '2026-12-07T14:11:31Z'),
+            job(1, 4, 'E2E\u009b2J\tshard', null, '2026-12-07T14:11:32Z'),
+            { context: `cla${ESC}[?1049h`, state: 'FAILURE', targetUrl: 'https://cla.example' },
+          ],
+        },
+        runs: 'error',
+        logs: { 2: TYPECHECK_LOG },
+      });
+
+      const result = run(['1']);
+      const lines = result.stdout.split('\n');
+
+      expect(result.stdout).not.toMatch(CONTROL);
+      expect(lines[0]).toBe('PR #1 at abc1234: 2 of 4 checks failed, 1 cancelled.');
+      expect(lines).toContain('== Unit [31m tests ');
+      expect(lines).toContain('== Lint ]0;owned  (cancelled)');
+      expect(lines).toContain('== cla [?1049h');
+      expect(lines.at(-2)).toBe('Still running: E2E 2J shard.');
+      expect(result.status).toBe(1);
+    });
+
+    it('reach the terminal from neither the skipped jobs of a run given by its id nor the workflow of a run with no job', () => {
+      fakeGh({
+        run: {
+          headSha: '1d329e57b371',
+          status: 'completed',
+          conclusion: 'success',
+          jobs: [
+            { databaseId: 1, name: 'Build', status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/5/job/1` },
+            { databaseId: 2, name: `Docs${ESC}[2J${BEL}`, status: 'completed', conclusion: 'skipped', url: `${REPO}/actions/runs/5/job/2` },
+          ],
+        },
+      });
+
+      const skipped = run(['--run', '5']);
+
+      expect(skipped.stdout).toBe('Run 5 at 1d329e5: 1 of 2 jobs passed, 1 skipped: Docs [2J .\n');
+      expect(skipped.status).toBe(6);
+
+      rmSync(bin, { recursive: true, force: true });
+      mkdirSync(bin);
+      fakeGh({
+        run: { headSha: '1d329e57b371', status: 'completed', conclusion: 'startup_failure', url: `${REPO}/actions/runs/6`, workflowName: `Deploy${ESC}]0;owned${BEL}`, jobs: [] },
+      });
+
+      const noJob = run(['--run', '6']);
+
+      expect(noJob.stdout).not.toMatch(CONTROL);
+      expect(noJob.stdout.split('\n')).toContain('== Deploy ]0;owned ');
+    });
+
+    it('reach the terminal from neither the next jobs of a workflow nor the hint of its last completed run', () => {
+      const workflowName = `Checks${ESC}[31m${BEL}`;
+      fakeGh({
+        pr: { headRefOid: 'e3d04ee1234', statusCheckRollup: [job(200, 20, 'Build', 'SUCCESS', '2026-12-07T15:00:43Z', { workflowName })] },
+        runs: [
+          { databaseId: 200, workflowName, status: 'in_progress', conclusion: '' },
+          { databaseId: 100, workflowName, status: 'completed', conclusion: 'failure' },
+        ],
+      });
+
+      const result = run(['662']);
+
+      expect(result.stdout).toBe(
+        [
+          'PR #662 at e3d04ee: nothing has failed yet; not started yet: the next jobs of Checks [31m .',
+          `The last completed run of Checks [31m  on this commit failed: ${SCRIPT} --run 100`,
+          '',
+        ].join('\n')
+      );
+      expect(result.status).toBe(3);
     });
   });
 
