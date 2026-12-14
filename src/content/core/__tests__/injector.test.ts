@@ -468,7 +468,7 @@ describe('PromptLibraryInjector', () => {
       });
 
       // Each wait under the test's timeout, so a regression names its expectation: up to 4 s for
-      // the editor's detection, 1 s for what the first // does, 4 s for the second
+      // the editor's detection, 2 s for what the first // does, 4 s for the second, 10 s in all
       describe('in an editor that writes its own DOM and puts back what is deleted behind its back', { timeout: 12_000 }, () => {
         /**
          * The detected field is such an editor, holding "Draft //", the caret after the //: it
@@ -486,7 +486,9 @@ describe('PromptLibraryInjector', () => {
           editor.innerHTML = '<p><span data-lexical-text="true">Draft //</span></p>';
           editor.getBoundingClientRect = vi.fn().mockReturnValue({ top: 100, left: 100, right: 300, bottom: 150, width: 200, height: 50 });
           document.body.appendChild(editor);
-          // Added to the page, the editor is detected 100 ms later
+          // Added to the page, the editor is detected 100 ms later: 100.2 to 151.3 ms over 30 picks,
+          // at loads of 11.7 to 13.0 on 10 cores. A 1.1 s stall of the event loop as this wait
+          // starts fails vi.waitFor's default 1 s, and passes at 4 s
           await vi.waitFor(() => { expect((injector as any).state.currentTextarea).toBe(editor); }, { timeout: 4000 });
           const text = editor.querySelector('span')?.firstChild as Text;
           document.getSelection()?.collapse(text, 8);
@@ -566,7 +568,10 @@ describe('PromptLibraryInjector', () => {
 
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
+          // The // is removed the older way at the next frame, a timer set only once a stall ends:
+          // a 1.1 s stall of the event loop as this wait starts fails at 1 s, and passes at 2 s,
+          // the test taking 1.5 s at a load of 14 on 10 cores
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 2000 });
           expect(sent).toHaveLength(2);
           expect(editor.textContent).toBe('Draft ');
           editor.remove();
@@ -591,7 +596,8 @@ describe('PromptLibraryInjector', () => {
           });
           try {
             typeSlash();
-            await vi.waitFor(() => { expect(execCommand).toHaveBeenCalled(); });
+            // The older way runs at the next frame: 2 s, as in the test above
+            await vi.waitFor(() => { expect(execCommand).toHaveBeenCalled(); }, { timeout: 2000 });
             await handled();
             expect(open).not.toHaveBeenCalled();
 
@@ -766,7 +772,8 @@ describe('PromptLibraryInjector', () => {
         expect(selector().close).not.toHaveBeenCalled();
       });
 
-      // Up to 4 s for the field's detection, 1 s for the opening, and the tests' own pauses
+      // Each wait under the test's timeout: up to 4 s for the field's detection, 1 s for the
+      // opening, and the tests' own pauses of 150 ms at most, 5.2 s in all
       describe('in a field the // was the whole text of an inline element of (Lexical, Perplexity)', { timeout: 10_000 }, () => {
         /**
          * The field after a // typed in it empty: the // is the text of an inline element. A
@@ -786,7 +793,9 @@ describe('PromptLibraryInjector', () => {
           field.innerHTML = '<p><span data-lexical-text="true">//</span></p>';
           field.getBoundingClientRect = vi.fn().mockReturnValue({ top: 100, left: 100, right: 300, bottom: 150, width: 200, height: 50 });
           document.body.appendChild(field);
-          // Added to the page, the field is detected 100 ms later
+          // Added to the page, the field is detected 100 ms later: 99.9 to 149.7 ms over 15 picks,
+          // at loads of 11.7 to 13.0 on 10 cores. A 1.1 s stall of the event loop as this wait
+          // starts fails vi.waitFor's default 1 s, and passes at 4 s
           await vi.waitFor(() => { expect((injector as any).state.currentTextarea).toBe(field); }, { timeout: 4000 });
           const text = field.querySelector('span')?.firstChild as Text;
           const paragraph = field.querySelector('p') as HTMLElement;
