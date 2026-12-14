@@ -8,6 +8,7 @@ import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { formatCharacterCount } from '../../constants/validation';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import * as promptEncoder from '../../services/promptEncoder';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { MOTION } from '../../theme/motion';
 import type { Category, Prompt } from '../../types';
 import PromptEditor from '../PromptEditor';
@@ -372,11 +373,12 @@ describe('PromptEditor while its save runs', () => {
   // action, so a test that fails before it lets one go would hold the next tests' too
   const unsettled = new Set<() => void>();
 
-  /** A save that ends when the test chooses */
+  /** A save that ends when the test chooses: it works, or it is refused */
   const heldSave = () => {
     let settle: () => void = () => undefined;
-    const onSubmit = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; unsettled.add(resolve); }));
-    return { onSubmit, resolve: () => { settle(); } };
+    let refuse: (error: Error) => void = () => undefined;
+    const onSubmit = vi.fn(() => new Promise<void>((resolve, reject) => { settle = resolve; refuse = reject; unsettled.add(resolve); }));
+    return { onSubmit, resolve: () => { settle(); }, reject: (error: Error) => { refuse(error); } };
   };
 
   // The decoder mocked by the Share code test, restored after it
@@ -589,6 +591,135 @@ describe('PromptEditor while its save runs', () => {
     for (const radio of within(categoryGroup()).getAllByRole('radio')) {
       expectWaiting(radio);
     }
+  });
+
+  // My-Prompt-Manager-l5g8: "This looks familiar" leaves as the save starts, and Keep both with it.
+  // The text is 87% like a Prompt of the Library, so the callout shows once typing pauses
+  const familiar: Prompt[] = [{ ...prompt, id: 'summarize', title: 'Summarize an article', content: 'Summarize this article in three bullets.', category: 'Uncategorized' }];
+  const FAMILIAR_TEXT = 'Summarize this article in three bullets. Extra';
+
+  it('gives the keyboard to Save when Cmd+S is pressed on Keep both: the callout leaves as the save starts, and no commit leaves the keyboard on the document or a removed element, through Saved', async () => {
+    const held = heldSave();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(
+      <PromptEditor categories={[...categories]} library={familiar} onSubmit={held.onSubmit} onClose={vi.fn()} />
+    ));
+    await userEvent.click(content());
+    await userEvent.paste(FAMILIAR_TEXT);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    keyboard.start();
+
+    await userEvent.keyboard('{Meta>}s{/Meta}');
+
+    const busy = await screen.findByRole('button', { name: 'Saving…' });
+    expect(screen.queryByRole('region', { name: 'This looks familiar' })).not.toBeInTheDocument();
+    expect(busy).toHaveFocus();
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: FAMILIAR_TEXT, category: 'Uncategorized' });
+
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
+    expect(busy).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('leaves the keyboard on Save when the save Cmd+S started from Keep both fails: the reason above the fields, and "This looks familiar" back', async () => {
+    const held = heldSave();
+    renderEditor({ library: familiar, onSubmit: held.onSubmit });
+    await userEvent.click(content());
+    await userEvent.paste(FAMILIAR_TEXT);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    await userEvent.keyboard('{Control>}s{/Control}');
+    const busy = await screen.findByRole('button', { name: 'Saving…' });
+    expect(busy).toHaveFocus();
+
+    await act(async () => { held.reject(new Error('Storage is full')); await Promise.resolve(); });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    expect(busy).toHaveAccessibleName('Save');
+    expect(busy).toHaveFocus();
+    expect(screen.getByRole('region', { name: 'This looks familiar' })).toBeInTheDocument();
+  });
+
+  // My-Prompt-Manager-dhv0: a new Category row opened before the save waits with the rest of the editor
+  it('makes the open new-Category row wait: its name read-only, Change color, Add and its Cancel aria-disabled, none dimmed, the keyboard kept in them; Enter, typing, a press or Escape creates nothing, changes nothing and leaves the row open', async () => {
+    const held = heldSave();
+    const { props } = renderEditor({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(screen.getByLabelText('New category name'), 'Research');
+    const colorName = screen.getByRole('button', { name: /^Change color/ }).getAttribute('aria-label');
+
+    // Cmd+S from the name: the save starts, and the name keeps the keyboard
+    await userEvent.keyboard('{Meta>}s{/Meta}');
+    await screen.findByRole('button', { name: 'Saving…' });
+    const name = screen.getByLabelText('New category name');
+    expect(name).toHaveFocus();
+
+    // Enter in it creates no Category: the chip chosen stays the Category the save writes
+    await userEvent.keyboard('{Enter}');
+    expect(props.onCreateCategory).not.toHaveBeenCalled();
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    expectReadOnly(name);
+    await userEvent.keyboard('x');
+    expect(name).toHaveValue('Research');
+    expect(name).toHaveFocus();
+
+    for (const button of [
+      screen.getByRole('button', { name: /^Change color/ }),
+      screen.getByRole('button', { name: 'Add' }),
+      screen.getByRole('button', { name: 'Cancel new category' })
+    ]) {
+      expectWaiting(button);
+      expect(button.querySelector('.animate-spin')).toBeNull();
+      act(() => { button.focus(); });
+      await userEvent.keyboard('{Enter}');
+      expect(button).toHaveFocus();
+      act(() => { button.click(); });
+    }
+    expect(screen.getByRole('button', { name: /^Change color/ })).toHaveAttribute('aria-label', colorName);
+
+    act(() => { name.focus(); });
+    await userEvent.keyboard('{Escape}');
+    expect(name).toBeInTheDocument();
+    expect(name).toHaveFocus();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    expect(props.onCreateCategory).not.toHaveBeenCalled();
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Uncategorized' });
+  });
+
+  it('frees the new-Category row with the rest as Save shows why the save failed: the name as typed, the keyboard in it, and Enter then creates the Category', async () => {
+    const held = heldSave();
+    const { props } = renderEditor({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await userEvent.click(screen.getByRole('button', { name: 'New category' }));
+    await userEvent.type(screen.getByLabelText('New category name'), 'Research');
+    await userEvent.keyboard('{Meta>}s{/Meta}');
+    await screen.findByRole('button', { name: 'Saving…' });
+
+    await act(async () => { held.reject(new Error('Storage is full')); await Promise.resolve(); });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    const name = screen.getByLabelText('New category name');
+    expect(name).not.toHaveAttribute('readonly');
+    expect(name).toHaveValue('Research');
+    expect(name).toHaveFocus();
+    for (const button of [screen.getByRole('button', { name: /^Change color/ }), screen.getByRole('button', { name: 'Add' }), screen.getByRole('button', { name: 'Cancel new category' })]) {
+      expect(button).not.toHaveAttribute('aria-disabled');
+      expect(button).not.toHaveClass('cursor-wait');
+    }
+    await userEvent.keyboard('{Enter}');
+
+    expect(props.onCreateCategory).toHaveBeenCalledTimes(1);
+    expect(props.onCreateCategory).toHaveBeenCalledWith(expect.objectContaining({ name: 'Research' }));
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
   });
 });
 

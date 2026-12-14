@@ -18,7 +18,11 @@ export interface CategoryChipsProps {
   /**
    * Busy while true (the editor's save runs), as the Loading State of docs/DESIGN_GUIDELINES.md says:
    * every chip and "New category" aria-disabled and at full strength, keeping the keyboard, with the
-   * busy cursor and no hover or press change; a click or a key changes nothing
+   * busy cursor and no hover or press change; a click or a key changes nothing. A new Category row
+   * open before the save waits too: its name read-only, its buttons aria-disabled, Enter and Escape in
+   * it doing nothing (My-Prompt-Manager-dhv0), so the row starts no Category while the save writes
+   * the one chosen at the press; a create it started before the save still ends during it, writing
+   * its Category and choosing its chip while "Saving…" shows (My-Prompt-Manager-i5wa)
    */
   locked?: boolean;
 }
@@ -103,7 +107,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   };
 
   const submitNew = async () => {
-    if (!onCreateCategory || creating) { return; }
+    if (!onCreateCategory || creating || locked) { return; }
     if (!newName.trim()) {
       setCreateError('Category name is required');
       return;
@@ -123,7 +127,8 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   };
 
   // The new Category row keeps Enter and Escape to itself: Enter adds the Category instead of
-  // saving the Prompt, Escape closes the row instead of leaving the editor
+  // saving the Prompt, Escape closes the row instead of leaving the editor. While locked, neither
+  // does anything: the row and its name stay, the keyboard in it
   const handleNameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault();
@@ -131,7 +136,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      closeAdd();
+      if (!locked) { closeAdd(); }
     }
   };
 
@@ -195,11 +200,15 @@ const CategoryChips: FC<CategoryChipsProps> = ({
           <div className="flex items-center gap-2 p-1.5 rounded-2xl border-[1.5px] border-accent bg-card forced-colors:has-[input:focus]:outline-2 forced-colors:has-[input:focus]:outline-[Highlight]">
             <button
               type="button"
-              onClick={() => { setColorIndex(index => (index + 1) % PRESET_COLORS.length); }}
+              onClick={() => { if (!locked) { setColorIndex(index => (index + 1) % PRESET_COLORS.length); } }}
               disabled={creating}
+              aria-disabled={locked ? true : undefined}
               title="Change color"
               aria-label={`Change color, now ${newColor.name}`}
-              className="w-8 h-8 shrink-0 grid place-items-center rounded-full hover:bg-muted focus-interactive"
+              className={cn(
+                'w-8 h-8 shrink-0 grid place-items-center rounded-full focus-interactive',
+                locked ? 'cursor-wait' : 'hover:bg-muted'
+              )}
             >
               <span className="w-4 h-4 rounded-full" style={{ backgroundColor: newColor.value }} aria-hidden="true" />
             </button>
@@ -212,6 +221,8 @@ const CategoryChips: FC<CategoryChipsProps> = ({
               onKeyDown={handleNameKeyDown}
               placeholder="Category name"
               disabled={creating}
+              // Read-only while the editor saves, as its title and text are: the name waits as typed
+              readOnly={locked}
               aria-invalid={createError !== null}
               aria-describedby={createError !== null ? errorId : undefined}
               ref={nameRef}
@@ -221,17 +232,25 @@ const CategoryChips: FC<CategoryChipsProps> = ({
               type="button"
               onClick={() => { void submitNew(); }}
               disabled={creating}
-              className="h-8 px-3 shrink-0 rounded-full bg-accent text-on-accent text-sm font-bold hover:bg-accent-hover transition-colors focus-primary disabled:opacity-50"
+              aria-disabled={locked ? true : undefined}
+              className={cn(
+                'h-8 px-3 shrink-0 rounded-full bg-accent text-on-accent text-sm font-bold transition-colors focus-primary',
+                locked ? 'cursor-wait' : 'hover:bg-accent-hover disabled:opacity-50'
+              )}
             >
               {creating ? 'Adding…' : 'Add'}
             </button>
             <button
               type="button"
-              onClick={closeAdd}
+              onClick={() => { if (!locked) { closeAdd(); } }}
               disabled={creating}
+              aria-disabled={locked ? true : undefined}
               aria-label="Cancel new category"
               title="Cancel"
-              className="w-8 h-8 shrink-0 grid place-items-center rounded-full text-tertiary hover:bg-muted focus-interactive"
+              className={cn(
+                'w-8 h-8 shrink-0 grid place-items-center rounded-full text-tertiary focus-interactive',
+                locked ? 'cursor-wait' : 'hover:bg-muted'
+              )}
             >
               <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" aria-hidden="true">
                 <path d="M6 6l12 12M18 6 6 18" />
