@@ -65,6 +65,12 @@ interface PendingImport {
 interface ImportState {
   code: string;
   error: string | null;
+  // The error refuses the code itself (it cannot be decoded, or names a host a Platform holds): only
+  // then is the field marked invalid and described by it. A valid code whose import then fails, Chrome
+  // refusing the site or the save failing, is not refused
+  codeRefused: boolean;
+  // Information about the code, which says nothing against it: a polite status, never the error
+  notice: string | null;
   isDecoding: boolean;
   isConfirming: boolean;
   previewOpen: boolean;
@@ -90,6 +96,8 @@ type ImportAction =
 const importInitialState: ImportState = {
   code: '',
   error: null,
+  codeRefused: false,
+  notice: null,
   isDecoding: false,
   isConfirming: false,
   previewOpen: false,
@@ -100,21 +108,21 @@ const importInitialState: ImportState = {
 function importReducer(state: ImportState, action: ImportAction): ImportState {
   switch (action.type) {
     case 'SET_CODE':
-      return { ...state, code: action.payload, error: null };
+      return { ...state, code: action.payload, error: null, codeRefused: false, notice: null };
     case 'SET_ERROR':
-      return { ...state, error: action.payload };
+      return { ...state, error: action.payload, codeRefused: action.payload !== null };
     case 'START_DECODE':
-      return { ...state, isDecoding: true, error: null, pendingImport: null, previewOpen: false };
+      return { ...state, isDecoding: true, error: null, codeRefused: false, notice: null, pendingImport: null, previewOpen: false };
     case 'DECODE_SUCCESS':
       return { ...state, isDecoding: false, pendingImport: action.payload, previewOpen: true };
     case 'DECODE_FAILURE':
-      return { ...state, isDecoding: false, error: action.payload };
+      return { ...state, isDecoding: false, error: action.payload, codeRefused: true };
     case 'START_CONFIRM':
       return { ...state, isConfirming: true };
     case 'CONFIRM_SUCCESS':
       return { ...importInitialState };
     case 'CONFIRM_FAILURE':
-      return { ...state, isConfirming: false, error: action.payload };
+      return { ...state, isConfirming: false, error: action.payload, codeRefused: false };
     case 'CLOSE_PREVIEW':
       return { ...state, previewOpen: false, pendingImport: null };
     case 'CLEAR':
@@ -123,8 +131,10 @@ function importReducer(state: ImportState, action: ImportAction): ImportState {
       return { ...state, exportingHostname: action.payload };
     case 'END_EXPORT':
       return { ...state, exportingHostname: null };
+    // The code an export could not copy waits in the import field. That is information, not an error:
+    // as an error it was an alert and marked the code invalid
     case 'EXPORT_FALLBACK':
-      return { ...state, exportingHostname: null, code: action.payload, error: 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.' };
+      return { ...state, exportingHostname: null, code: action.payload, error: null, codeRefused: false, notice: 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.' };
     default:
       return state;
   }
@@ -416,6 +426,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                   }}
                   loading={importState.isDecoding}
                   error={importState.error}
+                  codeRefused={importState.codeRefused}
+                  notice={importState.notice}
                 />
               )}
 

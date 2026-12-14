@@ -1,6 +1,7 @@
 import { type FC, useCallback, useEffect, useId, useState } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
 import type { CustomSite, ElementFingerprint } from '../../types';
 
@@ -83,8 +84,13 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   // Counts the refusals, so that each one puts a new alert in the page: a screen reader announces an
   // alert as it enters, not the same text left in place by a second press (My-Prompt-Manager-v4yo)
   const [refusals, setRefusals] = useState(0);
-  const [adding, setAdding] = useState(false);
+  // Add Site keeps the keyboard while Chrome asks for the permission, Cancel and Pick Element waiting
+  // with it: the Loading State of docs/DESIGN_GUIDELINES.md, a refusal held RETRY_FAILURE_HOLD_MS from
+  // the press (useBusyButton). Never disabled: Chrome takes the keyboard from a disabled button, and
+  // Enter on Add Site then left it on the page (My-Prompt-Manager-klsg)
+  const { busy: adding, run: runAdd } = useBusyButton();
   const urlErrorId = useId();
+  const pickerErrorId = useId();
 
   const refuse = useCallback((message: string) => {
     setUrlError(message);
@@ -151,91 +157,98 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       return;
     }
 
+    // An address that names a scheme, in any case (Http://, FTP://), is read with it; one that does
+    // not, such as httpbin.org or localhost:3000, is https
+    const address = newSiteUrl.trim();
+    const hasScheme = HAS_SCHEME.test(address);
+    let url: URL;
     try {
-      // An address that names a scheme, in any case (Http://, FTP://), is read with it; one that does
-      // not, such as httpbin.org or localhost:3000, is https
-      const address = newSiteUrl.trim();
-      const hasScheme = HAS_SCHEME.test(address);
-      const url = new URL(hasScheme ? address : `https://${address}`);
-      const hostname = url.hostname;
-      const schemeName = hostname.replace(/\.$/, '');
-
-      // The scheme goes into the permission request, where Chrome takes http and https only. Refused too,
-      // a trailing dot dropped: a hostname that is http or https, whatever the address (SCHEME_NAMES);
-      // another common scheme's name, only in an address with no scheme of its own, as a typo has
-      // (OTHER_SCHEME_NAMES: https://ws/chat is a site). And one that holds a character no hostname has
-      // (HOSTNAME_CHARACTERS)
-      if (
-        (url.protocol !== 'https:' && url.protocol !== 'http:') ||
-        !HOSTNAME_CHARACTERS.test(hostname) ||
-        SCHEME_NAMES.has(schemeName) ||
-        (!hasScheme && OTHER_SCHEME_NAMES.has(schemeName))
-      ) {
-        refuse('Please enter a valid URL');
-        return;
-      }
-
-      // Check if already exists
-      if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
-        refuse('This site is already added');
-        return;
-      }
-
-      setAdding(true);
-
-      // The address's own scheme: an http address granted https only gets no Prompts button
-      // (My-Prompt-Manager-v3hk). Every port: see originPatternOf
-      const granted = await requestPermissionForOrigin(originPatternOf(url));
-
-      if (!granted) {
-        refuse('Permission denied. Cannot add custom site without permission.');
-        return;
-      }
-
-      const siteData: Omit<CustomSite, 'dateAdded'> = {
-        hostname,
-        displayName: newSiteName.trim() || hostname,
-        enabled: true,
-        ...(customSelector && {
-          positioning: {
-            mode: 'custom' as const,
-            fingerprint: elementFingerprint || undefined,
-            selector: customSelector,
-            placement,
-            offset: { x: offsetX, y: offsetY },
-            zIndex,
-            description: positioningDescription.trim() || undefined,
-          },
-        }),
-      };
-
-      if (onAddCustomSite) {
-        await Promise.resolve(onAddCustomSite(siteData));
-      }
-
-      // Inject content script immediately if tabs are open with this hostname
-      try {
-        const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
-        await Promise.allSettled(
-          tabs
-            .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
-            .map((tab) =>
-              chrome.runtime.sendMessage({
-                type: 'REQUEST_INJECTION',
-                data: { tabId: tab.id },
-              })
-            )
-        );
-      } catch {
-        // Failed to inject content script into existing tabs - not critical
-      }
-
-      onCancel();
+      url = new URL(hasScheme ? address : `https://${address}`);
     } catch {
       refuse('Please enter a valid URL');
-    } finally {
-      setAdding(false);
+      return;
     }
+    const hostname = url.hostname;
+    const schemeName = hostname.replace(/\.$/, '');
+
+    // The scheme goes into the permission request, where Chrome takes http and https only. Refused too,
+    // a trailing dot dropped: a hostname that is http or https, whatever the address (SCHEME_NAMES);
+    // another common scheme's name, only in an address with no scheme of its own, as a typo has
+    // (OTHER_SCHEME_NAMES: https://ws/chat is a site). And one that holds a character no hostname has
+    // (HOSTNAME_CHARACTERS)
+    if (
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      !HOSTNAME_CHARACTERS.test(hostname) ||
+      SCHEME_NAMES.has(schemeName) ||
+      (!hasScheme && OTHER_SCHEME_NAMES.has(schemeName))
+    ) {
+      refuse('Please enter a valid URL');
+      return;
+    }
+
+    // Check if already exists
+    if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
+      refuse('This site is already added');
+      return;
+    }
+
+    // The address's own scheme: an http address granted https only gets no Prompts button
+    // (My-Prompt-Manager-v3hk). Every port: see originPatternOf
+    const origin = originPatternOf(url);
+
+    // Busy from here, while Chrome asks: a refusal above, made before Chrome is asked, shows at once
+    await runAdd(async (): Promise<BusyResult> => {
+      try {
+        const granted = await requestPermissionForOrigin(origin);
+
+        if (!granted) {
+          return () => { refuse('Permission denied. Cannot add custom site without permission.'); };
+        }
+
+        const siteData: Omit<CustomSite, 'dateAdded'> = {
+          hostname,
+          displayName: newSiteName.trim() || hostname,
+          enabled: true,
+          ...(customSelector && {
+            positioning: {
+              mode: 'custom' as const,
+              fingerprint: elementFingerprint || undefined,
+              selector: customSelector,
+              placement,
+              offset: { x: offsetX, y: offsetY },
+              zIndex,
+              description: positioningDescription.trim() || undefined,
+            },
+          }),
+        };
+
+        if (onAddCustomSite) {
+          await Promise.resolve(onAddCustomSite(siteData));
+        }
+
+        // Inject content script immediately if tabs are open with this hostname
+        try {
+          const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
+          await Promise.allSettled(
+            tabs
+              .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
+              .map((tab) =>
+                chrome.runtime.sendMessage({
+                  type: 'REQUEST_INJECTION',
+                  data: { tabId: tab.id },
+                })
+              )
+          );
+        } catch {
+          // Failed to inject content script into existing tabs - not critical
+        }
+
+        onCancel();
+        return undefined;
+      } catch {
+        return () => { refuse('Please enter a valid URL'); };
+      }
+    });
   }, [
     newSiteUrl,
     newSiteName,
@@ -252,6 +265,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     onCancel,
     requestPermissionForOrigin,
     refuse,
+    runAdd,
   ]);
 
   return (
@@ -382,10 +396,18 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             <button
               type="button"
               onClick={() => {
+                // Waits while Add Site is busy: a press does nothing
+                if (adding) {
+                  return;
+                }
                 void onStartElementPicker();
               }}
-              disabled={pickingElement || adding}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg hover:bg-muted focus-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={pickingElement}
+              aria-disabled={adding ? true : undefined}
+              aria-describedby={pickerError ? pickerErrorId : undefined}
+              className={`flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                adding ? 'cursor-wait' : 'hover:bg-muted'
+              }`}
             >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
                 <path
@@ -402,8 +424,12 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             suitable input areas.
           </p>
 
+          {/* An alert, which a screen reader reads as it enters the page: each start of the picker clears
+              the error first (usePickerWindow), so each failure is a new one. It describes Pick Element,
+              the control it is about, which takes no entry and so is never marked invalid
+              (My-Prompt-Manager-b5qn) */}
           {pickerError && (
-            <div className="mt-2 p-3 bg-danger-subtle border border-danger rounded-lg">
+            <div id={pickerErrorId} role="alert" className="mt-2 p-3 bg-danger-subtle border border-danger rounded-lg">
               <p className="text-sm text-danger">{pickerError}</p>
               {pickerError.includes('refresh') && (
                 <p className="text-xs text-danger mt-1">
@@ -526,19 +552,35 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
         {/* Action Buttons */}
         <div className="flex flex-col gap-3 pt-2">
+          {/* Busy, it keeps the keyboard at full strength, with no hover change, and a press does nothing */}
           <button
             onClick={() => {
+              if (adding) {
+                return;
+              }
               void handleAddSite();
             }}
-            disabled={adding}
-            className="w-full px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg hover:bg-accent-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            aria-disabled={adding ? true : undefined}
+            className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg transition-colors ${
+              adding ? 'cursor-wait' : 'hover:bg-accent-hover'
+            }`}
           >
+            {/* The spinner of the Loading State, in the label's color and not read out */}
+            {adding && (
+              <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+            )}
             {adding ? 'Adding Site...' : 'Add Site'}
           </button>
           <button
-            onClick={onCancel}
-            disabled={adding}
-            className="text-sm text-secondary hover:text-primary underline transition-colors"
+            onClick={() => {
+              // Waits while Add Site is busy: a press does nothing
+              if (adding) {
+                return;
+              }
+              onCancel();
+            }}
+            aria-disabled={adding ? true : undefined}
+            className={`text-sm text-secondary underline transition-colors ${adding ? 'cursor-wait' : 'hover:text-primary'}`}
           >
             Cancel
           </button>
