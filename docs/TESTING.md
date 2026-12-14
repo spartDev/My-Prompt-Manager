@@ -107,7 +107,7 @@ Where the expected result comes from:
 | `promptEncoder.property.test.ts` | A Share code gives back exactly the title, content and Category of any Prompt; the encoder refuses only a Prompt too large to share | 300 |
 | | Any string that is not a Share code is refused with `PromptEncoderError`, never another error | 500 |
 | | A code is decoded only when it holds an object whose three fields are strings, and gives back only those three | 500 |
-| `configurationEncoder.property.test.ts` | A configuration code gives back any Custom site the encoder accepts as typed, trimmed and cut to its lengths | 200 |
+| `configurationEncoder.property.test.ts` | A configuration code gives back any Custom site the encoder accepts as typed, trimmed and cut to its lengths, but for its fingerprint and selector, which keep only what the Element picker keeps (My-Prompt-Manager-je37) | 200 |
 | | A configuration code gives back the Custom site cleaned as the model says (hostname trimmed and in lowercase, display name cut to 80 characters, description to 160, the fingerprint and the selector as the Element picker keeps them, the fingerprint's other texts cut to theirs, offset and z-index within bounds), and the encoder refuses a site only when it is not valid or not safe | 200 |
 | | Any string that is not a configuration code is refused with `ConfigurationEncoderError`, or gives back a configuration `validate` accepts | 300 |
 | `storage.backup.property.test.ts` | A Library exported to a Backup, then restored into an empty Library, gives back the same Prompts field for field and the same Categories | 100 |

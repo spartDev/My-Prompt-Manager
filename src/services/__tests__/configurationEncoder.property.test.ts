@@ -55,6 +55,15 @@ const selector: fc.Arbitrary<string> = fc.oneof(
   { weight: 2, arbitrary: siteText(40) }
 );
 
+/**
+ * Attribute names whose value a pick keeps when it has a kept shape (src/utils/pickedValues.ts): test
+ * ids, a `data-` switch, ids of other elements, an ARIA token
+ */
+const KEPT_ATTRIBUTE_NAMES = ['data-testid', 'data-qa', 'data-state', 'aria-describedby', 'aria-expanded'];
+
+/** Values of those shapes, one with spaces around (kept only once trimmed, so left out) and one with a sensitive word */
+const KEPT_ATTRIBUTE_VALUES = ['composer-input', 'chat-hint send-hint', 'true', 'false', ' composer-input ', 'session-hint'];
+
 /** A fingerprint as the Element picker makes it, with its text from `text` */
 const fingerprintOf = (text: (maxLength: number) => fc.Arbitrary<string>): fc.Arbitrary<ElementFingerprint> =>
   fc.record(
@@ -84,7 +93,11 @@ const fingerprintOf = (text: (maxLength: number) => fc.Arbitrary<string>): fc.Ar
         },
         { requiredKeys: [] }
       ),
-      attributes: fc.dictionary(text(20), text(40), { maxKeys: 4 }),
+      attributes: fc.dictionary(
+        fc.oneof(text(20), fc.constantFrom(...KEPT_ATTRIBUTE_NAMES)),
+        fc.oneof(text(40), fc.constantFrom(...KEPT_ATTRIBUTE_VALUES)),
+        { maxKeys: 4 }
+      ),
       classPatterns: fc.array(text(20), { maxLength: 4 }),
       meta: fc.record({
         generatedAt: fc.integer({ min: 0, max: 2_000_000_000_000 }),
@@ -317,7 +330,19 @@ const UNSAFE_SELECTORS = [
   'p/*"*/<img src=x>/*"*/',
   "p/*'*/<b>/*'*/",
   'p[title="x"]/*"*/<b/*"*/',
-  'p url(a")<img src=x>"'
+  'p url(a")<img src=x>"',
+  // The faults of the rows above that name an id or an attribute's value a pick does not keep, where
+  // a code keeps the selector (My-Prompt-Manager-je37): in a class, a pseudo-class or a `type`, so
+  // that isSelectorSafe refuses them, not the pick's rules. One row for each of its unsafe patterns
+  'a.javascript:hover',
+  'a.vbscript:hover',
+  'div:not(.expression(1))',
+  'p.behaviour:hover',
+  'p.x url(javascript:y)',
+  'div.onclick=run',
+  'p:not("a<b)',
+  `p[type="a${String.fromCharCode(0)}b"]`,
+  'p[type="x"]/*"*/<b/*"*/'
 ];
 
 /** Hostnames that are not a public domain */
@@ -454,6 +479,38 @@ describe('Configuration codes, for any Custom site and any string', () => {
       runs(200)
     );
   });
+
+  // Each unsafe selector, not left to the draws of the property above: with a fingerprint to place the
+  // button, the encoder refuses it when a code keeps it, and leaves it out, never shared, when it names
+  // a value a pick does not keep (My-Prompt-Manager-je37)
+  it.each(UNSAFE_SELECTORS.map((unsafe) => [JSON.stringify(unsafe), unsafe]))(
+    'refuses the unsafe selector %s when a code keeps it, else leaves it out',
+    async (_name, unsafe) => {
+      const site: CustomSite = {
+        hostname: 'example.com',
+        displayName: 'Example',
+        enabled: true,
+        dateAdded: 0,
+        positioning: {
+          mode: 'custom',
+          placement: 'before',
+          selector: unsafe,
+          fingerprint: { primary: {}, secondary: { tagName: 'textarea' }, content: {}, context: {}, attributes: {}, meta: { generatedAt: 0, confidence: 'high' } }
+        }
+      };
+
+      if (expectedSelector(unsafe) === '') {
+        expect((await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).positioning?.selector).toBe('');
+        return;
+      }
+      const refusal = await ConfigurationEncoder.encode(site).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expectEncoderError(refusal);
+      expect(refusal).toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining('Selector contains unsafe characters') as unknown });
+    }
+  );
 
   it('refuses any string that is not a configuration code with its own error, never an unexpected one', async () => {
     // A valid code (made in the property, as encoding is async) with one character changed, removed or

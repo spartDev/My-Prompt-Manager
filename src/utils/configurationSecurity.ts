@@ -55,12 +55,13 @@ const hasCommentOrUrl = (selector: string): boolean => selector.includes('/*') |
  * Whether the selector holds a "<" that is markup, not a character of a value (My-Prompt-Manager-13zv).
  * It reads the selector as the browser's CSS tokenizer does: a backslash escapes the character after it,
  * a quote and a backslash included, inside a quoted value or out; a quoted value ends at its own quote,
- * not escaped, or at a line break. A "<" escaped (`#a\<b`, the Element picker's escape of an id) or in
- * a quoted value (`[data-placeholder="Ask <anything>"]`) is a character the browser matches, kept as
- * typed; anywhere else a selector has none, so it is refused. A quoted value that never closes and
- * holds a "<" is refused too: nothing ends the value but the selector itself. It reads a selector right
- * only when it holds no comment and no url(), where a quote opens nothing: isSelectorSafe refuses those
- * first (hasCommentOrUrl).
+ * not escaped, or at a line break. A "<" escaped (`#a\<b`) or in a quoted value
+ * (`[data-placeholder="Ask <anything>"]`), as the Element picker wrote them before My-Prompt-Manager-je37,
+ * is a character the browser matches, which this check takes (a configuration code leaves out both of
+ * those selectors: sanitizePositioning); anywhere else a selector has none, so it is refused. A quoted
+ * value that never closes and holds a "<" is refused too: nothing ends the value but the selector
+ * itself. It reads a selector right only when it holds no comment and no url(), where a quote opens
+ * nothing: isSelectorSafe refuses those first (hasCommentOrUrl).
  */
 const hasMarkupAngleBracket = (selector: string): boolean => {
   let quote: string | null = null;

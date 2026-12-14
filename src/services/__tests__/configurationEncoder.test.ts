@@ -641,8 +641,9 @@ describe('ConfigurationEncoder', () => {
     // A selector of the Element picker holding "<" came back without it: "#a\<b" as "#a\", which no
     // browser parses, and a data attribute's value without its tag. Since My-Prompt-Manager-je37 a code
     // leaves out a selector that names an id or a data- value a pick does not keep, as "a<b" and
-    // "Ask <anything>" in data-placeholder ('a Custom site picked before je37', above): these two hold
-    // their "<" where a pick keeps it, escaped in a class and quoted in a placeholder
+    // "Ask <anything>" in data-placeholder ('a Custom site picked before je37', above). These two hold
+    // their "<" where a code keeps it (selectorKeepsOnlyKeptValues): escaped in a class, which it does not
+    // read, and quoted in a placeholder, a label it keeps
     it.each([
       ['a class with "<", escaped', 'textarea.a\\<b'],
       ['a placeholder whose quoted value holds a tag', 'textarea[placeholder="Ask <anything>"]']

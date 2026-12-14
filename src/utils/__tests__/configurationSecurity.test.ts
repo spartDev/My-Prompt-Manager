@@ -10,9 +10,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isSelectorSafe } from '../configurationSecurity';
 
 /**
- * A "<" in a selector (My-Prompt-Manager-13zv). The Element picker writes one inside a quoted attribute
- * value (`[data-placeholder="Ask <anything>"]`) or escaped in an id (`#a\<b`): a character of the value,
- * as the browser reads it. Anywhere else a selector has none, so a "<" there is markup, refused.
+ * A "<" in a selector (My-Prompt-Manager-13zv). The Element picker wrote one, before
+ * My-Prompt-Manager-je37, inside a quoted attribute value (`[data-placeholder="Ask <anything>"]`) or
+ * escaped in an id (`#a\<b`): a character of the value, as the browser reads it. Anywhere else a
+ * selector has none, so a "<" there is markup, refused.
  */
 describe('isSelectorSafe: a "<" in a selector', () => {
   afterEach(() => {
@@ -20,7 +21,7 @@ describe('isSelectorSafe: a "<" in a selector', () => {
   });
 
   it.each([
-    ['escaped, as the Element picker escapes an id', '#a\\<b', '<div id="a&lt;b"></div>'],
+    ['escaped, as the Element picker escaped an id before My-Prompt-Manager-je37', '#a\\<b', '<div id="a&lt;b"></div>'],
     ['in a double-quoted attribute value', 'textarea[data-placeholder="Ask <anything>"]', '<textarea data-placeholder="Ask &lt;anything&gt;"></textarea>'],
     ['in a single-quoted attribute value', "textarea[data-placeholder='Ask <anything>']", '<textarea data-placeholder="Ask &lt;anything&gt;"></textarea>'],
     ['in a quoted value after an escaped quote', 'p[title="x\\"<y"]', '<p title="x&quot;&lt;y"></p>'],
@@ -65,5 +66,33 @@ describe('isSelectorSafe: a "<" in a selector', () => {
     expect(isSelectorSafe('div[title="<x>"][onclick=run()]')).toBe(false);
     expect(isSelectorSafe('p[title="<x>"]`')).toBe(false);
     expect(isSelectorSafe(`p[title="<${'x'.repeat(300)}>"]`)).toBe(false);
+  });
+});
+
+/**
+ * Each of UNSAFE_SELECTOR_PATTERNS, in a selector that none of the other checks refuses: a configuration
+ * code leaves out a selector that names an attribute's value a pick does not keep before it checks it
+ * (My-Prompt-Manager-je37), so `a[href="vbscript:run"]` no longer reaches these patterns from a code,
+ * and only a test of isSelectorSafe itself shows that each one still refuses. `url(` holding
+ * `javascript:` is refused by the `javascript:` pattern and by the check of `url(` as well: no selector
+ * is refused by that pattern alone.
+ */
+describe('isSelectorSafe: each unsafe pattern', () => {
+  it.each([
+    ['javascript:', 'a.javascript:hover'],
+    ['vbscript:', 'a.vbscript:hover'],
+    ['expression(', 'div:not(.expression(1))'],
+    ['behaviour:', 'p.behaviour:hover'],
+    ['url( holding javascript:', 'p.x url(javascript:y)'],
+    ['a backtick', 'p.x`y`'],
+    ['an on…= handler', 'div.onclick=run']
+  ])('%s: refused', (_, selector) => {
+    expect(isSelectorSafe(selector)).toBe(false);
+  });
+
+  it('the same selectors without the unsafe text: taken', () => {
+    for (const selector of ['a.javascript-link:hover', 'a.vbscript-link:hover', 'div:not(.expression)', 'p.behaviour-x:hover', 'p.x', 'div.onclick']) {
+      expect(isSelectorSafe(selector), selector).toBe(true);
+    }
   });
 });
