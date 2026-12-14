@@ -1,11 +1,13 @@
 /**
  * E2E: the focus ring reader of tests/e2e/utils/focusRing.ts (My-Prompt-Manager-sxz7), on a page of
  * its own. A ring drawn whole reads whole on its four sides wherever its box starts, on a whole pixel
- * or between two, a pill's rounded ends included; a ring with a gap reads beyond RING_TOLERANCE on the
- * side that has it: a pill's end covered, or nicked off its tip; one of its 2 pixels cut by a scroll box
- * or the viewport; half a pixel cut from a side drawn across two; a gap of one pixel along a side; one
- * pixel a side is drawn on in a color beyond the tolerance, or a bar over it; a ring drawn a pixel off
- * its place; no ring drawn.
+ * or between two, a pill's rounded ends included, and so does a ring drawn 3px inside a square row or
+ * one rounded at two corners alone (My-Prompt-Manager-y2ml); a ring with a gap reads beyond
+ * RING_TOLERANCE on the side that has it: a pill's end covered, or nicked off its tip; one of its 2
+ * pixels cut by a scroll box or the viewport; half a pixel cut from a side drawn across two; a gap of
+ * one pixel along a side, near a square corner too; a square corner painted out or cut, on both sides
+ * that meet there; one pixel a side is drawn on in a color beyond the tolerance, or a bar over it; a
+ * ring drawn a pixel off its place; no ring drawn.
  *
  * Headed on macOS, Chrome can draw a side that starts between two pixels across both (the Welcome's
  * Packs, the busy Try again), and antialiases a pill's ends; headless, as CI runs, it draws a straight
@@ -34,10 +36,11 @@ const THEMES = {
 /** A 2px ring 1px off the element, as the starter Category chips draw it */
 const RING = { width: 2, offset: 1 };
 
-/** A starter chip's pill, whose ends have no straight part, and a Pack's card */
+/** A starter chip's pill, whose ends have no straight part, a Pack's card, and a Settings row, square */
 const SHAPES = {
   pill: { width: 120, height: 32, radius: 9999 },
-  card: { width: 200, height: 90, radius: 16 }
+  card: { width: 200, height: 90, radius: 16 },
+  row: { width: 280, height: 54, radius: 0 }
 } as const;
 
 /** How far past a whole pixel the element starts: on it, a quarter, about a half, and three quarters of a pixel off */
@@ -72,21 +75,23 @@ interface Drawing {
   moved?: number;
   /** The ring's width, RING's when unset */
   width?: number;
-  /** How far the ring is off the element (its outline-offset), RING's when unset */
+  /** How far the ring is off the element (its outline-offset), RING's when unset; under minus its width, drawn inside it */
   gap?: number;
+  /** Its border-radius, in place of its shape's: a row rounded at two corners alone */
+  corners?: string;
 }
 
 const bySide = (sides: RingSide[]): Sides => Object.fromEntries(sides.map((side) => [side.side, side])) as Sides;
 
 /** Draws the element on a page of its own, then reads its ring as drawn */
-const draw = async (page: Page, { theme, shape, offset, bare, layer, clip, filled, cut, moved = 0, width = RING.width, gap = RING.offset }: Drawing): Promise<{ ring: FocusRing; sides: Sides; reading: RingReading }> => {
+const draw = async (page: Page, { theme, shape, offset, bare, layer, clip, filled, cut, moved = 0, width = RING.width, gap = RING.offset, corners }: Drawing): Promise<{ ring: FocusRing; sides: Sides; reading: RingReading }> => {
   const colors = THEMES[theme];
   const size = SHAPES[shape];
   const reach = gap + width;
   const start = { left: cut === undefined ? ORIGIN + offset : VIEWPORT.width + cut - reach - size.width, top: ORIGIN + offset };
   // A scroll box's edge one pixel inside the ring's outer edge, the element where it would be without it
   const box = { left: clip === 'left' ? start.left - reach + 1 : 0, top: clip === 'top' ? start.top - reach + 1 : 0 };
-  const element = `<div id="shape" style="position:absolute;left:${String(start.left - box.left)}px;top:${String(start.top - box.top)}px;width:${String(size.width)}px;height:${String(size.height)}px;border-radius:${String(size.radius)}px;background:${filled ? colors.ring : colors.fill};outline:${String(width)}px ${bare ? 'none' : 'solid'} ${colors.ring};outline-offset:${String(gap + moved)}px"></div>`;
+  const element = `<div id="shape" style="position:absolute;left:${String(start.left - box.left)}px;top:${String(start.top - box.top)}px;width:${String(size.width)}px;height:${String(size.height)}px;border-radius:${corners ?? `${String(size.radius)}px`};background:${filled ? colors.ring : colors.fill};outline:${String(width)}px ${bare ? 'none' : 'solid'} ${colors.ring};outline-offset:${String(gap + moved)}px"></div>`;
   const wrapper = clip
     ? `position:absolute;overflow:hidden;left:${String(box.left)}px;top:${String(box.top)}px;right:0;bottom:0`
     : layer
@@ -96,11 +101,21 @@ const draw = async (page: Page, { theme, shape, offset, bare, layer, clip, fille
   await page.setContent(`<!DOCTYPE html><html><body style="margin:0;background:${colors.surface}">${wrapper ? `<div style="${wrapper}">${element}</div>` : element}</body></html>`);
   const drawn = await focusRingOf(page.locator('#shape'), { width, offset: gap });
   // Read where the ring would be without the move
-  const ring = { ...drawn, reach: drawn.reach - moved, radius: drawn.radius - moved, left: drawn.left + moved, top: drawn.top + moved, right: drawn.right - moved, bottom: drawn.bottom - moved };
+  const shift = (radius: number): number => Math.max(0, radius - moved);
+  const ring: FocusRing = {
+    ...drawn,
+    reach: drawn.reach - moved,
+    radius: shift(drawn.radius),
+    ...(drawn.corners && { corners: [shift(drawn.corners[0]), shift(drawn.corners[1]), shift(drawn.corners[2]), shift(drawn.corners[3])] }),
+    left: drawn.left + moved,
+    top: drawn.top + moved,
+    right: drawn.right - moved,
+    bottom: drawn.bottom - moved
+  };
   // A layer moved by half a pixel has headless Chrome draw the ring as headed Chrome does: read as headed
   const reading: RingReading = layer ? { headless: false } : {};
   const sides = await ringSides(page, ring, reading);
-  test.info().annotations.push({ type: 'ring', description: JSON.stringify({ theme, shape, offset, layer, clip, filled, cut, moved, width, gap, reading, ring, sides }) });
+  test.info().annotations.push({ type: 'ring', description: JSON.stringify({ theme, shape, offset, layer, clip, filled, cut, moved, width, gap, corners, reading, ring, sides }) });
   return { ring, sides: bySide(sides), reading };
 };
 
@@ -143,10 +158,35 @@ const drawnPixels = async (page: Page, ring: FocusRing): Promise<{ rows: number[
   return { rows, columns };
 };
 
+/**
+ * Where the ring is drawn, in whole pixels: at the middle of each side, its outermost pixel within
+ * RING_TOLERANCE of its color, the right and bottom ones past it
+ */
+const drawnBox = async (page: Page, ring: FocusRing): Promise<{ left: number; top: number; right: number; bottom: number }> => {
+  const pixels = await pixelsOf(page, { x: ring.left - 3, y: ring.top - 3, width: ring.right - ring.left + 6, height: ring.bottom - ring.top + 6 });
+  const middle = { x: Math.floor((ring.left + ring.right) / 2) + 0.5, y: Math.floor((ring.top + ring.bottom) / 2) + 0.5 };
+  /** The first of six pixels from `start` by `step` that `drawn` takes for the ring's */
+  const first = (start: number, step: 1 | -1, drawn: (pixel: number) => boolean): number => {
+    const pixel = [0, 1, 2, 3, 4, 5].map((index) => start + step * index).find(drawn);
+    if (pixel === undefined) {
+      throw new Error(`No pixel of the ring's color from ${String(start)}`);
+    }
+    return pixel;
+  };
+  const inColumn = (column: number): boolean => pixels.distance(column + 0.5, middle.y, ring.color) <= RING_TOLERANCE;
+  const inRow = (row: number): boolean => pixels.distance(middle.x, row + 0.5, ring.color) <= RING_TOLERANCE;
+  return {
+    left: first(Math.floor(ring.left) - 2, 1, inColumn),
+    top: first(Math.floor(ring.top) - 2, 1, inRow),
+    right: first(Math.ceil(ring.right) + 1, -1, inColumn) + 1,
+    bottom: first(Math.ceil(ring.bottom) + 1, -1, inRow) + 1
+  };
+};
+
 /** Each side but `except` read whole */
-const expectWhole = (sides: Sides, what: string, except?: RingSide['side']): void => {
+const expectWhole = (sides: Sides, what: string, ...except: RingSide['side'][]): void => {
   for (const side of Object.values(sides)) {
-    if (side.side !== except) {
+    if (!except.includes(side.side)) {
       expect.soft(side.worst, `${what}: its ${side.side} side`).toBeLessThanOrEqual(RING_TOLERANCE);
     }
   }
@@ -308,6 +348,86 @@ test.describe('The focus ring reader', () => {
         }
       }
     });
+
+    test(`a ring drawn 3px inside its element, a square row or one rounded at two corners alone, as a Settings row that is itself the control draws it, reads whole on its four sides; a gap of one pixel along a side, or the ring drawn a pixel off its place, reads beyond the tolerance (${theme})`, async ({ page }) => {
+      for (const corners of [undefined, '19px 19px 0 0', '0 0 19px 19px'] as const) {
+        const row = corners === undefined ? 'square row' : `row rounded ${corners}`;
+        for (const offset of [0, 0.5] as const) {
+          const what = `${row} at +${String(offset)}px, its ring 3px inside it`;
+          const { ring, sides } = await draw(page, { theme, shape: 'row', offset, gap: -5, corners });
+          // A square row's ring has square corners; a row rounded at two corners has those rounded by 19px less 3px, the other two square
+          expect.soft(ring.radius, `${what}: its ring's radius`).toBe(corners === undefined ? 0 : 16);
+          expect.soft(ring.corners, `${what}: its ring's corners`).toEqual(corners === undefined ? undefined : corners.startsWith('0') ? [0, 0, 16, 16] : [16, 16, 0, 0]);
+          expectWhole(sides, what);
+          // A gap of one pixel in the middle of its top side, in the row's own fill, which lies on both sides of the ring
+          const middle = Math.floor((ring.left + ring.right) / 2);
+          const gapped = await cover(page, ring, THEMES[theme].fill, { left: middle, top: ring.top - 1, right: middle + 1, bottom: ring.top + 3 });
+          expect.soft(gapped.top.worst, `${what}, a gap of one pixel: its top side`).toBeGreaterThan(RING_TOLERANCE);
+          expectWhole(gapped, `${what}, a gap of one pixel`, 'top');
+        }
+        // On a layer moved by half a pixel, the sides across the move drawn across two pixels, as headed Chrome draws them
+        for (const layer of ['x', 'y'] as const) {
+          const what = `${row} on a layer moved by half a pixel along ${layer}, its ring 3px inside it`;
+          const { ring, sides, reading } = await draw(page, { theme, shape: 'row', offset: 0, gap: -5, corners, layer });
+          expectWhole(sides, what);
+          const middle = Math.floor((ring.left + ring.right) / 2);
+          const gapped = await cover(page, ring, THEMES[theme].fill, { left: middle, top: Math.floor(ring.top) - 1, right: middle + 1, bottom: Math.ceil(ring.top) + 3 }, reading);
+          expect.soft(gapped.top.worst, `${what}, a gap of one pixel: its top side`).toBeGreaterThan(RING_TOLERANCE);
+          expectWhole(gapped, `${what}, a gap of one pixel`, 'top');
+        }
+        for (const moved of [1, -1] as const) {
+          const what = `${row} with its ring drawn a pixel ${moved > 0 ? 'outside' : 'inside'} its place`;
+          const { sides } = await draw(page, { theme, shape: 'row', offset: 0, gap: -5, corners, moved });
+          for (const side of Object.values(sides)) {
+            expect.soft(side.worst, `${what}: its ${side.side} side`).toBeGreaterThan(RING_TOLERANCE);
+          }
+        }
+      }
+    });
+
+    for (const corners of [undefined, '19px 19px 0 0', '0 0 19px 19px'] as const) {
+      const row = corners === undefined ? 'square row' : `row rounded ${corners}`;
+      test(`a square corner of a ring drawn inside its element, a ${row}, is read to its end by the two sides that meet there: its corner square painted out, 10px of the corner cut, or a gap of one pixel 2 to 15px from it reads beyond the tolerance (${theme})`, async ({ page }) => {
+        const { fill } = THEMES[theme];
+        // Every corner of a square row, the two sides that meet there; the two a row rounded at two corners leaves square
+        const upper = [['top', 'left'], ['top', 'right']] as const;
+        const lower = [['bottom', 'right'], ['bottom', 'left']] as const;
+        const squares = corners === undefined ? [...upper, ...lower] : corners.startsWith('0') ? upper : lower;
+        for (const offset of [0, 0.5] as const) {
+          const { ring } = await draw(page, { theme, shape: 'row', offset, gap: -5, corners });
+          const drawn = await drawnBox(page, ring);
+          for (const [across, down] of squares) {
+            // The corner's own pixel, as drawn, and the way into the ring from it
+            const corner = { x: down === 'left' ? drawn.left : drawn.right - 1, y: across === 'top' ? drawn.top : drawn.bottom - 1 };
+            const inward = { x: down === 'left' ? 1 : -1, y: across === 'top' ? 1 : -1 };
+            /** `count` pixels from the corner's inward along one axis, and the one outside it */
+            const span = (start: number, step: number, count: number): [number, number] => (step === 1 ? [start - 1, start + count] : [start - count + 1, start + 2]);
+            const box = ([left, right]: [number, number], [top, bottom]: [number, number]): { left: number; top: number; right: number; bottom: number } => ({ left, top, right, bottom });
+            const what = `${row} at +${String(offset)}px, its ${across}-${down} corner`;
+            // Its corner square, the ring's width both ways, then 10px of the corner
+            for (const size of [ring.width, 10]) {
+              const cut = await cover(page, ring, fill, box(span(corner.x, inward.x, size), span(corner.y, inward.y, size)));
+              const piece = size === ring.width ? 'its corner square painted out' : `${String(size)}px of it cut`;
+              expect.soft(cut[across].worst, `${what}, ${piece}: its ${across} side`).toBeGreaterThan(RING_TOLERANCE);
+              expect.soft(cut[down].worst, `${what}, ${piece}: its ${down} side`).toBeGreaterThan(RING_TOLERANCE);
+              expectWhole(cut, `${what}, ${piece}`, across, down);
+            }
+            // A gap of one pixel across each side that meets there, past the corner square, the band and a pixel either side of it
+            for (const distance of [2, 3, 9, 15]) {
+              const gap = `${what}, a gap of one pixel ${String(distance)}px from it`;
+              const column = corner.x + inward.x * distance;
+              const alongAcross = await cover(page, ring, fill, box([column, column + 1], span(corner.y, inward.y, ring.width + 1)));
+              expect.soft(alongAcross[across].worst, `${gap} along its ${across} side`).toBeGreaterThan(RING_TOLERANCE);
+              expectWhole(alongAcross, `${gap} along its ${across} side`, across);
+              const line = corner.y + inward.y * distance;
+              const alongDown = await cover(page, ring, fill, box(span(corner.x, inward.x, ring.width + 1), [line, line + 1]));
+              expect.soft(alongDown[down].worst, `${gap} along its ${down} side`).toBeGreaterThan(RING_TOLERANCE);
+              expectWhole(alongDown, `${gap} along its ${down} side`, down);
+            }
+          }
+        }
+      });
+    }
 
     test(`a side drawn across two pixels and cut through its outer half pixel reads beyond the tolerance there, on a card, a card filled with the ring's color and a pill's rounded end (${theme})`, async ({ page }) => {
       for (const filled of [false, true] as const) {
