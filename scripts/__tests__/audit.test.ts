@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { advisoriesOf, auditVerdict, WAIVERS } from '../audit.mjs';
+import { advisoriesOf, auditVerdict, WAIVERS, type Waiver } from '../audit.mjs';
 
 /** Shaped like `npm audit --json`: the vulnerable package carries the advisory, its dependents name it by string. */
 const advisory = (id: string, severity: string) => ({
@@ -132,13 +132,15 @@ describe('auditVerdict', () => {
   });
 });
 
-const WAIVER_KEYS = ['id', 'reason', 'until', 'devOnly'];
+/** The keys of `Waiver`: typecheck fails here when a key is added to `Waiver` or taken out of it. */
+const WAIVER_KEYS = Object.keys({ id: true, reason: true, until: true, devOnly: true } satisfies Record<keyof Waiver, true>);
 
 /**
  * What is wrong with a waiver's shape. `auditVerdict` compares `until` to today as a string, so only a real
  * YYYY-MM-DD date expires on its day: '2027-2-17' sorts after '2027-12-31' and would waive all of 2027. A key
- * `auditVerdict` does not read is refused too: `devonly: true` leaves `devOnly` unset, so the waiver also covers
- * the advisory where it reaches a runtime dependency. Typecheck sees neither: it reads `audit.d.mts`, not `WAIVERS`.
+ * other than id, reason, until and devOnly is refused too: `devonly: true` leaves `devOnly` unset, so the waiver
+ * also covers the advisory where it reaches a runtime dependency. Typecheck sees neither: it reads `audit.d.mts`,
+ * not `WAIVERS`.
  */
 const problemsOf = (waiver: Record<string, unknown>): string[] => {
   const { id, reason, until, devOnly } = waiver;
