@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, Ref } from 'react';
 
 import { useClipboard } from '../../hooks/useClipboard';
 import type { CustomSite } from '../../types';
@@ -13,6 +13,8 @@ interface CustomSitesListProps {
   onExportCustomSite: (site: CustomSite) => Promise<void>;
   exportingHostname: string | null;
   saving?: boolean;
+  /** The ref of each site's switch, by hostname: a site just added takes the keyboard there */
+  switchRefOf?: (hostname: string) => Ref<HTMLButtonElement>;
 }
 
 /** The custom sites, one row each after the Platforms, with Export and Remove in each row's menu */
@@ -23,6 +25,7 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
   onExportCustomSite,
   exportingHostname,
   saving = false,
+  switchRefOf,
 }) => {
   const { copyStatus } = useClipboard();
 
@@ -46,6 +49,7 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
           }}
           exporting={exportingHostname === site.hostname && copyStatus === 'copying'}
           saving={saving}
+          switchRef={switchRefOf?.(site.hostname)}
         />
       ))}
     </>
