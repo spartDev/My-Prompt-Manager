@@ -104,10 +104,11 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [focusAnalytics, setFocusAnalytics] = useState(false);
   const handleAnalyticsFocused = useCallback(() => { setFocusAnalytics(false); }, []);
   // Undo of a deleted Category, pressed: the id of the Category it brings back, until the keyboard Undo
-  // had as it left has landed (My-Prompt-Manager-zqfe). Over the editor, the editor's control that had
-  // the keyboard, else its first field; over Error Loading Data, Try again, then the Section the read
-  // takes the screen away for; on a Section, its own landing: the list of Categories then the
-  // Category's row, the active Library filter, or the tab of Analytics or Settings
+  // had as it left has landed (My-Prompt-Manager-zqfe); once the Undo has merged it into the Category
+  // that holds its name, that Category's id (My-Prompt-Manager-yqhd). Over the editor, the editor's
+  // control that had the keyboard, else its first field; over Error Loading Data, Try again, then the
+  // Section the read takes the screen away for; on a Section, its own landing: the list of Categories
+  // then the Category's row, the active Library filter, or the tab of Analytics or Settings
   const [undoLanding, setUndoLanding] = useState<string | null>(null);
   const handleUndoLanded = useCallback(() => { setUndoLanding(null); }, []);
   // Why the last save or Settings import was refused for lack of storage: the storage warning shows it
@@ -375,19 +376,23 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   // Undo of a deletion: the Category comes back with its Prompts, or, where the Undo merges it into the
-  // Category that holds its name, its Prompts go there (My-Prompt-Manager-7aim; the landing on a merge
-  // is My-Prompt-Manager-yqhd). Undo leaves with its Notification as
-  // it is pressed, so the keyboard it had is asked where it goes, in the commit that removes it: the
-  // landing of the screen on display, below (My-Prompt-Manager-zqfe). Over a Category sheet or the
-  // storage warning, which keep Tab inside so the pointer reached Undo, it goes back into the dialog
-  // at once. An Enter held on Undo does not press the landing
+  // Category that holds its name, its Prompts go there (My-Prompt-Manager-7aim). Undo leaves with its
+  // Notification as it is pressed, so the keyboard it had is asked where it goes, in the commit that
+  // removes it: the landing of the screen on display, below (My-Prompt-Manager-zqfe). Over a Category
+  // sheet or the storage warning, which keep Tab inside so the pointer reached Undo, it goes back into
+  // the dialog at once. An Enter held on Undo does not press the landing
   const handleRestoreCategory = async (deleted: DeletedCategory) => {
     ignoreHeldEnter();
     if (!returnKeyboardToOpenDialog()) {
       setUndoLanding(deleted.category.id);
     }
     try {
-      await restoreCategory(deleted);
+      const restored = await restoreCategory(deleted);
+      // Merged, the deleted Category's row never comes back: a landing still waiting for it goes to the
+      // row of the Category restoreCategory resolves to, the one its Prompts went into, and ends there.
+      // One already ended (another Section, Try again, the editor's, or another Undo's since) stays as
+      // it is (My-Prompt-Manager-yqhd)
+      setUndoLanding(waiting => (waiting === deleted.category.id ? restored.id : waiting));
       await refreshPrompts();
     } catch (error: unknown) {
       // Not back: the keyboard stays where it waited for it
