@@ -902,10 +902,14 @@ export class ElementPicker {
     return identifier.replace(/([!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
   }
 
-  /** Whether this selector matches one element of the page, and no other */
-  private matchesOnlyOne(selector: string): boolean {
+  /**
+   * Whether this selector matches this element, and no other element of the page. One match is not
+   * enough: a selector that matches only another element names that one (CodeRabbit on PR #639)
+   */
+  private matchesOnlyOne(selector: string, element: Element): boolean {
     try {
-      return document.querySelectorAll(selector).length === 1;
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === element;
     } catch {
       // Invalid selector
       return false;
@@ -923,7 +927,7 @@ export class ElementPicker {
       return null;
     }
     const selector = `#${this.escapeCSSIdentifier(element.id)}`;
-    return this.matchesOnlyOne(selector) ? selector : null;
+    return this.matchesOnlyOne(selector, element) ? selector : null;
   }
 
   /**
@@ -947,20 +951,22 @@ export class ElementPicker {
     
     if (dataAttrs.length > 0) {
       const dataSelector = `${element.tagName.toLowerCase()}${dataAttrs[0]}`;
-      if (this.matchesOnlyOne(dataSelector)) {
+      if (this.matchesOnlyOne(dataSelector, element)) {
         return dataSelector;
       }
     }
     
-    // Try simple class names (avoid complex ones with special characters)
-    if (element.className && typeof element.className === 'string') {
-      const classes = element.className.trim().split(/\s+/)
-        .filter(c => c && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
+    // Try simple class names (avoid complex ones with special characters). classList reads the class
+    // attribute as CSS does, split on ASCII whitespace only: `foo<U+00A0>bar` is one class, not a
+    // simple one, where split(/\s+/) made `foo` and `bar` of it
+    if (typeof element.className === 'string') {
+      const classes = Array.from(element.classList)
+        .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
         .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
       if (classes.length > 0) {
         const classSelector = `${element.tagName.toLowerCase()}.${classes.join('.')}`;
-        if (this.matchesOnlyOne(classSelector)) {
+        if (this.matchesOnlyOne(classSelector, element)) {
           return classSelector;
         }
       }

@@ -219,6 +219,12 @@ const placedBy = (fingerprint: ElementFingerprint | undefined, selector: string 
   (fingerprint ? getElementFingerprintGenerator().findElement(fingerprint) : null)
   ?? (selector ? document.querySelector(selector) : null);
 
+/** The elements the selector matches, and the one the content script places the button by */
+const expectSelectorNamesOnly = (data: { fingerprint: ElementFingerprint; selector: string }, element: HTMLElement) => {
+  expect(Array.from(document.querySelectorAll(data.selector)), data.selector).toEqual([element]);
+  expect(placedBy(data.fingerprint, data.selector)).toBe(element);
+};
+
 const expectNoneOf = (where: string, serialized: string, values: readonly string[]) => {
   for (const value of values) {
     expect(serialized, `${where} holds "${value}"`).not.toContain(value);
@@ -287,12 +293,6 @@ describe('Element picker: the selector of an element whose id another element ha
     document.body.innerHTML = '';
   });
 
-  /** The elements the selector matches, and the one the content script places the button by */
-  const expectSelectorNamesOnly = (data: { fingerprint: ElementFingerprint; selector: string }, element: HTMLElement) => {
-    expect(Array.from(document.querySelectorAll(data.selector)), data.selector).toEqual([element]);
-    expect(placedBy(data.fingerprint, data.selector)).toBe(element);
-  };
-
   it('names Send, not Attach, of two sibling buttons with the same id, name and type', () => {
     document.body.innerHTML = `
       <main>
@@ -340,5 +340,82 @@ describe('Element picker: the selector of an element whose id another element ha
       <section><div><div><textarea class="box"></textarea></div></div></section>`;
 
     expect(pick(document.querySelector('#dm-jane-doe textarea') as HTMLElement).selector).toBe('#dm-jane-doe > div > div > textarea');
+  });
+});
+
+// CodeRabbit on PR #639 (element-picker.ts:908): CSS splits a class attribute on ASCII whitespace only,
+// so Send's `foo<U+00A0>bar` is one class. Read with split(/\s+/), it gave `button.foo.bar`, which
+// matches Attach (`foo bar`) and not Send, and that one match was taken for the pick's. The
+// fingerprint fits both, so the content script placed the button by Attach
+describe('Element picker: the selector of an element whose class holds a non-breaking space', () => {
+  const NBSP = '\u00A0';
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each([
+    ['an id the pick does not keep', ' id="session-send"'],
+    ['no id', '']
+  ])('names Send, not Attach, when Send has %s', (_case, idAttribute) => {
+    document.body.innerHTML = `
+      <main>
+        <div class="actions">
+          <button type="button" class="foo bar">Attach</button>
+          <button type="button"${idAttribute} class="foo${NBSP}bar">Send</button>
+        </div>
+      </main>`;
+    const [attach, send] = Array.from(document.querySelectorAll('button'));
+    expect(Array.from(send.classList)).toEqual([`foo${NBSP}bar`]);
+    expect(Array.from(document.querySelectorAll('button.foo.bar'))).toEqual([attach]);
+
+    const data = pick(send);
+
+    expect(getElementFingerprintGenerator().findElement(data.fingerprint)).toBeNull();
+    expectSelectorNamesOnly(data, send);
+  });
+
+  it('reads the class names as CSS does: the class holding the non-breaking space is not a simple one', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="actions">
+          <button type="button" class="foo bar">Attach</button>
+          <button type="button" class="foo${NBSP}bar send">Send</button>
+        </div>
+      </main>`;
+    const send = document.querySelectorAll('button')[1] as HTMLElement;
+
+    const data = pick(send);
+
+    expect(data.selector).toBe('button.send');
+    expectSelectorNamesOnly(data, send);
+  });
+});
+
+// A selector that matches one element of the page, but not the element picked, names another: a
+// `data-` attribute whose name ends in `*` gives `[data-x*="true"]`, which CSS reads as "data-x holds
+// true", so it matches Attach's data-x and not Send's own attribute. The attribute is set by script:
+// happy-dom's HTML parser splits that name, where a browser's keeps it
+describe('Element picker: a selector that matches one other element', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('is not used: the pick falls back to a selector that names the element picked', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="actions">
+          <button type="button" data-x="true">Attach</button>
+          <button type="button">Send</button>
+        </div>
+      </main>`;
+    const [attach, send] = Array.from(document.querySelectorAll('button'));
+    send.setAttribute('data-x*', 'true');
+    expect(Array.from(document.querySelectorAll('button[data-x*="true"]'))).toEqual([attach]);
+
+    const data = pick(send);
+
+    expect(data.selector).not.toBe('button[data-x*="true"]');
+    expectSelectorNamesOnly(data, send);
   });
 });

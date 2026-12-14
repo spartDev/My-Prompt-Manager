@@ -15,7 +15,8 @@
  *
  * Last, a pick of one of two buttons that differ only by their text, which its fingerprint fits
  * both, a pick of one of two sibling buttons that the page then swaps, which only their place told
- * apart, and a pick, made with the picker, of one of two sibling buttons with the same id: the
+ * apart, a pick, made with the picker, of one of two sibling buttons with the same id, and one of a
+ * button whose class holds a non-breaking space, beside one whose classes are the same words: the
  * button goes by the one its selector names (CodeRabbit on PR #639).
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
@@ -391,4 +392,46 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expect(send()).toHaveAttribute('data-mpm-anchor-name', /.+/);
     await expect(attach()).not.toHaveAttribute('data-mpm-anchor-name');
   });
+
+  // CodeRabbit on PR #639 (element-picker.ts:908): Send's class is `foo<U+00A0>bar`, one class for
+  // CSS, which splits a class attribute on ASCII whitespace only; Attach's is `foo bar`. The
+  // fingerprint fits both, so the button goes by the selector, which must name Send: `button.foo.bar`
+  // names Attach alone
+  for (const [idCase, idAttribute] of [['an id the pick does not keep', ' id="session-send"'], ['no id', '']] as const) {
+    test(`a pick of a button whose class holds a non-breaking space places the button by it, with ${idCase}`, async ({ context, storage, extensionId }) => {
+      const nbspBody = /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Team notes</title></head>
+  <body>
+    <main>
+      <textarea class="composer-box" placeholder="Write a note"></textarea>
+      <div class="actions">
+        <button type="button" class="foo bar">Attach</button>
+        <button type="button"${idAttribute} class="foo&nbsp;bar">Send</button>
+      </div>
+    </main>
+  </body>
+</html>
+`;
+      await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+      const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/47`, nbspBody);
+      const send = () => target.getByRole('button', { name: 'Send', exact: true });
+      const attach = () => target.getByRole('button', { name: 'Attach', exact: true });
+      expect(await send().evaluate((element) => Array.from(element.classList))).toEqual(['foo\u00A0bar']);
+
+      await addSiteByPicking(context, extensionId, storage, send());
+
+      const [site] = await storedSites(storage);
+      const selector = site.positioning?.selector ?? '';
+      // Soft: where the button stands on the next page is the check that matters
+      await expect.soft(target.locator(selector)).toHaveText(['Send']);
+
+      // On another page of the site, the button stands by Send
+      await target.goto(`${CUSTOM_SITE_URL}workspace/notes/48`);
+      await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
+      await expect(send()).toHaveAttribute('data-mpm-anchor-name', /.+/);
+      await expect(attach()).not.toHaveAttribute('data-mpm-anchor-name');
+    });
+  }
 });
