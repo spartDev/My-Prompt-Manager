@@ -54,9 +54,9 @@ export function decode(encoded: string): SharedPromptData {
   verifyChecksum(`${payload.t}|${payload.c}|${payload.cat}`, payload.cs);
 
   return {
-    title: sanitizeText(payload.t),
-    content: sanitizeText(payload.c),
-    category: sanitizeText(payload.cat),
+    title: payload.t,
+    content: payload.c,
+    category: payload.cat,
   };
 }
 ```

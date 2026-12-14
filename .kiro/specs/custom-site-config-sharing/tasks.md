@@ -10,7 +10,7 @@
   - Create configurationSecurity utility module
   - Implement CSS selector validation functions
   - Add malicious content detection for user inputs
-  - Write sanitization functions using DOMPurify integration
+  - Write cleaning functions that trim text fields and cut them to their length, never escaping them
   - _Requirements: 5.1, 5.2, 5.3_
 
 - [x] 3. Create export functionality for existing custom sites

@@ -167,9 +167,9 @@ The feature extends the existing `CustomSite` interface without breaking changes
 ## Security Considerations
 
 ### Input Sanitization
-- All imported configurations pass through DOMPurify
+- Imported text is shown only as text and reaches no HTML sink, so nothing is sanitized as HTML
 - CSS selectors validated against safe patterns
-- User-provided strings escaped and length-limited
+- User-provided strings kept as typed: trimmed and length-limited, never escaped
 
 ### Content Security
 - No execution of user-provided JavaScript
