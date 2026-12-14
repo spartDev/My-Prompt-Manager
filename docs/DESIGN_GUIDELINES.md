@@ -497,7 +497,10 @@ The Prompt card's Copy draws `focus-interactive`'s ring on `:focus-visible` only
 (`focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent`): after the
 Welcome's exit the Library gives it the keyboard by script, and Chrome matches `:focus-visible` there
 after a key press, not after a click (see Welcome exit), where `:focus` would draw the ring for a mouse
-user too.
+user too. That reason is Copy's alone: the card's Pin and Share, which nothing focuses by script, keep
+`focus-interactive` as written, as every icon button does ([Icon Button](#icon-button), [Focus
+Classes](#focus-classes)), so a click draws their ring too, as [Forced Colors](#forced-colors) says of
+that class (My-Prompt-Manager-2dqm).
 
 #### Icon Button
 
@@ -1007,18 +1010,22 @@ App asks it (My-Prompt-Manager-zqfe); `ToastContainer` itself moves the keyboard
 Settings has one switch for all of them.
 
 In the popup and in a side panel 360px wide or more, the bold message stays whole and the optional sub
-(the object's name, or the reason) is cut with an ellipsis when the pill runs out of room; a 320px side
-panel cuts more (below). Write the message short (`Prompt saved`, `Couldn't delete Prompt`) and put the
-name in the sub.
+(the object's name, or the reason) is cut with an ellipsis when the pill runs out of room. In a side
+panel under 360px nothing is cut: every Notification is laid out as the one read whole (below), its
+message wrapping and its sub on lines of its own under it, a word longer than the room (a title or a
+name with no space) broken where it must, in the room the pill keeps from the close button
+(My-Prompt-Manager-2dqm). Write the message short (`Prompt saved`, `Couldn't delete Prompt`) and
+put the name in the sub.
 
 In the side panel the close button is in the pill's band, at the top right of every Section's header:
 24px in from the edge in the Library, 20px in Categories, Settings and Analytics, 36px wide. There a
 floating pill keeps 8px clear of the Library's, the nearer (`src/sidepanel.css`, My-Prompt-Manager-h1dh
 and My-Prompt-Manager-dclj): centered while it can be, moved left by what it must, never nearer the left
 edge than its 16px room (`toast-clear-close`); and the room of a pill whose text gives way ends 8px short
-of the button, the side panel less 84px (`toast-room-clear-close`). A one-line pill as wide as its room
-stands from 16px to 252px at 320px (the button from 260px), to 292px at 360px, to 332px at 400px; one no
-wider than the side panel less 136px stays centered. No pixel of the button is under a pill in any frame,
+of the button, the side panel less 84px (`toast-room-clear-close`). A pill as wide as its room stands
+from 16px to 252px at 320px (the button from 260px), where it is laid out whole (below), and, one line
+high, to 292px at 360px and to 332px at 400px; one no wider than the side panel less 136px stays
+centered. No pixel of the button is under a pill in any frame,
 the pill's entrance and a Section's slide included (the button holds still as its Section slides in from
 the left: Section transition, below), so a click anywhere on it closes the side panel and a pointer
 resting there never holds a Notification's time. A pill moves sideways only (`translate`, which adds to
@@ -1026,16 +1033,29 @@ the entrance's transform). The popup has no close button: there every pill stays
 widest. Nor has Error Loading Data, whose Notification stays centered in the side panel too, with that
 room (`centered` of `ToastContainer`).
 
-That room costs text in a 320px side panel. The pill's text has 170px there, 124px beside Undo (222px
-and 176px with the side panel less 32px). A longer message is cut with an ellipsis: "Couldn't save the
-sort order", "Couldn't export configuration" and "Couldn't import configuration". A sub left less room
-than its first letter and the ellipsis shows that letter clipped, with no ellipsis, or nothing:
-"Category deleted" leaves 8px to the Category's name ("Work" shows "W"), and "Couldn't save the setting"
-of "Open in" 9px to its sub (a clipped "O"); "Couldn't delete Prompt" and
-the failures to create, save, restore or delete a Category keep under 20px of their sub; "Clipboard
-access blocked" and the failed export and import of a configuration keep none, so their reason is
-gone. From 360px every message is whole and every sub keeps 20px or more. My-Prompt-Manager-2dqm lists
-each Notification and is where this is to be fixed.
+That room is narrow in a 320px side panel: the pill's text has 170px there, 124px beside Undo (222px
+and 176px with the side panel less 32px). On one line it cut a long message ("Couldn't save the sort
+order", "Couldn't export configuration", "Couldn't import configuration") and left many subs a clipped
+first letter or nothing, a failure's reason among them. So under 360px (`(width < 360px)`, which
+`ToastContainer` reads as it renders and again as the side panel is resized) every Notification is laid
+out as the one read whole: `w-max min-h-10 py-1.5 rounded-[20px]`, its sub under the message
+(`flex-col items-start`), neither cut. Both wrap, and a word longer than the room, a title or a
+Category name with no space, breaks where it must (`wrap-anywhere`): unbroken, it sized its line past
+the pill, and the sub ran over the close button (a title of one word of 63 characters over 360 of its
+1,296 pixels, a Category name of one word of 49 beside Undo over 612); broken, each takes three lines,
+82.7px high, and leaves the button free. It keeps the room of a pill whose text gives way
+(`toast-room-clear-close`), so it still stands from 16px to 252px at 320px, 8px short of the Library's
+button, and grows a line at a time: "Prompt copied" with a title of 62 characters, and "Category
+deleted" with a name of 49 beside Undo, are 82.7px high; "Couldn't import configuration" with its
+reason 100.9px (two lines of message, three of reason); "Prompt copied" with a title of 100 characters,
+the most a title may have, 100.2px, ending 11.8px above the search field (124px). Narrower than its
+room, the pill is as wide as its lines rounded up to an even number of pixels (`toast-whole-pixels`,
+`src/sidepanel.css`, from Chrome 129), so it stands on whole pixels: to the fraction, its translations
+drew it a fifth of a pixel off its box, its text and Undo's ring in forced colors smudged across two
+pixels. A pill moved left against its room's end stands on whole pixels at any width; a centered one
+only where the side panel is an even number of pixels wide: at an odd width (333px) its middle, half
+the side panel, is on a half pixel, and so is the pill. From 360px every message is whole on one line and every sub keeps 20px or more
+(My-Prompt-Manager-2dqm).
 
 On the Welcome (My-Prompt-Manager-ojz.20, My-Prompt-Manager-5lf), the Notification passes two opt-in
 props of `ToastContainer` that nothing else passes. `wrap`: the message wraps onto a second line
@@ -1060,7 +1080,7 @@ pressed button, gone with the old pill, would have left it on the body.
 One Notification is read whole wherever it shows: the exit of the Welcome on the Library, "9 prompts
 added" then "Open your AI chat and type //" (My-Prompt-Manager-ojz.19), whose `//` is the next step.
 It is marked on the Notification itself (`whole` of `ToastOptions`), not on the screen, so every other
-Notification of the Library keeps the one-line pill. The pill grows as with `wrap` (`w-max min-h-10
+Notification of the Library keeps the one-line pill, from 360px (above). The pill grows as with `wrap` (`w-max min-h-10
 py-1.5 rounded-[20px]`), and the sub takes a line of its own under the message (`flex-col
 items-start`), never cut: 238px wide and 48px high, whole from the 320px side panel to the popup. It
 ends 60px from the top, above the search field (96px in the popup, 124px in a 320px side panel).
@@ -1227,7 +1247,7 @@ duration or a curve: it uses a class, and a timer reads `MOTION`.
 | `animate-clear-pop` (`MOTION.clearPop`) | `pop` 350ms, ease-spring | the clear button of the Library search appearing |
 | `animate-list-rise`, `animate-list-rise-again` (`MOTION.listRise`) | `card-rise` 500ms, ease-spring | the cards of the Library rising 12px when the Library filter or the Prompts listed change, each `listStagger` (50ms) after the one before, up to `listStaggerSteps` (8). The two names share their keyframes: going from one to the other plays the rise again without mounting the cards anew. A keystroke that lists the same Prompts, or a pin that only reorders them, plays nothing |
 | `animate-empty-rise` (`MOTION.emptyRise`) | `card-rise` 350ms, ease-spring | the no-results block of a search |
-| `animate-float` (`MOTION.float`) | `float` 5400ms, ease-in-out, in a loop | the Prompt card of the empty Library illustration, up 8px and back; still under reduced motion |
+| `animate-float` (`MOTION.float`) | `float` 4000ms, ease-in-out, once | the Prompt card of the empty Library illustration, up 8px and back once, at rest 4s after the empty Library shows: the mockup's 5.4s loop would move beside its text for as long as the Library is empty (WCAG 2.2.2, as on the Welcome, below; My-Prompt-Manager-2dqm); still under reduced motion |
 | `animate-badge-pop` (`MOTION.badgePop`, `badgePopDelay`) | `pop` 500ms, ease-spring, 350ms delay | the + badge of the empty Library illustration |
 | `animate-ghost-grow` (`MOTION.ghostGrow`) | `bar-grow` 700ms, ease-spring | a ghost bar of the empty Analytics hero, from the bottom: 150ms (`ghostDelay`), then `barStagger` apart |
 | `animate-rank-fill` (`MOTION.rankFill`) | `fill-grow` 1000ms, ease-spring | a Most used bar filling from the left, 300ms then 90ms apart (`rankDelay`, `rankStagger`); the rows of the Platforms and Categories cards too |
