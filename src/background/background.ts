@@ -639,11 +639,13 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Force inject content script (used by activeTab clicks)
+   * Force inject content script (used by activeTab clicks). A failure comes back with `error`, the advice
+   * shown to the user who clicked, and `cause`, what failed, as thrown: the advice is written for a click
+   * (an orphaned tab's "refresh this tab"), the cause holds wherever the injection was asked from
    */
   async forceInjectContentScript(
     tabId: number,
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; error?: string; cause?: string }> {
     try {
       // Remove from injected and orphaned tabs to force re-injection
       this.injectedTabs.delete(tabId);
@@ -654,6 +656,7 @@ export class ContentScriptInjector {
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
       const errorType = this.classifyInjectionError(toError(error), tabId);
+      const cause = getErrorMessage(error);
 
       // Handle different error types appropriately
       switch (errorType) {
@@ -661,21 +664,25 @@ export class ContentScriptInjector {
           return {
             success: false,
             error: `Permission required for ${hostname}. Please grant permission to use the extension on this site.`,
+            cause,
           };
         case "orphaned_tab":
           return {
             success: false,
             error: `Please refresh this tab and try again. The extension was recently reloaded.`,
+            cause,
           };
         case "tab_access_denied":
           return {
             success: false,
             error: `Cannot access this tab. Please refresh the page and try again.`,
+            cause,
           };
         case "tab_closed":
           return {
             success: false,
             error: `Tab is no longer available.`,
+            cause,
           };
         default:
           // Log unexpected errors
@@ -687,6 +694,7 @@ export class ContentScriptInjector {
           return {
             success: false,
             error: getErrorMessage(error),
+            cause,
           };
       }
     }
@@ -1176,18 +1184,27 @@ async function handlePromptUsageIncrement(
  * (decision D1, My-Prompt-Manager-ojz.19), so that chat must answer without a reload. On a fresh
  * install no Site settings are stored (the defaults apply) and no icon placement either, so the
  * count of the placement reports below does nothing.
+ * Its logs are worded for both reasons (My-Prompt-Manager-2dqm): a first install has no orphaned tab
+ * and re-injects nothing, and a tab that already has the content script is ready without an injection.
+ * A tab it could not inject into is logged with its state as queried and what failed, not with the
+ * advice an activeTab click shows: within 10s of the worker's start, which an install always is, a tab
+ * not loaded yet (discarded by Memory Saver, or still loading) is classed as orphaned by an update, and
+ * that advice says the extension was reloaded.
  */
 async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
   try {
     const allEnabledHosts = enabledHostnames(await readSiteSettings());
 
-    // Get all tabs and identify those that need re-injection
+    // Every open tab of a site the extension works on gets the content script
     const tabs = await chrome.tabs.query({});
     await expectPlacementReports(async () => ({ tabs, enabledHosts: allEnabledHosts }));
-    const reinjectionResults: Array<{
+    const injectionResults: Array<{
       tabId: number;
       hostname: string;
+      status?: string;
+      discarded: boolean;
       success: boolean;
+      cause?: string;
     }> = [];
 
     for (const tab of tabs) {
@@ -1197,12 +1214,15 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
           const hostname = url.hostname;
 
           if (allEnabledHosts.includes(hostname)) {
-            // Try to inject - this will be handled gracefully for orphaned tabs
+            // A failure comes back as a result, the tab orphaned by an update among them
             const result = await injector.forceInjectContentScript(tab.id);
-            reinjectionResults.push({
+            injectionResults.push({
               tabId: tab.id,
               hostname,
+              status: tab.status,
+              discarded: tab.discarded === true,
               success: result.success,
+              cause: result.cause,
             });
           }
         } catch {
@@ -1212,24 +1232,24 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
       }
     }
 
-    // Only log if there were actual issues during re-injection
-    const failedReinjections = reinjectionResults.filter((r) => !r.success);
-    if (failedReinjections.length > 0) {
+    // A warning only when a tab could not get the content script, each with its state and what failed
+    const failedInjections = injectionResults.filter((r) => !r.success);
+    if (failedInjections.length > 0) {
       Logger.warn(
-        `Some tabs could not be re-injected after extension ${reason} (${failedReinjections.length.toString()}/${reinjectionResults.length.toString()} failed). This is normal for orphaned tabs - they will work after refresh.`,
+        `Could not inject the content script into ${failedInjections.length.toString()} of ${injectionResults.length.toString()} open tabs after extension ${reason}`,
         {
           component: "ContentScriptInjector",
-          failedCount: failedReinjections.length,
-          totalTabs: reinjectionResults.length,
-          failedTabIds: failedReinjections.map((r) => r.tabId),
+          failedCount: failedInjections.length,
+          totalTabs: injectionResults.length,
+          failedTabs: failedInjections.map(({ tabId, hostname, status, discarded, cause }) => ({ tabId, hostname, status, discarded, cause })),
         },
       );
-    } else if (reinjectionResults.length > 0) {
+    } else if (injectionResults.length > 0) {
       Logger.info(
-        `Successfully re-injected content scripts in ${reinjectionResults.length.toString()} tabs after extension ${reason}`,
+        `Content script ready in ${injectionResults.length.toString()} open tabs after extension ${reason}`,
         {
           component: "ContentScriptInjector",
-          totalTabs: reinjectionResults.length,
+          totalTabs: injectionResults.length,
         },
       );
     }
@@ -1336,19 +1356,24 @@ async function removeExpiredUsage(): Promise<void> {
 }
 
 /**
- * Write the Site settings an earlier release stored as the list of the Platforms that were on, or
- * whose list it changed after a rollback, back as the Platform choices, on extension update and again at every browser startup, like the pass
- * above. Until it runs, every reader already reads the list as those choices: it only spares later
- * releases from reading the old shape. A failure is logged here and never reaches the caller.
+ * Write back, on extension update and again at every browser startup like the pass above, the Site
+ * settings an earlier release stored as the list of the Platforms that were on, or whose list it
+ * changed after a rollback, as the Platform choices, and those with a Platform choice or a list entry
+ * at a Custom site's host without them (2.0.0 and 2.0.1 stored them, and a release before the
+ * Platform choices leaves them when, after a rollback, it adds a Custom site at a hostname of its
+ * list that is no Platform's). Until it runs, the extension already works on the same hosts: the
+ * write spares later releases from reading the old shape, and a host from being turned on when,
+ * after a rollback to a release before the Platform choices, a Custom site stored before the
+ * rollback is removed there. A failure is logged here and never reaches the caller.
  */
 async function upgradeSiteSettings(): Promise<void> {
   try {
     if (await upgradeStoredSiteSettings()) {
-      Logger.info("Stored the Site settings as Platform choices", { component: "Background" });
+      Logger.info("Upgraded the stored Site settings", { component: "Background" });
     }
   } catch (error) {
     Logger.error(
-      "Error storing the Site settings as Platform choices",
+      "Error upgrading the stored Site settings",
       toError(error),
       { component: "Background", phase: "site_settings_upgrade" },
     );

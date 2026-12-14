@@ -1,5 +1,3 @@
-import DOMPurify from 'dompurify';
-
 import type {
   CustomSiteConfiguration,
   CustomSitePositioning,
@@ -19,22 +17,86 @@ const UNSAFE_SELECTOR_PATTERNS: RegExp[] = [
   /behaviour\s*:/i,
   /url\s*\(\s*["']?\s*javascript:/i,
   /[`]/,
-  /on[a-z]+\s*=\s*/i,
-  /</
+  /on[a-z]+\s*=\s*/i
 ];
 
 const CONTROL_CHARACTER_PATTERN = /[\r\n\t]/;
 const NULL_CHARACTER = String.fromCharCode(0);
+/** The line breaks of CSS, which end a quoted value that has not ended (CSS Syntax, consume a string token) */
+const CSS_NEWLINES = new Set(['\n', '\r', '\f']);
+/** A CSS escape: a backslash and up to six hex digits, with the one space that may end them, or any one character */
+const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|([\s\S]))/gi;
+const MAX_CODE_POINT = 0x10ffff;
 
-const sanitizeText = (value: string): string => {
-  return DOMPurify.sanitize(value, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] }).trim();
+/** The selector with its escapes read as the characters they stand for, as the browser reads them */
+const withoutEscapes = (selector: string): string =>
+  selector.replace(CSS_ESCAPE, (_escape, hex: string | undefined, character: string | undefined) => {
+    if (hex === undefined) {
+      return character ?? '';
+    }
+    const codePoint = Number.parseInt(hex, 16);
+    return codePoint > 0 && codePoint <= MAX_CODE_POINT ? String.fromCodePoint(codePoint) : '\uFFFD';
+  });
+
+/**
+ * Whether the selector holds "/*" or "url(" anywhere, inside a quoted value too (My-Prompt-Manager-13zv).
+ * In a comment or a url() not quoted, a quote opens no quoted value for the browser, while
+ * hasMarkupAngleBracket opens one at every quote it meets outside another, so it could take a "<" after
+ * that quote for a character of a value: its reading of quotes is the browser's only in a selector that
+ * holds neither. The check reads characters, not CSS tokens: "/*" as written, and "url(" in any case once
+ * each escape is read as the character it stands for, so `u\rl(` and `\75 rl(` are refused. It refuses
+ * more than it must: a quoted value that holds either, or an id that holds "url(", both of which the
+ * Element picker wrote before My-Prompt-Manager-je37 (`textarea[data-placeholder="/api/*"]`,
+ * `#curl\(1\)`), is refused too, though the browser reads no comment and no url() there.
+ */
+const hasCommentOrUrl = (selector: string): boolean => selector.includes('/*') || /url\(/i.test(withoutEscapes(selector));
+
+/**
+ * Whether the selector holds a "<" that is markup, not a character of a value (My-Prompt-Manager-13zv).
+ * It reads the selector as the browser's CSS tokenizer does: a backslash escapes the character after it,
+ * a quote and a backslash included, inside a quoted value or out; a quoted value ends at its own quote,
+ * not escaped, or at a line break. A "<" escaped (`#a\<b`, the Element picker's escape of an id) or in
+ * a quoted value (`[data-placeholder="Ask <anything>"]`) is a character the browser matches, kept as
+ * typed; anywhere else a selector has none, so it is refused. A quoted value that never closes and
+ * holds a "<" is refused too: nothing ends the value but the selector itself. It reads a selector right
+ * only when it holds no comment and no url(), where a quote opens nothing: isSelectorSafe refuses those
+ * first (hasCommentOrUrl).
+ */
+const hasMarkupAngleBracket = (selector: string): boolean => {
+  let quote: string | null = null;
+  let quoteStart = 0;
+  for (let index = 0; index < selector.length; index += 1) {
+    const character = selector[index];
+    if (character === '\\') {
+      // The next character is escaped, whatever it is
+      index += 1;
+    } else if (quote !== null) {
+      if (character === quote || CSS_NEWLINES.has(character)) {
+        quote = null;
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+      quoteStart = index;
+    } else if (character === '<') {
+      return true;
+    }
+  }
+  return quote !== null && selector.includes('<', quoteStart);
 };
 
+/**
+ * The text as typed, trimmed and cut to `maxLength` characters; a value that is not text is none. Nothing
+ * is escaped or removed: the popup shows the text as React text and the content script compares it with
+ * the page's own text or reads it as a selector, so nothing parses it as HTML, and "Tom & Jerry <3"
+ * stays so (My-Prompt-Manager-13zv). A cut that ends on a space is trimmed too, so text cleaned once
+ * comes out of a second cleaning unchanged: a configuration code gives back the configuration it
+ * carried, which its decoding cleans again.
+ */
+const sanitizeText = (value: unknown, maxLength = Number.POSITIVE_INFINITY): string =>
+  typeof value === 'string' ? value.trim().slice(0, maxLength).trimEnd() : '';
+
 const sanitizeTextValue = (value: unknown, maxLength = 200): string | undefined => {
-  if (typeof value !== 'string') {
-    return undefined;
-  }
-  const sanitized = sanitizeText(value).slice(0, maxLength);
+  const sanitized = sanitizeText(value, maxLength);
   return sanitized.length > 0 ? sanitized : undefined;
 };
 
@@ -52,7 +114,7 @@ const sanitizeWholeValue = (value: string, maxLength: number): string | undefine
 
 /**
  * An identifier (an `id`, a test id, a `name`) keepsIdentifier keeps, read as stored and again once
- * sanitized: sanitizing trims and strips tags, so ` composer ` would become `composer`, a value the
+ * sanitized: sanitizing trims, so ` composer ` would become `composer`, a value the
  * page never gave the element, which the matcher would look for on another one
  */
 const keptIdentifier = (value: unknown): string | undefined => {
@@ -264,7 +326,7 @@ const clampNumber = (value: number, min: number, max: number): number => {
 };
 
 const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePositioning => {
-  const typed = typeof positioning.selector === 'string' ? sanitizeText(positioning.selector) : '';
+  const typed = sanitizeText(positioning.selector);
   // A selector a pick stored before ticket My-Prompt-Manager-je37 can name a value of the page (an id
   // that is a token, a draft copied into an attribute): it is left out, and only the fingerprint can
   // place the button. With no fingerprint either, the configuration has no element and is refused.
@@ -279,7 +341,8 @@ const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePosi
       y: clampNumber(positioning.offset.y, -MAX_OFFSET, MAX_OFFSET)
     } : undefined,
     zIndex: positioning.zIndex !== undefined ? clampNumber(positioning.zIndex, 0, MAX_Z_INDEX) : undefined,
-    description: positioning.description ? sanitizeText(positioning.description).slice(0, 160) : undefined
+    // A description cleaned to nothing is none, as a configuration code carries it (configToPayload)
+    description: sanitizeText(positioning.description, 160) || undefined
   };
 
   const fingerprint = sanitizeFingerprint(positioning.fingerprint);
@@ -316,12 +379,16 @@ export const isSelectorSafe = (selector: string): boolean => {
     return false;
   }
 
-  return !UNSAFE_SELECTOR_PATTERNS.some((pattern) => pattern.test(selector));
+  return (
+    !UNSAFE_SELECTOR_PATTERNS.some((pattern) => pattern.test(selector)) &&
+    !hasCommentOrUrl(selector) &&
+    !hasMarkupAngleBracket(selector)
+  );
 };
 
 export const sanitizeConfiguration = (config: CustomSiteConfiguration): CustomSiteConfiguration => {
   const hostname = sanitizeText(config.hostname).toLowerCase();
-  const displayName = sanitizeText(config.displayName).slice(0, 80);
+  const displayName = sanitizeText(config.displayName, 80);
 
   const sanitizedConfig: CustomSiteConfiguration = {
     hostname,

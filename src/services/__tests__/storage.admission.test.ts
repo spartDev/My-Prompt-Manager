@@ -6,7 +6,10 @@ import { StorageManager } from '../storage';
 
 /**
  * Admission is enforced inside StorageManager's write path (ADR-001): every route that
- * puts Prompt text or a Category name into the Library is admitted the same way.
+ * puts Prompt text or a Category name into the Library is admitted the same way. The one
+ * exception is the Undo of a deleted Category, which admits the name the Library held as
+ * the upgrade pass admits a stored one (readmitCategoryName, tested in
+ * promptAdmission.test.ts; the Undo itself is tested in storage.test.ts).
  */
 describe('StorageManager Admission', () => {
   let storageManager: StorageManager;
@@ -186,6 +189,20 @@ describe('StorageManager Admission', () => {
 
       expect(imported.content).toBe('  Use <example>x</example>;\r\n\treply\n\n');
       expect(await storedPrompts()).toEqual([imported]);
+    });
+
+    // Removing a tag character joins the lone halves on each side of it into another (My-Prompt-Manager-jqca)
+    it.each(RESTORE_ROUTES)('stores no tag character, also one that removing another joins from two lone halves, %s', async (_route, restore) => {
+      // 'ok' in tag characters, each between a lone U+DB40 and a lone low half: one pass leaves U+E006F U+E006B
+      const hidden = '\uDB40\u{E0001}\uDC6F\uDB40\u{E0001}\uDC6B';
+
+      const { imported } = await restore([{ ...backed, title: `Restored${hidden}`, content: `Hi${hidden}`, category: `Work${hidden}` }]);
+
+      expect(imported).toEqual([{ ...backed, content: 'Hi', category: 'Work' }]);
+      expect(await storedPrompts()).toEqual(imported);
+      expect(((await storedCategories()) as { name: string }[]).map((category) => category.name)).toEqual([DEFAULT_CATEGORY, 'Work']);
+      // JSON keeps a pair as it is and writes a lone half as an escape: a tag character left anywhere shows
+      expect(JSON.stringify(await chrome.storage.local.get(null))).not.toMatch(/[\u{E0000}-\u{E007F}]/u);
     });
 
     it('keeps the usage and createdAt of the Prompt it replaces when the Backup has none (saved before usage tracking)', async () => {

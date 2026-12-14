@@ -9,7 +9,7 @@ describe('AdvancedSection', () => {
   const defaultProps = {
     debugMode: false,
     onDebugModeChange: mockOnDebugModeChange,
-    saving: false,
+    debugModeSaving: false,
     onReset: mockOnReset
   };
 
@@ -70,11 +70,13 @@ describe('AdvancedSection', () => {
       ).toBeInTheDocument();
     });
 
-    it('cannot change while Settings saves', () => {
-      render(<AdvancedSection {...defaultProps} saving={true} />);
+    // My-Prompt-Manager-6bvn: busy, never disabled, so it keeps the keyboard while its change saves
+    it('waits while its change saves: busy and aria-disabled, never disabled, a press changing nothing', () => {
+      render(<AdvancedSection {...defaultProps} debugModeSaving={true} />);
 
       const toggle = screen.getByRole('switch', { name: 'Debug mode' });
-      expect(toggle).toBeDisabled();
+      expect(toggle).toBeEnabled();
+      expect(toggle).toHaveAttribute('aria-disabled', 'true');
       fireEvent.click(toggle);
       expect(mockOnDebugModeChange).not.toHaveBeenCalled();
     });

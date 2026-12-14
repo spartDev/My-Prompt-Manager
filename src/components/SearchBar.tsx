@@ -7,7 +7,8 @@ import { isApplePlatform } from '../utils/modifierKey';
 /**
  * The search field of the Library (Atelier 1C): a pill holding a magnifier, the field, and either
  * the badge of its shortcut (empty) or a round button that clears it (filled). Focus shows as an
- * accent border and a halo around the pill, which stand for the outline of the field.
+ * accent border and a halo around the pill, which stand for the outline of the field; in forced
+ * colors, which drop the halo, as an outline of the pill in Highlight.
  *
  * Presentation only: it knows nothing of the search, and the shortcut itself is handled by the app.
  * Escape clears a filled field and keeps the keyboard in it; in an empty field it lets go of the
@@ -44,7 +45,7 @@ const SearchBar: FC<SearchBarProps> = ({
   return (
     <div
       data-testid="search-bar"
-      className="flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-card border-[1.5px] border-default shadow-xs transition-search has-[input:focus]:border-focus has-[input:focus]:shadow-search-focus"
+      className="flex items-center gap-2.5 h-11 pl-3.5 pr-2 rounded-full bg-card border-[1.5px] border-default shadow-xs transition-search has-[input:focus]:border-focus has-[input:focus]:shadow-search-focus forced-colors:has-[input:focus]:outline-2 forced-colors:has-[input:focus]:outline-[Highlight]"
     >
       <svg
         className="h-[17px] w-[17px] flex-none text-tertiary"

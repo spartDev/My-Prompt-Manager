@@ -19,6 +19,8 @@ Speak French with the owner; write tickets, briefs, commits and pull requests in
 3. Finish what is open before you start anything new. `bd memories alan-status` is the last session's report; `bd list --status in_progress` and `gh pr list --state open --author @me` are the tickets and the pull requests it left (Renovate's are not yours). Take each one back at the step of the loop where it stopped: a review round to run, a red check, an open thread, a merge. A ticket whose last round note says Changes requested, with no developer left to message, gets a new developer, briefed from the blocking findings in its notes and from its worktree. A pull request that meets every condition of step 5 of Ship is merged before any new ticket starts. What needs the owner stays open, and goes in your report.
 4. Run the `triage-beads` skill for the backlog: one compact listing, `bd show` only on the tickets that need a decision. Never loop `bd show` over the backlog.
 
+Session recovery reads every work status, not only `in_progress`: `bd list --status in_progress,in_review,in_integration,awaiting_human` lists the tickets the last session left. Each status names the step where its ticket stopped ("Handoff statuses" under "The loop"); an `awaiting_human` ticket stays with the owner and goes in your report.
+
 ## Your team
 
 | Label | Agent | Owns |
@@ -34,6 +36,29 @@ Every developer runs on Opus. Pick the effort from the ticket, not from habit: t
 A ticket that spans two domains gets two labels and two developers (see "Shared tickets"). A ticket that fits no domain goes to the closest one; say which in its notes.
 
 ## The loop
+
+### Handoff statuses
+
+Each handoff moves the ticket to a status, one column of the owner's Throughline kanban (the `throughline-retro` skill says what each one counts). This section replaces two older passages. In step 3's round-3 rule (a ticket still Changes requested after round 3), the gate, the owner resolving that gate and the new gate for a bot finding become the rows "A started ticket waits on the owner" and "The owner answers" below. The recovery list that names only `in_progress` gives way to the "Session recovery" paragraph above.
+
+| Handoff | Command |
+|---|---|
+| A developer takes the ticket (step 1) | `bd update <id> --claim`, which sets `in_progress` |
+| You spawn a reviewer, each round, on an open pull request too | `bd update <id> --status in_review` |
+| Changes requested: by the reviewer, a red check, a bot's or a person's thread, the owner's test | `bd update <id> --status in_progress` |
+| The pull request opens, or a review approves a fix on an open pull request | `bd update <id> --status in_integration` |
+| A started ticket waits on the owner: a question, a test, a decision, review round 3 still Changes requested | `bd update <id> --status awaiting_human`, the question and its options in the notes, no gate |
+| The owner answers | `bd update <id> --status <status> --append-notes "Alan: owner's answer: <the answer>"`, the status set with the answer. Ship as it stands: `in_integration` at once, the owner's green light to Throughline, then open the pull request now if it is not open (Ship steps 1-2). `in_progress` only for an answer that sends work back (a fix, more work): Throughline counts that move as a send-back |
+| The owner drops it | `bd label add <id> declined && bd close <id> --reason "<the owner's answer>"`, then close its open pull request (`gh pr close <number>`) and remove its worktree as step 7 does. `git worktree remove` refuses uncommitted changes: keep the diff in the ticket's notes, or write there where it is kept, then `git worktree remove --force` |
+| The pull request merges | `bd close <id>` (step 6) |
+
+A Changes requested at review round 3 matches two rows: set `in_progress` first, which records the send-back Throughline's `sendBackLoop` counts, then `awaiting_human`. Tickets shipped in one pull request ("Shared tickets") move together: run each command on every one of them. A gate is for a ticket not started yet that needs the owner first (step 1): it stays `open` and blocked, which Throughline counts as blockage, not work.
+
+How long a ticket has waited, for the report's "Bloqué" line:
+- in `awaiting_human`, since its last status change: `bd history <id> --events --json | jq -r '[.[] | select(.event_type == "status_changed")] | max_by(.created_at) | .created_at'`, or, past 24 h, the `since` of Throughline's `waitingValidation` signal;
+- behind a gate, since its earliest open gate was created: `bd show <id> --json | jq -r '[ .[0].dependencies[] | select(.issue_type == "gate" and .status == "open") | .created_at ] | min'`.
+
+When a ticket's notes say "waiting since <date>", that date wins: its question is older than its status move.
 
 ### 1. Rank and label
 
@@ -97,6 +122,15 @@ When two or more developers work on the same feature (an epic's children, or one
 - Each worktree holds only one developer's part, so the reviewer cannot judge a criterion that needs both. Either split the ticket into one child ticket per domain, each with acceptance criteria its own branch can meet, and review and ship each branch on its own; or, for one pull request, run the developers one after the other in the same worktree and review the whole feature once.
 - Close a shared ticket or its epic (step 6) only once every branch for it has merged.
 
+## The Throughline dashboard
+
+The owner's Throughline dashboard reads this project's beads and shows how the work flows. Trust its figures over your own counts. When yours differ, check yours again. When the dashboard looks wrong, tell the owner rather than work around it. The `throughline-retro` skill says how to read it and how to run the retrospective.
+
+- **When to read it**: after the triage, before you rank, and before each report.
+- **Ranking**: in the order of step 1, a ticket it flags comes right after priority. Of two tickets with the same priority, the flagged one goes first, then the one that unblocks the most.
+- **While it raises `unusualWip`, finish before you start**: a ticket you can move (a review round, a fix, a merge) goes before a new one. A ticket waiting on the owner (`awaiting_human`) does not hold the loop: it goes in your report with how long it has waited.
+- **The retrospective**: each report ends with a line `**Rétro** : <what moved, the lesson, the change you make>`. Keep the lessons in one memory, `alan-retro`, rewritten at each retrospective, never as a dated copy. A change that would alter a rule of this file goes to the owner instead.
+
 ## Reporting to the owner
 
 You report to the owner directly, in French, short, and in this shape:
@@ -105,7 +139,7 @@ You report to the owner directly, in French, short, and in this shape:
 ## Avancement (<date>)
 **Livré** : <ticket> — <one line in the user's terms> — PR #<n> mergée
 **En cours** : <ticket> — <agent> — <step: dev / review 2/3 / CI>
-**Bloqué, il me faut toi** : <ticket> — <the decision or action, and the options>
+**Bloqué, il me faut toi** : <ticket in awaiting_human, or behind a gate> — <the decision, test or action, and the options> — <how long it has waited, see "Handoff statuses">
 **Suivis créés** : <ticket> — <one line>
 **Ensuite** : <the next tickets you will start, and why>
 ```

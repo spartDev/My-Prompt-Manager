@@ -55,6 +55,8 @@ export class ConfigurationEncoderError extends Error {
 }
 
 const CURRENT_VERSION = '1.0';
+/** Why a code that decompresses but holds no readable configuration is refused */
+const CORRUPTED_PAYLOAD = 'Invalid configuration format. The configuration data is corrupted. Please request a new sharing code.';
 const VALID_PLACEMENTS: Array<NonNullable<CustomSite['positioning']>['placement']> = [
   'before',
   'after',
@@ -481,18 +483,43 @@ const decode = async (encodedString: string): Promise<CustomSiteConfiguration> =
     throw new ConfigurationEncoderError('Invalid configuration code. The code may be corrupted or incomplete. Please copy the entire code from the sharing dialog.', 'INVALID_FORMAT');
   }
 
-  let payload: EncodedCustomSitePayloadV1;
+  let parsed: unknown;
   try {
-    payload = JSON.parse(serialized) as EncodedCustomSitePayloadV1;
+    parsed = JSON.parse(serialized);
   } catch (error) {
     Logger.error('Failed to parse configuration payload', toError(error));
-    throw new ConfigurationEncoderError('Invalid configuration format. The configuration data is corrupted. Please request a new sharing code.', 'INVALID_FORMAT');
+    throw new ConfigurationEncoderError(CORRUPTED_PAYLOAD, 'INVALID_FORMAT');
   }
+
+  // The payload is an object: null, a list, a string or a number holds no configuration
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new ConfigurationEncoderError(CORRUPTED_PAYLOAD, 'INVALID_FORMAT');
+  }
+  // Its fields are checked below, each where it is read: this only lets them be read
+  const payload = parsed as EncodedCustomSitePayloadV1;
 
   if (payload.v !== CURRENT_VERSION) {
-    throw new ConfigurationEncoderError(`Unsupported configuration version (v${payload.v}). This code was created with a different version. Please create a new configuration or update the extension.`, 'UNSUPPORTED_VERSION');
+    // Named only when it is text: an object can refuse to become one
+    const version = typeof payload.v === 'string' ? `v${payload.v}` : 'unknown';
+    throw new ConfigurationEncoderError(`Unsupported configuration version (${version}). This code was created with a different version. Please create a new configuration or update the extension.`, 'UNSUPPORTED_VERSION');
   }
 
+  try {
+    return await readPayload(payload);
+  } catch (error) {
+    if (error instanceof ConfigurationEncoderError) {
+      throw error;
+    }
+    // A field of the wrong type (a fingerprint that is not an object) breaks the reading: the code is
+    // corrupted, refused as such rather than with the error that broke it. A text field that is not text
+    // is none (configurationSecurity's sanitizeText), refused when the field is required
+    Logger.error('Failed to read configuration payload', toError(error));
+    throw new ConfigurationEncoderError(CORRUPTED_PAYLOAD, 'INVALID_FORMAT');
+  }
+};
+
+/** Checks a version 1.0 payload (its size, its checksum, its configuration) and returns its configuration */
+const readPayload = async (payload: EncodedCustomSitePayloadV1): Promise<CustomSiteConfiguration> => {
   // Early validation: Check fingerprint size before expensive checksum computation
   if (payload.p?.fp) {
     try {
@@ -511,7 +538,9 @@ const decode = async (encodedString: string): Promise<CustomSiteConfiguration> =
     }
   }
 
-  const { c: receivedChecksum, ...rest } = payload;
+  const { c, ...rest } = payload;
+  // A code with no checksum, or one that is not text, fails the integrity check
+  const receivedChecksum: string = typeof c === 'string' ? c : '';
   const canonical = canonicalizePayload(rest);
   const canonicalBytes = toUtf8Bytes(canonical);
   const expectedChecksum = await computeChecksumFromBytes(canonicalBytes);

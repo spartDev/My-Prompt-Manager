@@ -1,5 +1,5 @@
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CustomSite,
@@ -380,7 +380,12 @@ describe('ConfigurationEncoder', () => {
       ['a draft copied into data-draft', 'textarea[data-draft="hello"]'],
       ['a token in data-id', `textarea[data-id="${OPAQUE}"]`],
       ["a session id on an ancestor", `#${UUID} > div > textarea`],
-      ['an e-mail address in an escaped id', `#${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`]
+      ['an e-mail address in an escaped id', `#${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`],
+      // My-Prompt-Manager-13zv's selectors holding "<" in a value: left out, never shared changed
+      ['an id with "<", escaped', '#a\\<b'],
+      ['a data- attribute whose quoted value holds a tag', 'textarea[data-placeholder="Ask <anything>"]'],
+      // Read before isSelectorSafe: an unsafe selector that names such a value is left out, not refused
+      ['a script address in an attribute', 'a[href="javascript:alert(1)"]']
     ])('leaves out a selector that names %s, and the fingerprint places the button', async (_name, selector) => {
       const encoded = await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint));
 
@@ -508,6 +513,168 @@ describe('ConfigurationEncoder', () => {
         code: 'VALIDATION_ERROR',
         message: expect.stringContaining('Selector contains unsafe characters or patterns')
       });
+    });
+  });
+
+  // Found by the properties in configurationEncoder.property.test.ts. Before, a payload that is null, a
+  // version that is not text, no checksum and a fingerprint without its attributes threw a TypeError; a
+  // list and a number were refused as UNSUPPORTED_VERSION, whose message asks for a newer version
+  describe('a code whose payload is not a configuration, refused with its own error', () => {
+    const codeOf = (payload: unknown): string => compressToEncodedURIComponent(JSON.stringify(payload));
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    it.each([
+      ['null', null],
+      ['a list', [{ v: '1.0' }]],
+      ['a number', 5]
+    ])('a payload that is %s: INVALID_FORMAT', async (_, payload) => {
+      await expect(ConfigurationEncoder.decode(codeOf(payload))).rejects.toMatchObject({ code: 'INVALID_FORMAT' });
+    });
+
+    it('a version that is not text, which no message can name: UNSUPPORTED_VERSION', async () => {
+      await expect(ConfigurationEncoder.decode(codeOf({ v: { toString: '' } }))).rejects.toMatchObject({
+        code: 'UNSUPPORTED_VERSION',
+        message: expect.stringContaining('(unknown)') as unknown
+      });
+    });
+
+    it('no checksum: CHECKSUM_FAILED', async () => {
+      await expect(ConfigurationEncoder.decode(codeOf({ v: '1.0', h: 'example.com', n: 'Example' }))).rejects.toMatchObject({
+        code: 'CHECKSUM_FAILED'
+      });
+    });
+
+    it('a fingerprint without its attributes: INVALID_FORMAT', async () => {
+      const payload = { v: '1.0', h: 'example.com', n: 'Example', p: { pl: 'after', fp: { secondary: { tagName: 'div' } } }, c: '0' };
+      await expect(ConfigurationEncoder.decode(codeOf(payload))).rejects.toBeInstanceOf(ConfigurationEncoderError);
+      await expect(ConfigurationEncoder.decode(codeOf(payload))).rejects.toMatchObject({ code: 'INVALID_FORMAT' });
+    });
+  });
+
+  // Found by the properties in configurationEncoder.property.test.ts: decoding cleans the configuration
+  // again, which changed what a first cleaning had left
+  describe('a code gives back the configuration it carried', () => {
+    const roundTrip = async (site: CustomSite): Promise<void> => {
+      const carried = ConfigurationEncoder.validate(site).sanitizedConfig;
+      expect(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).toEqual(carried);
+    };
+
+    it('a description of spaces only: no description, before and after', async () => {
+      const site: CustomSite = { ...baseCustomSite, positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: ' ' } };
+
+      expect(ConfigurationEncoder.validate(site).sanitizedConfig.positioning?.description).toBeUndefined();
+      await roundTrip(site);
+    });
+
+    it.each([
+      ['a display name', 80, (text: string): CustomSite => ({ ...baseCustomSite, displayName: text })],
+      [
+        'a description',
+        160,
+        (text: string): CustomSite => ({ ...baseCustomSite, positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: text } })
+      ]
+    ])('%s cut at %i characters on a space: cut without the space', async (_, cut, siteWith) => {
+      const site = siteWith(`${'x'.repeat(cut - 1)} tail`);
+      const carried = ConfigurationEncoder.validate(site).sanitizedConfig;
+
+      expect([carried.displayName, carried.positioning?.description]).toContain('x'.repeat(cut - 1));
+      await roundTrip(site);
+    });
+  });
+
+  // My-Prompt-Manager-13zv: the cleaning gave back DOMPurify's HTML, so text holding a "<" came back
+  // with its tags removed and its "&", "<" and ">" as entities ("Tom &amp; Jerry &lt;3"). The popup
+  // showed and stored it so; the content script compared the fingerprint's text with the page's and
+  // found nothing
+  describe('text from a configuration code stays text, as typed', () => {
+    const roundTrip = async (site: CustomSite): Promise<CustomSiteConfiguration> =>
+      ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site));
+
+    it('a display name and a description holding "&", "<" and ">" come back as typed', async () => {
+      const decoded = await roundTrip({
+        ...baseCustomSite,
+        displayName: 'Tom & Jerry <3',
+        positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: 'Q&A <beta>' }
+      });
+
+      expect(decoded.displayName).toBe('Tom & Jerry <3');
+      expect(decoded.positioning?.description).toBe('Q&A <beta>');
+    });
+
+    // Since My-Prompt-Manager-je37 a code keeps of a fingerprint only what a pick keeps
+    // (src/utils/pickedValues.ts): the labels, as the page wrote them; an id, a parent id, the element's
+    // text and the other attributes here are not identifiers a pick keeps, and are left out
+    it('the texts of a fingerprint come back as the page has them, so the content script still finds the element', async () => {
+      const fingerprint: ElementFingerprint = {
+        ...sampleFingerprint,
+        primary: { id: 'a&b<c>', ariaLabel: 'Send <Ctrl+Enter>' },
+        secondary: { tagName: 'textarea', placeholder: 'Ask <anything> & more' },
+        content: { textContent: 'if a < b && b > c' },
+        context: { parentId: 'x<y' },
+        attributes: { 'data-hint': '<b>bold</b>', 'aria-describedby': 'tip&nbsp;1' },
+        classPatterns: ['input']
+      };
+
+      const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', fingerprint, placement: 'after' } });
+
+      expect(decoded.positioning?.fingerprint).toEqual({
+        ...fingerprint,
+        primary: { ariaLabel: 'Send <Ctrl+Enter>' },
+        content: {},
+        context: {},
+        attributes: {}
+      });
+    });
+
+    // The finding of the ticket: DOMPurify gives back text with no "<" as it is, so the picker's path
+    // selectors, whose child combinators hold a ">", came through unchanged
+    it('a selector with child combinators comes back as the Element picker wrote it', async () => {
+      const selector = 'main > div:nth-of-type(2) > textarea';
+      const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
+
+      expect(decoded.positioning?.selector).toBe(selector);
+    });
+
+    // A selector of the Element picker holding "<" came back without it: "#a\<b" as "#a\", which no
+    // browser parses, and a data attribute's value without its tag. Since My-Prompt-Manager-je37 a code
+    // leaves out a selector that names an id or a data- value a pick does not keep, as "a<b" and
+    // "Ask <anything>" in data-placeholder ('a Custom site picked before je37', above): these two hold
+    // their "<" where a pick keeps it, escaped in a class and quoted in a placeholder
+    it.each([
+      ['a class with "<", escaped', 'textarea.a\\<b'],
+      ['a placeholder whose quoted value holds a tag', 'textarea[placeholder="Ask <anything>"]']
+    ])('a selector holding "<" in a value comes back unchanged: %s', async (_, selector) => {
+      const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
+
+      expect(decoded.positioning?.selector).toBe(selector);
+    });
+
+    it.each([
+      ['a tag', '<img src=x>'],
+      ['a "<" between two selectors', 'div<p'],
+      ['a "<" in a value whose quote never closes', 'p[title="a<b]'],
+      // A quote in a comment or an unquoted url() opens no quoted value for the browser
+      ['a "<" between quotes in comments', 'p/*"*/<img src=x>/*"*/'],
+      ['a "<" after a quote in an unquoted url()', 'p url(a")<img src=x>"']
+    ])('a selector holding a bare "<" is refused, never shared changed: %s', async (_, selector) => {
+      await expect(
+        ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } })
+      ).rejects.toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining('positioning.selector') as unknown });
+    });
+
+    it('a stored description that is not text is none, and the site is still shared', async () => {
+      const site: CustomSite = {
+        ...baseCustomSite,
+        positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: 5 as unknown as string }
+      };
+
+      const decoded = await roundTrip(site);
+
+      expect(decoded.positioning?.description).toBeUndefined();
+      expect(decoded.positioning?.selector).toBe('#prompt-input');
     });
   });
 });

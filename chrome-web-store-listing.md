@@ -92,6 +92,10 @@ When you click the extension's icon in Chrome's toolbar, with the extension set 
 
 Lets the extension see the address of your open tabs, to know which ones show an AI chat site or a site you added. It uses this to add the Prompts button to the tabs already open when you install or update the extension or add a site, to apply a theme change to them, to bring the right tab forward when you use the Element picker, and to remember where the Prompts button was placed in each tab until the tab leaves the site or closes. It also reads the address and title of the tab you are on, to offer that site when you add one in Settings. The extension never sends tab addresses anywhere.
 
+> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add this sentence before the last one of the paragraph above, since turning a site on then reads its open tabs (ticket My-Prompt-Manager-v3hk):
+>
+> When you turn on a site you added, it also reads the address of that site's open tabs, to ask Chrome for access to those it cannot reach yet, and to add the Prompts button to them once you allow it.
+
 #### sidePanel
 
 The extension opens in Chrome's side panel when you click its icon, so your Library stays open beside the chat; Settings, Appearance, Open in switches it to a popup. The Review buttons of the full-page Analytics view open the side panel on the prompts to review.
@@ -99,6 +103,10 @@ The extension opens in Chrome's side panel when you click its icon, so your Libr
 #### scripting
 
 Adds the extension's own script, the one that shows the Prompts button and opens your prompts on //, to a tab: to the tabs already open when you install or update the extension or add a site, to the tab where you start the Element picker, to each page you open on a site you added (which the manifest cannot list), and to the current tab when you click the extension's icon in Chrome's toolbar in side panel mode. It is added only to the AI chat sites the extension works on and the sites you gave it access to, and it stays idle on a site you turned off. The script is part of the extension package: no code is downloaded.
+
+> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add this sentence before the last one of the paragraph above, since turning a site on then adds the script to its open tabs (ticket My-Prompt-Manager-v3hk):
+>
+> It is also added to the open tabs of a site you added, when you turn the site on and allow the access Chrome then asks you for.
 
 ### Host permission justification
 
@@ -142,9 +150,17 @@ Microsoft 365 Copilot: to show the Prompts button and open your prompts on // in
 
 Never granted at install. Asked only when you add a site yourself in Settings, or use the Element picker on a site, and then only for that one site: Chrome asks you first, and the extension works there only if you accept.
 
+> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, paste this paragraph in place of the one above, since a Custom site then gets the scheme of its address, and turning one on can ask for it (ticket My-Prompt-Manager-v3hk):
+>
+> Never granted at install. Asked only when you add a site yourself in Settings by an address that starts with https://, or with neither http:// nor https://; when you add a site from a configuration code, which does not say whether the site uses http or https, so one prompt asks for both; when you use the Element picker on a page served over https of a site that is not one of the AI chat sites above; and when you turn on a site you added while one of its pages served over https is open and the extension has no access to it yet: a site added by an address that starts with http://, or one whose access you removed in Chrome's extension settings. Each time only for that one site: Chrome asks you first, and the extension works there only if you accept.
+
 #### Optional `http://*/*`
 
 Never granted at install. Asked only when you use the Element picker on a site served over http rather than https, and then only for that one site: Chrome asks you first, and the extension works there only if you accept.
+
+> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, paste this paragraph in place of the one above, since a Custom site then gets the scheme of its address (ticket My-Prompt-Manager-v3hk):
+>
+> Never granted at install. Asked only when you use the Element picker on a page served over http rather than https; when you add a site yourself in Settings by an address that starts with http://; when you add a site from a configuration code, which does not say whether the site uses http or https, so one prompt asks for both, whatever the site uses; and when you turn on a site you added while one of its pages served over http is open and the extension has no access to it yet. Each time only for that one site: Chrome asks you first, and the extension works there only if you accept.
 
 ### Remote code
 
@@ -210,7 +226,7 @@ The three statements, as the screenshot words them. All three are true, and Goog
 
 | Certification | Answer | Why, and the code |
 | --- | --- | --- |
-| I do not sell user data to third parties | Yes, certify | The extension makes no network request of its own (`background.ts:718` and `font.ts:23`, at `v2.0.0`, read files of the package), has no analytics or advertising library (none in `package.json`), and runs no remote code (`manifest.json:83-85` at `v2.0.0`, `script-src 'self'`). Data reaches another party only through the user's use of the extension: a Prompt they insert into the chat box of the site they are on, a Share code, a configuration code or a Backup file they export, and what the extension draws inside a site's page or leaves in its session storage (the Prompt selector, the Element picker's log), which that site's scripts can read (`privacy-policy.md:13`, `:35`, `:77`). None of it is sold. |
+| I do not sell user data to third parties | Yes, certify | The extension makes no network request of its own (`background.ts:718` and `font.ts:23`, at `v2.0.0`, read files of the package), has no analytics or advertising library (none in `package.json`), and runs no remote code (`manifest.json:83-85` at `v2.0.0`, `script-src 'self'`). Data reaches another party only through the user's use of the extension: a Prompt they insert into the chat box of the site they are on, a Share code, a configuration code or a Backup file they export, and what the extension draws inside a site's page or leaves in its session storage (the Prompt selector, the Element picker's log, the Debug mode boxes of warnings and errors), which that site's scripts can read (`privacy-policy.md:13`, `:35`, `:77`). None of it is sold. |
 | I do not use or transfer user data for purposes that are unrelated to my item's single purpose | Yes, certify | Every read above serves the single purpose written under Single purpose: the `//` read, the Undo snapshot, the tab addresses (to place the Prompts button), the Element picker, the usage history (Analytics), and each Prompt's use count and last use (Most Used, Recent: `src/services/libraryFilter.ts:38-41`, `src/content/selector/selectorData.ts:76-77`, at `v2.0.0`). Nothing goes to the developer, and what reaches a site, listed in the row above, serves that purpose: inserting a Prompt into the chat box is the single purpose itself. Analytics is the one a reviewer could question: it ranks and tidies the Library, and the Library is the single purpose. Under the 2026 Limited Use text, the test is also "necessary" and "proportionate": the usage history is what Analytics, which the description presents, is computed from, but up to 2.0.0 it keeps entries older than the 30 days Analytics shows, up to 10,000: they stay until an insertion made while the history holds 9,000 or more removes them (`src/services/UsageTracker.ts:40`, `:42`, `:72-79`, at `v2.0.0`). That is the weakest point if a reviewer asks for the minimum. From 2.0.1, entries older than 30 days are removed at each insertion, at each Chrome start and on each update; between those moments an entry can stay past 30 days (`record` of `src/services/UsageTracker.ts`, and `removeExpiredUsage` of `src/background/background.ts`, at `v2.0.1`, ticket My-Prompt-Manager-qk1v). |
 | I do not use or transfer user data to determine creditworthiness or for lending purposes | Yes, certify | The extension sends nothing off the device on its own, and no code scores or profiles a person: Analytics counts the user's own insertions, for the user. |
 
@@ -225,7 +241,7 @@ Google asks for it in the [Limited Use](https://developer.chrome.com/docs/websto
 
 It is in the policy: `privacy-policy.md:93-108`, the section "Chrome Web Store User Data Policy: Limited Use", added by pull request #622 (ticket My-Prompt-Manager-tuw9), and the README, the homepage (`manifest.json:6`), links to it (`README.md:346`). This listing keeps no copy of the text, so that the two cannot drift. The section opens with Google's sentence word for word, then gives the four elements of the requirements in this extension's terms:
 
-- Allowed use (`:99-103`): the addresses of the tabs and the title of the current tab, the structure of the pages, the chat box's text and the keys pressed in it, what the Element picker describes, the usage history and each Prompt's use count and last use, only for the single purpose, with the console line of an error as the related operational purpose.
+- Allowed use (`:99-103`): the addresses of the tabs and the title of the current tab, the structure of the pages, the chat box's text and the keys pressed in it, what the Element picker describes, the usage history and each Prompt's use count and last use, only for the single purpose, with the console line of an error, and in Debug mode the box it shows in the page for each warning and error, as the related operational purpose.
 - Allowed transfer (`:104`): nothing goes to the developer; apart from what the user exports and the fact that the extension is installed, data reaches a third party only on a site where the user uses the extension and only for its single purpose, and that site's own scripts can read what the extension shows or keeps in its page.
 - No advertising (`:105`); no human reading, since the developer receives no data (`:106`); no sale, and no use or transfer for creditworthiness or lending (`:108`).
 

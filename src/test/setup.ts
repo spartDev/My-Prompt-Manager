@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import fc from 'fast-check';
 import { beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
@@ -37,8 +38,13 @@ if (!globalForSetup.chrome) {
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
+import { PROPERTY_SEED } from './propertySeed';
 import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager';
 import { InMemoryStorage } from './utils/InMemoryStorage';
+
+// A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
+// the suite tries inputs another run would not (docs/TESTING.md, Property-based tests)
+fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 
@@ -608,39 +614,15 @@ globalWithMocks.__triggerChromeStorageChange__ = (changes: Record<string, chrome
   });
 };
 
-beforeEach(async () => {
+// The service worker (src/background/background.ts) is not loaded here: a file that needs it imports
+// it, and a file that makes a ContentScriptInjector calls startInjectorsAMinuteAgo
+// (src/test/utils/injectorStartTime.ts) on the class it imported (My-Prompt-Manager-18uz).
+beforeEach(() => {
   vi.clearAllMocks();
   setupDomMocks();
   applyManagerMocks();
   resetChromeMocks();
   giveTestItsOwnLocks();
-  await ensureInjectorPatched();
 });
-
-const injectorStartTimes = new WeakMap<object, number>();
-let injectorPatched = false;
-async function ensureInjectorPatched(): Promise<void> {
-  if (injectorPatched) {
-    return;
-  }
-
-  const backgroundModule = await import('../background/background');
-  const ContentScriptInjector = backgroundModule.ContentScriptInjector;
-  Object.defineProperty(ContentScriptInjector.prototype, 'extensionStartTime', {
-    get(this: InstanceType<typeof ContentScriptInjector>) {
-      return injectorStartTimes.get(this) ?? Date.now();
-    },
-    set(this: InstanceType<typeof ContentScriptInjector>, value: number) {
-      if (!injectorStartTimes.has(this)) {
-        injectorStartTimes.set(this, value - 60_000);
-      } else {
-        injectorStartTimes.set(this, value);
-      }
-    },
-    configurable: true
-  });
-
-  injectorPatched = true;
-}
 
 export type { StorageChangeListener };

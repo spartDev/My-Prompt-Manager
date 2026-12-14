@@ -11,30 +11,57 @@
  
  
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import type { Prompt } from '../../types/index';
+import { ThemeManager } from '../../utils/theme-manager';
 import { AnchoredOverlay } from '../anchored-overlay';
 import { IconPlacementController } from '../icon-placement';
 import { PromptLibraryInjector } from '../injector';
 
-// Mock all dependencies
-vi.mock('../insertion-manager', () => ({
-  PlatformInsertionManager: vi.fn(function() {
+/**
+ * Every function the module mocks below make, and the `chrome.runtime.onMessage` of this file, each
+ * with its default given as `vi.fn(default)`. The top-level beforeEach resets them all:
+ * `vi.clearAllMocks()` clears their calls only, so what a test set with `mockResolvedValue` or
+ * `mockImplementation`, and a once-value it did not use, would reach the tests after it.
+ * `mockReset()` empties the once-values and brings the default back.
+ */
+const moduleMocks = vi.hoisted(() => {
+  const made: Mock[] = [];
+  const fn = <T extends (...args: any[]) => any>(byDefault?: T): Mock<T> => {
+    const mock = vi.fn(byDefault);
+    made.push(mock as Mock);
+    return mock;
+  };
+  /**
+   * A PlatformInsertionManager naming these selectors. Cleaned up, it names none until its
+   * strategies start again, as PlatformManager does: the injector's detection retries outlive its
+   * cleanup(), and would otherwise place a Prompts button in a field of the tests after it.
+   */
+  const insertionManager = (selectors = ['textarea', 'div[contenteditable="true"]']) => {
+    let started = true;
     return {
-      getAllSelectors: vi.fn().mockReturnValue(['textarea', 'div[contenteditable="true"]']),
+      getAllSelectors: vi.fn(() => (started ? selectors : [])),
       createIcon: vi.fn().mockReturnValue(document.createElement('button')),
       insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-      initializeStrategies: vi.fn(),
-      cleanup: vi.fn(),
+      initializeStrategies: vi.fn(() => { started = true; }),
+      cleanup: vi.fn(() => { started = false; }),
       getIconPlacement: vi.fn().mockReturnValue(undefined),
       getCustomSiteConfig: vi.fn().mockReturnValue(null)
     };
+  };
+  return { made, fn, insertionManager };
+});
+
+// Mock all dependencies
+vi.mock('../insertion-manager', () => ({
+  PlatformInsertionManager: moduleMocks.fn(function() {
+    return moduleMocks.insertionManager();
   })
 }));
 
 vi.mock('../../ui/event-manager', () => ({
-  EventManager: vi.fn(function() {
+  EventManager: moduleMocks.fn(function() {
     return {
       addTrackedEventListener: vi.fn(),
       removeTrackedListeners: vi.fn(),
@@ -44,15 +71,15 @@ vi.mock('../../ui/event-manager', () => ({
 }));
 
 vi.mock('../../ui/element-factory', () => {
-  const MockUIElementFactory = vi.fn(function() {
+  const MockUIElementFactory = moduleMocks.fn(function() {
     return {
       createFloatingIcon: vi.fn().mockReturnValue(document.createElement('button'))
     };
   });
   // Add static methods
-  (MockUIElementFactory as any).convertToAbsolutePositioning = vi.fn();
-  (MockUIElementFactory as any).convertToRelativePositioning = vi.fn();
-  return { UIElementFactory: MockUIElementFactory, fitPromptsPill: vi.fn(), syncPromptsPillTheme: vi.fn(), BAR_SEARCH_DEPTH: 6 };
+  (MockUIElementFactory as any).convertToAbsolutePositioning = moduleMocks.fn();
+  (MockUIElementFactory as any).convertToRelativePositioning = moduleMocks.fn();
+  return { UIElementFactory: MockUIElementFactory, fitPromptsPill: moduleMocks.fn(), syncPromptsPillTheme: moduleMocks.fn(), BAR_SEARCH_DEPTH: 6 };
 });
 
 // The Prompt selector's controller, replaced by a recorder: the injector's part is to wire it
@@ -61,7 +88,7 @@ const selectorMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../../selector/controller', () => ({
-  PromptSelectorController: vi.fn(function(callbacks: unknown) {
+  PromptSelectorController: moduleMocks.fn(function(callbacks: unknown) {
     const instance = { callbacks, toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
     selectorMock.instances.push(instance);
     return instance;
@@ -70,62 +97,58 @@ vi.mock('../../selector/controller', () => ({
 
 vi.mock('../../selector/font', () => ({
   SELECTOR_FONT_FAMILY: 'MPM Schibsted Grotesk',
-  loadSelectorFont: vi.fn().mockResolvedValue(true)
+  loadSelectorFont: moduleMocks.fn(() => Promise.resolve(true))
 }));
 
 vi.mock('../../utils/storage', () => ({
-  getCategories: vi.fn().mockResolvedValue([]),
-  getPrompts: vi.fn().mockResolvedValue([]),
-  isSiteEnabled: vi.fn().mockImplementation((hostname) => {
-    // Make sure localhost is enabled for tests
-    return Promise.resolve(hostname === 'localhost' || hostname === 'test.com');
-  }),
-  getSettings: vi.fn().mockResolvedValue({
+  getCategories: moduleMocks.fn(() => Promise.resolve([])),
+  getPrompts: moduleMocks.fn(() => Promise.resolve([])),
+  // Make sure localhost is enabled for tests
+  isSiteEnabled: moduleMocks.fn((hostname: string) => Promise.resolve(hostname === 'localhost' || hostname === 'test.com')),
+  getSettings: moduleMocks.fn(() => Promise.resolve({
     platformChoices: { 'test.com': true, localhost: true },
     customSites: [],
     debugMode: false
-  }),
-  getDefaultSettings: vi.fn().mockReturnValue({
+  })),
+  getDefaultSettings: moduleMocks.fn(() => ({
     platformChoices: { 'test.com': true, localhost: true },
     customSites: [],
     debugMode: false
-  })
+  }))
 }));
 
 vi.mock('../../utils/styles', () => ({
-  injectCSS: vi.fn(),
-  isInjected: vi.fn()
+  injectCSS: moduleMocks.fn(),
+  isInjected: moduleMocks.fn()
 }));
 
 vi.mock('../../utils/logger', () => ({
-  info: vi.fn(),
-  warn: vi.fn(),
-  error: vi.fn(),
-  debug: vi.fn(),
-  isDebugMode: vi.fn().mockReturnValue(false),
-  showDebugNotification: vi.fn(),
-  refreshDebugMode: vi.fn()
+  info: moduleMocks.fn(),
+  warn: moduleMocks.fn(),
+  error: moduleMocks.fn(),
+  debug: moduleMocks.fn(),
+  isDebugMode: moduleMocks.fn(() => false),
+  showDebugNotification: moduleMocks.fn(),
+  refreshDebugMode: moduleMocks.fn()
 }));
 
 vi.mock('../../utils/dom', () => ({
   DOMUtils: {
-    supportsCSSAnchorPositioning: vi.fn().mockReturnValue(false),
-    insertBefore: vi.fn().mockReturnValue(true),
-    insertAfter: vi.fn().mockReturnValue(true),
-    prependChild: vi.fn().mockReturnValue(true),
-    appendChild: vi.fn().mockReturnValue(true)
+    supportsCSSAnchorPositioning: moduleMocks.fn(() => false),
+    insertBefore: moduleMocks.fn(() => true),
+    insertAfter: moduleMocks.fn(() => true),
+    prependChild: moduleMocks.fn(() => true),
+    appendChild: moduleMocks.fn(() => true)
   }
 }));
 
-vi.mock('../../utils/element-fingerprint', () => ({
-  getElementFingerprintGenerator: vi.fn().mockReturnValue({
-    findElement: vi.fn().mockReturnValue(null),
-    generateFingerprint: vi.fn()
-  })
-}));
+vi.mock('../../utils/element-fingerprint', () => {
+  const generator = { findElement: moduleMocks.fn(() => null), generateFingerprint: moduleMocks.fn() };
+  return { getElementFingerprintGenerator: moduleMocks.fn(() => generator) };
+});
 
 vi.mock('../../../config/platforms', () => ({
-  getPlatformByHostname: vi.fn().mockReturnValue(null)
+  getPlatformByHostname: moduleMocks.fn(() => null)
 }));
 
 // Mock DOM methods
@@ -158,9 +181,9 @@ Object.defineProperty(global, 'chrome', {
     runtime: {
       ...global.chrome?.runtime,
       onMessage: {
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        hasListener: vi.fn()
+        addListener: moduleMocks.fn(),
+        removeListener: moduleMocks.fn(),
+        hasListener: moduleMocks.fn()
       }
     }
   },
@@ -189,8 +212,11 @@ describe('PromptLibraryInjector', () => {
   beforeEach(() => {
     // Reset all mocks
     vi.clearAllMocks();
+    for (const mock of moduleMocks.made) {
+      mock.mockReset();
+    }
     selectorMock.instances.length = 0;
-    
+
     // Create a mock textarea
     mockTextarea = document.createElement('textarea');
     mockTextarea.style.width = '100px';
@@ -211,8 +237,19 @@ describe('PromptLibraryInjector', () => {
   });
 
   afterEach(async () => {
+    // What a test puts back at its end, put back here too when it fails before it: its fake
+    // timers, its stubbed ResizeObserver, its spies on the prototypes the injector uses
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     injector.cleanup();
-    document.body.removeChild(mockTextarea);
+    // The page as the next test finds it: empty, the selection in none of this test's editors. A
+    // test may leave an element of its own, and the selector test's label stays 3 s
+    document.body.replaceChildren();
+    document.getSelection()?.removeAllRanges();
+    // The theme manager is one for the whole file: an injector a test did not clean up must not
+    // hear the theme in the tests after it
+    ThemeManager.getInstance().cleanup();
     // Wait for any pending timeouts to complete
     await new Promise(resolve => setTimeout(resolve, 150));
   });
@@ -430,7 +467,9 @@ describe('PromptLibraryInjector', () => {
         expect(mockTextarea.value).toBe('Draft ');
       });
 
-      describe('in an editor that writes its own DOM and puts back what is deleted behind its back', () => {
+      // Each wait under the test's timeout, so a regression names its expectation: up to 4 s for
+      // the editor's detection, 2 s for what the first // does, 4 s for the second, 10 s in all
+      describe('in an editor that writes its own DOM and puts back what is deleted behind its back', { timeout: 12_000 }, () => {
         /**
          * The detected field is such an editor, holding "Draft //", the caret after the //: it
          * cancels each deleteContentBackward and deletes the character before the caret itself,
@@ -438,12 +477,19 @@ describe('PromptLibraryInjector', () => {
          */
         const ownEditor = async ({ deletes = true, restores = false, deletesOnce = false, elsewhere = false } = {}) => {
           const { open } = await listen();
+          // The page's textarea hidden, as ChatGPT keeps one behind its editor: the editor is the
+          // only field the detection can see, so each of its passes picks it, whenever it runs
+          mockTextarea.style.display = 'none';
           const editor = document.createElement('div');
           editor.contentEditable = 'true';
           editor.setAttribute('data-lexical-editor', 'true');
           editor.innerHTML = '<p><span data-lexical-text="true">Draft //</span></p>';
+          editor.getBoundingClientRect = vi.fn().mockReturnValue({ top: 100, left: 100, right: 300, bottom: 150, width: 200, height: 50 });
           document.body.appendChild(editor);
-          (injector as any).state.currentTextarea = editor;
+          // Added to the page, the editor is detected 100 ms later: 100.2 to 151.3 ms over 30 picks,
+          // at loads of 11.7 to 13.0 on 10 cores. A 1.1 s stall of the event loop as this wait
+          // starts fails vi.waitFor's default 1 s, and passes at 4 s
+          await vi.waitFor(() => { expect((injector as any).state.currentTextarea).toBe(editor); }, { timeout: 4000 });
           const text = editor.querySelector('span')?.firstChild as Text;
           document.getSelection()?.collapse(text, 8);
           const sent: string[] = [];
@@ -504,9 +550,6 @@ describe('PromptLibraryInjector', () => {
           };
           return { open, editor, sent, typeSlash, again };
         };
-        afterEach(() => {
-          (injector as any).state.currentTextarea = mockTextarea;
-        });
 
         it('has the editor delete the //, once for all the slash\'s events, then opens the selector', async () => {
           const { open, editor, sent, typeSlash } = await ownEditor();
@@ -525,7 +568,10 @@ describe('PromptLibraryInjector', () => {
 
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
+          // The // is removed the older way at the next frame, a timer set only once a stall ends:
+          // a 1.1 s stall of the event loop as this wait starts fails at 1 s, and passes at 2 s,
+          // the test taking 1.5 s at a load of 14 on 10 cores
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 2000 });
           expect(sent).toHaveLength(2);
           expect(editor.textContent).toBe('Draft ');
           editor.remove();
@@ -550,14 +596,15 @@ describe('PromptLibraryInjector', () => {
           });
           try {
             typeSlash();
-            await vi.waitFor(() => { expect(execCommand).toHaveBeenCalled(); });
+            // The older way runs at the next frame: 2 s, as in the test above
+            await vi.waitFor(() => { expect(execCommand).toHaveBeenCalled(); }, { timeout: 2000 });
             await handled();
             expect(open).not.toHaveBeenCalled();
 
             again();
             typeSlash();
 
-            await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 5000 });
+            await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); }, { timeout: 4000 });
           } finally {
             execCommand.mockRestore();
             if (!hadModify) {
@@ -576,7 +623,7 @@ describe('PromptLibraryInjector', () => {
           again();
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 4000 });
           editor.remove();
         });
 
@@ -588,7 +635,7 @@ describe('PromptLibraryInjector', () => {
           again();
           typeSlash();
 
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(2); }, { timeout: 4000 });
           expect(sent).toHaveLength(2);
           expect(editor.textContent).toBe('Draft ');
           editor.remove();
@@ -725,7 +772,9 @@ describe('PromptLibraryInjector', () => {
         expect(selector().close).not.toHaveBeenCalled();
       });
 
-      describe('in a field the // was the whole text of an inline element of (Lexical, Perplexity)', () => {
+      // Each wait under the test's timeout: up to 4 s for the field's detection, 1 s for the
+      // opening, and the tests' own pauses of 150 ms at most, 5.2 s in all
+      describe('in a field the // was the whole text of an inline element of (Lexical, Perplexity)', { timeout: 10_000 }, () => {
         /**
          * The field after a // typed in it empty: the // is the text of an inline element. A
          * `beforeinput` that deletes backward, Lexical cancels, takes the selection out of its
@@ -735,11 +784,19 @@ describe('PromptLibraryInjector', () => {
          * out 20 ms later, with whatever was typed in it meanwhile, putting its caret back in the
          * paragraph (Lexical 0.38 to 0.45; perplexity.ai runs 0.41).
          */
-        const lexicalField = ({ lexical: marked = false } = {}) => {
+        const lexicalField = async ({ lexical: marked = false } = {}) => {
+          // The page's textarea hidden, as ChatGPT keeps one behind its editor: the field is the
+          // only one the detection can see, so each of its passes picks it, whenever it runs
+          mockTextarea.style.display = 'none';
           const field = document.createElement('div');
           field.contentEditable = 'true';
           field.innerHTML = '<p><span data-lexical-text="true">//</span></p>';
+          field.getBoundingClientRect = vi.fn().mockReturnValue({ top: 100, left: 100, right: 300, bottom: 150, width: 200, height: 50 });
           document.body.appendChild(field);
+          // Added to the page, the field is detected 100 ms later: 99.9 to 149.7 ms over 15 picks,
+          // at loads of 11.7 to 13.0 on 10 cores. A 1.1 s stall of the event loop as this wait
+          // starts fails vi.waitFor's default 1 s, and passes at 4 s
+          await vi.waitFor(() => { expect((injector as any).state.currentTextarea).toBe(field); }, { timeout: 4000 });
           const text = field.querySelector('span')?.firstChild as Text;
           const paragraph = field.querySelector('p') as HTMLElement;
           document.getSelection()?.collapse(text, 2);
@@ -783,7 +840,6 @@ describe('PromptLibraryInjector', () => {
               draw((field.querySelector('span')?.textContent ?? '') + key);
             }
           };
-          (injector as any).state.currentTextarea = field;
           return Object.assign(field, { type });
         };
         const typeSlash = async (field: HTMLElement): Promise<void> => {
@@ -795,7 +851,7 @@ describe('PromptLibraryInjector', () => {
           field.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, composed: true }));
           document.removeEventListener('keydown', heard);
         };
-        let lexical: ReturnType<typeof lexicalField> | null = null;
+        let lexical: Awaited<ReturnType<typeof lexicalField>> | null = null;
         afterEach(() => {
           lexical?.remove();
           lexical = null;
@@ -803,7 +859,7 @@ describe('PromptLibraryInjector', () => {
 
         it('opens the selector once the editor has taken the emptied text out: its focus comes back no more', async () => {
           const { open } = await listen();
-          lexical = lexicalField();
+          lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
@@ -817,7 +873,7 @@ describe('PromptLibraryInjector', () => {
 
         it('drops the opening when the user goes on typing while the editor tidies up', async () => {
           const { open } = await listen();
-          lexical = lexicalField();
+          lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
@@ -831,7 +887,7 @@ describe('PromptLibraryInjector', () => {
 
         it('drops the opening when the site is turned off while the editor tidies up', async () => {
           const { open } = await listen();
-          lexical = lexicalField();
+          lexical = await lexicalField();
 
           await typeSlash(lexical);
           await new Promise(resolve => window.setTimeout(resolve, 5));
@@ -843,7 +899,7 @@ describe('PromptLibraryInjector', () => {
 
         it('in Lexical, opens the selector with no wait: Lexical took the // out itself', async () => {
           const { open } = await listen();
-          lexical = lexicalField({ lexical: true });
+          lexical = await lexicalField({ lexical: true });
 
           await typeSlash(lexical);
 
@@ -855,7 +911,7 @@ describe('PromptLibraryInjector', () => {
           const { open } = await listen();
           // The selector is still loading when the key comes
           open.mockReturnValue(new Promise(() => { /* still loading */ }));
-          lexical = lexicalField({ lexical: true });
+          lexical = await lexicalField({ lexical: true });
 
           await typeSlash(lexical);
           // The // is gone, a moment after the key, well within the 20 ms of an emptied text
@@ -1067,10 +1123,14 @@ describe('PromptLibraryInjector', () => {
     it('should handle initialization errors gracefully', async () => {
       // Create a new injector that will fail during initialization
       const failingInjector = new PromptLibraryInjector();
-      
+
       // The error should be caught and logged, but not thrown
-      expect(() => failingInjector.initialize()).not.toThrow();
-      
+      let starting: Promise<void> = Promise.resolve();
+      expect(() => { starting = failingInjector.initialize(); }).not.toThrow();
+
+      // Cleaned up once its start is done: cleaned up during it, the injector goes on starting,
+      // and its detection and theme observer run through the tests after this one
+      await starting;
       failingInjector.cleanup();
     });
 
@@ -1147,7 +1207,6 @@ describe('PromptLibraryInjector', () => {
 
       // Make initializeStrategies throw
       const { PlatformInsertionManager } = await import('../insertion-manager');
-      const originalImpl = vi.mocked(PlatformInsertionManager).getMockImplementation();
 
       vi.mocked(PlatformInsertionManager).mockImplementation(function() {
         return {
@@ -1165,23 +1224,6 @@ describe('PromptLibraryInjector', () => {
       await expect(errorInjector.initialize()).rejects.toThrow('Strategy init failed');
 
       errorInjector.cleanup();
-
-      // Restore the original mock implementation so subsequent tests work
-      if (originalImpl) {
-        vi.mocked(PlatformInsertionManager).mockImplementation(originalImpl);
-      } else {
-        vi.mocked(PlatformInsertionManager).mockImplementation(function() {
-          return {
-            getAllSelectors: vi.fn().mockReturnValue(['textarea', 'div[contenteditable="true"]']),
-            createIcon: vi.fn().mockReturnValue(document.createElement('button')),
-            insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-            initializeStrategies: vi.fn(),
-            cleanup: vi.fn(),
-            getIconPlacement: vi.fn().mockReturnValue(undefined),
-            getCustomSiteConfig: vi.fn().mockReturnValue(null)
-          } as any;
-        } as any);
-      }
     });
   });
 
@@ -1285,6 +1327,90 @@ describe('PromptLibraryInjector', () => {
       );
 
       expect(sendResponse).toHaveBeenCalledWith({ success: false, error: 'Unknown message action' });
+    });
+  });
+
+  // My-Prompt-Manager-9ilj: each start added one more listener for the selector test and none was
+  // removed, so the page answered each test once per start, for as long as it stayed open
+  describe('the selector test listener, across starts and cleanups', () => {
+    type RuntimeListener = (message: Record<string, unknown>, sender: unknown, sendResponse: (response: unknown) => void) => unknown;
+    const LOCAL_SITE = { hostname: 'localhost', displayName: 'Local', enabled: true, dateAdded: 1 };
+    const storeSiteSettings = (customSites: unknown[]) =>
+      chrome.storage.local.set({ promptLibrarySettings: { platformChoices: {}, customSites, debugMode: false } });
+    const settle = (ms = 50) => new Promise(resolve => { setTimeout(resolve, ms); });
+    /** chrome.runtime.onMessage as Chrome keeps it: the listeners added and not removed since */
+    let listening: RuntimeListener[] = [];
+    /** The listeners that answer a selector test: as many as the answers the page sends to one */
+    const selectorTestAnswerers = () => listening.filter((listener) => {
+      const sendResponse = vi.fn();
+      listener({ action: 'testSelector', selector: '.no-such-element', placement: 'after', offset: { x: 0, y: 0 }, zIndex: 1 }, {}, sendResponse);
+      return sendResponse.mock.calls.length > 0;
+    });
+
+    beforeEach(() => {
+      listening = [];
+      vi.mocked(chrome.runtime.onMessage.addListener).mockImplementation((listener) => {
+        listening.push(listener as RuntimeListener);
+      });
+      vi.mocked(chrome.runtime.onMessage.removeListener).mockImplementation((listener) => {
+        listening = listening.filter((added) => added !== listener);
+      });
+    });
+
+    afterEach(() => {
+      vi.mocked(chrome.runtime.onMessage.addListener).mockReset();
+      vi.mocked(chrome.runtime.onMessage.removeListener).mockReset();
+    });
+
+    // What a navigation in the page does: the SPA monitoring cleans the injector up, then starts it again
+    it('start, full cleanup, start again: one listener answers the selector test', async () => {
+      await injector.initialize();
+      injector.cleanup();
+      await injector.initialize();
+
+      expect(selectorTestAnswerers()).toHaveLength(1);
+    });
+
+    it('start, site turned off, then on again: one listener answers the selector test', async () => {
+      const { getSettings, isSiteEnabled } = await import('../../utils/storage');
+      vi.mocked(getSettings).mockResolvedValueOnce({ platformChoices: {}, customSites: [LOCAL_SITE], debugMode: false });
+      vi.mocked(isSiteEnabled).mockResolvedValueOnce(true);
+      await injector.initialize();
+      await settle(150);
+
+      await storeSiteSettings([]);
+      await settle();
+      expect((injector as any).state.isSiteEnabled).toBe(false);
+      // The partial cleanup keeps it: the picker's selector test reaches a site that is off
+      expect(selectorTestAnswerers()).toHaveLength(1);
+
+      await storeSiteSettings([LOCAL_SITE]);
+      // The start on the site places the Prompts button up to half a second later
+      await settle(600);
+      expect((injector as any).state.isSiteEnabled).toBe(true);
+      expect(selectorTestAnswerers()).toHaveLength(1);
+    });
+
+    it('a full cleanup removes it', async () => {
+      await injector.initialize();
+      expect(selectorTestAnswerers()).toHaveLength(1);
+
+      injector.cleanup();
+
+      expect(selectorTestAnswerers()).toHaveLength(0);
+    });
+
+    it('the injector made after the full cleanup of the last one answers alone, as when the page comes back from the back/forward cache', async () => {
+      await injector.initialize();
+      injector.cleanup();
+      const next = new PromptLibraryInjector();
+      try {
+        await next.initialize();
+
+        expect(selectorTestAnswerers()).toHaveLength(1);
+      } finally {
+        next.cleanup();
+      }
     });
   });
 
@@ -1826,24 +1952,11 @@ describe('PromptLibraryInjector', () => {
   describe('invalid selector handling in detection', () => {
     it('should handle invalid CSS selectors gracefully during detection', async () => {
       const { PlatformInsertionManager } = await import('../insertion-manager');
-      const { isSiteEnabled } = await import('../../utils/storage');
       const Logger = await import('../../utils/logger');
 
-      // Ensure isSiteEnabled returns true (may have been mocked to reject in prior test)
-      vi.mocked(isSiteEnabled).mockResolvedValue(true);
-
       // Override to return an invalid selector
-      const originalImpl = vi.mocked(PlatformInsertionManager).getMockImplementation();
       vi.mocked(PlatformInsertionManager).mockImplementation(function() {
-        return {
-          getAllSelectors: vi.fn().mockReturnValue(['[invalid-selector', 'textarea']),
-          createIcon: vi.fn().mockReturnValue(document.createElement('button')),
-          insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-          initializeStrategies: vi.fn(),
-          cleanup: vi.fn(),
-          getIconPlacement: vi.fn().mockReturnValue(undefined),
-          getCustomSiteConfig: vi.fn().mockReturnValue(null)
-        } as any;
+        return moduleMocks.insertionManager(['[invalid-selector', 'textarea']) as any;
       } as any);
 
       const selectorInjector = new PromptLibraryInjector();
@@ -1859,23 +1972,6 @@ describe('PromptLibraryInjector', () => {
       );
 
       selectorInjector.cleanup();
-
-      // Restore
-      if (originalImpl) {
-        vi.mocked(PlatformInsertionManager).mockImplementation(originalImpl);
-      } else {
-        vi.mocked(PlatformInsertionManager).mockImplementation(function() {
-          return {
-            getAllSelectors: vi.fn().mockReturnValue(['textarea', 'div[contenteditable="true"]']),
-            createIcon: vi.fn().mockReturnValue(document.createElement('button')),
-            insertPrompt: vi.fn().mockResolvedValue({ success: true, method: 'direct' }),
-            initializeStrategies: vi.fn(),
-            cleanup: vi.fn(),
-            getIconPlacement: vi.fn().mockReturnValue(undefined),
-            getCustomSiteConfig: vi.fn().mockReturnValue(null)
-          } as any;
-        } as any);
-      }
     });
   });
 

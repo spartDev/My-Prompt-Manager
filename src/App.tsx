@@ -18,6 +18,7 @@ import { useAnimatedPresence } from './hooks/useAnimatedPresence';
 import { useCategories } from './hooks/useCategories';
 import { useClipboard } from './hooks/useClipboard';
 import { useLaunchScreen } from './hooks/useLaunchScreen';
+import { returnKeyboardToOpenDialog } from './hooks/useModalFocus';
 import { usePrompts } from './hooks/usePrompts';
 import { useSearchWithDebounce } from './hooks/useSearchWithDebounce';
 import { useToast } from './hooks/useToast';
@@ -28,7 +29,7 @@ import { MOTION } from './theme/motion';
 import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt } from './types';
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
-import { keyboardOnAnElement } from './utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from './utils/keyboard';
 import type { WhatsNewDestination } from './whatsNew/types';
 
 /** The editor, open over the Library: writing a new Prompt, or editing one */
@@ -50,6 +51,9 @@ const LOAD_STATUS = {
   failedAgain: "Still couldn't read your library",
   stillReading: 'Still reading your library. You can try again.'
 } as const;
+
+/** The fields of the editor, the first of which takes the keyboard of an Undo when the one that had it has gone */
+const EDITOR_FIELDS = 'input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled)';
 
 /** A Category name refused (by Admission, or taken): the Category sheet shows why, so no failure Notification */
 const isRefusal = (error: AppError): boolean => error.type === 'VALIDATION_ERROR';
@@ -99,6 +103,33 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The same in Analytics, when the Prompt opened from Most used has gone
   const [focusAnalytics, setFocusAnalytics] = useState(false);
   const handleAnalyticsFocused = useCallback(() => { setFocusAnalytics(false); }, []);
+  // Undo of a deleted Category, pressed: the id of the Category it brings back, until the keyboard Undo
+  // had as it left has landed (My-Prompt-Manager-zqfe); once the Undo has merged it into the Category
+  // that holds its name, that Category's id (My-Prompt-Manager-yqhd). Over the editor, the editor's
+  // control that had the keyboard, else its first field; over Error Loading Data, Try again, then the
+  // Section the read takes the screen away for; on a Section, its own landing: the list of Categories
+  // then the Category's row, the active Library filter, or the tab of Analytics or Settings
+  const [undoLanding, setUndoLanding] = useState<string | null>(null);
+  const handleUndoLanded = useCallback(() => { setUndoLanding(null); }, []);
+  // Escape on Undo, which closes its Notification and brings nothing back (My-Prompt-Manager-3k82): the
+  // keyboard Undo had lands where a pressed Undo's does, in the commit that removes Undo, and waits for no
+  // row: in Categories the list, or "Create a category" in the empty Categories; over Error Loading Data,
+  // Try again, as no read comes to take the screen away
+  const [escapeLanding, setEscapeLanding] = useState(false);
+  const handleEscapeLanded = useCallback(() => { setEscapeLanding(false); }, []);
+  // Over a Category sheet, the keyboard goes back into it, on its control that had it last. The same
+  // Escape closes the sheet, whose own way back follows, unless the sheet is busy (a create, save or
+  // deletion running, or the hold of its failure: DESIGN_GUIDELINES.md, Category Sheet), which ignores
+  // Escape: the keyboard waits in it until it closes, as in the storage warning while its data clears.
+  // The storage warning that Escape closes is not here: its listener, on the document, closes it and
+  // gives the keyboard to the control that opened it before the Notification reads where it was. An
+  // Escape held does not reach the landing: the editor's Escape would ask "Discard changes?" or close it
+  const handleEscapeWithKeyboard = useCallback(() => {
+    ignoreHeldEscape();
+    if (!returnKeyboardToOpenDialog()) {
+      setEscapeLanding(true);
+    }
+  }, []);
   // Why the last save or Settings import was refused for lack of storage: the storage warning shows it
   const [storageRefusal, setStorageRefusal] = useState<string | null>(null);
   // The Category sheet is open: the tab bar is out of reach behind it
@@ -172,21 +203,55 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
-  const editorShown = editorSheet.shown !== null;
-  useEffect(() => {
-    if (editorShown) { return; }
-    const trigger = editorTriggerRef.current;
-    editorTriggerRef.current = null;
-    if (trigger?.isConnected) {
-      trigger.focus();
-    } else if (trigger && currentView === 'library') {
-      // Deleted, or edited out of the active Library filter: focus goes to that filter's pill
+  // The editor closes (Cancel, Discard, Save once "Saved" has shown, Delete prompt). The commit that
+  // closes it makes its sheet inert for the 340 ms of its exit, which takes the keyboard off its
+  // controls, and the Section beneath reachable again: the keyboard is handed on in that same commit, so
+  // it is never on the document on the way (My-Prompt-Manager-dfai). What opened the editor, still
+  // there, takes it back in the layout effect below. When that has gone (its Prompt deleted, the empty
+  // state's main action once the first Prompt is written, a card edited out of the active Library
+  // filter), or when no element had the keyboard as the editor opened (after the Welcome's Start empty),
+  // the Section is asked in the same render and takes it in its own layout effect: in the Library, the
+  // active Library filter's pill, or "Write your first prompt"; in Analytics, the first Most used row left
+  const editorOpen = editor !== null;
+  const editorReturnRef = useRef<HTMLElement | null>(null);
+  const askTheSectionForTheKeyboard = useCallback(() => {
+    if (currentView === 'library') {
       setFocusLibraryFilter(true);
-    } else if (trigger && currentView === 'analytics') {
-      // Deleted from a Most used row: focus goes to the rows left
+    } else if (currentView === 'analytics') {
       setFocusAnalytics(true);
     }
-  }, [editorShown, currentView]);
+  }, [currentView]);
+  // `openerLeaves`: the commit that closes the editor removes what opened it, as Delete prompt's removes
+  // the Prompt's card or Most used row
+  const closeEditor = (openerLeaves = false): void => {
+    const opener = editorTriggerRef.current;
+    editorTriggerRef.current = null;
+    setEditor(null);
+    // No opener noted: the editor was already closing, nothing to hand on
+    if (opener === null) { return; }
+    // The landing has the keyboard before the key that closed the editor is let go: an Enter held on
+    // Cancel, Discard or Delete's confirmation would press it with its repeats, and Edit, New or a Most
+    // used row would open the editor again
+    ignoreHeldEnter();
+    if (!openerLeaves && opener !== document.body && opener.isConnected) {
+      editorReturnRef.current = opener;
+    } else {
+      askTheSectionForTheKeyboard();
+    }
+  };
+  useLayoutEffect(() => {
+    if (editorOpen) { return; }
+    const opener = editorReturnRef.current;
+    editorReturnRef.current = null;
+    if (opener === null) { return; }
+    if (opener.isConnected) {
+      opener.focus();
+    } else {
+      // Removed by an update rendered with the close: the Section takes it in the commit that follows,
+      // run before the browser draws a frame
+      askTheSectionForTheKeyboard();
+    }
+  }, [editorOpen, askTheSectionForTheKeyboard]);
 
   const handleDeletePrompt = async (id: string) => {
     const title = prompts.find(p => p.id === id)?.title;
@@ -233,8 +298,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
+  // The Prompt's card or Most used row leaves in the commit that closes the editor: the deletion takes it
+  // out of the Prompts shown at once (useOptimistic), and the Library shows its loading state meanwhile
   const handleDeleteFromEdit = (id: string) => {
-    setEditor(null);
+    closeEditor(true);
     void handleDeletePrompt(id);
   };
 
@@ -259,7 +326,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   const handleFormSubmit = async (data: { title: string; content: string; category: string }) => {
-    // The form calls this before Save is disabled, so Save (or the field) still has the keyboard
+    // Save (or the field) has the keyboard as the form calls this, and keeps it while the save runs:
+    // the editor's controls wait aria-disabled or read-only, never disabled (My-Prompt-Manager-9lfg)
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     try {
       if (editor?.mode === 'edit') {
@@ -300,7 +368,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   const handleEditorClose = () => {
-    setEditor(null);
+    closeEditor();
     const notice = savedNoticeRef.current;
     savedNoticeRef.current = null;
     if (notice) {
@@ -362,12 +430,28 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
-  // Undo of a deletion: the Category comes back with its Prompts
+  // Undo of a deletion: the Category comes back with its Prompts, or, where the Undo merges it into the
+  // Category that holds its name, its Prompts go there (My-Prompt-Manager-7aim). Undo leaves with its
+  // Notification as it is pressed, so the keyboard it had is asked where it goes, in the commit that
+  // removes it: the landing of the screen on display, below (My-Prompt-Manager-zqfe). Over a Category
+  // sheet or the storage warning, which keep Tab inside so the pointer reached Undo, it goes back into
+  // the dialog at once. An Enter held on Undo does not press the landing
   const handleRestoreCategory = async (deleted: DeletedCategory) => {
+    ignoreHeldEnter();
+    if (!returnKeyboardToOpenDialog()) {
+      setUndoLanding(deleted.category.id);
+    }
     try {
-      await restoreCategory(deleted);
+      const restored = await restoreCategory(deleted);
+      // Merged, the deleted Category's row never comes back: a landing still waiting for it goes to the
+      // row of the Category restoreCategory resolves to, the one its Prompts went into, and ends there.
+      // One already ended (another Section, Try again, the editor's, or another Undo's since) stays as
+      // it is (My-Prompt-Manager-yqhd)
+      setUndoLanding(waiting => (waiting === deleted.category.id ? restored.id : waiting));
       await refreshPrompts();
     } catch (error: unknown) {
+      // Not back: the keyboard stays where it waited for it
+      setUndoLanding(null);
       showToast("Couldn't restore Category", 'error', { sub: toError(error).message });
     }
   };
@@ -403,6 +487,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
     setSectionMotion(SECTION_ORDER.indexOf(section) > SECTION_ORDER.indexOf(currentView) ? 'forward' : 'back');
     setCurrentView(section);
+    // The keyboard of an Undo lands on the Section it was pressed on: another one has its own way in
+    setUndoLanding(null);
+    setEscapeLanding(false);
   }, [currentView, refreshPrompts, refreshCategories]);
 
   // Cmd/Ctrl+K, from any Section: back to the Library if need be, and the keyboard goes into its search
@@ -416,7 +503,6 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     handleSelectSection('library');
     setFocusSearch(true);
   }, [handleSelectSection]);
-  const editorOpen = editor !== null;
   useEffect(() => {
     if (isPickerMode || welcomeShown) { return; }
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -450,7 +536,11 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // Review's button leaves with Analytics, so focus lands on the review filter's pill, in the commit
   // that shows it, while the read below runs (My-Prompt-Manager-xhtx)
   const { clearSearch } = searchWithDebounce;
-  const handleLibraryFilterFocused = useCallback(() => { setFocusLibraryFilter(false); }, []);
+  const handleLibraryFilterFocused = useCallback(() => {
+    setFocusLibraryFilter(false);
+    setUndoLanding(null);
+    setEscapeLanding(false);
+  }, []);
   // The Library is read again first: Analytics counts Insertions stored since this surface opened
   const handleReviewPrompts = useCallback((filter: LibraryFilter) => {
     clearSearch();
@@ -613,6 +703,48 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       tryAgainRef.current?.focus();
     }
   }, [tryAgainTakesKeyboard]);
+  // The keyboard of an Undo pressed over Error Loading Data or over the editor, in the commit that
+  // removes Undo, as the Sections take it for one pressed on them (My-Prompt-Manager-zqfe). Try again
+  // takes it and leaves the landing waiting: the read the Undo starts takes the screen away, and the
+  // Section that comes back takes it then; Try again pressed ends it, for its own. The editor gives it
+  // to its control that had it before Undo, else to its first field, and the landing is done. Escape on
+  // Undo lands the same way, and ends there, Try again's too (My-Prompt-Manager-3k82). Read at every
+  // commit while one waits
+  const editorSheetRef = useRef<HTMLDivElement | null>(null);
+  // The editor's control that had the keyboard last, noted as each one takes it
+  const editorFocusRef = useRef<HTMLElement | null>(null);
+  const watchEditorFocus = useCallback((sheet: HTMLDivElement | null) => {
+    editorSheetRef.current = sheet;
+    if (sheet === null) { return; }
+    const note = (event: FocusEvent): void => { editorFocusRef.current = event.target instanceof HTMLElement ? event.target : null; };
+    sheet.addEventListener('focusin', note);
+    return () => {
+      sheet.removeEventListener('focusin', note);
+      editorSheetRef.current = null;
+      editorFocusRef.current = null;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (undoLanding === null && !escapeLanding) { return; }
+    if (errorScreenShown) {
+      if (!keyboardOnAnElement()) { tryAgainRef.current?.focus(); }
+      if (escapeLanding) { setEscapeLanding(false); }
+      return;
+    }
+    if (editor === null) { return; }
+    const sheet = editorSheetRef.current;
+    const held = editorFocusRef.current;
+    if (!keyboardOnAnElement()) {
+      (held !== null && sheet?.contains(held) ? held : sheet?.querySelector<HTMLElement>(EDITOR_FIELDS))?.focus();
+    }
+    setUndoLanding(null);
+    setEscapeLanding(false);
+  });
+  // On a Section, when no editor covers it
+  const undoLandsOnSection = undoLanding !== null && editor === null;
+  const escapeLandsOnSection = escapeLanding && editor === null;
+  // The Library and the tab of Analytics or Settings take either the same way
+  const landsOnSection = undoLandsOnSection || escapeLandsOnSection;
   // The press an outcome belongs to: reads left pending past the bound, then overtaken by another
   // press, say nothing when they settle
   const retryAttempt = useRef(0);
@@ -625,7 +757,11 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   }, []);
   // The Section back after Error Loading Data, other than the Library: its tab takes the keyboard
   const [focusSectionTab, setFocusSectionTab] = useState(false);
-  const handleSectionTabFocused = useCallback(() => { setFocusSectionTab(false); }, []);
+  const handleSectionTabFocused = useCallback(() => {
+    setFocusSectionTab(false);
+    setUndoLanding(null);
+    setEscapeLanding(false);
+  }, []);
 
   // Try again on Error Loading Data: the Prompts and the Categories read again. Once both have ended,
   // the Section comes back if both worked, else the screen with the new error, its Try again still
@@ -652,6 +788,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     setRetryError(past);
     setRetryBusy(true);
     setLoadStatus('');
+    // Try again's own landing takes the place of an Undo's that waited on it
+    setUndoLanding(null);
     if (currentView !== 'library') {
       setFocusSectionTab(true);
     } else if (!focusFirstPrompt) {
@@ -769,7 +907,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         {loadStatusRegion}
         {/* A Notification stays: the Undo of a deletion whose Prompts could not be read again is in it.
             The screen has no close button, so the pill stays centered in the side panel too */}
-        <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} centered />
+        <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} centered />
       </ThemeProvider>
     );
   }
@@ -812,7 +950,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           onCopyPrompt={(prompt: Prompt) => { void handleCopyPrompt(prompt); }}
           showToast={showToast}
           onLibraryFilterChange={setLibraryFilter}
-          focusLibraryFilter={focusLibraryFilter}
+          focusLibraryFilter={focusLibraryFilter || landsOnSection}
           onLibraryFilterFocused={handleLibraryFilterFocused}
           focusFirstPrompt={focusFirstPrompt}
           onFirstPromptFocused={handleFirstPromptFocused}
@@ -831,6 +969,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           // No Undo without Notifications: confirm while they are off, or not known to be on yet
           confirmDelete={!settings.enabled || !settingsLoaded}
           onSheetOpenChange={setCategorySheetOpen}
+          restoringId={undoLandsOnSection ? undoLanding : null}
+          onRestoreLanded={handleUndoLanded}
+          focusList={escapeLandsOnSection}
+          onListFocused={handleEscapeLanded}
           context={context}
         />
       )}
@@ -866,7 +1008,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         activeSection={currentView}
         onSelect={handleSelectSection}
         inert={categorySheetOpen}
-        focusActive={focusSectionTab}
+        focusActive={focusSectionTab || (landsOnSection && (currentView === 'analytics' || currentView === 'settings'))}
         onFocusActiveDone={handleSectionTabFocused}
       />
       </div>
@@ -881,6 +1023,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
       {editorSheet.shown && (
         <div
+          ref={watchEditorFocus}
           data-testid="editor-sheet"
           inert={editorSheet.exiting}
           // Its own scroll scope: the editor's header line follows the editor's scrolling, not the Section's
@@ -913,7 +1056,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         onOpen={handleWhatsNewOpen}
       />
 
-      <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} />
+      <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} />
       </div>
       {loadStatusRegion}
     </ThemeProvider>

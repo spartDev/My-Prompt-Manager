@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Toast } from '../../types/hooks';
 import ToastContainer from '../ToastContainer';
@@ -68,6 +68,31 @@ describe('ToastContainer', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onDismiss).toHaveBeenCalledWith('toast-1');
+  });
+
+  // My-Prompt-Manager-3k82: the keyboard on Undo leaves with the pill, and the screen gives it a place
+  it('closing on Escape with the keyboard on its action, says so; with the keyboard elsewhere, says nothing', () => {
+    const onEscapeWithKeyboard = vi.fn();
+    const toast = createToast({ action: { label: 'Undo', onClick: vi.fn() } });
+    const { rerender } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    try {
+      act(() => { outside.focus(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenCalledWith('toast-1');
+      expect(onEscapeWithKeyboard).not.toHaveBeenCalled();
+
+      rerender(<ToastContainer toast={{ ...toast, id: 'toast-2' }} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+      act(() => { screen.getByRole('button', { name: 'Undo' }).focus(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenLastCalledWith('toast-2');
+      expect(onEscapeWithKeyboard).toHaveBeenCalledTimes(1);
+    } finally {
+      outside.remove();
+    }
   });
 
   it('ignores other keys, and Escape once the Notification is gone', () => {
@@ -253,6 +278,134 @@ describe('ToastContainer', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       expect(onClick).toHaveBeenCalledTimes(1);
       expect(onDismiss).toHaveBeenCalledWith('toast-1');
+    });
+  });
+
+  // My-Prompt-Manager-2dqm: the room a floating pill keeps from the side panel's close button leaves its
+  // text 170px in a 320px side panel (124px beside Undo), where a one-line pill cut the end of a long
+  // message and most or all of its sub. Under 360px, which only a side panel is (the popup is 400px
+  // wide), every Notification is laid out as one read whole, in the same room: nothing is cut. The
+  // layout as drawn is proven in tests/e2e/sidepanel/notification-narrow.spec.ts
+  describe('in a side panel under 360px', () => {
+    const NARROW = '(width < 360px)';
+    let narrow = false;
+    let listeners: Array<() => void> = [];
+    const originalMatchMedia = window.matchMedia;
+
+    beforeEach(() => {
+      narrow = false;
+      listeners = [];
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === NARROW ? narrow : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: (_type: string, listener: () => void) => { listeners.push(listener); },
+        removeEventListener: (_type: string, listener: () => void) => { listeners = listeners.filter((other) => other !== listener); },
+        dispatchEvent: vi.fn()
+      })) as unknown as typeof window.matchMedia;
+    });
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    /** The side panel resized across 360px */
+    const resize = (toNarrow: boolean) => {
+      narrow = toNarrow;
+      act(() => {
+        for (const listener of [...listeners]) {
+          listener();
+        }
+      });
+    };
+
+    const expectReadWhole = () => {
+      const pill = screen.getByTestId('toast');
+      // As wide as its lines rounded up to whole pixels (src/sidepanel.css), so its ring is drawn on them
+      expect(pill).toHaveClass('w-max', 'min-h-10', 'py-1.5', 'rounded-[20px]', 'toast-whole-pixels');
+      expect(pill).not.toHaveClass('h-10');
+      expect(pill).not.toHaveClass('rounded-full');
+      const text = screen.getByTestId('toast-text');
+      expect(text).toHaveClass('flex-col', 'items-start');
+      expect(text).not.toHaveClass('items-center');
+      // A word longer than the room breaks where it must, so no line runs past the pill
+      const message = screen.getByTestId('toast-message');
+      expect(message).toHaveClass('min-w-0', 'wrap-anywhere');
+      expect(message).not.toHaveClass('truncate');
+      expect(message).not.toHaveClass('shrink-0');
+      const sub = screen.getByTestId('toast-sub');
+      expect(sub).toHaveClass('min-w-0', 'wrap-anywhere');
+      expect(sub).not.toHaveClass('truncate');
+    };
+
+    it('lays every Notification out as one read whole: the message wraps, the sub on lines of its own, nothing cut', () => {
+      narrow = true;
+      render(<ToastContainer toast={createToast({ type: 'error', message: "Couldn't import configuration", sub: 'Invalid configuration code. Please check the value and try again.' })} onDismiss={onDismiss} />);
+
+      expectReadWhole();
+    });
+
+    it('keeps the room of a pill whose text gives way, short of the close button, and its action', () => {
+      narrow = true;
+      const onClick = vi.fn();
+      render(<ToastContainer toast={createToast({ message: 'Category deleted', sub: 'Customer research, interviews and usability tests', action: { label: 'Undo', onClick } })} onDismiss={onDismiss} />);
+
+      expectReadWhole();
+      // The one read whole by choice (the Welcome's exit) gives that room up; laid out whole by the width, it keeps it
+      expect(screen.getByTestId('toast')).toHaveClass('toast-clear-close', 'toast-room-clear-close', 'fixed', 'max-w-[calc(100%-32px)]');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the width of the one read whole by choice to its lines: it stands at 16px already', () => {
+      narrow = true;
+      render(<ToastContainer toast={createToast({ message: '4 prompts added', sub: 'Open your AI chat and type //', whole: true })} onDismiss={onDismiss} />);
+
+      const pill = screen.getByTestId('toast');
+      expect(pill).toHaveClass('w-max', 'toast-clear-close');
+      expect(pill).not.toHaveClass('toast-room-clear-close');
+      expect(pill).not.toHaveClass('toast-whole-pixels');
+    });
+
+    it('from 360px, the one-line pill as before, its sub cut', () => {
+      render(<ToastContainer toast={createToast({ sub: 'Weekly status update' })} onDismiss={onDismiss} />);
+
+      expect(window.matchMedia).toHaveBeenCalledWith(NARROW);
+      expect(screen.getByTestId('toast')).toHaveClass('h-10', 'rounded-full', 'toast-room-clear-close');
+      expect(screen.getByTestId('toast')).not.toHaveClass('toast-whole-pixels');
+      expect(screen.getByTestId('toast-text')).toHaveClass('items-center');
+      expect(screen.getByTestId('toast-message')).toHaveClass('shrink-0', 'truncate');
+      expect(screen.getByTestId('toast-message')).not.toHaveClass('wrap-anywhere');
+      expect(screen.getByTestId('toast-sub')).toHaveClass('truncate');
+      expect(screen.getByTestId('toast-sub')).not.toHaveClass('wrap-anywhere');
+    });
+
+    it('follows the side panel resized across 360px while the Notification shows', () => {
+      render(<ToastContainer toast={createToast({ sub: 'Weekly status update' })} onDismiss={onDismiss} />);
+      expect(screen.getByTestId('toast')).toHaveClass('h-10');
+
+      resize(true);
+      expectReadWhole();
+
+      resize(false);
+      expect(screen.getByTestId('toast')).toHaveClass('h-10', 'rounded-full');
+      expect(screen.getByTestId('toast')).not.toHaveClass('toast-whole-pixels');
+      expect(screen.getByTestId('toast-sub')).toHaveClass('truncate');
+    });
+
+    it('keeps the Welcome\'s pill in its flow, wrapped, and lays its text out whole: its sub under the message, its width on whole pixels', () => {
+      narrow = true;
+      render(<ToastContainer toast={createToast({ type: 'error', message: "Couldn't add the prompts", sub: 'Storage is full', duration: 0 })} onDismiss={onDismiss} wrap inFlow />);
+
+      // As from 360px: in the flow, never wider than it, clear of no close button
+      const pill = screen.getByTestId('toast');
+      expect(pill).toHaveClass('relative', 'max-w-full', 'w-max', 'min-h-10');
+      expect(pill).not.toHaveClass('toast-clear-close');
+      expect(pill).not.toHaveClass('toast-room-clear-close');
+      // What changes under 360px: the sub on lines of its own, whole, and the width rounded up to whole pixels
+      expectReadWhole();
     });
   });
 

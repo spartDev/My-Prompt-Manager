@@ -1323,10 +1323,12 @@ describe("beforePassiveEffects, which the tests of the window before a commit's 
       const waited = waitFor(() => { expect(document.querySelector(LATER)).not.toBeNull(); });
 
       appendForTheTest('role', 'alert');
-      // The press settles: its wrapper lets a task go by, then puts React's act environment back
-      await new Promise((resolve) => { setTimeout(resolve, 10); });
+      // The press settles: its wrapper lets a task go by, then puts React's act environment back. Waited
+      // for, not timed: a timer of the test's, armed before the wrapper's, fires first when the process
+      // stalls between the two, as under load (My-Prompt-Manager-kwfj). Vitest's waitFor: Testing
+      // Library's would end by putting back the false the press set, as the wait above does
+      await vi.waitFor(() => { expect(isActEnvironment()).toBe(true); });
       expect(run).toHaveBeenCalledTimes(1);
-      expect(isActEnvironment()).toBe(true);
       appendForTheTest('data-press-later', '');
       await waited;
       // The wait put back the false it read while the press was pending
@@ -1344,9 +1346,12 @@ describe("beforePassiveEffects, which the tests of the window before a commit's 
       const pressed = early.press(run);
 
       appendForTheTest('role', 'alert');
-      // The press settles: its wrapper puts back the false the wait had set when the press began
-      await new Promise((resolve) => { setTimeout(resolve, 10); });
-      expect(run).toHaveBeenCalledTimes(1);
+      // The press settles: its wrapper puts back the false the wait had set when the press began. The flag
+      // is false before that too, so the test waits for the press to settle, not for a fixed time that a
+      // stall would outlast (My-Prompt-Manager-kwfj): the wrapper arms its 0 ms timer in the microtasks
+      // that run the press, and a 0 ms timer armed after it fires after it
+      await vi.waitFor(() => { expect(run).toHaveBeenCalledTimes(1); });
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
       expect(isActEnvironment()).toBe(false);
       appendForTheTest('data-press-later', '');
       await waited;

@@ -1,4 +1,4 @@
-import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FC, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useDuplicateGroups } from '../../hooks/useDuplicateGroups';
@@ -75,9 +75,11 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
-  // The first Most used row left gets the keyboard, or the content when none is
+  // The first Most used row left gets the keyboard, or the content when none is. In the commit that asks
+  // for it, the one that closes the editor after its Prompt was deleted, so the keyboard is never on the
+  // document in between (My-Prompt-Manager-dfai)
   const mainRef = useRef<HTMLElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!takeFocus || loading) { return; }
     const main = mainRef.current;
     const row = main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button');

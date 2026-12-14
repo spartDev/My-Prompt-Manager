@@ -3,11 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import manifest from '../../manifest.json';
 import { NATURAL_SORT_DIRECTION } from '../constants';
-import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
+import { type BusyResult, useBusyButton, useBusyButtons } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
   changeSiteSettings,
   defaultSiteSettings,
+  enabledCustomSite,
   enabledPlatforms,
   onSiteSettingsChanged,
   readSiteSettings,
@@ -52,7 +53,13 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
 
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+
+  // A switch waits for its own change alone, keeping the keyboard (the Loading State of
+  // docs/DESIGN_GUIDELINES.md, My-Prompt-Manager-6bvn): the switches of AI sites by hostname, and Debug
+  // mode's. The others stay free: changeSiteSettings applies each change under the Site settings lock,
+  // to what storage holds then, so a change made while another saves waits its turn and neither is lost
+  const siteSwitches = useBusyButtons();
+  const debugModeSwitch = useBusyButton();
 
   // The mode "Open in" shows. Its save is busy until it ends, or its failure's hold has passed; a save
   // that worked keeps the control locked 3 s more (settling)
@@ -203,31 +210,51 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   }), []);
 
   /**
-   * Makes one change to the Site settings. The module applies it to what storage holds and saves it;
-   * the tabs follow storage, and Settings shows the result. A change that fails leaves the switch where storage has
-   * it and says so.
+   * Saves one change to the Site settings. The module applies it to what storage holds and saves it;
+   * the tabs follow storage, and Settings shows the result. A change that fails is logged and leaves the
+   * switch where storage has it. Resolves with the Site settings as the change saved them, or null when
+   * it failed, which the caller says.
    */
-  const changeSettings = useCallback(async (change: SiteSettingsChange) => {
-    setSaving(true);
+  const saveSiteSettings = useCallback(async (change: SiteSettingsChange): Promise<SiteSettings | null> => {
     const revision = siteSettingsRevision.current;
     try {
+      const saved = await changeSiteSettings(change);
       // What storage held after the write has already
       // been shown, from storage: this change, or a later one from another surface, which this
       // older answer must not replace
-      showSiteSettingsSince(revision, await changeSiteSettings(change));
+      showSiteSettingsSince(revision, saved);
+      return saved;
     } catch (error) {
       Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
-      showToast("Couldn't save the setting", 'error');
       try {
         const revisionAtRead = siteSettingsRevision.current;
         showSiteSettingsSince(revisionAtRead, await readSiteSettings());
       } catch {
         // Storage cannot be read either: what is shown stays
       }
-    } finally {
-      setSaving(false);
+      return null;
     }
-  }, [showToast, showSiteSettingsSince]);
+  }, [showSiteSettingsSince]);
+
+  const sayNotSaved = useCallback(() => { showToast("Couldn't save the setting", 'error'); }, [showToast]);
+
+  /** Makes one change to the Site settings, as saveSiteSettings does, and says at once when it fails */
+  const changeSettings = useCallback(async (change: SiteSettingsChange): Promise<SiteSettings | null> => {
+    const saved = await saveSiteSettings(change);
+    if (saved === null) {
+      sayNotSaved();
+    }
+    return saved;
+  }, [saveSiteSettings, sayNotSaved]);
+
+  /**
+   * A switch's change, run as its busy work: one that fails holds the switch busy until
+   * RETRY_FAILURE_HOLD_MS after the press, then says so with the idle switch
+   */
+  const switchChange = useCallback(
+    async (change: SiteSettingsChange): Promise<BusyResult> => ((await saveSiteSettings(change)) === null ? sayNotSaved : undefined),
+    [saveSiteSettings, sayNotSaved]
+  );
 
   // Handle Library sort change: each sort is saved with its one direction
   const handleSortOrderChange = useCallback((sortOrder: SortOrder) => {
@@ -244,7 +271,6 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   // locked 3 s more; a save that fails frees it no sooner than RETRY_FAILURE_HOLD_MS after the press,
   // with the Notification and the mode storage holds (My-Prompt-Manager-y563)
   const handleInterfaceModeChange = useCallback((mode: 'popup' | 'sidepanel') => runInterfaceModeSave(async (): Promise<BusyResult> => {
-    setSaving(true);
     try {
       await chrome.storage.local.set({ interfaceMode: mode });
       setInterfaceMode(mode);
@@ -269,30 +295,50 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
         }
         showToast("Couldn't save the setting", 'error', { sub: 'Open in' });
       };
-    } finally {
-      setSaving(false);
     }
   }), [runInterfaceModeSave, showToast]);
 
+  const { run: runSiteSwitch } = siteSwitches;
   const handleSiteToggle = useCallback((hostname: string, enabled: boolean) => {
-    void changeSettings({ type: 'setPlatformEnabled', hostname, enabled });
-  }, [changeSettings]);
+    void runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled }));
+  }, [runSiteSwitch, switchChange]);
 
-  const handleCustomSiteToggleCallback = useCallback((hostname: string, enabled: boolean) => {
-    void changeSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
-  }, [changeSettings]);
+  // Resolves once saved, with whether the Custom site is saved as on: then it asks for its open tabs'
+  // origins (SiteIntegrationSection). Not when the save failed, nor when another surface removed the
+  // site before this change had the Site settings lock, which leaves nothing to turn on
+  // (My-Prompt-Manager-yizu), nor for a press while its switch waits, which changes nothing
+  const handleCustomSiteToggleCallback = useCallback(async (hostname: string, enabled: boolean) => {
+    let savedOn = false;
+    await runSiteSwitch(hostname, async (): Promise<BusyResult> => {
+      const saved = await saveSiteSettings({ type: 'setCustomSiteEnabled', hostname, enabled });
+      if (saved === null) {
+        return sayNotSaved;
+      }
+      savedOn = enabledCustomSite(saved, hostname) !== null;
+      return undefined;
+    });
+    return savedOn;
+  }, [runSiteSwitch, saveSiteSettings, sayNotSaved]);
 
   const handleRemoveCustomSiteCallback = useCallback((hostname: string) => {
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  const handleAddCustomSiteCallback = useCallback((site: Omit<CustomSite, 'dateAdded'>) => {
-    void changeSettings({ type: 'addCustomSite', site });
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
+  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
+  // closes only once the site is saved, handing the keyboard to the site's row
+  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
+  // (My-Prompt-Manager-0qbx)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
+    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+      throw new Error(`The custom site ${site.hostname} was not saved`);
+    }
   }, [changeSettings]);
 
+  const { run: runDebugModeSwitch } = debugModeSwitch;
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {
-    void changeSettings({ type: 'setDebugMode', enabled });
-  }, [changeSettings]);
+    void runDebugModeSwitch(() => switchChange({ type: 'setDebugMode', enabled }));
+  }, [runDebugModeSwitch, switchChange]);
 
   // Restores a Backup. Its success shows at once; a failure resolves to what shows it, which Import
   // calls as its busy state ends, no sooner than RETRY_FAILURE_HOLD_MS from the file chosen (the
@@ -462,7 +508,6 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
           <AppearanceSection
             interfaceMode={interfaceMode}
             onInterfaceModeChange={handleInterfaceModeChangeCallback}
-            saving={saving}
             interfaceModeChanging={interfaceModeSaving || interfaceModeSettling}
           />
 
@@ -480,7 +525,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
             onCustomSiteToggle={handleCustomSiteToggleCallback}
             onRemoveCustomSite={handleRemoveCustomSiteCallback}
             onAddCustomSite={handleAddCustomSiteCallback}
-            saving={saving}
+            savingSites={siteSwitches.busy}
             onShowToast={showToast}
           />
 
@@ -508,7 +553,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
           <AdvancedSection
             debugMode={settings.debugMode}
             onDebugModeChange={handleDebugModeChangeCallback}
-            saving={saving}
+            debugModeSaving={debugModeSwitch.busy}
             onReset={handleResetSettings}
           />
         </div>

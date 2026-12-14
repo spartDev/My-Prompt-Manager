@@ -15,16 +15,27 @@ import { getContrastRatio } from '../../../src/constants/colors';
 /** How far, in RGB, a pixel may be from the ring's color and still count as the ring */
 export const RING_TOLERANCE = 48;
 
+/** The radius of each of a ring's corners, from its top-left clockwise */
+export type Corners = [number, number, number, number];
+
 export interface FocusRing {
   /** The outline's color as Chrome computes it, "rgb(r, g, b)" */
   color: string;
   /** "none" when no ring is drawn (`:focus-visible` false for a ring drawn on it) */
   style: string;
   width: number;
-  /** How far the ring reaches past the element's border box: its offset plus its width */
+  /** How far the ring reaches past the element's border box: its offset plus its width; under 0 for a ring drawn inside it */
   reach: number;
-  /** The radius of the ring's corners: the element's own, plus the reach */
+  /**
+   * The radius of the ring's corners: the element's, plus the reach, never under 0 (a ring drawn inside a
+   * square element has square corners); when its corners differ, the largest, and `corners` gives each
+   */
   radius: number;
+  /**
+   * Each corner's radius, as `radius` is read, when they differ (a card's first or last row, rounded at
+   * two corners alone); unset, every corner's is `radius`
+   */
+  corners?: Corners;
   left: number;
   top: number;
   right: number;
@@ -42,14 +53,17 @@ export const focusRingOf = (locator: Locator, expected?: { width: number; offset
     const offset = style.outlineStyle === 'none' && fallback ? fallback.offset : parseFloat(style.outlineOffset) || 0;
     const box = element.getBoundingClientRect();
     const reach = width + offset;
-    // A rounded-full element computes a huge radius: its corners are at most half its box
-    const radius = Math.min(parseFloat(style.borderTopLeftRadius) || 0, box.width / 2, box.height / 2) + reach;
+    // A rounded-full element computes a huge radius: its corners are at most half its box. A ring drawn
+    // inside a square element has square corners
+    const cornerOf = (radius: string): number => Math.max(0, Math.min(parseFloat(radius) || 0, box.width / 2, box.height / 2) + reach);
+    const corners: Corners = [cornerOf(style.borderTopLeftRadius), cornerOf(style.borderTopRightRadius), cornerOf(style.borderBottomRightRadius), cornerOf(style.borderBottomLeftRadius)];
     return {
       color: style.outlineColor,
       style: style.outlineStyle,
       width,
       reach,
-      radius,
+      radius: Math.max(...corners),
+      ...(corners.every((corner) => corner === corners[0]) ? {} : { corners }),
       left: box.left - reach,
       top: box.top - reach,
       right: box.right + reach,
@@ -136,6 +150,9 @@ export const pixelsOf = async (page: Page, clip: { x: number; y: number; width: 
   };
 };
 
+/** Each of the ring's corners' radius, from its top-left clockwise */
+const cornersOf = (ring: FocusRing): Corners => ring.corners ?? [ring.radius, ring.radius, ring.radius, ring.radius];
+
 /** Points along a straight part, from `from` to `to`, about every 3px; its middle when it has no length */
 const along = (from: number, to: number): number[] => {
   if (to - from < 1) {
@@ -162,6 +179,21 @@ const snapsOf = (from: number, to: number, grain: number): [number, number][] =>
     pairs.set(pair.join(), pair);
   }
   return [...pairs.values()];
+};
+
+/**
+ * Where a side's straight part runs along it, between `start` and `end`, the ends of the ring's box
+ * there, whose corners are rounded by `radii`: past a corner rounded by the ring's `width` or more; up
+ * to a square one (rounded less, as on a ring drawn inside a square element), its corner square
+ * included, as far as the last pixel the box covers at every place it is snapped to on `grains`: a box
+ * between two pixels is drawn from one or the other
+ */
+const straightPart = (start: number, end: number, [startRadius, endRadius]: [number, number], width: number, grains: number[]): [number, number] => {
+  const snaps = grains.flatMap((grain) => snapsOf(start, end, grain));
+  return [
+    startRadius >= width ? start + startRadius : Math.ceil(Math.max(...snaps.map(([from]) => from))) + 0.5,
+    endRadius >= width ? end - endRadius : Math.floor(Math.min(...snaps.map(([, to]) => to))) - 0.5
+  ];
 };
 
 /** Every pixel along a straight part, from `from` to `to`, its two ends included; its middle when it has no length */
@@ -223,9 +255,11 @@ export interface RingReading {
 
 /**
  * Reads the four sides of `ring` from a screenshot of the page: at every pixel along each side's
- * straight part (between its rounded corners), where the ring's box puts it, or, on a side that has
- * none (a pill's rounded end), at each row or column of pixels across the middle of its curve, within
- * 30 degrees of the side. The rounded corners of a side that has a straight part are not read.
+ * straight part, between its own two corners, each rounded by its radius (`corners`), where the ring's
+ * box puts it, or, on a side that has none (a pill's rounded end), at each row or column of pixels
+ * across the middle of its curve, within 30 degrees of the side. The rounded corners of a side that has
+ * a straight part are not read. A square corner, rounded less than the ring's width (a ring drawn
+ * inside a square element), is: the straight parts of the two sides that meet there run to it.
  *
  * Each side is read at every place Chrome may draw the ring and keeps the best: around the element's
  * box moved by less than half a pixel and snapped to whole pixels (headless, a busy starter chip whose
@@ -273,32 +307,49 @@ export interface RingReading {
  *   the tolerance; headed, 3.3 at most. welcome-add-failure reads the Welcome's Try again, a 2px ring,
  *   as a 1px band on a pill, in light.
  * - With no pixel beside the band told apart from the ring's color (past the screen's edge, around an
- *   element filled with it), the ring is whole on a run of `width` pixels of its color
+ *   element filled with it), the ring is whole on a run of `width` pixels of its color.
+ * - At a square corner, a side is read as far as the last pixel its box covers at every place: on a
+ *   box on whole pixels, every pixel of the corner, its corner square read by both sides that meet
+ *   there (painted out, or a gap of one pixel 2px from it, reads beyond the tolerance). Around a box
+ *   between two pixels, the column or row at its very end that only some places draw is read by the
+ *   side whose band it is alone, and with the box between two pixels both ways, the corner's outermost
+ *   pixel by neither. A rounded corner is not read: a gap in it, off the straight parts, reads whole
  */
 export const ringSides = async (page: Page, ring: FocusRing, { headless }: RingReading = {}): Promise<RingSide[]> => {
   const onWholePixels = headless ?? (await isHeadless(page));
+  // Where Chrome may draw the ring: around its element's box snapped to whole pixels; headed, to half pixels too
+  const grains = onWholePixels ? [1] : [1, 0.5];
   // The ring and 3px around it, the surface beside it
   const pixels = await pixelsOf(page, { x: ring.left - 3, y: ring.top - 3, width: ring.right - ring.left + 6, height: ring.bottom - ring.top + 6 });
   const distanceAt = (x: number, y: number): number => pixels.distance(x, y, ring.color);
   const width = Math.max(1, Math.round(ring.width));
+  const [topLeft, topRight, bottomRight, bottomLeft] = cornersOf(ring);
   // Every pixel along each side's straight part, as the ring's box puts it: the same points at every place
-  const straight = { across: pixelsAlong(ring.left + ring.radius, ring.right - ring.radius), down: pixelsAlong(ring.top + ring.radius, ring.bottom - ring.radius) };
-  /** The four sides of a ring drawn in `box` */
-  const sidesIn = (box: Pick<FocusRing, 'radius' | 'left' | 'top' | 'right' | 'bottom'>): RingSide[] => {
-    const inner = Math.max(0, box.radius - ring.width);
+  const straight = {
+    top: pixelsAlong(...straightPart(ring.left, ring.right, [topLeft, topRight], ring.width, grains)),
+    right: pixelsAlong(...straightPart(ring.top, ring.bottom, [topRight, bottomRight], ring.width, grains)),
+    bottom: pixelsAlong(...straightPart(ring.left, ring.right, [bottomLeft, bottomRight], ring.width, grains)),
+    left: pixelsAlong(...straightPart(ring.top, ring.bottom, [topLeft, bottomLeft], ring.width, grains))
+  };
+  /**
+   * How far the ring's outer and inner edges are inside its box at `overhang` past a side's straight
+   * part, along its corner rounded by `radius`: 0 and the ring's width on the straight part, and along a
+   * corner rounded less than the ring's width (a ring drawn inside a square element, whose radius is 0)
+   */
+  const insetAt = (overhang: number, radius: number): [number, number] => {
+    const inner = Math.max(0, radius - ring.width);
+    return [radius - Math.sqrt(Math.max(0, radius ** 2 - overhang ** 2)), Math.max(ring.width, radius - Math.sqrt(Math.max(0, inner ** 2 - overhang ** 2)))];
+  };
+  /** The four sides of a ring drawn in `box`, its corners rounded by `corners` */
+  const sidesIn = (box: Pick<FocusRing, 'left' | 'top' | 'right' | 'bottom'> & { corners: Corners }): RingSide[] => {
     /**
-     * How far the ring's outer and inner edges are inside its box at `overhang` past the side's straight
-     * part, along its rounded corner: 0 and the ring's width on the straight part
+     * One side, from `start` to `end` of the box along it, its corners at those ends rounded by `radii`,
+     * its straight part between them; `at` reads a pixel by its point along the side and its place
+     * across; `edge` is the ring's box on that side, `inward` the way into it
      */
-    const insetAt = (overhang: number): [number, number] => [
-      box.radius - Math.sqrt(Math.max(0, box.radius ** 2 - overhang ** 2)),
-      box.radius - Math.sqrt(Math.max(0, inner ** 2 - overhang ** 2))
-    ];
-    /**
-     * One side, whose straight part runs from `from` to `to` along it; `at` reads a pixel by its point
-     * along the side and its place across; `edge` is the ring's box on that side, `inward` the way into it
-     */
-    const side = (name: RingSide['side'], from: number, to: number, at: (point: number, across: number) => number, edge: number, inward: 1 | -1, along: number[]): RingSide => {
+    const side = (name: RingSide['side'], [start, end]: [number, number], [startRadius, endRadius]: [number, number], at: (point: number, across: number) => number, edge: number, inward: 1 | -1, along: number[]): RingSide => {
+      const [from, to] = [start + startRadius, end - endRadius];
+      const inner = Math.max(0, Math.min(startRadius, endRadius) - ring.width);
       const curved = to - from < 1;
       const middle = (from + to) / 2;
       // Within 30 degrees of the side, the curve's middle rows: half its inner radius either way
@@ -311,13 +362,15 @@ export const ringSides = async (page: Page, ring: FocusRing, { headless }: RingR
       };
       const read = (point: number): { worst: number; best: number } => {
         const distance = (across: number): number => at(point, across);
-        const [outer, inside] = insetAt(overhang(point));
+        // The corner nearer the point
+        const radius = point < middle ? startRadius : endRadius;
+        const [outer, inside] = insetAt(overhang(point), radius);
         // On a curve, the row of pixels at `point` meets the ring over its own height, where it curves least and most
         const row = curved ? [point - 0.5, point + 0.5] : [point];
         const least = curved && row[0] <= to && row[row.length - 1] >= from ? 0 : Math.min(...row.map(overhang));
         const most = Math.max(...row.map(overhang));
-        const [nearestOuter, nearestInside] = insetAt(least);
-        const [farthestOuter, farthestInside] = insetAt(most);
+        const [nearestOuter, nearestInside] = insetAt(least, radius);
+        const [farthestOuter, farthestInside] = insetAt(most, radius);
         const touched = pixelsAcross(...span(nearestOuter, farthestInside));
         const [whollyFrom, whollyTo] = span(farthestOuter, nearestInside);
         // A pixel the band leaves no more than a sliver of, a twentieth, on each side counts as covered wholly
@@ -344,20 +397,24 @@ export const ringSides = async (page: Page, ring: FocusRing, { headless }: RingR
       const readings = points.map(read);
       return { side: name, samples: points.length, worst: Math.max(...readings.map((reading) => reading.worst)), best: Math.min(...readings.map((reading) => reading.best)) };
     };
+    const [boxTopLeft, boxTopRight, boxBottomRight, boxBottomLeft] = box.corners;
     return [
-      side('top', box.left + box.radius, box.right - box.radius, (x, y) => distanceAt(x, y), box.top, 1, straight.across),
-      side('right', box.top + box.radius, box.bottom - box.radius, (y, x) => distanceAt(x, y), box.right, -1, straight.down),
-      side('bottom', box.left + box.radius, box.right - box.radius, (x, y) => distanceAt(x, y), box.bottom, -1, straight.across),
-      side('left', box.top + box.radius, box.bottom - box.radius, (y, x) => distanceAt(x, y), box.left, 1, straight.down)
+      side('top', [box.left, box.right], [boxTopLeft, boxTopRight], (x, y) => distanceAt(x, y), box.top, 1, straight.top),
+      side('right', [box.top, box.bottom], [boxTopRight, boxBottomRight], (y, x) => distanceAt(x, y), box.right, -1, straight.right),
+      side('bottom', [box.left, box.right], [boxBottomLeft, boxBottomRight], (x, y) => distanceAt(x, y), box.bottom, -1, straight.bottom),
+      side('left', [box.top, box.bottom], [boxTopLeft, boxBottomLeft], (y, x) => distanceAt(x, y), box.left, 1, straight.left)
     ];
   };
-  // Where Chrome may draw the ring: around its element's box snapped to whole pixels; headed, to half pixels too
-  const rounded = ring.radius >= Math.min(ring.right - ring.left, ring.bottom - ring.top) / 2 - 1e-6;
+  // A corner rounded to half the ring's box, a pill's end, is rounded to half the box it is drawn in
+  const half = Math.min(ring.right - ring.left, ring.bottom - ring.top) / 2 - 1e-6;
   const snapped = (grain: number): RingSide[][] =>
     snapsOf(ring.left, ring.right, grain).flatMap(([left, right]) =>
-      snapsOf(ring.top, ring.bottom, grain).map(([top, bottom]) => sidesIn({ left, top, right, bottom, radius: rounded ? Math.min(right - left, bottom - top) / 2 : ring.radius }))
+      snapsOf(ring.top, ring.bottom, grain).map(([top, bottom]) => {
+        const drawn = (radius: number): number => (radius >= half ? Math.min(right - left, bottom - top) / 2 : radius);
+        return sidesIn({ left, top, right, bottom, corners: [drawn(topLeft), drawn(topRight), drawn(bottomRight), drawn(bottomLeft)] });
+      })
     );
-  const places = onWholePixels ? snapped(1) : [...snapped(1), ...snapped(0.5)];
+  const places = grains.flatMap(snapped);
   return places[0].map((first, index) =>
     places.reduce((better, sides) => {
       const other = sides[index];
@@ -384,17 +441,18 @@ export interface RingContrast {
  */
 export const ringContrast = async (page: Page, ring: FocusRing): Promise<RingContrast> => {
   const pixels = await pixelsOf(page, { x: ring.left - 2, y: ring.top - 2, width: ring.right - ring.left + 4, height: ring.bottom - ring.top + 4 });
-  const columns = along(ring.left + ring.radius, ring.right - ring.radius);
+  const [topLeft, topRight, bottomRight, bottomLeft] = cornersOf(ring);
   // The rows a band of the ring's width covers from `start`, and the row just outside it
   const bandFrom = (start: number): number[] =>
     Array.from({ length: Math.ceil(start + ring.width) - Math.floor(start) }, (_, index) => Math.floor(start) + index + 0.5);
+  // Along each straight part, as `ringSides` reads it on whole pixels
   const sides = [
-    { band: bandFrom(ring.top), outside: Math.floor(ring.top) - 0.5 },
-    { band: bandFrom(ring.bottom - ring.width), outside: Math.ceil(ring.bottom) + 0.5 }
+    { band: bandFrom(ring.top), outside: Math.floor(ring.top) - 0.5, columns: along(...straightPart(ring.left, ring.right, [topLeft, topRight], ring.width, [1])) },
+    { band: bandFrom(ring.bottom - ring.width), outside: Math.ceil(ring.bottom) + 0.5, columns: along(...straightPart(ring.left, ring.right, [bottomLeft, bottomRight], ring.width, [1])) }
   ];
   let lowest: Omit<RingContrast, 'samples'> | null = null;
   let samples = 0;
-  for (const { band, outside } of sides) {
+  for (const { band, outside, columns } of sides) {
     for (const x of columns) {
       const row = band.reduce((nearest, y) => (pixels.distance(x, y, ring.color) < pixels.distance(x, nearest, ring.color) ? y : nearest));
       const drawn = pixels.colorAt(x, row);

@@ -1,6 +1,7 @@
-import { type FC, useCallback, useReducer } from 'react';
+import { type FC, type RefCallback, useCallback, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
 import { useIconPlacementRepairs } from '../../hooks/useIconPlacementRepairs';
 import { usePickerWindow } from '../../hooks/usePickerWindow';
@@ -10,11 +11,13 @@ import type { CustomSite, CustomSiteConfiguration, SecurityWarning } from '../..
 import type { ToastType } from '../../types/components';
 import type { ShowToast } from '../../types/hooks';
 import { Logger, toError } from '../../utils';
+import { ignoreHeldEnter } from '../../utils/keyboard';
 
 import AddCustomSiteForm from './AddCustomSiteForm';
 import AddMethodChooser from './AddMethodChooser';
 import ConfigurationPreview from './ConfigurationPreview';
 import CustomSitesList from './CustomSitesList';
+import { ROW_CONTROL_FOCUS_CLASSES } from './rowStyles';
 import SettingsGroup from './SettingsGroup';
 import SiteImportDrawer from './SiteImportDrawer';
 import SupportedSitesList, { type SiteConfig } from './SupportedSitesList';
@@ -64,8 +67,17 @@ interface PendingImport {
 interface ImportState {
   code: string;
   error: string | null;
+  // The error refuses the code itself (it cannot be decoded, or names a host a Platform holds): only
+  // then is the field marked invalid and described by it. A valid code whose import then fails, Chrome
+  // refusing the site or the save failing, is not refused
+  codeRefused: boolean;
+  // Information about the code, which says nothing against it: a polite status, never the error
+  notice: string | null;
   isDecoding: boolean;
-  isConfirming: boolean;
+  // Why the import of the code previewed failed, shown in the preview, never in the drawer under it
+  // (My-Prompt-Manager-xcyv); counted, so that each failure is a new alert
+  importFailure: string | null;
+  importFailures: number;
   previewOpen: boolean;
   pendingImport: PendingImport | null;
   exportingHostname: string | null;
@@ -77,7 +89,6 @@ type ImportAction =
   | { type: 'START_DECODE' }
   | { type: 'DECODE_SUCCESS'; payload: PendingImport }
   | { type: 'DECODE_FAILURE'; payload: string }
-  | { type: 'START_CONFIRM' }
   | { type: 'CONFIRM_SUCCESS' }
   | { type: 'CONFIRM_FAILURE'; payload: string }
   | { type: 'CLOSE_PREVIEW' }
@@ -89,8 +100,11 @@ type ImportAction =
 const importInitialState: ImportState = {
   code: '',
   error: null,
+  codeRefused: false,
+  notice: null,
   isDecoding: false,
-  isConfirming: false,
+  importFailure: null,
+  importFailures: 0,
   previewOpen: false,
   pendingImport: null,
   exportingHostname: null,
@@ -99,31 +113,31 @@ const importInitialState: ImportState = {
 function importReducer(state: ImportState, action: ImportAction): ImportState {
   switch (action.type) {
     case 'SET_CODE':
-      return { ...state, code: action.payload, error: null };
+      return { ...state, code: action.payload, error: null, codeRefused: false, notice: null };
     case 'SET_ERROR':
-      return { ...state, error: action.payload };
+      return { ...state, error: action.payload, codeRefused: action.payload !== null };
     case 'START_DECODE':
-      return { ...state, isDecoding: true, error: null, pendingImport: null, previewOpen: false };
+      return { ...state, isDecoding: true, error: null, codeRefused: false, notice: null, pendingImport: null, previewOpen: false };
     case 'DECODE_SUCCESS':
       return { ...state, isDecoding: false, pendingImport: action.payload, previewOpen: true };
     case 'DECODE_FAILURE':
-      return { ...state, isDecoding: false, error: action.payload };
-    case 'START_CONFIRM':
-      return { ...state, isConfirming: true };
+      return { ...state, isDecoding: false, error: action.payload, codeRefused: true };
     case 'CONFIRM_SUCCESS':
       return { ...importInitialState };
     case 'CONFIRM_FAILURE':
-      return { ...state, isConfirming: false, error: action.payload };
+      return { ...state, importFailure: action.payload, importFailures: state.importFailures + 1 };
     case 'CLOSE_PREVIEW':
-      return { ...state, previewOpen: false, pendingImport: null };
+      return { ...state, previewOpen: false, pendingImport: null, importFailure: null };
     case 'CLEAR':
       return { ...importInitialState, exportingHostname: state.exportingHostname };
     case 'START_EXPORT':
       return { ...state, exportingHostname: action.payload };
     case 'END_EXPORT':
       return { ...state, exportingHostname: null };
+    // The code an export could not copy waits in the import field. That is information, not an error:
+    // as an error it was an alert and marked the code invalid
     case 'EXPORT_FALLBACK':
-      return { ...state, exportingHostname: null, code: action.payload, error: 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.' };
+      return { ...state, exportingHostname: null, code: action.payload, error: null, codeRefused: false, notice: 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.' };
     default:
       return state;
   }
@@ -137,11 +151,19 @@ interface SiteIntegrationSectionProps {
   customSites: CustomSite[];
   siteConfigs: Record<string, SiteConfig>;
   onSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
-  onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
+  /**
+   * Resolves once the change is saved, with whether the Custom site is saved as on: false when the
+   * save failed, or when the site was removed before the change was applied
+   */
+  onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
   interfaceMode?: 'popup' | 'sidepanel';
-  saving?: boolean;
+  /**
+   * The hostnames whose switch's change is saving (SettingsView): each of those switches waits, keeping
+   * the keyboard, while the others stay free (My-Prompt-Manager-6bvn)
+   */
+  savingSites?: ReadonlySet<string>;
   onShowToast?: ShowToast;
 }
 
@@ -171,7 +193,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   onRemoveCustomSite,
   onAddCustomSite,
   interfaceMode = 'popup',
-  saving = false,
+  savingSites,
   onShowToast,
 }) => {
   // Consolidated state management
@@ -196,8 +218,23 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     siteConfigs,
     customSites,
   });
-  const { requestSitePermission } = useSitePermissions();
+  const { requestSitePermission, requestOpenTabOrigins } = useSitePermissions();
   const { repairs: placementRepairs, placeError, placeIcon } = useIconPlacementRepairs();
+
+  // A Custom site turned on asks Chrome for the origin of each of its open tabs not granted yet:
+  // a site added before My-Prompt-Manager-v3hk holds https only, even for an http address. Only once
+  // the site is saved as on: the tabs injected after the grant start only on a site that is on, and
+  // after a save that fails the site stays off, so Chrome's prompt would be for a site left off; a
+  // site another surface removed meanwhile is not configured at all (My-Prompt-Manager-yizu)
+  const handleCustomSiteToggle = useCallback(
+    async (hostname: string, enabled: boolean) => {
+      const savedOn = await onCustomSiteToggle(hostname, enabled);
+      if (enabled && savedOn) {
+        await requestOpenTabOrigins(hostname);
+      }
+    },
+    [onCustomSiteToggle, requestOpenTabOrigins]
+  );
 
   const notify = useCallback(
     (message: string, type: ToastType = 'info', sub?: string) => {
@@ -228,6 +265,66 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     viewDispatch({ type: 'CLOSE_ALL' });
     importDispatch({ type: 'CLEAR' });
   }, [resetPickerState]);
+
+  // Add Site's busy state, held here so that 'Add a custom site' waits with it while Chrome asks: a
+  // press on the row took the form away, and a new form's Add Site asked Chrome a second time while the
+  // first request was open (My-Prompt-Manager-tsut)
+  const addSite = useBusyButton();
+  const addingSite = addSite.busy;
+
+  // The site Add a custom site's form adds closes it. The keyboard the form had goes to the switch of
+  // the site added, in the commit that closes the form, as the new Category row of the Prompt editor
+  // gives it to the chip of the Category it created (When the control with the keyboard leaves,
+  // My-Prompt-Manager-hwzy). Not to 'Add a custom site': adding the current tab's site turns that row
+  // off. With no switch to take it, it goes to that row if it can; moved out of the form, it stays
+  const customSiteSwitches = useRef(new Map<string, HTMLButtonElement>());
+  const switchRefOf = useCallback((hostname: string): RefCallback<HTMLButtonElement> => (element) => {
+    if (element) {
+      customSiteSwitches.current.set(hostname, element);
+    }
+    return () => { customSiteSwitches.current.delete(hostname); };
+  }, []);
+  const addRowRef = useRef<HTMLButtonElement>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
+  const landOn = useRef<string | null>(null);
+
+  // The view on screen as an add ends. While Add Site waits, an export the clipboard refuses swaps the
+  // form for the import drawer, with the code to copy by hand: the add then closes nothing, and the
+  // drawer, its code and a preview opened from it stay (My-Prompt-Manager-d24h)
+  const viewMode = useRef(viewState.mode);
+  useLayoutEffect(() => {
+    viewMode.current = viewState.mode;
+  }, [viewState.mode]);
+
+  const handleSiteAdded = useCallback((hostname: string) => {
+    if (viewMode.current !== 'manual-form') {
+      return;
+    }
+    if (flowRef.current?.contains(document.activeElement)) {
+      landOn.current = hostname;
+    }
+    closeAllForms();
+  }, [closeAllForms]);
+
+  useLayoutEffect(() => {
+    const hostname = landOn.current;
+    if (hostname === null || viewState.mode === 'manual-form') {
+      return;
+    }
+    landOn.current = null;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.isConnected) {
+      return;
+    }
+    const landing = [customSiteSwitches.current.get(hostname), addRowRef.current]
+      .find((control) => control?.isConnected && !control.disabled);
+    if (landing) {
+      // An Enter held on Add Site through a quick save would press the landing with its repeats: the
+      // switch would save the site off (PR #815 review)
+      ignoreHeldEnter();
+      landing.focus();
+    }
+  });
 
   /**
    * Exports a custom site configuration to clipboard as an encoded string.
@@ -311,32 +408,28 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   }, [importState.code, customSites, siteConfigs, notify, openImportFlow]);
 
   /**
-   * Confirms and completes the import of a validated configuration.
-   * Requests site permission, removes any existing duplicate site, creates the new
-   * custom site entry, and notifies the user of success or failure.
+   * Imports the configuration previewed: requests site permission, then saves the site. Run as the busy
+   * work of Import Configuration or Replace & Import (importSite below), it resolves to what shows its
+   * failure in the preview, which stays open with the configuration for another try
+   * (My-Prompt-Manager-xcyv)
    */
-  const handleConfirmImport = useCallback(async () => {
+  const handleConfirmImport = useCallback(async (): Promise<BusyResult> => {
     const { pendingImport } = importState;
     if (!pendingImport) {
-      return;
+      return undefined;
     }
 
-    importDispatch({ type: 'START_CONFIRM' });
-
     try {
+      // https and http: a configuration code names a hostname, not an address (My-Prompt-Manager-v3hk)
       const granted = await requestSitePermission(pendingImport.config.hostname);
 
       if (!granted) {
         const message = 'Permission denied. Please allow access to the site and try again.';
-        importDispatch({ type: 'CONFIRM_FAILURE', payload: message });
-        notify("Couldn't import configuration", 'error', message);
-        return;
+        return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: message }); };
       }
 
-      if (pendingImport.duplicate && pendingImport.existingSite) {
-        await Promise.resolve(onRemoveCustomSite(pendingImport.existingSite.hostname));
-      }
-
+      // One write: the add replaces the site of the same hostname, so a save that fails leaves the
+      // user's previous site as it was. Removed first, it was lost (My-Prompt-Manager-kgro)
       const siteData: Omit<CustomSite, 'dateAdded'> = {
         hostname: pendingImport.config.hostname,
         displayName: pendingImport.config.displayName,
@@ -351,12 +444,19 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       importDispatch({ type: 'CONFIRM_SUCCESS' });
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
+      return undefined;
     } catch (error) {
       Logger.error('Failed to import configuration', toError(error));
-      importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' });
-      notify("Couldn't import configuration", 'error', 'Please try again.');
+      return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
     }
-  }, [importState, requestSitePermission, onRemoveCustomSite, onAddCustomSite, notify, closeAllForms]);
+  }, [importState, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
+
+  // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
+  // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
+  // disabled: Chrome takes the keyboard from a disabled button, and Enter then left it on the page. While
+  // Add Site waits for Chrome, it waits too, as a press would ask Chrome a second time
+  // (My-Prompt-Manager-d24h)
+  const importSite = useBusyButton();
 
   // Computed values
   const { isPickerWindow } = pickerWindowState;
@@ -371,7 +471,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         label="AI sites"
         after={
           (showAddMethodChooser || showImportDrawer || showAddSite) && (
-            <div className="flex flex-col gap-3">
+            <div ref={flowRef} className="flex flex-col gap-3">
               {showAddMethodChooser && (
                 <AddMethodChooser
                   onManualClick={openManualFlow}
@@ -395,6 +495,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                   }}
                   loading={importState.isDecoding}
                   error={importState.error}
+                  codeRefused={importState.codeRefused}
+                  notice={importState.notice}
                 />
               )}
 
@@ -403,7 +505,9 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                   siteConfigs={siteConfigs}
                   customSites={customSites}
                   onAddCustomSite={onAddCustomSite}
+                  onAdded={handleSiteAdded}
                   onCancel={closeAllForms}
+                  addSite={addSite}
                   pickerState={pickerState}
                   onStartElementPicker={startElementPicker}
                   pickerWindowState={pickerWindowState}
@@ -418,7 +522,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           siteConfigs={siteConfigs}
           enabledPlatforms={enabledPlatforms}
           onSiteToggle={onSiteToggle}
-          saving={saving}
+          savingSites={savingSites}
           placementRepairs={placementRepairs}
           onPlaceIcon={(hostname) => { void placeIcon(hostname); }}
           placeError={placeError}
@@ -426,20 +530,32 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
         <CustomSitesList
           customSites={customSites}
-          onCustomSiteToggle={onCustomSiteToggle}
+          onCustomSiteToggle={handleCustomSiteToggle}
           onRemoveCustomSite={onRemoveCustomSite}
           onExportCustomSite={handleExportCustomSite}
           exportingHostname={importState.exportingHostname}
-          saving={saving}
+          savingSites={savingSites}
+          switchRefOf={switchRefOf}
         />
 
-        {/* Opens the way to add a custom site: by hand, or from a configuration code */}
+        {/* Opens the way to add a custom site: by hand, or from a configuration code. While Add Site
+            waits for Chrome it waits too, as Cancel and Pick Element do: aria-disabled, never disabled,
+            the keyboard kept at full strength, the busy cursor and no hover change; a press does nothing */}
         <button
+          ref={addRowRef}
           type="button"
-          onClick={openAddMethodSelector}
+          onClick={() => {
+            if (addingSite) {
+              return;
+            }
+            openAddMethodSelector();
+          }}
           disabled={addActionDisabled}
+          aria-disabled={addingSite ? true : undefined}
           title={addActionReason}
-          className="w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent hover:bg-muted transition-colors focus-interactive -outline-offset-2 disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed"
+          className={`w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent transition-colors ${
+            addingSite ? 'cursor-wait' : 'hover:bg-muted'
+          } ${ROW_CONTROL_FOCUS_CLASSES} disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed`}
         >
           <span aria-hidden="true" className="size-[30px] rounded-full flex items-center justify-center shrink-0 bg-accent-subtle">
             <svg className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
@@ -461,14 +577,17 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         duplicate={Boolean(importState.pendingImport?.duplicate)}
         existingDisplayName={importState.pendingImport?.existingSite?.displayName}
         onClose={() => {
-          if (!importState.isConfirming) {
-            importDispatch({ type: 'CLOSE_PREVIEW' });
-          }
+          importDispatch({ type: 'CLOSE_PREVIEW' });
         }}
         onConfirm={() => {
-          void handleConfirmImport();
+          if (!addingSite) {
+            void importSite.run(handleConfirmImport);
+          }
         }}
-        isProcessing={importState.isConfirming}
+        isProcessing={importSite.busy}
+        waiting={addingSite}
+        error={importState.importFailure}
+        errorKey={importState.importFailures}
       />
     </>
   );
