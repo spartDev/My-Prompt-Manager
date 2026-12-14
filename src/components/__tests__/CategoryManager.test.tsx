@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { buildPrompt } from '../../test/builders';
+import { MOTION } from '../../theme/motion';
 import type { AppError, Category } from '../../types';
 import CategoryManager from '../CategoryManager';
 import { STARTER_CATEGORIES } from '../emptyStates/CategoriesEmpty';
@@ -32,8 +33,16 @@ const renderManager = (overrides: Partial<Props> = {}) => {
   return { props, user: userEvent.setup(), ...utils };
 };
 
+/**
+ * Waits, on real timers, for the Category sheet to unmount, MOTION.categorySheetOut (280 ms) after it
+ * closes. sheetGone waited 272 to 287 ms at loads of 14 to 16 on 10 cores. With Testing Library's default
+ * of 1 s, a worker paused past both deadlines has the exit and the wait's timeout fire in the same pass,
+ * before the render that takes the sheet away: a 1.2 s pause failed 18 of the file's 47 tests
+ * (My-Prompt-Manager-j3zt and -vreh). 3 s, as waitForSheetToLeave in App.whatsNew.test.tsx, still fails
+ * a sheet that never leaves before Vitest's 5 s for the test.
+ */
 const sheetGone = async () => {
-  await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+  await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); }, { timeout: 3000 });
 };
 
 describe('CategoryManager', () => {
@@ -329,17 +338,63 @@ describe('CategoryManager', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    // Under load the old test failed two ways (My-Prompt-Manager-vreh). Reported: its rerender came while the
+    // render that ends Create's action, a transition, had yielded part-way; act finished that render first,
+    // the sheet read its useActionState state, a promise, which act counts as a suspension even resolved, and
+    // the act, not awaited, dropped its work, the rerender with it: no row. Then: a worker held 270 ms or
+    // more after Create let the sheet's exit end first, and the row popped at once. The exit now runs on
+    // the test's clock, and the rerender comes before that render can start. The test prints no React
+    // warning: React prints the act-scope one once per file, and spent here, it would be missing from the
+    // failure of a later test whose act drops its work
     it('pops the new Category in once the sheet has gone', async () => {
+      const consoleError = vi.spyOn(console, 'error');
+      onTestFinished(() => { consoleError.mockRestore(); });
       const { user, props, rerender } = renderManager();
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
-      await user.keyboard('Research{Enter}');
-      rerender(<CategoryManager {...props} categories={[...baseCategories, { id: 'new', name: 'Research', color: '#0369A1' }]} />);
+      await user.keyboard('Research');
+      vi.useFakeTimers();
+      try {
+        // Create takes the keyboard first, as a user's click gives it. Left in the name, the keyboard would
+        // go back to Add category as the rerender's act runs the closing sheet's effects, and user-event, on
+        // the name's blur, would send its change in an act of its own. Begun while the rerender's act
+        // flushes, that act cannot flush, warns that a component suspended, and empties React's act queue.
+        // Sync acts, as in CategorySheet.test.tsx: an awaited one around Create does not settle
+        const create = screen.getByRole('button', { name: 'Create' });
+        act(() => { create.focus(); });
+        act(() => { create.click(); });
+        const sheet = screen.getByRole('dialog');
+        // Interval 0, for two reasons. Under fake timers, vi.waitFor moves the clock by its interval at each
+        // check: with 10 ms, the sheet had left before the check at 279 ms below. And a check at once finds
+        // the exit right after the commit that draws it, before React's next task, the render that ends
+        // Create's action: the rerender below commits before that render can start and yield. The sheet
+        // closes and Create's action settles during this wait, outside act, as they do in the extension:
+        // act warnings are off meanwhile, as Testing Library's own waits turn them off
+        const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+        const wasActEnvironment = actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+        try {
+          await vi.waitFor(() => { expect(sheet).toHaveClass('animate-category-sheet-out'); }, { interval: 0 });
+        } finally {
+          actEnvironment.IS_REACT_ACT_ENVIRONMENT = wasActEnvironment;
+        }
+        // As in App, the Category arrives while the sheet plays its exit
+        rerender(<CategoryManager {...props} categories={[...baseCategories, { id: 'new', name: 'Research', color: '#0369A1' }]} />);
 
-      const row = () => screen.getAllByTestId('category-row').find(r => r.dataset.categoryName === 'Research');
-      expect(row()).toHaveClass('opacity-0');
-      await sheetGone();
-      expect(row()).toHaveClass('animate-category-pop');
+        const row = () => screen.getAllByTestId('category-row').find(r => r.dataset.categoryName === 'Research');
+        expect(row()).toHaveClass('opacity-0');
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut - 1); });
+        expect(sheet).toBeInTheDocument();
+        expect(row()).toHaveClass('opacity-0');
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(sheet).not.toBeInTheDocument();
+        expect(row()).toHaveClass('animate-category-pop');
+      } finally {
+        vi.useRealTimers();
+      }
+      // React prints the act-scope warning two microtasks after the act: a task later, it would be out
+      await new Promise(resolve => { setTimeout(resolve, 0); });
+      expect(consoleError).not.toHaveBeenCalled();
     });
 
     it('settles the new Category once its pop has ended', async () => {
@@ -347,6 +402,14 @@ describe('CategoryManager', () => {
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
       await user.keyboard('Research{Enter}');
+      // The Category arrives once React has drawn the end of Create's action, Create no longer "Creating...".
+      // Rerendered while that render is under way, act stops at the sheet's useActionState state, a promise:
+      // already resolved, but act counts the read of any promise in a render as a suspension, and drops the
+      // rerender with the rest of its work: the leaving sheet stays (My-Prompt-Manager-vreh). The wait took
+      // 6 to 8 ms at loads of 44 to 49 on 10 cores, 15 to 21 ms with that render made to yield once. React
+      // draws that end in slices: a process stopped for a second inside one wakes with the wait's 1 s due,
+      // and Node runs the wait's timer before React's next slice. 3 s, as sheetGone
+      await waitFor(() => { expect(screen.queryByRole('button', { name: 'Creating...', hidden: true })).not.toBeInTheDocument(); }, { timeout: 3000 });
       rerender(<CategoryManager {...props} categories={[...baseCategories, { id: 'new', name: 'Research', color: '#0369A1' }]} />);
       await sheetGone();
 
@@ -639,30 +702,55 @@ describe('CategoryManager', () => {
       expect(screen.getByRole('button', { name: 'Edit category Ideas' })).toHaveFocus();
     });
 
+    // The exit runs on the test's clock (My-Prompt-Manager-vreh): on the machine's, a worker held 280 ms
+    // after Escape let the sheet leave before the test looked at it. Escape is a fireEvent, in act: the
+    // exit starts in the commit of the key press
     it('plays the exit before leaving the page, without taking input', async () => {
       const { user } = renderManager();
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
-      expect(screen.getByRole('dialog')).toHaveClass('animate-category-sheet-in');
-      await user.keyboard('{Escape}');
+      const sheet = screen.getByRole('dialog');
+      expect(sheet).toHaveClass('animate-category-sheet-in');
+      vi.useFakeTimers();
+      try {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 
-      const leaving = screen.getByRole('dialog', { hidden: true });
-      expect(leaving).toHaveClass('animate-category-sheet-out');
-      expect(screen.getByTestId('category-sheet-backdrop')).toHaveClass('animate-backdrop-out');
-      await sheetGone();
+        expect(screen.getByRole('dialog', { hidden: true })).toBe(sheet);
+        expect(sheet).toHaveClass('animate-category-sheet-out');
+        expect(screen.getByTestId('category-sheet-backdrop')).toHaveClass('animate-backdrop-out');
+        // Without taking input: inert, the leaving sheet and its backdrop are out of reach
+        expect(sheet.closest('[inert]')).not.toBeNull();
+        expect(screen.getByTestId('category-sheet-backdrop').closest('[inert]')).not.toBeNull();
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut - 1); });
+        expect(sheet).toBeInTheDocument();
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(sheet).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
+    // Reopened during the exit for certain (My-Prompt-Manager-vreh): on the machine's clock, a worker held
+    // 280 ms after Escape let the exit end first, and the reopening was a plain one
     it('opens again as one fresh sheet when reopened during its exit', async () => {
       const { user } = renderManager();
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
-      await user.keyboard('Draft{Escape}');
-      await user.click(screen.getByRole('button', { name: 'Add category' }));
+      await user.keyboard('Draft');
+      vi.useFakeTimers();
+      try {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+        expect(screen.getByRole('dialog', { hidden: true })).toHaveClass('animate-category-sheet-out');
+        fireEvent.click(screen.getByRole('button', { name: 'Add category' }));
 
-      // Past the exit: the closing that was cancelled does not take the new sheet away
-      await new Promise(resolve => { setTimeout(resolve, 400); });
-      expect(screen.getAllByRole('dialog')).toHaveLength(1);
-      expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveValue('');
+        // Past the exit: the closing that was cancelled does not take the new sheet away
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut); });
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        expect(screen.getByRole('dialog')).toHaveClass('animate-category-sheet-in');
+        expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveValue('');
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('steps the screen back while the sheet is open, out of reach of assistive technology', async () => {

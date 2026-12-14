@@ -8,6 +8,7 @@
  *
  * - `buildPrompt()` - Create Prompt objects with sensible defaults
  * - `buildCategory()` - Create Category objects with sensible defaults
+ * - `buildDeletedCategory()` - What a mocked StorageManager's deleteCategory resolves to
  *
  * ## Usage
  *
@@ -28,4 +29,5 @@
  */
 
 export { buildCategory } from './buildCategory';
+export { buildDeletedCategory } from './buildDeletedCategory';
 export { buildPrompt } from './buildPrompt';

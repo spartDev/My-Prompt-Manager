@@ -112,6 +112,16 @@ const expectNeverOnTheDocument = (keyboard: KeyboardAtCommits): void => {
   expect(keyboard.onDocument()).toEqual([]);
 };
 
+/**
+ * Waits for the Category sheet that Escape closed to leave: it unmounts MOTION.categorySheetOut (280 ms) after
+ * it closes, 274 to 283 ms into this wait at loads of 38 to 41 on 10 cores. A worker stopped for a second
+ * across the exit wakes with the exit's timer and Testing Library's default 1 s both due: Node runs them
+ * together, and the wait gives up before React draws the exit (My-Prompt-Manager-v8md). 3 s, as
+ * waitForSheetToLeave in App.whatsNew.test.tsx, still fails a sheet that never leaves before Vitest's 5 s
+ */
+const waitForSheetToLeave = (): Promise<void> =>
+  waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); }, { timeout: 3000 });
+
 const renderApp = async (keyboard: KeyboardAtCommits): Promise<void> => {
   render(keyboard.wrap(<App />));
   await screen.findByRole('heading', { name: /my prompt manager/i });
@@ -414,7 +424,7 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
 
       await user.keyboard('{Escape}');
 
-      await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+      await waitForSheetToLeave();
       expect(screen.getByRole('button', { name: 'Edit category Writing' })).toHaveFocus();
     });
 
@@ -461,7 +471,7 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
 
       await user.keyboard('{Escape}');
 
-      await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+      await waitForSheetToLeave();
       await waitFor(() => { expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus(); });
     });
 
@@ -480,6 +490,12 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       const continueButton = within(warning).getByRole('button', { name: 'Continue' });
       await waitFor(() => { expect(continueButton).toHaveFocus(); });
       expect(undo).toBeInTheDocument();
+      // Create's action drawn to its end before the next user-event call ("Time and load" in docs/TESTING.md).
+      // Measured in v8md's second review: 4.0 to 8.2 ms at loads of 16 to 20 on 10 cores, "Creating..." already
+      // gone when the wait began; 52.5 to 58.8 ms with the render of that end held (10 yields of 3 ms). React
+      // draws it in slices, and a process stopped for a second inside one wakes with the default 1 s due, run
+      // before React's next slice. 3 s, as waitForSheetToLeave
+      await waitFor(() => { expect(screen.queryByRole('button', { name: 'Creating...' })).not.toBeInTheDocument(); }, { timeout: 3000 });
       const restore = nextRestore();
 
       await clickUndo(user, undo, keyboard);

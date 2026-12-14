@@ -174,14 +174,68 @@ const categoryWithId = (entries: readonly unknown[], id: string): PlacedCategory
   placedAt(entries, entries.findIndex(entry => isCategory(entry) && entry.id === id));
 
 /**
- * The stored Category with this name ignoring case (Category names are unique ignoring case), the
- * one at `except` aside. Only Categories are compared: an entry that is not one has no name to take.
+ * The stored Categories with this name ignoring case, in their stored order, the one at `except` aside.
+ * Only Categories are compared: an entry that is not one has no name to take. Category names are unique
+ * ignoring case, but for a pair an earlier Release left, which the upgrade pass keeps.
  */
-const categoryNamed = (entries: readonly unknown[], name: string, except?: number): PlacedCategory | undefined => {
+const categoriesNamed = (entries: readonly unknown[], name: string, except?: number): PlacedCategory[] => {
   const key = name.toLowerCase();
-  return placedAt(entries, entries.findIndex((entry, index) =>
-    index !== except && isCategory(entry) && entry.name.toLowerCase() === key
-  ));
+  return entries.flatMap((entry, index) =>
+    index !== except && isCategory(entry) && entry.name.toLowerCase() === key ? [{ index, category: entry }] : []
+  );
+};
+
+/** The first stored Category with this name ignoring case, the one at `except` aside (categoriesNamed). */
+const categoryNamed = (entries: readonly unknown[], name: string, except?: number): PlacedCategory | undefined =>
+  categoriesNamed(entries, name, except)[0];
+
+/**
+ * The only place a DeletedCategory is made, and deleteCategory the only caller: restoreCategory gives back
+ * the name it carries past refusals Admission makes on every other route, so no other code may make one
+ * (My-Prompt-Manager-uqrd).
+ */
+const mintDeleted = (fields: {
+  category: Category;
+  index: number;
+  movedPrompts: DeletedCategory['movedPrompts'];
+  namesakes: DeletedCategory['namesakes'];
+}): DeletedCategory => fields as unknown as DeletedCategory;
+
+/**
+ * Where the Undo of a deletion (restoreCategory) gives back the Category when other stored Categories hold
+ * `name`, the name it comes back under, ignoring case. Each holder must be as it was at the deletion: one of
+ * its namesakes, under the very name it had then. The Undo then does with them what the upgrade pass would
+ * have done in the Library as it was before the deletion (planCategoryMerge, My-Prompt-Manager-7aim), but
+ * for the tie-break below. It reads only the Categories in the Library at the Undo, so a namesake deleted
+ * since, from another window, is not counted (drafts and DRAFTS beside a deleted Drafts and U+200B, drafts
+ * deleted since: the Prompts go into DRAFTS, where the pass would have put them into drafts).
+ *
+ * - None holds it, or one bears the deleted Category's stored name, ignoring case, a pair an earlier Release
+ *   left ("" and "", Work and work), which the pass keeps: undefined, the Category comes back as it was. One
+ *   whose own name is the one to clean (Work and U+200B beside Work) does not hold it: the Library comes back
+ *   as it was, and the pass merges the two as it would have.
+ * - Ones whose names its own, cleaned, meets (drafts, the deleted one being Drafts and U+200B, which a hand
+ *   edit can leave), into which the pass would merge it: the one its Prompts go into, spelled as `name`,
+ *   else the first. Where the pass keeps the first of the two in the stored order, the deleted one included,
+ *   the Undo keeps the one in the Library, as the user has had it since.
+ * - One that is not as it was took the name since the deletion: a Category made or renamed since, or a
+ *   namesake renamed since, from another window or by a Backup restore that names it by id (work renamed
+ *   Work, beside a deleted Work). Refused, as the Library as it was held no Category of that very name
+ *   beside it: the Undo puts no Category beside one that took its name, and no Prompt into it.
+ */
+const undoneInto = (entries: readonly unknown[], deleted: DeletedCategory, name: string): Category | undefined => {
+  const holders = categoriesNamed(entries, name);
+  const asTheyWere = holders.filter(({ category }) =>
+    deleted.namesakes.some(namesake => namesake.id === category.id && namesake.name === category.name)
+  );
+  if (asTheyWere.length < holders.length) {
+    throw refusal(`Category with name "${name}" already exists`);
+  }
+  const storedName = deleted.category.name.toLowerCase();
+  if (holders.length === 0 || asTheyWere.some(({ category }) => category.name.toLowerCase() === storedName)) {
+    return undefined;
+  }
+  return (asTheyWere.find(({ category }) => category.name === name) ?? asTheyWere[0]).category;
 };
 
 /** The stored entries with the Category at `index` replaced, every other entry as it is and in its place. */
@@ -817,13 +871,20 @@ export class StorageManager {
         // That Category alone: every other stored entry stays, an entry that carries the same id included
         const filteredCategories = storedCategories.filter((_, at) => at !== index);
 
+        // The other Categories that hold the name the Undo gives back, ignoring case, under the names they
+        // have now (undoneInto)
+        const readmitted = readmitCategoryName(categoryToDelete.name);
+        const namesakes = readmitted.ok
+          ? categoriesNamed(storedCategories, readmitted.text, index).map(({ category }) => ({ id: category.id, name: category.name }))
+          : [];
+
         return await this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
           const prompts = await this.getPrompts();
           const inCategory = prompts.filter(p => p.category === categoryToDelete.name);
 
           if (inCategory.length === 0) {
             await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, filteredCategories);
-            return { category: categoryToDelete, index, movedPrompts: [] };
+            return mintDeleted({ category: categoryToDelete, index, movedPrompts: [], namesakes });
           }
 
           const updatedPrompts = this.moveCategoryPrompts(prompts, categoryToDelete.name, DEFAULT_CATEGORY);
@@ -832,11 +893,12 @@ export class StorageManager {
           // Update both categories and prompts atomically with both locks held
           await this.writeCategoriesAndPrompts(filteredCategories, updatedPrompts);
 
-          return {
+          return mintDeleted({
             category: categoryToDelete,
             index,
-            movedPrompts: inCategory.map(p => ({ id: p.id, updatedAt: p.updatedAt, movedAt: movedAt.get(p.id) ?? p.updatedAt }))
-          };
+            movedPrompts: inCategory.map(p => ({ id: p.id, updatedAt: p.updatedAt, movedAt: movedAt.get(p.id) ?? p.updatedAt })),
+            namesakes
+          });
         });
       } catch (error) {
         throw this.handleStorageError(error);
@@ -850,9 +912,16 @@ export class StorageManager {
    * Admission, so the name is admitted again, as the upgrade pass admits a stored name
    * (readmitCategoryName): one over the limit, or one stored as "", which a hand edit or an earlier
    * Release can leave, comes back as it was (My-Prompt-Manager-1d9p); one that cleaning empties is
-   * refused, its Prompts staying in the default Category. The name is also refused if another
-   * Category holds it, ignoring case. A Prompt not edited since the move gets back its last edit from
-   * before the move.
+   * refused, its Prompts staying in the default Category. A Prompt not edited since the move gets back
+   * its last edit from before the move.
+   *
+   * Where other Categories hold the name, ignoring case, each as it was at the deletion, the Undo does
+   * what the upgrade pass would have done with them in the Library as it was before the deletion, but for
+   * a tie-break (undoneInto, My-Prompt-Manager-7aim): the Category comes back beside a pair it made with
+   * one of them, or its Prompts go into the one that holds the name, which the Undo resolves to, and the
+   * Category does not come back. A name taken since the deletion, by a Category made or renamed since, the
+   * deleted one's own pair included, is refused. Only the Categories in the Library at the Undo count: a
+   * namesake deleted since, from another window, does not.
    */
   restoreCategory(deleted: DeletedCategory): Promise<Category> {
     // CATEGORIES before PROMPTS (lock order)
@@ -868,13 +937,15 @@ export class StorageManager {
         if (categoryWithId(storedCategories, deleted.category.id)) {
           throw refusal(`Category "${name}" is already in the Library`);
         }
-        if (categoryNamed(storedCategories, name)) {
-          throw refusal(`Category with name "${name}" already exists`);
-        }
 
-        const restored: Category = { ...deleted.category, name };
+        // The Category the Prompts go back to: the deleted one, put back at its place, or, merged, the one
+        // that holds its name, the Categories staying as they are
+        const into = undoneInto(storedCategories, deleted, name);
+        const back: Category = into ?? { ...deleted.category, name };
         const updatedCategories = [...storedCategories];
-        updatedCategories.splice(Math.min(deleted.index, updatedCategories.length), 0, restored);
+        if (into === undefined) {
+          updatedCategories.splice(Math.min(deleted.index, updatedCategories.length), 0, back);
+        }
 
         const moved = new Map(deleted.movedPrompts.map(m => [m.id, m]));
         const prompts = await this.getPrompts();
@@ -886,8 +957,8 @@ export class StorageManager {
           }
           returned += 1;
           return prompt.updatedAt === move.movedAt
-            ? returnPrompt(prompt, name, move.updatedAt)
-            : repointPrompt(prompt, name);
+            ? returnPrompt(prompt, back.name, move.updatedAt)
+            : repointPrompt(prompt, back.name);
         });
 
         // Not checked against the quota: the Undo adds back what the deletion freed moments before (more
@@ -895,14 +966,17 @@ export class StorageManager {
         // window: the Undo puts back only the Prompts still in the default Category, so what the deletion
         // added to one moved elsewhere or deleted stays, and gives an edited one back its Category name but
         // not its time (repointPrompt), so what the deletion's time added to it stays), and a refusal would
-        // lose the Category: past 98% creating it is refused, so no Prompt could go back to it
-        // (docs/SERVICES_AND_HOOKS.md, quota)
+        // lose the Category: past 98% creating it is refused, so no Prompt could go back to it. Merged, it
+        // puts back no Category, and each Prompt takes the name of the Category that holds the deleted
+        // one's, cleaned, ignoring case: fewer bytes than the deleted name, which cleaning shortened, but
+        // where the two differ in case by a letter Chrome writes in more bytes, as the Kelvin sign (3 bytes)
+        // for k (docs/SERVICES_AND_HOOKS.md, quota)
         if (returned === 0) {
           await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
         } else {
           await this.writeCategoriesAndPrompts(updatedCategories, updatedPrompts);
         }
-        return restored;
+        return back;
       } catch (error) {
         throw this.handleStorageError(error);
       }

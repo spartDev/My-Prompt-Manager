@@ -7,8 +7,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const SCRIPT = path.resolve(__dirname, '..', 'ci-failed-log.sh');
 
-/** macOS's own bash is 3.2, the oldest the script must run under; elsewhere the bash on PATH. */
-const BASH = process.platform === 'darwin' && existsSync('/bin/bash') ? '/bin/bash' : 'bash';
+/**
+ * macOS's own bash is 3.2, the oldest the script must run under; elsewhere the bash on PATH. CI_FAILED_LOG_BASH names
+ * another, a bash 5 for instance: `CI_FAILED_LOG_BASH=/opt/homebrew/bin/bash npx vitest run scripts/__tests__/ci-failed-log.test.ts`.
+ */
+const BASH = process.env.CI_FAILED_LOG_BASH || (process.platform === 'darwin' && existsSync('/bin/bash') ? '/bin/bash' : 'bash');
 
 /**
  * A run of the script starts bash, jq, awk and the fake gh, itself bash, find and jq, once per call: a test took 0.4 to
@@ -658,6 +661,77 @@ esac
       expect(result.status).toBe(1);
     });
 
+    it('tells two workflows of the same name apart by their ids: the failed checks of each are shown, the older run of one left out', () => {
+      // Shaped as PR #799's rollup and the runs of its head dcaef27 (2026-12-14): a check names its workflow by name
+      // only; the runs of the commit name it by id as well. Workflows 111 and 222 are both named CI.
+      const CI = { workflowName: 'CI' };
+      fakeGh({
+        pr: {
+          headRefOid: 'abc1234def',
+          statusCheckRollup: [
+            job(5, 50, 'build', 'FAILURE', '2026-12-07T14:00:00Z', CI),
+            job(10, 1, 'build', 'FAILURE', '2026-12-07T14:10:00Z', CI),
+            job(20, 2, 'build', 'SUCCESS', '2026-12-07T14:20:00Z', CI),
+            job(20, 3, 'lint', 'FAILURE', '2026-12-07T14:21:00Z', CI),
+          ],
+        },
+        runs: [
+          { databaseId: 20, attempt: 1, workflowDatabaseId: 222, workflowName: 'CI', status: 'completed', conclusion: 'failure', url: `${REPO}/actions/runs/20` },
+          { databaseId: 10, attempt: 1, workflowDatabaseId: 111, workflowName: 'CI', status: 'completed', conclusion: 'failure', url: `${REPO}/actions/runs/10` },
+          { databaseId: 5, attempt: 1, workflowDatabaseId: 111, workflowName: 'CI', status: 'completed', conclusion: 'failure', url: `${REPO}/actions/runs/5` },
+        ],
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe(
+        [
+          'PR #1 at abc1234: 2 of 3 checks failed.',
+          '',
+          '== build',
+          `Its log could not be read: ${REPO}/actions/runs/10/job/1`,
+          '',
+          '== lint',
+          `Its log could not be read: ${REPO}/actions/runs/20/job/3`,
+          '',
+        ].join('\n')
+      );
+      expect(result.status).toBe(1);
+    });
+
+    it("leaves out a run older than the 100 the runs of the commit list, when a listed run bears its workflow's name", () => {
+      // gh run list gives the latest runs first: run 5 of CI is past its --limit, run 10 of CI is listed.
+      const CI = { workflowName: 'CI' };
+      fakeGh({
+        pr: { headRefOid: 'abc1234def', statusCheckRollup: [job(5, 50, 'build', 'FAILURE', '2026-12-07T14:00:00Z', CI), job(10, 1, 'build', 'SUCCESS', '2026-12-07T14:10:00Z', CI)] },
+        runs: [{ databaseId: 10, attempt: 1, workflowDatabaseId: 111, workflowName: 'CI', status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/10` }],
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe('PR #1 at abc1234: all 1 checks passed.\n');
+      expect(result.status).toBe(0);
+    });
+
+    it("keeps a run left out of the runs of the commit when no listed run bears its workflow's name, its workflow told apart by name", () => {
+      // Run 90 of CodeQL is past the list's --limit; run 10 of Pull Request Checks is listed.
+      fakeGh({
+        pr: {
+          headRefOid: 'abc1234def',
+          statusCheckRollup: [
+            job(90, 9, 'Analyze (actions)', 'FAILURE', '2026-12-07T14:00:00Z', { workflowName: 'CodeQL' }),
+            job(10, 1, 'build', 'SUCCESS', '2026-12-07T14:10:00Z'),
+          ],
+        },
+        runs: [{ databaseId: 10, attempt: 1, workflowDatabaseId: 179246935, workflowName: 'Pull Request Checks', status: 'completed', conclusion: 'success', url: `${REPO}/actions/runs/10` }],
+      });
+
+      const result = run(['1']);
+
+      expect(result.stdout).toBe(['PR #1 at abc1234: 1 of 2 checks failed.', '', '== Analyze (actions)', `Its log could not be read: ${REPO}/actions/runs/90/job/9`, ''].join('\n'));
+      expect(result.status).toBe(1);
+    });
+
     it('reads the latest attempt of a job re-run in the same run', () => {
       fakeGh({
         pr: {
@@ -997,8 +1071,96 @@ esac
         expect(result.stdout).toBe(line('Test (24)', 'Build'));
       });
 
+      it('takes values in parentheses, then " / " and a job, after the name of a job with a matrix that calls a workflow', () => {
+        const result = goingOn(
+          `jobs:
+  call:
+    name: Call
+    strategy:
+      matrix:
+        n: [1]
+    uses: ./.github/workflows/inner.yml
+  after:
+    name: After
+    needs: call
+`,
+          ['Call (1) / inner'],
+          'Call (1) / inner'
+        );
+
+        expect(result.stdout).toBe(line('Call (1) / inner', 'After'));
+      });
+
+      it('reads each escape of a double-quoted name as YAML does: a surrogate pair as one character, a lone surrogate as U+FFFD, a control character as a space, an escaped tab or space as a space', () => {
+        const accent = 'Caf\u00e9 A\u{1F680} \u00a0"\\/ \u2028\u2029 \u2705 \u{1F680}\u{1F680}\u{1F680} Deploy';
+        const result = goingOn(
+          `jobs:
+  accent:
+    name: "Caf\\u00e9 \\x41\\U0001F680 \\_\\"\\\\\\/ \\L\\P \\u2705 \\uD83D\\uDE80\\U0000D83D\\uDE80\\uD83D\\U0000DE80 Deploy"
+  ring:
+    name: "Ring\\a\\e]0;owned\\x07\\u009b\\N\\0\\t\\n\\r\\b\\f\\v\\\t\\ end"
+  lone:
+    name: "Lone \\uDE80 \\uD83DA \\uDE80\\uDC00 \\uD83D\\x41\\uDE80 \\uD83D\\u0041 \\uD83D\\U00000041"
+`,
+          [accent],
+          accent
+        );
+
+        expect(result.stdout).toBe(line(accent, 'Ring  ]0;owned            end, Lone \ufffd \ufffdA \ufffd\ufffd \ufffdA\ufffd \ufffdA \ufffdA'));
+      });
+
+      it('reads a workflow file whose lines end in CRLF', () => {
+        const result = goingOn('jobs:\r\n  build:\r\n    name: Build\r\n  test:\r\n    name: "Test"\r\n    needs: build\r\n', ['Build'], 'Build');
+
+        expect(result.stdout).toBe(line('Build', 'Test'));
+      });
+
+      it('names by its id a job whose name it does not read, a block scalar, a name over several lines, a flow mapping, or that has none', () => {
+        const result = goingOn(
+          `jobs:
+  folded:
+    name: >-
+      Folded
+      name
+  literal:
+    name: |
+      Literal
+  plain:
+    name: Plain
+      continued
+  quoted:
+    name: "Quoted
+      over two lines"
+  nextline:
+    name:
+      On the next line
+  commented:
+    name: # a comment, so no name
+  hashblock:
+    name: |
+      # not a comment in a block scalar
+  hashfolded:
+    name: >
+      # not a comment in a folded block scalar
+  hashquote:
+    name: "Quoted
+      # not a comment in quotes"
+  flow: { name: Flow, runs-on: ubuntu-latest }
+  flowlines: {
+    name: Flow lines,
+    runs-on: ubuntu-latest }
+  done:
+    name: Done
+`,
+          ['Done'],
+          'Done'
+        );
+
+        expect(result.stdout).toBe(line('Done', 'folded, literal, plain, quoted, nextline, commented, hashblock, hashfolded, hashquote, flow, flowlines'));
+      });
+
       it('takes the other characters of a name with an expression as they are, none of them a wildcard', () => {
-        // Bash 4.1 and later read @( ) in a [[ ]] pattern as extglob, whatever the shell's options.
+        // Bash reads @( ) in a [[ ]] pattern as extglob, extglob on or off: 5.3 does, and so does macOS's 3.2.57.
         const lint = 'Lint [ubuntu] *? \\ @(all)';
         const result = goingOn(
           `jobs:

@@ -16,6 +16,15 @@ const TABS: Array<{ section: Section; label: string; icon: FC<{ className?: stri
 /** The Sections in the order of the tab bar, left to right */
 export const SECTION_ORDER: readonly Section[] = TABS.map(({ section }) => section);
 
+/**
+ * The active tab's mark in forced colors (My-Prompt-Manager-8r1d), which force its fill to Canvas as the
+ * others': a 3px bar in Highlight under its label, 16px in from each side. Not a Highlight fill: Chrome
+ * draws a Canvas backplate behind text there, on which a HighlightText label vanishes, and the tab's ring
+ * with the keyboard, in Highlight too, would merge into it
+ */
+const ACTIVE_TAB_FORCED_COLORS_MARK =
+  "forced-colors:relative forced-colors:after:absolute forced-colors:after:inset-x-4 forced-colors:after:bottom-0.5 forced-colors:after:h-[3px] forced-colors:after:rounded-full forced-colors:after:bg-[Highlight] forced-colors:after:content-['']";
+
 export interface TabBarProps {
   activeSection: Section;
   /** Fired on every tab press, including the already active tab (used for scroll-to-top). */
@@ -81,7 +90,7 @@ const TabBar: FC<TabBarProps> = ({ activeSection, onSelect, inert = false, focus
               onKeyDown={(e) => { handleKeyDown(e, index); }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 isActive
-                  ? 'bg-accent-selected text-accent-strong'
+                  ? `bg-accent-selected text-accent-strong ${ACTIVE_TAB_FORCED_COLORS_MARK}`
                   : 'text-tertiary hover:text-primary'
               }`}
             >

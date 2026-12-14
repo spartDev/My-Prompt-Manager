@@ -23,6 +23,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
+import { buildDeletedCategory } from '../../test/builders';
 import { getMockStorageManager } from '../../test/mocks';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
@@ -171,7 +172,7 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
       await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
       // The deletion itself goes through; the read of the Prompts after it fails
       const storageManager = getMockStorageManager();
-      vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce({ category: work, index: 1, movedPrompts: [] });
+      vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce(buildDeletedCategory(work));
       storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
       await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
       const tryAgain = await screen.findByRole('button', { name: 'Try again' });
@@ -202,7 +203,7 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
     await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
     // The deletion itself goes through; the read of the Prompts after it fails
     const storageManager = getMockStorageManager();
-    vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce({ category: work, index: 1, movedPrompts: [] });
+    vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce(buildDeletedCategory(work));
     storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
     await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
 
@@ -227,7 +228,7 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
       await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
       // The deletion itself goes through; the read of the Prompts after it fails
       const storageManager = getMockStorageManager();
-      vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce({ category: work, index: 1, movedPrompts: [] });
+      vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce(buildDeletedCategory(work));
       storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
       const del = within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' });
       act(() => { del.focus(); });
@@ -593,7 +594,7 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
         await user.click(screen.getByRole('tab', { name: 'Categories' }));
         await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
         const storageManager = getMockStorageManager();
-        vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce({ category: work, index: 1, movedPrompts: [] });
+        vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce(buildDeletedCategory(work));
         storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable again'));
         await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
 

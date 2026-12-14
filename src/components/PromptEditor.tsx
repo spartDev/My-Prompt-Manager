@@ -92,7 +92,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
   });
 
   // Save keeps the keyboard while the save runs: the Loading State of docs/DESIGN_GUIDELINES.md, a
-  // failure held RETRY_FAILURE_HOLD_MS from the press (useBusyButton), as in the Category sheet
+  // failure held RETRY_FAILURE_HOLD_MS from the start of the write (useBusyButton): the press, or the
+  // creation of the new Category the save waited for. As in the Category sheet
   const { run: runSave } = useBusyButton();
 
   // The outcome of the create a new-Category row runs, which a save started meanwhile waits for
@@ -140,17 +141,18 @@ const PromptEditor: FC<PromptEditorProps> = ({
         }
       }
 
-      // A new Category the row was creating at the press: the save waits for it, then writes it, the
-      // chip that row chooses, so the chip chosen is always the Category written. Refused, the save
+      // A new Category the row was creating at the press: the save waits for it, then writes the chip
+      // the chips chose as it was created, the Category created or the chip the user picked meanwhile
+      // (My-Prompt-Manager-n0fr), so the chip chosen is always the Category written. Refused, the save
       // stops before any write, as a refusal does: the reason shows in the row, then the idle Save
       const running = rowCreate.current;
       if (running !== null) {
-        const created = await running;
-        if (created === null) {
+        const chosen = await running;
+        if (chosen === null) {
           Logger.warn('Save stopped: the new Category it waited for was not created', { component: 'PromptEditor', mode: isEdit ? 'edit' : mode });
           return null;
         }
-        data = { ...data, category: created.name };
+        data = { ...data, category: chosen.name };
       }
 
       if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
