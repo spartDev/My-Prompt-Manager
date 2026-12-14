@@ -56,8 +56,8 @@ const filesIn = (folder: string): string[] =>
 
 /**
  * The agent docs cite source files by path instead of copying the code (My-Prompt-Manager-uxu.3,
- * xds.4). A path that no longer exists sends an agent nowhere, so every src/, tests/, .claude/ or
- * .github/ path cited by a routing file, or by a doc a routing file routes to, must exist. The list of
+ * xds.4). A path that no longer exists sends an agent nowhere, so every src/, tests/, scripts/, .claude/
+ * or .github/ path cited by a routing file, or by a doc a routing file routes to, must exist. The list of
  * docs is read from the routing files themselves (My-Prompt-Manager-zgcb): a new route is checked with
  * no edit here. The routed docs are the docs/ paths the routing files name, the other .md files they
  * name by a path from the root or, outside the skills, alone at the root (CONTEXT.md), and the files
@@ -275,15 +275,24 @@ const DOCS = docsToCheck(ROUTED_DOCS);
 /**
  * src/services/storage.ts, ../tests/e2e/pages/ (a link from docs/), src/hooks/useNow.ts:10 (the line
  * is dropped), .claude/skills/design-system/SKILL.md, .github/workflows/release.yml,
+ * scripts/pr-review.sh of `scripts/pr-review.sh reply` (a command: its arguments are dropped),
  * src/sidepanel.html of chrome-extension://${extensionId}/src/sidepanel.html,
  * tests/e2e/codex-repro-<id>.spec.ts (a <placeholder> segment is kept, so that isPlaceholder sees
- * it); not a folder of another name that ends in src, such as foo/src/, nor the .claude/ of ~/,
- * $HOME/, ${HOME}/ or "$HOME"/, which is not the repository's
+ * it); not a folder of another name that ends in src or scripts, such as foo/src/ or the
+ * .claude/skills/dev-workflow/scripts/ of a skill, cited whole from .claude/, nor the .claude/ of ~/,
+ * $HOME/, ${HOME}/ or "$HOME"/, which is not the repository's. Every one is from the repository root,
+ * in a skill too: its scripts/launch.sh, or ./scripts/launch.sh, is the root's scripts/, so a skill
+ * names a script of its own folder by its whole path (My-Prompt-Manager-y5gg).
  */
-const CITED_PATH = new RegExp(String.raw`${FROM_ROOT}(?:src|tests|\.claude|\.github)/(?:[\w./-]|${SLOT})*(?:[\w/]|${SLOT})`, 'g');
+const CITED_PATH = new RegExp(String.raw`${FROM_ROOT}(?:src|tests|scripts|\.claude|\.github)/(?:[\w./-]|${SLOT})*(?:[\w/]|${SLOT})`, 'g');
 
 function citedPaths(markdown: string): string[] {
   return [...new Set(markdown.match(CITED_PATH) ?? [])];
+}
+
+/** The paths a doc cites that the repository does not have, from the root; a placeholder is skipped */
+function missingPathsOf(markdown: string): string[] {
+  return citedPaths(markdown).filter((file) => !isPlaceholder(file) && !inRepository(file));
 }
 
 describe('Paths cited by the agent docs', () => {
@@ -378,12 +387,12 @@ describe('Paths cited by the agent docs', () => {
   });
 
   it('reads only the docs/ routes of a fenced code block, skips a placeholder, and still cites the paths of the block', () => {
-    const skill = ['Write docs/plans/<ticket>-plan.md and <ticket>-notes.md.', '```bash', 'cat ./CHANGELOG.md docs/TESTING.md src/x.ts > notes.md', '````', '  ~~~', '  less ./TODO.md', '  ~~~'].join('\n');
+    const skill = ['Write docs/plans/<ticket>-plan.md and <ticket>-notes.md.', '```bash', 'cat ./CHANGELOG.md docs/TESTING.md src/x.ts > notes.md', 'bash scripts/x.sh', '````', '  ~~~', '  less ./TODO.md', '  ~~~'].join('\n');
 
     expect(skillDocsOf('.claude/skills/release', skill)).toEqual([]);
     expect(rootDocsOf(skill)).toEqual([]);
     expect(routesOf(skill)).toEqual(['docs/TESTING.md']);
-    expect(citedPaths(skill)).toEqual(['src/x.ts']);
+    expect(citedPaths(skill)).toEqual(['src/x.ts', 'scripts/x.sh']);
   });
 
   it('tells an HTML tag from a placeholder by its name, wherever it is glued', () => {
@@ -391,6 +400,8 @@ describe('Paths cited by the agent docs', () => {
 
     expect(routesOf('| docs/TESTING.md<br>docs/COMPONENTS.md |')).toEqual(['docs/TESTING.md', 'docs/COMPONENTS.md']);
     expect(citedPaths('src/a.ts<br>src/b.ts<sup>1</sup>')).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(citedPaths('scripts/a.sh<br>scripts/b.mjs<kbd>, scripts/<name>.mjs')).toEqual(['scripts/a.sh', 'scripts/b.mjs', 'scripts/<name>.mjs']);
+    expect(isPlaceholder('scripts/<name>.mjs')).toBe(true);
     expect(rootDocsOf('See docs/TESTING.md<br>GONE.md, | x <br>NOTES.md |, README.md<br> and <ticket>-plan.md.')).toEqual([
       'docs/TESTING.md',
       'GONE.md',
@@ -409,27 +420,44 @@ describe('Paths cited by the agent docs', () => {
   });
 
   it('finds the paths a doc cites', () => {
-    const doc = 'See `src/services/storage.ts`, [the pages](../tests/e2e/pages/), src/hooks/useNow.ts:10, `.claude/skills/design-system/SKILL.md` and .github/workflows/release.yml; not vendor/.github/x.yml.';
+    const doc = 'See `src/services/storage.ts`, [the pages](../tests/e2e/pages/), src/hooks/useNow.ts:10, `.claude/skills/design-system/SKILL.md`, .github/workflows/release.yml, `scripts/pr-review.sh reply` and scripts/__tests__/; not vendor/.github/x.yml nor vendor/scripts/x.sh.';
 
     expect(citedPaths(doc)).toEqual([
       'src/services/storage.ts',
       'tests/e2e/pages/',
       'src/hooks/useNow.ts',
       '.claude/skills/design-system/SKILL.md',
-      '.github/workflows/release.yml'
+      '.github/workflows/release.yml',
+      'scripts/pr-review.sh',
+      'scripts/__tests__/'
     ]);
   });
 
+  it("reads a scripts/ path from the root, a skill's too, and names each one the repository does not have", () => {
+    const skill = 'Run `scripts/pr-review.sh reply`, then scripts/launch-claims.sh and ./scripts/launch.sh; the claims are in .claude/skills/parallel-claude/scripts/launch-claims.sh, the tests in scripts/__tests__/, and scripts/gone.mjs is gone.';
+
+    expect(citedPaths(skill)).toEqual([
+      'scripts/pr-review.sh',
+      'scripts/launch-claims.sh',
+      'scripts/launch.sh',
+      '.claude/skills/parallel-claude/scripts/launch-claims.sh',
+      'scripts/__tests__/',
+      'scripts/gone.mjs'
+    ]);
+    expect(missingPathsOf(skill)).toEqual(['scripts/launch-claims.sh', 'scripts/launch.sh', 'scripts/gone.mjs']);
+  });
+
   it('reads no path under the home folder as the repository, and reads one after any other variable', () => {
-    const home = 'Not ~/.claude/settings.json, $HOME/.claude/rules, ${HOME}/.claude/rules, "$HOME"/.claude/rules, $HOME/.claude/notes.md nor $CLAUDE_CONFIG_DIR/notes.md.';
+    const home = 'Not ~/.claude/settings.json, $HOME/.claude/rules, ${HOME}/.claude/rules, "$HOME"/.claude/rules, $HOME/.claude/notes.md, ~/scripts/a.sh, $HOME/scripts/a.sh, ${HOME}/scripts/a.sh, "$HOME"/scripts/a.sh nor $CLAUDE_CONFIG_DIR/notes.md.';
 
     expect(citedPaths(home)).toEqual([]);
     expect(rootDocsOf(home)).toEqual([]);
     expect(routesOf('Not ${HOME}/docs/TESTING.md nor "$HOME"/docs/TESTING.md.')).toEqual([]);
-    expect(citedPaths('Open chrome-extension://${extensionId}/src/sidepanel.html, ${ROOT}/src/gone.ts and "$ROOT"/tests/gone.ts.')).toEqual([
+    expect(citedPaths('Open chrome-extension://${extensionId}/src/sidepanel.html, ${ROOT}/src/gone.ts, "$ROOT"/tests/gone.ts and ${ROOT}/scripts/gone.sh.')).toEqual([
       'src/sidepanel.html',
       'src/gone.ts',
-      'tests/gone.ts'
+      'tests/gone.ts',
+      'scripts/gone.sh'
     ]);
     expect(routesOf('Read ${ROOT}/docs/GONE.md.')).toEqual(['docs/GONE.md']);
   });
@@ -505,9 +533,7 @@ describe('Paths cited by the agent docs', () => {
     expect(citedPaths(read(doc)).length).toBeGreaterThan(0);
   });
 
-  it.each(DOCS)('every src/, tests/, .claude/ and .github/ path in %s exists', (doc) => {
-    const cited = citedPaths(read(doc)).filter((file) => !isPlaceholder(file));
-
-    expect(cited.filter((file) => !inRepository(file))).toEqual([]);
+  it.each(DOCS)('every src/, tests/, scripts/, .claude/ and .github/ path in %s exists', (doc) => {
+    expect(missingPathsOf(read(doc))).toEqual([]);
   });
 });
