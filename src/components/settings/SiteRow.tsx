@@ -20,6 +20,10 @@ interface SiteRowProps {
   onRemove?: (hostname: string) => Promise<void> | void;
   onExport?: (hostname: string) => Promise<void> | void;
   exporting?: boolean;
+  /**
+   * The change of this site's switch is saving: the switch is busy, keeping the keyboard, and the
+   * menu's actions wait (My-Prompt-Manager-6bvn). The other rows stay free
+   */
   saving?: boolean;
   /** The ref of the switch: a custom site just added takes the keyboard there */
   switchRef?: Ref<HTMLButtonElement>;
@@ -143,7 +147,7 @@ const SiteRow: FC<SiteRowProps> = ({
             ref={switchRef}
             checked={isEnabled}
             onChange={(checked) => { void onToggle(hostname, checked); }}
-            disabled={saving}
+            busy={saving}
             labelledBy={labelId}
           />
         </div>

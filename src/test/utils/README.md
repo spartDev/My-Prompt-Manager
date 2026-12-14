@@ -305,6 +305,8 @@ This makes it ideal for unit tests where performance matters.
 
 `onInert()` lists apart the commits that ended with the keyboard on an element inside an inert subtree (My-Prompt-Manager-dfai). Chrome takes the keyboard off such an element at its next rendering update, onto the body (the focus fixup rule of HTML); happy-dom leaves it on the element, so `onDocument()` does not see it. `App.editorWayBack.test.tsx` expects it empty too: the commit that closes the Prompt editor makes its sheet inert for the 340 ms of its exit, and a way back that waited for the sheet to leave would leave the keyboard on a control of that sheet meanwhile. `onDocument()` leaves it out because a dialog that opens makes what lies beneath it inert a commit before its passive effect moves the keyboard in, and after a press that effect runs before Chrome's next rendering update.
 
+`onDisabled()` lists apart, by the same rule, the commits that ended with the keyboard on a disabled element (`:disabled`): Chrome takes the keyboard off it onto the body at its next rendering update, where happy-dom leaves it on the element. `SettingsView.test.tsx` expects it empty as Space toggles a switch of AI sites or Debug mode's: they were `disabled` while any change of the Site settings saved, and the keyboard fell to the document in Chrome (My-Prompt-Manager-6bvn).
+
 ## See Also
 
 - [Testing Guide](../../../docs/TESTING.md)

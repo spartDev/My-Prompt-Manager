@@ -159,7 +159,11 @@ interface SiteIntegrationSectionProps {
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
   interfaceMode?: 'popup' | 'sidepanel';
-  saving?: boolean;
+  /**
+   * The hostnames whose switch's change is saving (SettingsView): each of those switches waits, keeping
+   * the keyboard, while the others stay free (My-Prompt-Manager-6bvn)
+   */
+  savingSites?: ReadonlySet<string>;
   onShowToast?: ShowToast;
 }
 
@@ -189,7 +193,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   onRemoveCustomSite,
   onAddCustomSite,
   interfaceMode = 'popup',
-  saving = false,
+  savingSites,
   onShowToast,
 }) => {
   // Consolidated state management
@@ -518,7 +522,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           siteConfigs={siteConfigs}
           enabledPlatforms={enabledPlatforms}
           onSiteToggle={onSiteToggle}
-          saving={saving}
+          savingSites={savingSites}
           placementRepairs={placementRepairs}
           onPlaceIcon={(hostname) => { void placeIcon(hostname); }}
           placeError={placeError}
@@ -530,7 +534,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           onRemoveCustomSite={onRemoveCustomSite}
           onExportCustomSite={handleExportCustomSite}
           exportingHostname={importState.exportingHostname}
-          saving={saving}
+          savingSites={savingSites}
           switchRefOf={switchRefOf}
         />
 

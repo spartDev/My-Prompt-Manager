@@ -1,10 +1,11 @@
-import type { FC, MouseEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
+import type { FC, MouseEvent, ReactNode } from 'react';
 import { memo } from 'react';
 
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import { encode } from '../services/promptEncoder';
 import type { PromptCardProps } from '../types/components';
 import { Logger, toError } from '../utils';
+import { ignoreRepeatedEnter } from '../utils/keyboard';
 import { extractVariables } from '../utils/promptVariables';
 import { highlightMatch } from '../utils/textHighlight';
 import { cutWithoutSplittingPairs } from '../utils/truncate';
@@ -39,19 +40,6 @@ const PREVIEW_MAX_LENGTH = 300;
 const isTooLargeToShare = (err: unknown): boolean => {
   const details: unknown = typeof err === 'object' && err !== null ? (err as { details?: unknown }).details : undefined;
   return typeof details === 'object' && details !== null && (details as { type?: unknown }).type === 'size_limit_exceeded';
-};
-
-/**
- * A held Enter presses Copy or Share once: its auto-repeats are ignored, and a new Enter, once the key
- * is let go, presses again. After the Welcome the Library gives Copy the keyboard while the Enter that
- * added the Packs can still be down, and its repeats would copy a Prompt unasked. Share keeps the
- * keyboard while it writes and is idle again as soon as the write works, so each repeat after that
- * shared again (My-Prompt-Manager-zowi). A Space acts as it is let go, so a held one acts once anyway
- */
-const ignoreEnterRepeat = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-  if (e.key === 'Enter' && e.repeat) {
-    e.preventDefault();
-  }
 };
 
 /** Bounded prefix of a Prompt's content for the card preview, with an ellipsis when cut. */
@@ -230,11 +218,15 @@ const PromptCard: FC<PromptCardProps> = ({
 
         {/* Copy Button. Its ring is focus-interactive's, drawn on :focus-visible only: after the Welcome
             the Library gives it the keyboard by script, and Chrome shows that ring after a key press,
-            not after a click, so a mouse user sees no ring appear */}
+            not after a click, so a mouse user sees no ring appear. A held Enter presses Copy or Share
+            once (ignoreRepeatedEnter): after the Welcome the Library gives Copy the keyboard while the
+            Enter that added the Packs can still be down, and its repeats would copy a Prompt unasked;
+            Share keeps the keyboard while it writes and is idle again as soon as the write works, so
+            each repeat after that shared again (My-Prompt-Manager-zowi) */}
         <button
           ref={copyButtonRef}
           onClick={handleCopyClick}
-          onKeyDown={ignoreEnterRepeat}
+          onKeyDown={ignoreRepeatedEnter}
           className="relative z-10 shrink-0 h-10 w-10 inline-flex items-center justify-center rounded-full bg-accent-subtle text-accent hover:bg-accent-selected transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           aria-label={`Copy content of ${prompt.title} to clipboard`}
           title="Copy to clipboard"
@@ -254,7 +246,7 @@ const PromptCard: FC<PromptCardProps> = ({
         <button
           type="button"
           onClick={handleShare}
-          onKeyDown={ignoreEnterRepeat}
+          onKeyDown={ignoreRepeatedEnter}
           aria-disabled={sharing ? true : undefined}
           className="relative z-10 shrink-0 h-10 w-10 inline-flex items-center justify-center rounded-full bg-subtle text-secondary hover:bg-muted transition-colors focus-interactive aria-disabled:cursor-wait aria-disabled:hover:bg-subtle"
           aria-label={sharing ? `Sharing ${prompt.title}...` : `Share ${prompt.title}`}

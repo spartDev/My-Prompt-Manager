@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
-import { ignoreHeldEnter, ignoreHeldEscape } from '../keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, ignoreRepeatedEnter } from '../keyboard';
 
 /** A key event as the browser sends it, on the target */
 const key = (target: HTMLElement, type: 'keydown' | 'keyup', init: KeyboardEventInit): KeyboardEvent => {
@@ -133,5 +133,25 @@ describe('ignoreHeldEscape', () => {
 
     expect([enter.defaultPrevented, escapeRepeat.defaultPrevented]).toEqual([false, false]);
     expect(heard).toHaveBeenCalledTimes(2);
+  });
+});
+
+// My-Prompt-Manager-6bvn: a Settings switch, busy but never disabled, keeps the keyboard; the repeats of
+// the Enter that toggled it would toggle it again each time its save ends
+describe('ignoreRepeatedEnter', () => {
+  it('prevents what a repeat of Enter would do, and nothing else: the first Enter, a repeat of another key, a fresh Enter', () => {
+    const target = document.createElement('button');
+    document.body.append(target);
+    target.addEventListener('keydown', ignoreRepeatedEnter);
+
+    expect(key(target, 'keydown', { key: 'Enter' }).defaultPrevented).toBe(false);
+    expect(key(target, 'keydown', { key: 'Enter', repeat: true }).defaultPrevented).toBe(true);
+    expect(key(target, 'keydown', { key: ' ', repeat: true }).defaultPrevented).toBe(false);
+    expect(key(target, 'keydown', { key: 'ArrowDown', repeat: true }).defaultPrevented).toBe(false);
+    // A fresh Enter after the key is let go
+    key(target, 'keyup', { key: 'Enter' });
+    expect(key(target, 'keydown', { key: 'Enter' }).defaultPrevented).toBe(false);
+
+    target.remove();
   });
 });

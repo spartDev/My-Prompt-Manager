@@ -12,6 +12,11 @@ import { Profiler, type ReactElement, type ReactNode } from 'react';
  * happy-dom leaves it on the element. The editor's controls are there for the 340 ms its sheet leaves.
  * A dialog that opens makes what lies beneath inert a commit before its passive effect moves the keyboard
  * in, which Chrome runs before its next rendering update after a press, so onDocument leaves it out.
+ *
+ * A disabled element with the keyboard is noted apart too, in onDisabled, by the same rule: Chrome takes
+ * the keyboard off it onto the body at its next rendering update, and happy-dom leaves it on the element.
+ * Settings' switches were disabled while a change saved, and Space on one left the keyboard on the
+ * document in Chrome (My-Prompt-Manager-6bvn).
  */
 export interface KeyboardAtCommits {
   /** The tree to watch, under the Profiler */
@@ -24,6 +29,8 @@ export interface KeyboardAtCommits {
   onDocument: () => string[];
   /** The commits since start() that ended with the keyboard on an element inside an inert subtree */
   onInert: () => string[];
+  /** The commits since start() that ended with the keyboard on a disabled element */
+  onDisabled: () => string[];
 }
 
 export const keyboardAtCommits = (): KeyboardAtCommits => {
@@ -31,6 +38,7 @@ export const keyboardAtCommits = (): KeyboardAtCommits => {
   let commits = 0;
   const onDocument: string[] = [];
   const onInert: string[] = [];
+  const onDisabled: string[] = [];
   const onRender = (): void => {
     if (!watching) { return; }
     commits += 1;
@@ -39,6 +47,8 @@ export const keyboardAtCommits = (): KeyboardAtCommits => {
       onDocument.push(`commit ${String(commits)}: ${active === null ? 'no element' : active === document.body ? 'the body' : `a removed <${active.tagName.toLowerCase()}>`}`);
     } else if (active.closest('[inert]') !== null) {
       onInert.push(`commit ${String(commits)}: an inert <${active.tagName.toLowerCase()}>`);
+    } else if (active.matches(':disabled')) {
+      onDisabled.push(`commit ${String(commits)}: a disabled <${active.tagName.toLowerCase()}>`);
     }
   };
   return {
@@ -46,6 +56,7 @@ export const keyboardAtCommits = (): KeyboardAtCommits => {
     start: () => { watching = true; },
     commits: () => commits,
     onDocument: () => [...onDocument],
-    onInert: () => [...onInert]
+    onInert: () => [...onInert],
+    onDisabled: () => [...onDisabled]
   };
 };

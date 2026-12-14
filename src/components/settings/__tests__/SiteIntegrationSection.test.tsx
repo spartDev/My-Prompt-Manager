@@ -28,7 +28,6 @@ const defaultProps = {
   onRemoveCustomSite: vi.fn(),
   onAddCustomSite: noopAsync,
   interfaceMode: 'popup' as const,
-  saving: false,
   onShowToast: vi.fn()
 };
 
@@ -46,6 +45,45 @@ describe('SiteIntegrationSection - AI sites group', () => {
     expect(screen.getByRole('region', { name: 'AI sites' })).toBeInTheDocument();
     expect(screen.getByText('claude.ai')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Claude.ai' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  // My-Prompt-Manager-6bvn: every switch was disabled while any change saved
+  it('makes only the switch of a site whose change saves wait, busy and never disabled, with its menu; the others stay free', async () => {
+    const siteConfigs = {
+      'claude.ai': { name: 'Claude.ai', icon: () => <span>Claude</span> },
+      'chatgpt.com': { name: 'ChatGPT', icon: () => <span>ChatGPT</span> }
+    };
+    const customSites: CustomSite[] = [
+      { hostname: 'custom.ai', displayName: 'Custom AI', enabled: true, dateAdded: 1 },
+      { hostname: 'other.ai', displayName: 'Other AI', enabled: true, dateAdded: 2 }
+    ];
+    render(
+      <SiteIntegrationSection
+        {...defaultProps}
+        siteConfigs={siteConfigs}
+        customSites={customSites}
+        savingSites={new Set(['claude.ai', 'custom.ai'])}
+      />
+    );
+
+    for (const name of ['Claude.ai', 'Custom AI']) {
+      const waiting = screen.getByRole('switch', { name });
+      expect(waiting, name).toBeEnabled();
+      expect(waiting, name).toHaveAttribute('aria-disabled', 'true');
+    }
+    for (const name of ['ChatGPT', 'Other AI']) {
+      const free = screen.getByRole('switch', { name });
+      expect(free, name).toBeEnabled();
+      expect(free, name).not.toHaveAttribute('aria-disabled');
+    }
+
+    // The menu of the site whose change saves waits with its switch; the other's is free
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'More actions for Custom AI' }));
+    expect(screen.getByRole('menuitem', { name: 'Remove' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'More actions for Other AI' }));
+    expect(screen.getByRole('menuitem', { name: 'Remove' })).toBeEnabled();
   });
 
   it('greys and dims the logo of a site that is off', () => {

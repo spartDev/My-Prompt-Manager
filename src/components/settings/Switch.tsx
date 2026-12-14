@@ -1,9 +1,15 @@
 import type { FC, Ref } from 'react';
 
+import { ignoreRepeatedEnter } from '../../utils/keyboard';
+
 interface SwitchProps {
   checked: boolean;
   onChange: (checked: boolean) => void;
-  disabled?: boolean;
+  /**
+   * Its own change is saving (the Loading State of docs/DESIGN_GUIDELINES.md): aria-disabled, never
+   * disabled, so it keeps the keyboard; a press does nothing
+   */
+  busy?: boolean;
   /** Id of the visible label that names the switch; prefer it to ariaLabel */
   labelledBy?: string;
   /** Name of the switch when no visible label names it */
@@ -16,15 +22,22 @@ interface SwitchProps {
  * bg-card of the Settings card it sits on, not on every surface (the Color Contrast section of DESIGN_GUIDELINES lists
  * where it falls under). The knob slides with the spring curve; both durations are motion tokens.
  *
+ * Busy while its own change saves (My-Prompt-Manager-6bvn): Settings passes busy to the switch of an AI
+ * site or Custom site, and Debug mode's, while that switch's change saves, and no other; the Notifications
+ * switch saves at once and is never busy. Busy, it is aria-disabled, never disabled, as
+ * Chrome takes the keyboard from a disabled button: it keeps the keyboard and its colors at full
+ * strength, its knob shows a spinner in the accent, the busy cursor, and a press does nothing. As it
+ * keeps the keyboard, an Enter held down would toggle it again each time a save ends: it ignores the
+ * key's repeats (ignoreRepeatedEnter), so a held Enter toggles it once, as a held Space does.
+ *
  * In forced colors, which force both fills to Canvas, the switch draws its state in system colors, which
  * they keep (My-Prompt-Manager-8r1d): a 1px edge in ButtonText inside the track, a Highlight track when
- * on, the knob ButtonText off and HighlightText on. Disabled, GrayText, as Chrome draws a disabled button:
- * the edge, the track on and the knob off, the knob on then Canvas. Settings disables every switch of AI
- * sites and Custom sites, and Debug mode's, while any change of the Site settings or of "Open in" saves.
- * With the keyboard, the ring of focus-interactive, whose :focus outranks these classes, takes the edge's
- * place.
+ * on, the knob ButtonText off and HighlightText on. Busy, GrayText, as Chrome draws a disabled button:
+ * the edge, the track on and the knob off, the knob on then Canvas; the spinner, whose colors forced
+ * colors would make one, is not drawn there. With the keyboard, busy or not, the ring of
+ * focus-interactive, whose :focus outranks the edge's classes, takes the edge's place.
  */
-const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel, ref }) => (
+const Switch: FC<SwitchProps> = ({ checked, onChange, busy = false, labelledBy, ariaLabel, ref }) => (
   <button
     ref={ref}
     type="button"
@@ -32,26 +45,38 @@ const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelled
     aria-checked={checked}
     aria-labelledby={labelledBy}
     aria-label={labelledBy ? undefined : ariaLabel}
-    onClick={() => { onChange(!checked); }}
-    disabled={disabled}
+    aria-disabled={busy || undefined}
+    onClick={() => {
+      if (!busy) {
+        onChange(!checked);
+      }
+    }}
+    onKeyDown={ignoreRepeatedEnter}
     className={`
       group relative inline-flex shrink-0 w-[42px] h-6 rounded-full
-      transition-colors duration-(--duration-track) focus-interactive
-      forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[ButtonText] forced-colors:disabled:outline-[GrayText]
-      ${checked ? 'bg-accent forced-colors:bg-[Highlight] forced-colors:disabled:bg-[GrayText]' : 'bg-(--border-color-input)'}
-      ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}
+      transition-colors duration-(--duration-track) focus-interactive cursor-pointer aria-disabled:cursor-wait
+      forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[ButtonText] forced-colors:aria-disabled:not-focus:outline-[GrayText]
+      ${checked ? 'bg-accent forced-colors:bg-[Highlight] forced-colors:aria-disabled:bg-[GrayText]' : 'bg-(--border-color-input)'}
     `}
   >
     <span
       aria-hidden="true"
       className={`
         absolute top-[3px] left-[3px] size-[18px] rounded-full bg-(--text-color-on-accent) shadow-knob
+        flex items-center justify-center
         transition-transform duration-(--duration-spring) ease-spring
         ${checked
-          ? 'translate-x-[18px] forced-colors:bg-[HighlightText] forced-colors:group-disabled:bg-[Canvas]'
-          : 'translate-x-0 forced-colors:bg-[ButtonText] forced-colors:group-disabled:bg-[GrayText]'}
+          ? 'translate-x-[18px] forced-colors:bg-[HighlightText] forced-colors:group-aria-disabled:bg-[Canvas]'
+          : 'translate-x-0 forced-colors:bg-[ButtonText] forced-colors:group-aria-disabled:bg-[GrayText]'}
       `}
-    />
+    >
+      {busy && (
+        <span
+          data-testid="switch-spinner"
+          className="size-3 rounded-full border-2 border-current/30 border-t-current text-(--background-color-accent) animate-spin forced-colors:hidden"
+        />
+      )}
+    </span>
   </button>
 );
 
