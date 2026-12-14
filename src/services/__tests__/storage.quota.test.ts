@@ -11,14 +11,23 @@ import { StorageManager } from '../storage';
 /** The time the tests set: a new Prompt, and a Prompt a Category write moves, take it */
 const NOW = new Date('2026-12-09T00:00:00Z').getTime();
 
+/** A time 123 ms past NOW, which Chrome writes in 18 bytes where it writes NOW, which ends in zeros, in 13 */
+const LATER = NOW + 123;
+
+/**
+ * What LATER takes over buildPrompt's time, as Chrome writes them: a literal, so a test that expects it
+ * fails when storedSize counts a time otherwise (My-Prompt-Manager-4bam)
+ */
+const LATER_OVER_BUILT = '1.796774400123e+12'.length - '1.7356896e+12'.length;
+
 /**
  * What each writer of the Prompts and the Categories counts against Chrome's quota
  * (My-Prompt-Manager-mvme, as My-Prompt-Manager-0trg made a restore count it): the bytes the stored
  * lists gain, a new entry's comma included. Such a write must leave Chrome storage under the
  * extension's 98% threshold (QUOTA_THRESHOLDS.DANGER); one that frees as many bytes as it adds, or
  * more, goes through even past it, and so do the writes docs/SERVICES_AND_HOOKS.md (quota) names as
- * going through: deleting a Category and its Undo, pinning a Prompt, counting a use, the default
- * Category a read of the Categories writes, and the upgrade pass.
+ * going through: deleting a Prompt, deleting a Category and its Undo, pinning a Prompt, counting a
+ * use, the default Category a read of the Categories writes, and the upgrade pass.
  *
  * The storage fake counts 1 KB per key (getBytesInUse), so the usage is mocked. Its quota,
  * QUOTA_BYTES, is 5 MiB, at which the threshold falls 0.4 byte past a whole byte (5,138,022.4): with
@@ -243,12 +252,12 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
     });
   });
 
-  // What a write adds beside its own change (My-Prompt-Manager-7cnp). Every write of the Prompts puts
-  // back each one as readPrompt reads it: a Prompt stored before 1.8.0, which has no usage fields, gains
-  // them, and one stored without a Category gains the default one. A key that is absent (a fresh store,
-  // or after Clear All Data) gains its name and the list's brackets, and a value that is not a list is
-  // replaced by one. Each check counts those bytes, so a write fits with room for all it adds, and is
-  // refused with a byte less
+  // What a write adds beside its own change (My-Prompt-Manager-7cnp). Every write of the Prompts but the
+  // upgrade pass's puts back each one as readPrompt reads it: a Prompt stored before 1.8.0, which has no
+  // usage fields, gains them, and one stored without a Category gains the default one. A key that is
+  // absent (a fresh store, or after Clear All Data) gains its name and the list's brackets, and a value
+  // that is not a list is replaced by one. Each check counts those bytes, so a write fits with room for
+  // all it adds, and is refused with a byte less
   describe('what a write adds beside its own change', () => {
     /** A time whose JSON Chrome writes in 18 bytes: no zero at its end */
     const CREATED = 1_735_689_600_123;
@@ -272,9 +281,6 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
     const oldLibrary = (): Record<string, unknown>[] => [beforeUsage('old-1'), beforeUsage('old-2'), withoutCategory()];
     const READ_BACK = 2 * USAGE_FIELDS + CATEGORY_FIELD;
 
-    /** A time 123 ms past NOW, which Chrome writes in 18 bytes where it writes NOW, which ends in zeros, in 13 */
-    const LATER = NOW + 123;
-
     /** Values stored under a key that are not a list, and their JSON */
     const notLists: Array<[string, unknown, string]> = [
       ['the number 0', 0, '0'],
@@ -290,6 +296,8 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect(storedSize(CREATED)).toBe(18);
       expect(storedSize(NOW)).toBe(13);
       expect(storedSize(LATER)).toBe(18);
+      expect(storedSize(LATER) - storedSize(buildPrompt().updatedAt)).toBe(LATER_OVER_BUILT);
+      expect(LATER_OVER_BUILT).toBe(5);
       expect(USAGE_FIELDS).toBe(47);
       expect(CATEGORY_FIELD).toBe(27);
     });
@@ -305,6 +313,28 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
         await chrome.storage.local.set({ prompts: oldLibrary() });
 
         await expectRefused(() => storage.savePrompt(input), promptBytes() + 1 + READ_BACK);
+      });
+
+      // An entry readPrompt reads with the same fields but another value in one of them: the write
+      // puts it back as read, so the check counts what the value gains or loses, not only the fields
+      // a read adds (review of My-Prompt-Manager-7cnp, My-Prompt-Manager-4bam). The field as stored,
+      // then as read
+      const readOtherwise: Array<[string, Record<string, unknown>, string, string]> = [
+        ['a lastUsedAt of 0, read as the time it was created', { ...buildPrompt({ id: 'stored' }), lastUsedAt: 0 }, '"lastUsedAt":0', '"lastUsedAt":1.7356896e+12'],
+        ['a category of null, read as the default Category', { ...buildPrompt({ id: 'stored' }), category: null }, '"category":null', `"category":"${DEFAULT_CATEGORY}"`],
+        ['a usageCount of 2.5, read as 2', { ...buildPrompt({ id: 'stored' }), usageCount: 2.5 }, '"usageCount":2.5', '"usageCount":2']
+      ];
+
+      it.each(readOtherwise)('saves a Prompt next to one stored with %s, with room for what reading it back changes', async (_case, entry, asStored, asRead) => {
+        await chrome.storage.local.set({ prompts: [entry] });
+
+        await expectFits(() => storage.savePrompt(input), promptBytes() + 1 + asRead.length - asStored.length);
+      });
+
+      it.each(readOtherwise)('refuses a Prompt next to one stored with %s, with a byte less, writing nothing', async (_case, entry, asStored, asRead) => {
+        await chrome.storage.local.set({ prompts: [entry] });
+
+        await expectRefused(() => storage.savePrompt(input), promptBytes() + 1 + asRead.length - asStored.length);
       });
 
       it('saves the first Prompt of a store with no prompts key, which gains the key and the list\'s brackets', async () => {
@@ -354,7 +384,7 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
         await chrome.storage.local.set({ prompts: [buildPrompt({ id: 'edited', title: 'Sample Prompt' })] });
         vi.setSystemTime(LATER);
 
-        await expectRefused(() => storage.updatePrompt('edited', { title: 'Prompt Sample' }), storedSize(LATER) - storedSize(buildPrompt().updatedAt));
+        await expectRefused(() => storage.updatePrompt('edited', { title: 'Prompt Sample' }), LATER_OVER_BUILT);
       });
     });
 
@@ -378,7 +408,7 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
         await chrome.storage.local.set({ prompts: library(), categories: [defaultCategory, work] });
         vi.setSystemTime(LATER);
 
-        await expectRefused(() => storage.updateCategory('work', { name: LONGER }), longer + 2 * (storedSize(LATER) - storedSize(buildPrompt().updatedAt)));
+        await expectRefused(() => storage.updateCategory('work', { name: LONGER }), longer + 2 * LATER_OVER_BUILT);
       });
 
       const renames: Array<[string, () => Promise<unknown>]> = [
@@ -567,7 +597,7 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
     });
 
     // Named in docs/SERVICES_AND_HOOKS.md (quota): a deletion is not checked, and its write puts back the
-    // other Prompts as read, as every write of the Prompts does
+    // other Prompts as read, as every write of the Prompts but the upgrade pass's does
     it('deletes a Prompt next to ten Prompts stored before 1.8.0 with Chrome storage past the threshold, though reading them back adds more than the deletion frees', async () => {
       const deleted = buildPrompt({ id: 'deleted' });
       const old = Array.from({ length: 10 }, (_, i) => beforeUsage(`old-${String(i)}`));
@@ -642,6 +672,32 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       await expect(storage.incrementUsageCount('used')).resolves.toMatchObject({ usageCount: 10, lastUsedAt: NOW });
 
       expect((await storedBytes()) - before).toBe(1);
+    });
+
+    // The time of the use, which lastUsedAt takes, counts as Chrome writes it
+    it('counts a use at a time Chrome writes longer than the last use, the count gaining a digit', async () => {
+      await chrome.storage.local.set({ prompts: [buildPrompt({ id: 'used', title: 'Used', usageCount: 9 })] });
+      vi.setSystemTime(LATER);
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.incrementUsageCount('used')).resolves.toMatchObject({ usageCount: 10, lastUsedAt: LATER });
+
+      expect((await storedBytes()) - before).toBe(1 + LATER_OVER_BUILT);
+    });
+
+    // The time of the deletion, which each Prompt moved takes as updatedAt, counts as Chrome writes it
+    it('deletes a Category at a time Chrome writes longer, each Prompt moved taking it and the default Category', async () => {
+      await chrome.storage.local.set({ prompts: library(), categories: [defaultCategory, work] });
+      vi.setSystemTime(LATER);
+      pastThreshold();
+      const before = await storedBytes();
+
+      await expect(storage.deleteCategory('work')).resolves.toMatchObject({ category: work, index: 1 });
+
+      // Work's two Prompts each take Uncategorized, 9 bytes longer than Work, and the later time; Work
+      // and the comma before it are freed
+      expect((await storedBytes()) - before).toBe(2 * (9 + LATER_OVER_BUILT) - (storedSize(work) + 1));
     });
 
     it('runs the upgrade pass, which gives an id to a Prompt stored without one', async () => {

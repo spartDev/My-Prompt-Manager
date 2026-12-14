@@ -77,7 +77,10 @@ export const STORAGE_KEYS = {
   SETTINGS: 'settings'
 } as const;
 
-/** Every key except the prompts key, which can only be written through writePrompts. */
+/**
+ * Every key except the prompts key, which only writePrompts, writeCategoriesAndPrompts and the upgrade
+ * pass's writeScrubbed write.
+ */
 type NonPromptStorageKey = Exclude<(typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS], typeof STORAGE_KEYS.PROMPTS>;
 
 /** What adding Packs did: the Prompts added and skipped, and the names of the Packs that added at least one. */
@@ -220,9 +223,10 @@ const readAsStored = (entry: unknown, prompt: StoredPrompt): boolean => {
 
 /**
  * The bytes a write of the Prompts adds to the value stored under the prompts key beside its own change
- * (My-Prompt-Manager-7cnp). Every write puts back each readable Prompt as readPrompt reads it, and the
- * entries that are not readable as they are (withUnreadable): a Prompt stored before 1.8.0 gains its
- * usage fields, one stored without a Category gains the default one. Only the Prompts readPrompt changes
+ * (My-Prompt-Manager-7cnp). Every write of the Prompts but the upgrade pass's (writeScrubbed, raw) puts
+ * back each readable Prompt as readPrompt reads it, and the entries that are not readable as they are
+ * (withUnreadable): a Prompt stored before 1.8.0 gains its usage fields, one stored without a Category
+ * gains the default one, a value read otherwise is written as read. Only the Prompts readPrompt changes
  * are measured, so a Library stored as read costs no measure. A value that is not a list becomes one,
  * its brackets less the value, and an absent key (`undefined`: a fresh store, or after Clear All Data)
  * gains its name and the brackets. Once written, the Prompts are stored as read and add nothing more.
@@ -382,7 +386,7 @@ export class StorageManager {
         }
 
         // Not checked against the quota: a deletion is how the user makes room, though its write, as
-        // every write of the Prompts, gives the Prompts stored before 1.8.0 their usage fields
+        // every write through writePrompts, gives the Prompts stored before 1.8.0 their usage fields
         // (docs/SERVICES_AND_HOOKS.md, quota)
         await this.writePrompts(filteredPrompts);
       } catch (error) {
@@ -403,8 +407,10 @@ export class StorageManager {
 
         const updatedPrompt = recordUse(existingPrompts[promptIndex], Date.now());
 
-        // Not checked against the quota: a count adds a byte when it gains a digit, and the Prompt is
-        // already inserted (docs/SERVICES_AND_HOOKS.md, quota)
+        // Not checked against the quota: a count adds a byte when it gains a digit, and lastUsedAt takes
+        // the time of the use, which Chrome writes in 18 bytes at most, as many more than the last use as
+        // that one is shorter (5 more than a last use at 1.7356896e+12); the Prompt is already inserted
+        // (docs/SERVICES_AND_HOOKS.md, quota)
         existingPrompts[promptIndex] = updatedPrompt;
         await this.writePrompts(existingPrompts);
 
@@ -780,8 +786,10 @@ export class StorageManager {
    * Deletes a Category and moves its Prompts to the default Category, in one atomic write. Resolves
    * to what it changed, which restoreCategory takes to undo the deletion. Not checked against the
    * quota, even when the Prompts, taking a longer name, add more bytes than the Category frees: a
-   * deletion is how the user makes room, and a Prompt's Category name grows by 12 bytes at most,
-   * Uncategorized over a name of one character (docs/SERVICES_AND_HOOKS.md, quota).
+   * deletion is how the user makes room. A Prompt's Category name grows by 12 bytes at most,
+   * Uncategorized over a name of one character, and its updatedAt takes the time of the deletion,
+   * which Chrome writes in 18 bytes at most, as many more than the time it replaces as that one is
+   * shorter (docs/SERVICES_AND_HOOKS.md, quota).
    */
   deleteCategory(id: string): Promise<DeletedCategory> {
     // Lock CATEGORIES first (always modified), then PROMPTS
@@ -1233,7 +1241,8 @@ export class StorageManager {
   }
 
   /**
-   * The only way to write the prompts key. It accepts only values produced by the
+   * Writes the prompts key, as writeCategoriesAndPrompts does beside the Categories: the two are its
+   * only writers but the upgrade pass's writeScrubbed. It accepts only values produced by the
    * Admission module, so a route that skips Admission does not compile. The stored entries
    * that are not readable Prompts (malformed ones, which the upgrade pass keeps) are written
    * back after them as they are: every caller read only the readable ones, and a write must
@@ -1251,9 +1260,10 @@ export class StorageManager {
   }
 
   /**
-   * The single exception to "the prompts key is only written through writePrompts", used
-   * only by upgradeStoredData. The upgrade pass works on raw entries and must keep the ones
-   * that are not StoredPrompts (malformed, or already over the limits) rather than drop them.
+   * The single exception to "the prompts key is only written through writePrompts or
+   * writeCategoriesAndPrompts", used only by upgradeStoredData. The upgrade pass works on raw
+   * entries and must keep the ones that are not StoredPrompts (malformed, or already over the
+   * limits) rather than drop them.
    * Writes only the keys given (`undefined` means the key is left alone), in one atomic set.
    */
   private async writeScrubbed(scrubbed: {

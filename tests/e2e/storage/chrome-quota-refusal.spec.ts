@@ -3,7 +3,7 @@
  * (My-Prompt-Manager-khzm)
  *
  * StorageManager refuses a write that would take Chrome storage past 98% itself (checkQuotaBeforeWrite),
- * but six writes go through unchecked (docs/SERVICES_AND_HOOKS.md, "StorageManager: quota"), and another
+ * but seven writes go through unchecked (docs/SERVICES_AND_HOOKS.md, "StorageManager: quota"), and another
  * context can fill the store between a check and its write: those meet Chrome's own refusal. The first
  * test records Chrome's message from an extension page, and the extension must read it as a quota
  * refusal (isQuotaRefusal of src/utils/storageQuota.ts), so a Chrome that changes it fails here. The
