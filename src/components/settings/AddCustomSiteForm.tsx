@@ -1,4 +1,4 @@
-import { type FC, useCallback, useEffect, useState } from 'react';
+import { type FC, useCallback, useEffect, useId, useState } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
 import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
@@ -41,10 +41,19 @@ const HAS_SCHEME = /^(?:https?:|[a-z][a-z\d+.-]*:[/\\])/i;
 
 /**
  * Hostnames that are only a scheme's name: a scheme typed without its colon, `https//x.com`, is read
- * as https://https//x.com, and would add the site "https" (My-Prompt-Manager-igta). Compared with a
- * trailing dot dropped, for a colon typed as `.` (`https.//x.com`, the site "https.")
+ * as https://https//x.com, and would add the site "https" (My-Prompt-Manager-igta). Refused whatever the
+ * address, as a pasted `http://https://x.com` has the hostname "https" too. Compared with a trailing dot
+ * dropped, for a colon typed as `.` (`https.//x.com`, the site "https.")
  */
 const SCHEME_NAMES = new Set(['http', 'https']);
+
+/**
+ * Other common schemes' names, refused as a hostname only in an address with no scheme of its own, as a
+ * typo has: `ftp//x.com` would add the site "ftp" (My-Prompt-Manager-3kcv), while `https://ws/chat` is
+ * the host "ws" and `https://ws./` Samoa's top-level domain. Compared with a trailing dot dropped, as
+ * SCHEME_NAMES
+ */
+const OTHER_SCHEME_NAMES = new Set(['ftp', 'ws', 'wss', 'file']);
 
 /**
  * What a hostname holds once parsed: letters, digits, `-`, `.` and `_` (an IDN comes as `xn--`), or a
@@ -71,7 +80,16 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   const [zIndex, setZIndex] = useState(1000);
   const [positioningDescription, setPositioningDescription] = useState('');
   const [urlError, setUrlError] = useState('');
+  // Counts the refusals, so that each one puts a new alert in the page: a screen reader announces an
+  // alert as it enters, not the same text left in place by a second press (My-Prompt-Manager-v4yo)
+  const [refusals, setRefusals] = useState(0);
   const [adding, setAdding] = useState(false);
+  const urlErrorId = useId();
+
+  const refuse = useCallback((message: string) => {
+    setUrlError(message);
+    setRefusals((count) => count + 1);
+  }, []);
 
   const { requestPermissionForOrigin } = useSitePermissions();
 
@@ -129,7 +147,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
    */
   const handleAddSite = useCallback(async () => {
     if (!newSiteUrl.trim()) {
-      setUrlError('Please enter a URL');
+      refuse('Please enter a URL');
       return;
     }
 
@@ -137,24 +155,27 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       // An address that names a scheme, in any case (Http://, FTP://), is read with it; one that does
       // not, such as httpbin.org or localhost:3000, is https
       const address = newSiteUrl.trim();
-      const url = new URL(HAS_SCHEME.test(address) ? address : `https://${address}`);
+      const hasScheme = HAS_SCHEME.test(address);
+      const url = new URL(hasScheme ? address : `https://${address}`);
       const hostname = url.hostname;
+      const schemeName = hostname.replace(/\.$/, '');
 
       // The scheme goes into the permission request, where Chrome takes http and https only; a hostname
       // that is a scheme's name, or holds another character, comes from a typo (SCHEME_NAMES,
-      // HOSTNAME_CHARACTERS)
+      // OTHER_SCHEME_NAMES, HOSTNAME_CHARACTERS)
       if (
         (url.protocol !== 'https:' && url.protocol !== 'http:') ||
         !HOSTNAME_CHARACTERS.test(hostname) ||
-        SCHEME_NAMES.has(hostname.replace(/\.$/, ''))
+        SCHEME_NAMES.has(schemeName) ||
+        (!hasScheme && OTHER_SCHEME_NAMES.has(schemeName))
       ) {
-        setUrlError('Please enter a valid URL');
+        refuse('Please enter a valid URL');
         return;
       }
 
       // Check if already exists
       if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
-        setUrlError('This site is already added');
+        refuse('This site is already added');
         return;
       }
 
@@ -165,7 +186,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       const granted = await requestPermissionForOrigin(originPatternOf(url));
 
       if (!granted) {
-        setUrlError('Permission denied. Cannot add custom site without permission.');
+        refuse('Permission denied. Cannot add custom site without permission.');
         return;
       }
 
@@ -209,7 +230,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
       onCancel();
     } catch {
-      setUrlError('Please enter a valid URL');
+      refuse('Please enter a valid URL');
     } finally {
       setAdding(false);
     }
@@ -228,6 +249,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     onAddCustomSite,
     onCancel,
     requestPermissionForOrigin,
+    refuse,
   ]);
 
   return (
@@ -261,11 +283,17 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                   setUrlError('');
                 }}
                 placeholder="example.com or https://example.com"
+                aria-invalid={urlError ? true : undefined}
+                aria-describedby={urlError ? urlErrorId : undefined}
                 className={`w-full px-3 py-2 text-sm border rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input ${
                   urlError ? 'border-error' : 'border-input'
                 }`}
               />
-              {urlError && <p className="mt-1.5 text-xs text-danger">{urlError}</p>}
+              {urlError && (
+                <p key={refusals} id={urlErrorId} role="alert" className="mt-1.5 text-xs text-danger">
+                  {urlError}
+                </p>
+              )}
 
               {/* Auto-fill indicator */}
               {!isPickerWindow && currentTabUrl && !isCurrentSiteIntegrated && !newSiteUrl && (

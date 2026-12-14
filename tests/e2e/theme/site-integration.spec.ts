@@ -4,7 +4,8 @@
  * One row per site in one card: logo, name, domain and switch. A site switched off keeps its logo, greyed
  * and dimmed. Custom sites follow the Platforms, with Export and Remove in a ⋯ menu; the last row adds one.
  * The Add a custom site form refuses a scheme typed without its colon, and reads http: and https: with no
- * slash as Chrome does (My-Prompt-Manager-igta).
+ * slash as Chrome does (My-Prompt-Manager-igta). Its error is an alert that describes the field, which it
+ * marks invalid (My-Prompt-Manager-v4yo).
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
@@ -138,6 +139,28 @@ const fillAddress = async (field: Locator, address: string) => {
     await field.fill(address);
     await expect(field).toHaveValue(address, { timeout: 1000 });
   }).toPass();
+};
+
+/** Chrome's own accessibility tree, the one a screen reader reads: its nodes of a role, not ignored */
+const chromeAccessibilityNodes = async (page: Page, role: string) => {
+  const cdp = await page.context().newCDPSession(page);
+  const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
+    nodes: {
+      ignored: boolean;
+      role?: { value?: string };
+      name?: { value?: string };
+      description?: { value?: string };
+      properties?: { name: string; value: { value?: unknown } }[];
+    }[];
+  };
+  await cdp.detach();
+  return nodes
+    .filter((node) => !node.ignored && node.role?.value === role)
+    .map((node) => ({
+      name: String(node.name?.value ?? ''),
+      description: String(node.description?.value ?? ''),
+      properties: Object.fromEntries((node.properties ?? []).map((property) => [property.name, property.value.value]))
+    }));
 };
 
 const storedCustomSites = async (storage: ExtensionStorage): Promise<string[]> =>
@@ -323,6 +346,44 @@ test.describe('Site integration Settings on the tokens', () => {
         await url.evaluate(field => { field.scrollIntoView({ block: 'center' }); });
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/scheme-without-colon-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-v4yo: the error was a plain paragraph, so a screen reader heard nothing after a
+      // refused Add Site, and the field was not marked invalid
+      test(`a refused address marks the field invalid, described by the error, which is an alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'https//chat.example.com');
+        await expect(url).not.toHaveAttribute('aria-invalid');
+        await expect(url).not.toHaveAttribute('aria-describedby');
+        await expect(section.getByRole('alert')).toHaveCount(0);
+
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+
+        // The field's block: its label, the field and the error under it
+        await expect(url.locator('..')).toMatchAriaSnapshot(`
+          - textbox "Website URL *" [invalid]: https//chat.example.com
+          - alert: Please enter a valid URL
+        `);
+        await expect(url).toHaveAttribute('aria-invalid', 'true');
+        await expect(url).toHaveAccessibleDescription('Please enter a valid URL');
+
+        // As Chrome gives it to a screen reader: the field invalid and described by the error, which is
+        // read out at once as it shows (an alert is assertive)
+        const [field, ...others] = (await chromeAccessibilityNodes(page, 'textbox')).filter((node) => node.name === 'Website URL *');
+        expect(others).toEqual([]);
+        expect(field).toMatchObject({ description: 'Please enter a valid URL', properties: { invalid: 'true' } });
+        const alerts = await chromeAccessibilityNodes(page, 'alert');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0].properties).toMatchObject({ live: 'assertive' });
+
+        // Corrected, the address is no longer refused: nothing is marked
+        await fillAddress(url, 'chat.example.com');
+        await expect(url).not.toHaveAttribute('aria-invalid');
+        await expect(url).not.toHaveAttribute('aria-describedby');
+        await expect(section.getByRole('alert')).toHaveCount(0);
       });
     }
 
