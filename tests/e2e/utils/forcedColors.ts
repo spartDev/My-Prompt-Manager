@@ -18,6 +18,8 @@ export interface SystemColors {
   highlight: string;
   /** Highlight as Chrome draws it over Canvas, "rgb(r, g, b)": rgb(55, 51, 109) light, rgb(0, 184, 204) dark */
   highlightOnCanvas: string;
+  /** The text of a selected item, on Highlight: rgb(255, 255, 255) light, rgb(0, 0, 0) dark, as Canvas in both */
+  highlightText: string;
 }
 
 const channelsOf = (color: string): number[] => {
@@ -57,7 +59,8 @@ export const systemColors = async (page: Page): Promise<SystemColors> => {
       canvasText: computed('CanvasText'),
       buttonText: computed('ButtonText'),
       grayText: computed('GrayText'),
-      highlight: computed('Highlight')
+      highlight: computed('Highlight'),
+      highlightText: computed('HighlightText')
     };
   });
   return { ...colors, highlightOnCanvas: drawnOver(colors.highlight, colors.canvas) };

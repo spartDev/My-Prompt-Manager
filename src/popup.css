@@ -237,6 +237,20 @@ body {
   }
 }
 
+/* Forced colors: a keyboard focus drawn as a ring alone (My-Prompt-Manager-cyom). A ring-2 is a
+   box-shadow, which forced colors compute to none, so a control whose focus is focus:outline-none and
+   focus-visible:ring-2 shows nothing there with the keyboard: the Library's filter pills, the Section
+   tabs, the editor's Category chips, and a card's title, whose ring is on its ::after, which covers the
+   card. It draws a 2px outline in Highlight where the ring is, on the same box with no offset. Keyed on
+   the ring's own class, so a control that takes the ring takes this one with it. Unlayered, so it wins
+   over focus:outline-none, a utility */
+@media (forced-colors: active) {
+  .focus-visible\:ring-2:focus-visible,
+  .focus-visible\:after\:ring-2:focus-visible::after {
+    outline: 2px solid Highlight;
+  }
+}
+
 /* Thinner scrollbar for specific scrollable areas */
 .custom-scrollbar {
   scrollbar-width: thin;
