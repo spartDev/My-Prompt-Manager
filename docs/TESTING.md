@@ -51,6 +51,7 @@ It runs before each test file and resets before each test:
 - **A `navigator.locks` of its own**, new in each test, in every test environment: a `FakeLockManager` (`src/test/utils/FakeLockManager.ts`). Without it, `navigator.locks` is null in happy-dom and missing in jsdom, as under `@vitest-environment node` on Node 22: each `AsyncMutex` falls back to its in-memory queue, so a lock a module makes once is shared by every test of the file. On Node 24 and later, under `@vitest-environment node`, it is Node's own, which shares every lock by name across the tests of the file, those of each test's new `StorageManager` included. Every cross-context lock is an `AsyncMutex` with a scope, which takes its locks in the fake: those of every `StorageManager`, the real singleton and the instance `src/background/background.ts` keeps included, and the five a module makes once when it loads (the Welcome, What's new, usage history, Site settings and icon placement repairs locks). So a write a test leaves pending under one of them holds its lock in that test only, and Clear All Data and Reset Data, which take every such lock (`withEveryLock` in `src/services/storage.ts`), do not wait on it in the next test (`src/test/__tests__/locks-across-tests.test.ts` and its `.jsdom` and `.node` twins, My-Prompt-Manager-sab3). The service worker's two queues over `chrome.storage.session`, `pickerSessionChanges` and `pickerWindowUpdates` in `background.ts`, are not such locks: each is a chain of promises the module makes once, shared by the tests of a file unless the file loads the module afresh with `vi.resetModules()`, as `src/background/__tests__/background.placement.test.ts` does. The contexts a test makes, such as two `StorageManager`s for the popup and the service worker, already share the fake; a test that reads a fake's `log` installs one of its own, to hold it, with `installNavigatorLocks` in its `beforeEach` or its body, not in a `beforeAll`, whose fake the next test's would replace. Its uninstall leaves what the environment has until the test ends.
 - **DOM stubs**, new in each test: `matchMedia`, the clipboard, `localStorage`, `fetch` and the other browser APIs happy-dom lacks.
 - `@testing-library/jest-dom` matchers.
+- **fast-check's default seed**: `PROPERTY_SEED` of `src/test/propertySeed.ts`, so a property-based test that gives no seed of its own still runs from it ("Property-based tests" below).
 
 Two cases where a test's `StorageManager` is not its own (My-Prompt-Manager-km3w). The locks that `StorageManager` takes are still the test's, in its own `navigator.locks`:
 
@@ -73,6 +74,7 @@ What the test cleans up itself:
 | `src/test/builders/index.ts` | `buildPrompt()` and `buildCategory()`: test data with defaults; `buildDeletedCategory()`: a `DeletedCategory` for a mocked `StorageManager`'s `deleteCategory` to resolve to. The type is nominal, and outside the tests only `deleteCategory` makes one; this builder makes one too, by a cast, for the tests whose `StorageManager` is mocked (a test of the storage takes the one `deleteCategory` resolves to) |
 | `src/test/helpers/hostile-text.ts` | `HOSTILE_TEXTS` and `expectNoMarkupIn`: prove Prompt text stays text wherever it is shown or inserted (Verbatim, ADR-001) |
 | `src/test/helpers/chrome-number-forms.ts` | `CHROME_NUMBER_FORMS`: numbers and the form Chrome writes each one in; the unit test of `storedSize` checks the forms, and `tests/e2e/storage/quota-estimates.spec.ts` checks the numbers against Chrome's own count |
+| `src/test/arbitraries.ts` | The generators of the property-based tests (fast-check arbitraries); `admittedText` and `refusalOf`, what Admission must make of the text they build; `PROPERTY_SEED` and `runs(n)`, the fixed seed and a property's run count ("Property-based tests" below) |
 | `src/test/helpers/category-names.ts` | `NEAR_MISS_CATEGORY_NAMES`: Category names a Library can hold side by side that an inexact match would confuse (prefix, suffix, case, accent, Unicode form, inner spaces, a zero-width non-joiner or joiner, a colon, a hyphen, a dot a regular expression reads as any character, `category:` inside a name); prove a Category is found by its exact name |
 | `src/test/utils/FakeLockManager.ts` | A fake `navigator.locks`: `setup.ts` gives each test one; two `AsyncMutex` given the same fake stand for two contexts of the extension |
 | `src/test/utils/storageGates.ts` | Holds a read (`pauseRead`), a write (`pauseWrite`, the nth that sets a key) or a removal (`slowClear`) of the storage fake so another context acts meanwhile; `settle` lets the other contexts run, `settledWithin` fails a test whose operations wait on a lock that is never released |
@@ -82,6 +84,51 @@ What the test cleans up itself:
 | `src/test/helpers/theme-helpers.ts` | Theme setup and toggle checks |
 
 `src/test/utils/README.md` describes the storage fake further.
+
+### Property-based tests
+
+A property states what holds for any input, such as "a Share code gives back the title, content and Category it was made from"; [fast-check](https://fast-check.dev/) generates the inputs, runs the property on each, and shrinks a failure to its smallest counterexample. The properties are in the unit suite, `npm test` runs them, in `src/services/__tests__/*.property.test.ts` (My-Prompt-Manager-aac8). Their generators are in `src/test/arbitraries.ts`: emoji (sequences with a zero-width joiner, a skin tone, regional indicators, the England, Scotland and Wales flags), Hidden characters (zero-width, byte-order mark, bidirectional controls), the invisible characters Admission keeps, CRLF, lone surrogates, text up to 1,000 characters past the content limit, titles, contents and Category names a few characters under, at or over their limits (`nearLimit`), and Category names that differ only by case or spacing.
+
+Where the expected result comes from:
+
+- **Admission and Backups**: from how the text was built. A generator builds the text a user pastes beside what is left of it once its Hidden characters are removed (`PastedText`, `raw` and `visible`), and `admittedText` and `refusalOf` of `src/test/arbitraries.ts` say what Admission must make of it: the visible text, trimmed for a title or a Category name, refused, never shortened, when it is empty or over its limit. The list of Hidden characters is written from ADR-001, not taken from `promptAdmission.ts`, so a character dropped from the code's list shows. The limits are read from `PROMPT_LIMITS`: a property checks that Admission keeps to them, not their values.
+- **Share codes**: a Prompt is too large to share when its code is over `PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX` (40,000 characters) or its JSON over twice that, as LZString and `JSON.stringify` make them, not as the encoder says.
+- **Configuration codes**: two properties. The first compares with the encoder's own `validate`, so it says only that a code loses nothing of what the encoder carried. The second compares with a model of the cleaning written in the test from `docs/ARCHITECTURE.md` (Configuration security), for Custom sites built to be accepted, or refused with one fault, and for text without `<` only: DOMPurify writes text with `<` in HTML entities, a bug (My-Prompt-Manager-13zv) that no property holds as right.
+
+| File | Property | Runs |
+|------|----------|------|
+| `promptAdmission.property.test.ts` | Admission removes the Hidden characters and nothing else: content Verbatim, title and Category name trimmed; a field empty or over its limit once admitted is refused for that reason, never shortened | 500 |
+| | Admission leaves no Hidden character in a field it admits, whatever the text holds | 1,000 |
+| | Admission changes nothing in text it has admitted (idempotent) | 1,000 |
+| | `readmitCategoryName` gives back the name cleaned and trimmed, never shortened, and refuses only a name cleaning empties | 500 |
+| | `readmitCategoryName` matches the Default Category ignoring case only once Hidden characters are removed and the name trimmed | 500 |
+| `promptEncoder.property.test.ts` | A Share code gives back exactly the title, content and Category of any Prompt; the encoder refuses only a Prompt too large to share | 300 |
+| | Any string that is not a Share code is refused with `PromptEncoderError`, never another error | 500 |
+| | A code is decoded only when it holds an object whose three fields are strings, and gives back only those three | 500 |
+| `configurationEncoder.property.test.ts` | A configuration code loses nothing: it gives back exactly what `validate` made of any Custom site the encoder accepts | 200 |
+| | A configuration code gives back the Custom site cleaned as the model says (hostname trimmed and in lowercase, display name cut to 80 characters, description to 160, the fingerprint's texts to theirs, offset and z-index within bounds), and the encoder refuses a site only when it is not valid or not safe | 200 |
+| | Any string that is not a configuration code is refused with `ConfigurationEncoderError`, or gives back a configuration `validate` accepts | 300 |
+| `storage.backup.property.test.ts` | A Library exported to a Backup, then restored into an empty Library, gives back the same Prompts field for field and the same Categories | 100 |
+| | Any Backup is restored through Admission: a Prompt is refused exactly when a field is empty or over its limit once admitted, else kept with its Hidden characters removed and in a Category the Library has; a Backup Category refused is not in the Library, and Category names stay unique ignoring case | 100 |
+
+The configuration file runs in jsdom: the encoder cleans text with DOMPurify, which happy-dom parses unlike a browser. The thirteen properties take 2.8 s in all, 1.1 s of it the Share code round trip, which compresses text up to 21,000 characters (2026-12-14, the four files alone at a load of 19 on 10 cores).
+
+**A fixed seed.** Every property runs from `PROPERTY_SEED` (`src/test/propertySeed.ts`): `runs(n)` of `src/test/arbitraries.ts` gives it with the property's run count, and `src/test/setup.ts` makes it fast-check's default (`fc.configureGlobal`), so a property that gives no seed runs from it too (`src/test/__tests__/property-seed.test.ts`). Loading fast-check there costs each test file about 12 ms. Each run of the suite, on any machine and in CI, tries the same inputs, and a failure is never a matter of luck. To search further on your machine, change `PROPERTY_SEED` and raise the counts, then put both back: a random seed is never committed.
+
+A seed gives the same inputs only with the same fast-check and the same generators. An update of fast-check, which Renovate merges by itself when it is a patch and CI is green, or a change to a generator draws other inputs, so a property can turn red on code that did not change: its counterexample is a real failure of that code, which the earlier inputs missed.
+
+**Rerun a failure from its seed.** A failing property prints the seed, the path to its shrunk counterexample, and the counterexample:
+
+```text
+Property failed after 10 tests
+{ seed: 20261214, path: "9:0:1:0:1", endOnFailure: true }
+Counterexample: [{"raw":"\u000eWork\u0000","visible":"Work"}]
+Shrunk 4 time(s)
+```
+
+Copy the path into that property's parameters, `fc.assert(property, { ...runs(500), path: '9:0:1:0:1', endOnFailure: true })`, and run its file alone (`npx vitest run src/services/__tests__/promptAdmission.property.test.ts`): fast-check runs the counterexample only. Then write it, once fixed, as an example test in the unit file of the code beside the property, with a comment that the property found it, as the five bugs these properties found on 2026-12-14 are in `promptEncoder.test.ts`, `configurationEncoder.test.ts` and `promptAdmission.test.ts`, and take the path out. A path is only good for the seed, the generators and the fast-check it came from: a change to any of them moves it.
+
+A new property proves it bites as the other tests do: a mutation of the code it covers turns it red, with the counterexample in the ticket. A property whose inputs never reach a case says nothing of it: generate the case, such as text over a limit, and prove it with the mutation that would break it there.
 
 ### Time and load
 

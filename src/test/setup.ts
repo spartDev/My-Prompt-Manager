@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import fc from 'fast-check';
 import { beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
@@ -37,8 +38,13 @@ if (!globalForSetup.chrome) {
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
+import { PROPERTY_SEED } from './propertySeed';
 import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager';
 import { InMemoryStorage } from './utils/InMemoryStorage';
+
+// A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
+// the suite tries inputs another run would not (docs/TESTING.md, Property-based tests)
+fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 

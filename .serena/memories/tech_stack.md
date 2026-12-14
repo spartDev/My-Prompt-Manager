@@ -24,6 +24,7 @@ Versions are not listed here: read them from `package.json` (dependencies and de
 - **Husky** (Git hooks)
 - **@testing-library/react** (Component testing)
 - **happy-dom** (the default DOM testing environment, set in `vitest.config.ts`) and **jsdom** (for the tests that ask for it)
+- **fast-check** (property-based tests: `src/services/__tests__/*.property.test.ts`, generators in `src/test/arbitraries.ts`; `docs/TESTING.md`, Property-based tests)
 
 ## Architecture Patterns
 - **Strategy Pattern**: Platform-specific implementations

@@ -117,6 +117,16 @@ describe('PromptEncoder', () => {
       expect(captureError(() => encode(prompt))).toHaveProperty('name', 'PromptEncoderError');
     });
 
+    // Found by the property in promptEncoder.property.test.ts: the code was short enough, but decode
+    // refused it as a decompression bomb, JSON writing each lone surrogate in six characters
+    it('should throw rather than make a code decode would refuse: 13,327 lone surrogates decompress to too much', () => {
+      // {"title":"","content":"…","category":"Work"}: 42 characters and 6 for each lone surrogate, 80,004 in all
+      const prompt = createTestPrompt({ title: '', content: '\uD800'.repeat(13_327), category: 'Work' });
+
+      expect(() => encode(prompt)).toThrow('Prompt too large to share');
+      expect(decode(encode({ ...prompt, content: '\uD800'.repeat(13_000) })).content).toBe('\uD800'.repeat(13_000));
+    });
+
     it('should produce compressed output', () => {
       const prompt = createTestPrompt({
         content: 'A'.repeat(1000),

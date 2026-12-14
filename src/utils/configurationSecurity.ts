@@ -24,15 +24,20 @@ const UNSAFE_SELECTOR_PATTERNS: RegExp[] = [
 const CONTROL_CHARACTER_PATTERN = /[\r\n\t]/;
 const NULL_CHARACTER = String.fromCharCode(0);
 
-const sanitizeText = (value: string): string => {
-  return DOMPurify.sanitize(value, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] }).trim();
+/**
+ * The text without its tags, trimmed, and cut to `maxLength` characters. A cut that ends on a space is
+ * trimmed too, so text cleaned once comes out of a second cleaning unchanged: a configuration code
+ * gives back the configuration it carried, which its decoding cleans again.
+ */
+const sanitizeText = (value: string, maxLength = Number.POSITIVE_INFINITY): string => {
+  return DOMPurify.sanitize(value, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] }).trim().slice(0, maxLength).trimEnd();
 };
 
 const sanitizeTextValue = (value: unknown, maxLength = 200): string | undefined => {
   if (typeof value !== 'string') {
     return undefined;
   }
-  const sanitized = sanitizeText(value).slice(0, maxLength);
+  const sanitized = sanitizeText(value, maxLength);
   return sanitized.length > 0 ? sanitized : undefined;
 };
 
@@ -223,7 +228,8 @@ const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePosi
       y: clampNumber(positioning.offset.y, -MAX_OFFSET, MAX_OFFSET)
     } : undefined,
     zIndex: positioning.zIndex !== undefined ? clampNumber(positioning.zIndex, 0, MAX_Z_INDEX) : undefined,
-    description: positioning.description ? sanitizeText(positioning.description).slice(0, 160) : undefined
+    // A description cleaned to nothing is none, as a configuration code carries it (configToPayload)
+    description: positioning.description ? sanitizeText(positioning.description, 160) || undefined : undefined
   };
 
   const fingerprint = sanitizeFingerprint(positioning.fingerprint);
@@ -265,7 +271,7 @@ export const isSelectorSafe = (selector: string): boolean => {
 
 export const sanitizeConfiguration = (config: CustomSiteConfiguration): CustomSiteConfiguration => {
   const hostname = sanitizeText(config.hostname).toLowerCase();
-  const displayName = sanitizeText(config.displayName).slice(0, 80);
+  const displayName = sanitizeText(config.displayName, 80);
 
   const sanitizedConfig: CustomSiteConfiguration = {
     hostname,
