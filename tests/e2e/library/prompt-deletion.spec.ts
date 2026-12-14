@@ -281,7 +281,8 @@ test.describe('A Prompt deleted from the editor while its write runs', () => {
         await expectNeverOnTheDocument(page, `Bug report's row, Code review's gone as the editor closed (${surface.name}, ${theme})`);
       });
 
-      test(`the write refused, in the Library on the active Category: the card and the pill back with the failure Notification, never before it, the pill with the keyboard again (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`the write refused, in the Library on the active Category: the card and the pill back with the failure Notification, never before it, the pill with the keyboard again (${surface.name}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to delete prompt', 'the test refuses the held write of the deletion, as a storage that fails');
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { theme } });
         await page.addInitScript(holdTheNextPromptsWrite);
         const library = await openLibrary(page, extensionId, surface, theme);
