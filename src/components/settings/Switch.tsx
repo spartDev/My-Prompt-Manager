@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, Ref } from 'react';
 
 interface SwitchProps {
   checked: boolean;
@@ -8,6 +8,7 @@ interface SwitchProps {
   labelledBy?: string;
   /** Name of the switch when no visible label names it */
   ariaLabel?: string;
+  ref?: Ref<HTMLButtonElement>;
 }
 
 /**
@@ -15,8 +16,9 @@ interface SwitchProps {
  * bg-card of the Settings card it sits on, not on every surface (the Color Contrast section of DESIGN_GUIDELINES lists
  * where it falls under). The knob slides with the spring curve; both durations are motion tokens.
  */
-const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel }) => (
+const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel, ref }) => (
   <button
+    ref={ref}
     type="button"
     role="switch"
     aria-checked={checked}

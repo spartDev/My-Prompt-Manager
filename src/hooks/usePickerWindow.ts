@@ -4,6 +4,7 @@ import { getPlatformByHostname } from '../config/platforms';
 import type { CustomSite, ElementFingerprint } from '../types';
 import { Logger, toError } from '../utils';
 
+import { type BusyResult, useBusyButton } from './useBusyButton';
 import { useSitePermissions } from './useSitePermissions';
 
 export interface PickerWindowState {
@@ -14,6 +15,7 @@ export interface PickerWindowState {
 }
 
 export interface PickerState {
+  /** From the press of Pick Element until the picker sends the element, or its start fails */
   pickingElement: boolean;
   pickerError: string | null;
   customSelector: string;
@@ -54,6 +56,10 @@ export function usePickerWindow({
   siteConfigs,
   customSites,
 }: UsePickerWindowOptions): UsePickerWindowReturn {
+  // Pick Element keeps the keyboard while the picker starts: the Loading State of
+  // docs/DESIGN_GUIDELINES.md, busy at the press, a failure held RETRY_FAILURE_HOLD_MS from it
+  // (useBusyButton, My-Prompt-Manager-hwzy). Started, it picks until the page sends the element
+  const { busy: startingPicker, run: runPickerStart } = useBusyButton();
   const [pickingElement, setPickingElement] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [customSelector, setCustomSelector] = useState('');
@@ -171,8 +177,11 @@ export function usePickerWindow({
    * Determines the target tab (original tab in picker window mode, or active tab otherwise),
    * requests site permission if needed, and sends the appropriate message to start the picker.
    * In popup mode, opens a dedicated picker window and closes the popup.
+   * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
+   * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
+   * new alert (My-Prompt-Manager-b5qn).
    */
-  const startElementPicker = useCallback(async () => {
+  const startElementPicker = useCallback(() => runPickerStart(async (): Promise<BusyResult> => {
     setPickingElement(true);
     setPickerError(null);
 
@@ -253,18 +262,23 @@ export function usePickerWindow({
           throw new Error(response?.error || 'Failed to open picker window');
         }
       }
+
+      // Started: it picks until the page sends the element (ELEMENT_PICKER_RESULT)
+      return undefined;
     } catch (error) {
       Logger.error('Failed to start element picker', toError(error));
       const errorMessage = error instanceof Error ? error.message : 'Failed to start element picker';
-      setPickerError(errorMessage);
-      setPickingElement(false);
+      return () => {
+        setPickerError(errorMessage);
+        setPickingElement(false);
+      };
     }
-  }, [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin]);
+  }), [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin, runPickerStart]);
 
   return {
     pickerWindowState,
     pickerState: {
-      pickingElement,
+      pickingElement: startingPicker || pickingElement,
       pickerError,
       customSelector,
       elementFingerprint,

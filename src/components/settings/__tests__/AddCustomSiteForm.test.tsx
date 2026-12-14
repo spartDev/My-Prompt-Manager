@@ -4,6 +4,7 @@ import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
+import { useBusyButton } from '../../../hooks/useBusyButton';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
 
@@ -29,7 +30,8 @@ const defaultCurrentTabState = {
 const defaultProps = {
   siteConfigs: {} as Record<string, unknown>,
   customSites: [] as CustomSite[],
-  onAddCustomSite: vi.fn(),
+  onAddCustomSite: vi.fn() as Mock<(site: Omit<CustomSite, 'dateAdded'>) => Promise<void> | void> | undefined,
+  onAdded: vi.fn(),
   onCancel: vi.fn(),
   pickerState: { ...defaultPickerState },
   onStartElementPicker: vi.fn().mockResolvedValue(undefined),
@@ -37,15 +39,24 @@ const defaultProps = {
   currentTabState: { ...defaultCurrentTabState },
 };
 
-const renderForm = (overrides: Partial<typeof defaultProps> = {}) => {
+type FormProps = typeof defaultProps;
+
+/** The form with Add Site's busy state, which SiteIntegrationSection holds so that 'Add a custom site' waits with it */
+const FormWithItsBusyState = (props: FormProps) => {
+  const addSite = useBusyButton();
+  return <AddCustomSiteForm {...props} addSite={addSite} />;
+};
+
+const renderForm = (overrides: Partial<FormProps> = {}) => {
   const props = {
     ...defaultProps,
     onAddCustomSite: vi.fn(),
+    onAdded: vi.fn(),
     onCancel: vi.fn(),
     onStartElementPicker: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
-  return { ...render(<AddCustomSiteForm {...props} />), props };
+  return { ...render(<FormWithItsBusyState {...props} />), props };
 };
 
 describe('AddCustomSiteForm', () => {
@@ -266,16 +277,35 @@ describe('AddCustomSiteForm', () => {
       expect(screen.getByRole('button', { name: /picking/i })).toBeInTheDocument();
     });
 
-    it('disables picker button when pickingElement is true', () => {
-      renderForm({
-        pickerState: {
-          ...defaultPickerState,
-          pickingElement: true,
-        },
-      });
+    // My-Prompt-Manager-hwzy: "Picking..." was disabled, and Chrome takes the keyboard from a disabled
+    // button, so Enter on Pick Element left it on the page. It follows the Loading State, as Add Site does
+    it('while it picks, Pick Element shows the spinner and "Picking...", aria-disabled and never disabled, at full strength, the keyboard kept; a press or Enter does nothing', async () => {
+      const user = userEvent.setup();
+      const { props } = renderForm({ pickerState: { ...defaultPickerState, pickingElement: true } });
 
-      const pickerButton = screen.getByRole('button', { name: /picking/i });
-      expect(pickerButton).toBeDisabled();
+      const pick = screen.getByRole('button', { name: 'Picking...' });
+      act(() => { pick.focus(); });
+
+      expect(pick).toHaveAttribute('aria-disabled', 'true');
+      expect(pick).toBeEnabled();
+      expect(pick.querySelector('.animate-spin')).toHaveAttribute('aria-hidden', 'true');
+      expect(pick).toHaveClass('cursor-wait');
+      expect(pick).not.toHaveClass('hover:bg-muted');
+      expect(pick.className).not.toMatch(/opacity/);
+      await user.click(pick);
+      await user.keyboard('{Enter}');
+      expect(props.onStartElementPicker).not.toHaveBeenCalled();
+      expect(pick).toHaveFocus();
+    });
+
+    it('idle, Pick Element shows its icon and no spinner, and is not aria-disabled', () => {
+      renderForm();
+
+      const pick = screen.getByRole('button', { name: 'Pick Element' });
+      expect(pick).not.toHaveAttribute('aria-disabled');
+      expect(pick.querySelector('.animate-spin')).not.toBeInTheDocument();
+      expect(pick.querySelector('svg')).toBeInTheDocument();
+      expect(pick).toHaveClass('hover:bg-muted');
     });
 
     it('displays picker error when present', () => {
@@ -695,7 +725,7 @@ describe('AddCustomSiteForm', () => {
         expect(chrome.permissions.request).not.toHaveBeenCalled();
         expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
         expect(props.onAddCustomSite).not.toHaveBeenCalled();
-        expect(props.onCancel).not.toHaveBeenCalled();
+        expect(props.onAdded).not.toHaveBeenCalled();
       });
 
       // Review round 1: what a hostname may hold, so the refusal above leaves these alone. Pasted, as
@@ -719,7 +749,7 @@ describe('AddCustomSiteForm', () => {
       });
     });
 
-    it('calls onCancel after successful submission', async () => {
+    it('says which site it added after successful submission, for the section to close the form', async () => {
       const { props } = renderForm();
 
       const urlInput = screen.getByLabelText('Website URL *');
@@ -729,8 +759,10 @@ describe('AddCustomSiteForm', () => {
       fireEvent.click(addButton);
 
       await waitFor(() => {
-        expect(props.onCancel).toHaveBeenCalledTimes(1);
+        expect(props.onAdded).toHaveBeenCalledTimes(1);
       });
+      expect(props.onAdded).toHaveBeenCalledWith('newsite.com');
+      expect(props.onCancel).not.toHaveBeenCalled();
     });
 
     it('includes positioning data when customSelector is set', async () => {
@@ -918,9 +950,9 @@ describe('AddCustomSiteForm', () => {
       const addButton = screen.getByRole('button', { name: /add site/i });
       fireEvent.click(addButton);
 
-      // Should still call onCancel (the form completes successfully)
+      // The site is still added (the form completes successfully)
       await waitFor(() => {
-        expect(props.onCancel).toHaveBeenCalledTimes(1);
+        expect(props.onAdded).toHaveBeenCalledWith('newsite.com');
       });
     });
 
@@ -933,9 +965,9 @@ describe('AddCustomSiteForm', () => {
       const addButton = screen.getByRole('button', { name: /add site/i });
       fireEvent.click(addButton);
 
-      // Should still call onCancel without crashing
+      // Should still complete without crashing
       await waitFor(() => {
-        expect(props.onCancel).toHaveBeenCalledTimes(1);
+        expect(props.onAdded).toHaveBeenCalledWith('newsite.com');
       });
     });
   });
@@ -1051,7 +1083,7 @@ describe('AddCustomSiteForm', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
       expect(props.onAddCustomSite).toHaveBeenCalledWith({ hostname: 'newsite.com', displayName: 'newsite.com', enabled: true });
-      expect(props.onCancel).toHaveBeenCalledTimes(1);
+      expect(props.onAdded).toHaveBeenCalledWith('newsite.com');
     });
 
     it('a refusal before Chrome is asked (a site already added) shows at once, Add Site never busy', () => {
@@ -1066,6 +1098,176 @@ describe('AddCustomSiteForm', () => {
       expect(addSite).toHaveAccessibleName('Add Site');
       expect(addSite).not.toHaveAttribute('aria-disabled');
       expect(chrome.permissions.request).not.toHaveBeenCalled();
+    });
+
+    // My-Prompt-Manager-tsut: the fields stayed editable while Chrome asked, but the site added was what
+    // they held at the press. They are readOnly, as the Prompt editor's are while it saves
+    it('while Chrome asks, the address and the Display Name are readOnly, keeping the keyboard: what is typed changes nothing, and the site added is what they held at the press', async () => {
+      const answer = holdThePermission();
+      const { props } = renderForm();
+      const user = userEvent.setup();
+      const url = screen.getByLabelText('Website URL *');
+      const name = screen.getByLabelText('Display Name');
+      expect(url).not.toHaveAttribute('readonly');
+      expect(name).not.toHaveAttribute('readonly');
+      await user.type(name, 'New Site');
+
+      const { addSite } = await pressAddSiteWithEnter('https://newsite.com');
+      await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+
+      for (const [field, value] of [[url, 'https://newsite.com'], [name, 'New Site']] as const) {
+        expect(field).toHaveAttribute('readonly');
+        await user.click(field);
+        await user.keyboard('x');
+        expect(field).toHaveFocus();
+        expect(field).toHaveValue(value);
+      }
+
+      await act(async () => { answer(true); await Promise.resolve(); });
+      await waitFor(() => { expect(props.onAdded).toHaveBeenCalledWith('newsite.com'); });
+      expect(props.onAddCustomSite).toHaveBeenCalledWith({ hostname: 'newsite.com', displayName: 'New Site', enabled: true });
+    });
+
+    it('while Chrome asks, the positioning fields wait too: the offsets, Z-Index and Description readOnly, Placement aria-disabled, a change of it doing nothing', async () => {
+      const answer = holdThePermission();
+      const { props } = renderForm({ pickerState: { ...defaultPickerState, customSelector: '#composer' } });
+      const user = userEvent.setup();
+      const placement = screen.getByLabelText('Placement');
+      expect(placement).not.toHaveAttribute('aria-disabled');
+
+      const { addSite } = await pressAddSiteWithEnter('https://newsite.com');
+      await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+
+      for (const label of ['Offset X (px)', 'Offset Y (px)', 'Z-Index', 'Description']) {
+        expect(screen.getByLabelText(label)).toHaveAttribute('readonly');
+      }
+      expect(placement).toHaveAttribute('aria-disabled', 'true');
+      expect(placement).toBeEnabled();
+      fireEvent.change(placement, { target: { value: 'after' } });
+      expect(placement).toHaveValue('before');
+      await user.click(screen.getByLabelText('Z-Index'));
+      await user.keyboard('5');
+      expect(screen.getByLabelText('Z-Index')).toHaveValue(1000);
+
+      await act(async () => { answer(true); await Promise.resolve(); });
+      await waitFor(() => { expect(props.onAdded).toHaveBeenCalledWith('newsite.com'); });
+      expect(props.onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({
+        positioning: expect.objectContaining({ placement: 'before', zIndex: 1000 }),
+      }));
+    });
+
+    it('Chrome refuses: the fields are editable again', async () => {
+      vi.useFakeTimers();
+      (chrome.permissions.request as unknown as Mock).mockResolvedValue(false);
+      renderForm();
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: 'https://newsite.com' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      expect(url).toHaveAttribute('readonly');
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
+
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      expect(url).not.toHaveAttribute('readonly');
+      expect(screen.getByLabelText('Display Name')).not.toHaveAttribute('readonly');
+    });
+
+    // My-Prompt-Manager-rifi: in the popup the reason showed under the address, scrolled out of view,
+    // while the keyboard stayed on Add Site at the bottom of the form. What comes back from Chrome or the
+    // save shows beside Add Site, which it describes, and is scrolled into view with it
+    it('Chrome refuses: the reason shows beside Add Site, just before it, describing it, scrolled into view with it; the address stays marked invalid and described by it', async () => {
+      vi.useFakeTimers();
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+      (chrome.permissions.request as unknown as Mock).mockResolvedValue(false);
+      renderForm();
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: 'https://newsite.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
+
+      fireEvent.click(addSite);
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('Permission denied. Cannot add custom site without permission.');
+      expect(alert.nextElementSibling).toBe(addSite);
+      expect(addSite).toHaveAttribute('aria-describedby', alert.id);
+      expect(addSite).toHaveAccessibleDescription('Permission denied. Cannot add custom site without permission.');
+      expect(addSite).toHaveFocus();
+      // Until the owner decides My-Prompt-Manager-phat, the address Chrome refuses stays marked
+      expect(url).toHaveAttribute('aria-invalid', 'true');
+      expect(url).toHaveAttribute('aria-describedby', alert.id);
+      const scrolled = scroll.mock.contexts.filter((element): element is HTMLElement => element instanceof HTMLElement && element.contains(alert) && element.contains(addSite));
+      expect(scrolled).toHaveLength(1);
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+      scroll.mockRestore();
+    });
+
+    it('a refusal before Chrome is asked shows under the address, as before, and scrolls nothing', () => {
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+      renderForm();
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https//chat.example.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+
+      fireEvent.click(addSite);
+
+      const alert = screen.getByRole('alert');
+      expect(alert.previousElementSibling).toBe(screen.getByLabelText('Website URL *'));
+      expect(addSite).not.toHaveAttribute('aria-describedby');
+      expect(scroll).not.toHaveBeenCalled();
+      scroll.mockRestore();
+    });
+
+    // My-Prompt-Manager-0qbx: a save that failed said "Please enter a valid URL", which blamed the address
+    it(`the site cannot be saved: "Adding Site..." held ${String(RETRY_FAILURE_HOLD_MS)} ms from the press; then the reason names the failure, beside Add Site, which it describes, the address kept and not marked`, async () => {
+      vi.useFakeTimers();
+      const onAddCustomSite = vi.fn().mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+      const { props } = renderForm({ onAddCustomSite });
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: 'https://newsite.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
+
+      fireEvent.click(addSite);
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+      expect(onAddCustomSite).toHaveBeenCalledTimes(1);
+      expect(addSite).toHaveAccessibleName('Adding Site...');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent("Couldn't save the site. Please try again.");
+      expect(screen.queryByText('Please enter a valid URL')).not.toBeInTheDocument();
+      expect(alert.nextElementSibling).toBe(addSite);
+      expect(addSite).toHaveAttribute('aria-describedby', alert.id);
+      expect(addSite).toHaveFocus();
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(url).not.toHaveAttribute('aria-invalid');
+      expect(url).not.toHaveAttribute('aria-describedby');
+      expect(url).toHaveClass('border-input');
+      expect(url).not.toHaveClass('border-error');
+      expect(url).toHaveValue('https://newsite.com');
+      expect(props.onAdded).not.toHaveBeenCalled();
+      expect(props.onCancel).not.toHaveBeenCalled();
+    });
+
+    it('a second failure to save is a new alert, so it is announced again', async () => {
+      vi.useFakeTimers();
+      const onAddCustomSite = vi.fn().mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+      renderForm({ onAddCustomSite });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+
+      fireEvent.click(addSite);
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
+      const first = screen.getByRole('alert');
+      fireEvent.click(addSite);
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
+
+      expect(onAddCustomSite).toHaveBeenCalledTimes(2);
+      expect(first).not.toBeInTheDocument();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
     });
   });
 

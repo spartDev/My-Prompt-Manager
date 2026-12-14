@@ -295,8 +295,15 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  const handleAddCustomSiteCallback = useCallback((site: Omit<CustomSite, 'dateAdded'>) => {
-    void changeSettings({ type: 'addCustomSite', site });
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
+  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
+  // closes only once the site is saved, handing the keyboard to the site's row
+  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
+  // (My-Prompt-Manager-0qbx)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
+    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+      throw new Error(`The custom site ${site.hostname} was not saved`);
+    }
   }, [changeSettings]);
 
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {

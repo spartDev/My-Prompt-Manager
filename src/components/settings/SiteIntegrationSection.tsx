@@ -1,6 +1,7 @@
-import { type FC, useCallback, useReducer } from 'react';
+import { type FC, type RefCallback, useCallback, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
 import { useIconPlacementRepairs } from '../../hooks/useIconPlacementRepairs';
 import { usePickerWindow } from '../../hooks/usePickerWindow';
@@ -259,6 +260,50 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     importDispatch({ type: 'CLEAR' });
   }, [resetPickerState]);
 
+  // Add Site's busy state, held here so that 'Add a custom site' waits with it while Chrome asks: a
+  // press on the row took the form away, and a new form's Add Site asked Chrome a second time while the
+  // first request was open (My-Prompt-Manager-tsut)
+  const addSite = useBusyButton();
+  const addingSite = addSite.busy;
+
+  // The site Add a custom site's form adds closes it. The keyboard the form had goes to the switch of
+  // the site added, in the commit that closes the form, as the new Category row of the Prompt editor
+  // gives it to the chip of the Category it created (When the control with the keyboard leaves,
+  // My-Prompt-Manager-hwzy). Not to 'Add a custom site': adding the current tab's site turns that row
+  // off. With no switch to take it, it goes to that row if it can; moved out of the form, it stays
+  const customSiteSwitches = useRef(new Map<string, HTMLButtonElement>());
+  const switchRefOf = useCallback((hostname: string): RefCallback<HTMLButtonElement> => (element) => {
+    if (element) {
+      customSiteSwitches.current.set(hostname, element);
+    }
+    return () => { customSiteSwitches.current.delete(hostname); };
+  }, []);
+  const addRowRef = useRef<HTMLButtonElement>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
+  const landOn = useRef<string | null>(null);
+
+  const handleSiteAdded = useCallback((hostname: string) => {
+    if (flowRef.current?.contains(document.activeElement)) {
+      landOn.current = hostname;
+    }
+    closeAllForms();
+  }, [closeAllForms]);
+
+  useLayoutEffect(() => {
+    const hostname = landOn.current;
+    if (hostname === null || viewState.mode === 'manual-form') {
+      return;
+    }
+    landOn.current = null;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.isConnected) {
+      return;
+    }
+    const landing = [customSiteSwitches.current.get(hostname), addRowRef.current]
+      .find((control) => control?.isConnected && !control.disabled);
+    landing?.focus();
+  });
+
   /**
    * Exports a custom site configuration to clipboard as an encoded string.
    * Falls back to showing the encoded config in the import field if clipboard access is blocked.
@@ -402,7 +447,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         label="AI sites"
         after={
           (showAddMethodChooser || showImportDrawer || showAddSite) && (
-            <div className="flex flex-col gap-3">
+            <div ref={flowRef} className="flex flex-col gap-3">
               {showAddMethodChooser && (
                 <AddMethodChooser
                   onManualClick={openManualFlow}
@@ -436,7 +481,9 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                   siteConfigs={siteConfigs}
                   customSites={customSites}
                   onAddCustomSite={onAddCustomSite}
+                  onAdded={handleSiteAdded}
                   onCancel={closeAllForms}
+                  addSite={addSite}
                   pickerState={pickerState}
                   onStartElementPicker={startElementPicker}
                   pickerWindowState={pickerWindowState}
@@ -464,15 +511,27 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           onExportCustomSite={handleExportCustomSite}
           exportingHostname={importState.exportingHostname}
           saving={saving}
+          switchRefOf={switchRefOf}
         />
 
-        {/* Opens the way to add a custom site: by hand, or from a configuration code */}
+        {/* Opens the way to add a custom site: by hand, or from a configuration code. While Add Site
+            waits for Chrome it waits too, as Cancel and Pick Element do: aria-disabled, never disabled,
+            the keyboard kept at full strength, the busy cursor and no hover change; a press does nothing */}
         <button
+          ref={addRowRef}
           type="button"
-          onClick={openAddMethodSelector}
+          onClick={() => {
+            if (addingSite) {
+              return;
+            }
+            openAddMethodSelector();
+          }}
           disabled={addActionDisabled}
+          aria-disabled={addingSite ? true : undefined}
           title={addActionReason}
-          className={`w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent hover:bg-muted transition-colors ${ROW_CONTROL_FOCUS_CLASSES} disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed`}
+          className={`w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent transition-colors ${
+            addingSite ? 'cursor-wait' : 'hover:bg-muted'
+          } ${ROW_CONTROL_FOCUS_CLASSES} disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed`}
         >
           <span aria-hidden="true" className="size-[30px] rounded-full flex items-center justify-center shrink-0 bg-accent-subtle">
             <svg className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">

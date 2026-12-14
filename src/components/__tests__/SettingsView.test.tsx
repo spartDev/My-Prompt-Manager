@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { ThemeProvider } from '../../contexts/ThemeContext';
+import { ConfigurationEncoder } from '../../services/configurationEncoder';
 import { AdmissionRefusedError } from '../../services/promptAdmission';
 import { changeSiteSettings, enabledPlatforms, parseSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import type { ImportPromptsReport } from '../../services/storage';
@@ -674,6 +675,100 @@ describe('SettingsView', () => {
       expect(siteSettingsWrites()).toHaveLength(0);
       expect(chromeMock.tabs.sendMessage).not.toHaveBeenCalled();
       expect(claude).toHaveAttribute('aria-checked', 'true');
+    });
+
+    // My-Prompt-Manager-0qbx and My-Prompt-Manager-hwzy: Add a custom site's form waits for the save
+    // (handleAddCustomSiteCallback). It closed at once, and a save that failed lost the address; saved,
+    // the site's row is there as the form closes, for the keyboard to land on its switch
+    describe('a custom site added by hand, Chrome granting it', () => {
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        // No current tab: the form fills nothing in from it, and 'Add a custom site' is on
+        (chromeMock.tabs.query as Mock).mockResolvedValue([]);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+        (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      });
+
+      const addTheSite = async () => {
+        await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Manual Configuration/ }));
+        const url = screen.getByLabelText('Website URL *');
+        await userEvent.type(url, 'chat.example.com');
+        await userEvent.type(screen.getByLabelText('Display Name'), 'Chat Example');
+        const addSite = screen.getByRole('button', { name: 'Add Site' });
+        act(() => { addSite.focus(); });
+        await userEvent.keyboard('{Enter}');
+        return { url, addSite };
+      };
+
+      it('cannot be saved: the form stays open with the address, says the site was not saved, and marks nothing', async () => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+        const { showToastMock } = await renderSettings();
+
+        const { url, addSite } = await addTheSite();
+
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
+        expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        expect(url).toHaveValue('chat.example.com');
+        expect(url).not.toHaveAttribute('aria-invalid');
+        expect(addSite).toHaveAccessibleName('Add Site');
+        expect(addSite).toHaveFocus();
+        expect(screen.queryByRole('switch', { name: 'Chat Example' })).not.toBeInTheDocument();
+      });
+
+      it('saved: the form closes, and the keyboard is on the switch of the site added', async () => {
+        await renderSettings();
+
+        const { addSite } = await addTheSite();
+
+        await waitFor(() => { expect(addSite).not.toBeInTheDocument(); });
+        const added = screen.getByRole('switch', { name: 'Chat Example' });
+        expect(added).toHaveAttribute('aria-checked', 'true');
+        expect(added).toHaveFocus();
+        const writes = siteSettingsWrites();
+        expect(writes).toHaveLength(1);
+        const saved = (writes[0][0] as { promptLibrarySettings: unknown }).promptLibrarySettings;
+        expect(parseSiteSettings(saved).customSites.map((site) => site.hostname)).toEqual(['chat.example.com']);
+      });
+    });
+
+    // Import Configuration waits for the same save (handleConfirmImport): one that fails keeps the preview
+    // open and says so, where the save it never saw failing said "Configuration imported" and closed it
+    // (DESIGN_GUIDELINES, Text Input with Error)
+    describe('a configuration code that replaces a custom site, Chrome granting it', () => {
+      const WIKI = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+      beforeEach(() => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({
+          promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [WIKI] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+        (chromeMock.tabs.query as Mock).mockResolvedValue([]);
+        (chromeMock.permissions.request as Mock).mockResolvedValue(true);
+        (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      });
+
+      it('cannot be saved: Replace & Import keeps the preview open and says the import failed, never that it was imported', async () => {
+        const chromeMock = getChromeMockFunctions();
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+        const { showToastMock } = await renderSettings();
+
+        await userEvent.click(await screen.findByRole('button', { name: /Add a custom site/ }));
+        await userEvent.click(screen.getByRole('button', { name: /Import Configuration/ }));
+        await userEvent.click(screen.getByLabelText('Encoded configuration string'));
+        await userEvent.paste(await ConfigurationEncoder.encode({ ...WIKI, displayName: 'Wiki, renamed' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+        await userEvent.click(await screen.findByRole('button', { name: 'Replace & Import' }));
+
+        expect(await screen.findByText('Failed to import configuration. Please try again.')).toBeInTheDocument();
+        expect(showToastMock).toHaveBeenCalledWith("Couldn't import configuration", 'error', { sub: 'Please try again.' });
+        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
+        expect(screen.getByRole('button', { name: 'Replace & Import' })).toBeInTheDocument();
+        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
+      });
     });
 
     // My-Prompt-Manager-v3hk: a Custom site turned on asks Chrome for the origin of its open tabs not

@@ -9,10 +9,12 @@
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
-import type { Locator, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { animationsDone } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
@@ -163,6 +165,14 @@ const holdPermissionRequests = (page: Page) =>
       }
     });
   });
+
+/**
+ * A grant `answerPermission` gives is the page's alone: the form then sends REQUEST_PERMISSION, and the
+ * service worker asks Chrome for the origin itself, a prompt nobody answers in a test. Allowed ahead
+ * of time from chrome://extensions, its request resolves true at once, as after a person's Allow
+ */
+const allowTheServiceWorkersRequest = (context: BrowserContext, extensionId: string) =>
+  allowSiteAccessWhenAsked(context, extensionId, ['https://chat.example.com/*']);
 
 /** Answers the oldest request `holdPermissionRequests` holds */
 const answerPermission = (page: Page, granted: boolean) =>
@@ -551,7 +561,8 @@ test.describe('Site integration Settings on the tokens', () => {
 
         await answerPermission(page, false);
 
-        // Refused: the reason under the field, the idle Add Site with the keyboard, nothing added
+        // Refused: the reason beside Add Site (My-Prompt-Manager-rifi), the idle Add Site with the
+        // keyboard, nothing added
         await expect(section.getByRole('alert')).toHaveText('Permission denied. Cannot add custom site without permission.');
         await expect(addSite).toBeFocused();
         await expect(addSite).not.toHaveAttribute('aria-disabled');
@@ -564,10 +575,241 @@ test.describe('Site integration Settings on the tokens', () => {
         expect(await storedCustomSites(storage)).toEqual([]);
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-${surface}-${theme}.png` });
-        // The reason, under the address, while Add Site keeps the keyboard below
+        // The address Chrome refused, still marked, while Add Site keeps the keyboard below (whether it
+        // stays marked is the owner's to decide, My-Prompt-Manager-phat)
         await url.evaluate((field) => { field.scrollIntoView({ block: 'center' }); });
         await expect(addSite).toBeFocused();
-        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-reason-${surface}-${theme}.png` });
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-address-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-rifi: in the popup, the reason Chrome refused showed under the address, while the
+      // keyboard stayed on Add Site at the bottom of the form: with Add Site in the middle of the view, the
+      // address and its reason were scrolled out above it; with Add Site at the bottom edge, where Tab
+      // brings it, the reason pushed it out below. A sighted user saw nothing happen. It shows beside Add
+      // Site, both in view
+      for (const [where, block] of [['the middle', 'center'], ['the bottom edge', 'end']] as const) {
+        test(`Chrome refuses: the reason is in view beside Add Site, which keeps the keyboard, pressed at ${where} of the view (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+          await recordPermissionRequests(page);
+          const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+          await (await openAddMethod(section, 'Manual Configuration')).click();
+
+          await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+          const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+          await addSite.evaluate((button, at) => { button.scrollIntoView({ block: at }); }, block);
+          await addSite.focus();
+          await page.keyboard.press('Enter');
+
+          const reason = section.getByRole('alert');
+          await expect(reason).toHaveText('Permission denied. Cannot add custom site without permission.');
+          await expect(addSite).toBeFocused();
+
+          // Both drawn within what the Section's scroll box shows
+          const view = page.locator('[data-scroll-container]').filter({ has: section });
+          const [shown, reasonBox, addSiteBox] = await Promise.all([view.boundingBox(), reason.boundingBox(), addSite.boundingBox()]);
+          expect(shown, 'the scroll box').not.toBeNull();
+          expect(reasonBox, 'the reason').not.toBeNull();
+          expect(addSiteBox, 'Add Site').not.toBeNull();
+          if (!shown || !reasonBox || !addSiteBox) {return;}
+          for (const [what, box] of [['the reason', reasonBox], ['Add Site', addSiteBox]] as const) {
+            expect(box.y, `${what}'s top`).toBeGreaterThanOrEqual(shown.y);
+            expect(box.y + box.height, `${what}'s bottom`).toBeLessThanOrEqual(shown.y + shown.height);
+          }
+
+          // In the danger box, describing Add Site; Chrome asked once
+          await expect(reason.locator('p')).toHaveCSS('color', colors.dangerText);
+          await expect(reason).toHaveCSS('background-color', colors.dangerSubtle);
+          await expect(addSite).toHaveAccessibleDescription('Permission denied. Cannot add custom site without permission.');
+          expect(await permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-refused-in-view-${block}-${surface}-${theme}.png` });
+        });
+      }
+
+      // My-Prompt-Manager-0qbx: a save that failed said "Please enter a valid URL", and in the extension
+      // the form closed at once, the address lost. It waits for the save, and keeps the address
+      test(`a site Chrome grants that storage cannot save: the reason beside Add Site names the failure, the address kept and not marked, the keyboard on Add Site (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'chat.example.com');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+
+        // Storage refuses every write from now on, as it does when the quota is reached
+        await page.evaluate(() => {
+          chrome.storage.local.set = () => Promise.reject(new Error('QUOTA_BYTES quota exceeded'));
+        });
+        await answerPermission(page, true);
+
+        await expect(section.getByRole('alert')).toHaveText("Couldn't save the site. Please try again.");
+        await expect(page.getByRole('alert').filter({ hasText: "Couldn't save the setting" })).toBeVisible();
+        await expect(addSite).toBeFocused();
+        await expect(addSite).toHaveAccessibleDescription("Couldn't save the site. Please try again.");
+        await expect(url).toHaveValue('chat.example.com');
+        await expect(url).not.toHaveAttribute('aria-invalid');
+        await expect(url).not.toHaveAttribute('aria-describedby');
+        await expect(url).toHaveCSS('border-top-color', colors.input);
+        await expectNeverOnTheDocument(page, 'Add Site, its site not saved');
+        expect(await storedCustomSites(storage)).toEqual([]);
+        await page.mouse.move(0, 0);
+        const notification = page.getByRole('alert').filter({ hasText: "Couldn't save the setting" });
+        await notification.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-save-failed-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-hwzy: a permission Chrome granted closed the form, and the keyboard it had fell to
+      // the page. It goes to the switch of the site added, as the new Category row of the Prompt editor
+      // gives it to the chip of the Category it created
+      test(`Chrome grants: the form closes once the site is saved, and the keyboard goes to the switch of the site added, never on the document (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Chat Example');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+
+        await answerPermission(page, true);
+
+        const added = section.getByRole('switch', { name: 'Chat Example', exact: true });
+        await expect(added).toBeFocused();
+        await expect(added).toHaveAttribute('aria-checked', 'true');
+        await expect(section.getByRole('button', { name: 'Add Site', exact: true })).toHaveCount(0);
+        await expect(section.getByRole('button', { name: 'Adding Site...', exact: true })).toHaveCount(0);
+        await expectNeverOnTheDocument(page, 'the switch of the site added');
+        // Its ring drawn, as for any keyboard focus: in the accent once its fade in has ended
+        expect(await added.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        expect(await storedCustomSites(storage)).toEqual(['chat.example.com']);
+        await page.mouse.move(0, 0);
+        await animationsDone(page);
+        await expect(added).toHaveCSS('outline-style', 'solid');
+        await expect(added).toHaveCSS('outline-width', '2px');
+        await expect(added).toHaveCSS('outline-color', colors.accent);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-granted-${surface}-${theme}.png` });
+      });
+
+      // My-Prompt-Manager-tsut: while Add Site waited for Chrome, 'Add a custom site' took the form away and
+      // a new form could ask Chrome again, and the fields stayed editable though the site added is what
+      // they held at the press
+      test(`while Chrome asks, 'Add a custom site' waits with Add Site and the fields are readOnly, each keeping the keyboard, a press or a key doing nothing (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const url = section.getByLabel('Website URL *');
+        const name = section.getByLabel('Display Name');
+        await fillAddress(url, 'chat.example.com');
+        await name.fill('Chat Example');
+        const row = section.getByRole('button', { name: /Add a custom site/ });
+        const busy = section.getByRole('button', { name: 'Adding Site...', exact: true });
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+        await expect(busy).toBeVisible();
+
+        // Back from "Adding Site..." with the keyboard: Pick Element, the name, the address, then the row
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Shift+Tab');
+        await expect(name).toBeFocused();
+        await expect(name).toHaveAttribute('readonly');
+        await page.keyboard.type('x');
+        await expect(name).toHaveValue('Chat Example');
+        await page.keyboard.press('Shift+Tab');
+        await expect(url).toBeFocused();
+        await expect(url).toHaveAttribute('readonly');
+        await page.keyboard.type('x');
+        await expect(url).toHaveValue('chat.example.com');
+        await page.keyboard.press('Shift+Tab');
+        await expect(row).toBeFocused();
+        await expect(row).toHaveAttribute('aria-disabled', 'true');
+        expect(await row.evaluate((button) => (button as HTMLButtonElement).disabled), 'the row disabled').toBe(false);
+        expect(await opacityDown(row), 'the row: its opacity times its ancestors\'').toBe(1);
+        await expect(row).toHaveCSS('cursor', 'wait');
+        await expect(row).toHaveCSS('color', colors.accentText);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-waiting-row-${surface}-${theme}.png` });
+
+        // No hover change, and Enter or a press opens nothing: the form stays, Chrome asked once
+        await readWhileHovering(row, fillUnderThePointer(row)).toEqual({ hovered: true, fill: TRANSPARENT });
+        await page.keyboard.press('Enter');
+        await pressWithThePointer(row);
+        await expect(row).toBeFocused();
+        await expect(section.getByText('Choose a method to continue')).toHaveCount(0);
+        await expect(busy).toBeVisible();
+        await expectNeverOnTheDocument(page, "'Add a custom site', waiting");
+        expect(await permissionRequests(page)).toHaveLength(1);
+
+        // Refused: the row and the fields are free again
+        await answerPermission(page, false);
+        await expect(section.getByRole('alert')).toHaveText('Permission denied. Cannot add custom site without permission.');
+        await expect(row).not.toHaveAttribute('aria-disabled');
+        await expect(url).not.toHaveAttribute('readonly');
+        await expect(name).not.toHaveAttribute('readonly');
+        expect(await storedCustomSites(storage)).toEqual([]);
+      });
+
+      // My-Prompt-Manager-hwzy: "Picking..." was disabled, and Chrome takes the keyboard from a disabled
+      // button, so Enter on Pick Element left it on the page. It follows the Loading State, as Add Site does
+      test(`Pick Element pressed with Enter keeps the keyboard while it picks, "Picking..." aria-disabled at full strength; refused, the idle Pick Element keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await grantNothingYet(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        const pick = section.getByRole('button', { name: 'Pick Element', exact: true });
+        const picking = section.getByRole('button', { name: 'Picking...', exact: true });
+        await pick.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await pick.focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+
+        // Chrome's prompt for this page's origin is open: the test holds it
+        await expect.poll(async () => (await permissionRequests(page)).length).toBe(1);
+        await expect(picking).toBeVisible();
+        await afterTwoFrames(page);
+        await expect(picking).toBeFocused();
+        await expectNeverOnTheDocument(page, '"Picking..."');
+        await expect(picking).toHaveAttribute('aria-disabled', 'true');
+        expect(await picking.evaluate((button) => (button as HTMLButtonElement).disabled), 'Pick Element disabled').toBe(false);
+        await expect(picking.locator('.animate-spin')).toBeVisible();
+        expect(await opacityDown(picking), '"Picking...": its opacity times its ancestors\'').toBe(1);
+        await expect(picking).toHaveCSS('cursor', 'wait');
+        await expect(picking).toHaveCSS('color', colors.secondary);
+        await expect(picking).toHaveCSS('background-color', colors.card);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/pick-element-busy-${surface}-${theme}.png` });
+
+        // No hover change, and Enter or a press asks Chrome nothing more
+        await readWhileHovering(picking, fillUnderThePointer(picking)).toEqual({ hovered: true, fill: colors.card });
+        await page.keyboard.press('Enter');
+        await pressWithThePointer(picking);
+        await expect(picking).toBeFocused();
+        expect(await permissionRequests(page)).toHaveLength(1);
+
+        await answerPermission(page, false);
+
+        // Refused: the reason, an alert, and the idle Pick Element with the keyboard
+        await expect(section.getByRole('alert')).toHaveText('Permission denied. Please grant access to use the element picker on this site.');
+        await expect(pick).toBeFocused();
+        await expect(pick).not.toHaveAttribute('aria-disabled');
+        await expect(pick.locator('.animate-spin')).toHaveCount(0);
+        await expectNeverOnTheDocument(page, 'Pick Element, refused');
       });
 
       // My-Prompt-Manager-b5qn: the error was a plain paragraph, so a screen reader heard nothing when the

@@ -1,15 +1,23 @@
-import { type FC, useCallback, useEffect, useId, useState } from 'react';
+import { type FC, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
-import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
+import type { BusyButton, BusyResult } from '../../hooks/useBusyButton';
 import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
 import type { CustomSite, ElementFingerprint } from '../../types';
 
 interface AddCustomSiteFormProps {
   siteConfigs: Record<string, unknown>;
   customSites: CustomSite[];
+  /** Saves the site; rejects when it cannot be saved */
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
+  /** The site is saved: the form is done, and the keyboard it has goes to the site's row */
+  onAdded: (hostname: string) => void;
   onCancel: () => void;
+  /**
+   * Add Site's busy state (useBusyButton), held by the section so that 'Add a custom site' waits with it
+   * while Chrome asks (My-Prompt-Manager-tsut)
+   */
+  addSite: BusyButton;
   // Picker state from parent
   pickerState: {
     pickingElement: boolean;
@@ -63,11 +71,29 @@ const OTHER_SCHEME_NAMES = new Set(['ftp', 'ws', 'wss', 'file']);
  */
 const HOSTNAME_CHARACTERS = /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/;
 
+/**
+ * Why Add Site was refused. `address`: the form refuses the address before Chrome is asked, and says so
+ * under it. `permission`, Chrome refusing the site, and `save`, the site not saved, come back from Add
+ * Site's wait: they show beside Add Site, which keeps the keyboard, so they are in view with it (in the
+ * popup the address is scrolled out of view, My-Prompt-Manager-rifi). The address is marked invalid for
+ * its own refusal and for Chrome's, the site Chrome refuses (My-Prompt-Manager-phat asks the owner
+ * whether it should be for Chrome's), never for a save that fails, which says nothing against it
+ * (My-Prompt-Manager-0qbx)
+ */
+type RefusalKind = 'address' | 'permission' | 'save';
+
+interface Refusal {
+  kind: RefusalKind;
+  message: string;
+}
+
 const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   siteConfigs,
   customSites,
   onAddCustomSite,
+  onAdded,
   onCancel,
+  addSite,
   pickerState,
   onStartElementPicker,
   pickerWindowState,
@@ -80,22 +106,35 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   const [offsetY, setOffsetY] = useState(0);
   const [zIndex, setZIndex] = useState(1000);
   const [positioningDescription, setPositioningDescription] = useState('');
-  const [urlError, setUrlError] = useState('');
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
   // Counts the refusals, so that each one puts a new alert in the page: a screen reader announces an
   // alert as it enters, not the same text left in place by a second press (My-Prompt-Manager-v4yo)
   const [refusals, setRefusals] = useState(0);
-  // Add Site keeps the keyboard while Chrome asks for the permission, Cancel and Pick Element waiting
-  // with it: the Loading State of docs/DESIGN_GUIDELINES.md, a refusal held RETRY_FAILURE_HOLD_MS from
-  // the press (useBusyButton). Never disabled: Chrome takes the keyboard from a disabled button, and
-  // Enter on Add Site then left it on the page (My-Prompt-Manager-klsg)
-  const { busy: adding, run: runAdd } = useBusyButton();
-  const urlErrorId = useId();
+  // Add Site keeps the keyboard while Chrome asks for the permission and the site is saved, Cancel and
+  // Pick Element waiting with it: the Loading State of docs/DESIGN_GUIDELINES.md, a failure held
+  // RETRY_FAILURE_HOLD_MS from the press (useBusyButton). Never disabled: Chrome takes the keyboard from
+  // a disabled button, and Enter on Add Site then left it on the page (My-Prompt-Manager-klsg). The
+  // fields wait too, readOnly: the site added is what they held at the press (My-Prompt-Manager-tsut)
+  const { busy: adding, run: runAdd } = addSite;
+  const refusalId = useId();
   const pickerErrorId = useId();
 
-  const refuse = useCallback((message: string) => {
-    setUrlError(message);
+  const refuse = useCallback((kind: RefusalKind, message: string) => {
+    setRefusal({ kind, message });
     setRefusals((count) => count + 1);
   }, []);
+
+  const marksAddress = refusal !== null && refusal.kind !== 'save';
+  const besideAddSite = refusal !== null && refusal.kind !== 'address';
+
+  // What comes back from Add Site's wait shows beside it and is scrolled into view with it, in the
+  // commit that shows it: in the popup, Add Site can be at the bottom edge of the view
+  const actionsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (refusal !== null && refusal.kind !== 'address') {
+      actionsRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [refusal]);
 
   const { requestPermissionForOrigin } = useSitePermissions();
 
@@ -153,7 +192,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
    */
   const handleAddSite = useCallback(async () => {
     if (!newSiteUrl.trim()) {
-      refuse('Please enter a URL');
+      refuse('address', 'Please enter a URL');
       return;
     }
 
@@ -165,7 +204,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     try {
       url = new URL(hasScheme ? address : `https://${address}`);
     } catch {
-      refuse('Please enter a valid URL');
+      refuse('address', 'Please enter a valid URL');
       return;
     }
     const hostname = url.hostname;
@@ -182,13 +221,13 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       SCHEME_NAMES.has(schemeName) ||
       (!hasScheme && OTHER_SCHEME_NAMES.has(schemeName))
     ) {
-      refuse('Please enter a valid URL');
+      refuse('address', 'Please enter a valid URL');
       return;
     }
 
     // Check if already exists
     if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
-      refuse('This site is already added');
+      refuse('address', 'This site is already added');
       return;
     }
 
@@ -196,58 +235,60 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     // (My-Prompt-Manager-v3hk). Every port: see originPatternOf
     const origin = originPatternOf(url);
 
-    // Busy from here, while Chrome asks: a refusal above, made before Chrome is asked, shows at once
+    // Busy from here, while Chrome asks and the site is saved: a refusal above, made before Chrome is
+    // asked, shows at once
     await runAdd(async (): Promise<BusyResult> => {
+      // useSitePermissions answers false for a request that fails
+      if (!(await requestPermissionForOrigin(origin))) {
+        return () => { refuse('permission', 'Permission denied. Cannot add custom site without permission.'); };
+      }
+
+      const siteData: Omit<CustomSite, 'dateAdded'> = {
+        hostname,
+        displayName: newSiteName.trim() || hostname,
+        enabled: true,
+        ...(customSelector && {
+          positioning: {
+            mode: 'custom' as const,
+            fingerprint: elementFingerprint || undefined,
+            selector: customSelector,
+            placement,
+            offset: { x: offsetX, y: offsetY },
+            zIndex,
+            description: positioningDescription.trim() || undefined,
+          },
+        }),
+      };
+
+      // A save that fails says so and keeps the address, which is not at fault (My-Prompt-Manager-0qbx).
+      // The caller logs it and shows its own Notification
       try {
-        const granted = await requestPermissionForOrigin(origin);
-
-        if (!granted) {
-          return () => { refuse('Permission denied. Cannot add custom site without permission.'); };
-        }
-
-        const siteData: Omit<CustomSite, 'dateAdded'> = {
-          hostname,
-          displayName: newSiteName.trim() || hostname,
-          enabled: true,
-          ...(customSelector && {
-            positioning: {
-              mode: 'custom' as const,
-              fingerprint: elementFingerprint || undefined,
-              selector: customSelector,
-              placement,
-              offset: { x: offsetX, y: offsetY },
-              zIndex,
-              description: positioningDescription.trim() || undefined,
-            },
-          }),
-        };
-
         if (onAddCustomSite) {
           await Promise.resolve(onAddCustomSite(siteData));
         }
-
-        // Inject content script immediately if tabs are open with this hostname
-        try {
-          const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
-          await Promise.allSettled(
-            tabs
-              .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
-              .map((tab) =>
-                chrome.runtime.sendMessage({
-                  type: 'REQUEST_INJECTION',
-                  data: { tabId: tab.id },
-                })
-              )
-          );
-        } catch {
-          // Failed to inject content script into existing tabs - not critical
-        }
-
-        onCancel();
-        return undefined;
       } catch {
-        return () => { refuse('Please enter a valid URL'); };
+        return () => { refuse('save', "Couldn't save the site. Please try again."); };
       }
+
+      // Inject content script immediately if tabs are open with this hostname
+      try {
+        const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
+        await Promise.allSettled(
+          tabs
+            .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
+            .map((tab) =>
+              chrome.runtime.sendMessage({
+                type: 'REQUEST_INJECTION',
+                data: { tabId: tab.id },
+              })
+            )
+        );
+      } catch {
+        // Failed to inject content script into existing tabs - not critical
+      }
+
+      onAdded(hostname);
+      return undefined;
     });
   }, [
     newSiteUrl,
@@ -262,7 +303,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     zIndex,
     positioningDescription,
     onAddCustomSite,
-    onCancel,
+    onAdded,
     requestPermissionForOrigin,
     refuse,
     runAdd,
@@ -296,18 +337,20 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 value={newSiteUrl}
                 onChange={(e) => {
                   setNewSiteUrl(e.target.value);
-                  setUrlError('');
+                  setRefusal(null);
                 }}
+                // The press holds the address while Chrome asks: an edit now would show, then be lost
+                readOnly={adding}
                 placeholder="example.com or https://example.com"
-                aria-invalid={urlError ? true : undefined}
-                aria-describedby={urlError ? urlErrorId : undefined}
+                aria-invalid={marksAddress ? true : undefined}
+                aria-describedby={marksAddress ? refusalId : undefined}
                 className={`w-full px-3 py-2 text-sm border rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input ${
-                  urlError ? 'border-error' : 'border-input'
+                  marksAddress ? 'border-error' : 'border-input'
                 }`}
               />
-              {urlError && (
-                <p key={refusals} id={urlErrorId} role="alert" className="mt-1.5 text-xs text-danger">
-                  {urlError}
+              {refusal?.kind === 'address' && (
+                <p key={refusals} id={refusalId} role="alert" className="mt-1.5 text-xs text-danger">
+                  {refusal.message}
                 </p>
               )}
 
@@ -380,6 +423,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 onChange={(e) => {
                   setNewSiteName(e.target.value);
                 }}
+                readOnly={adding}
                 placeholder="My Website (optional)"
                 className="w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input"
               />
@@ -393,29 +437,35 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             <h5 className="text-xs font-semibold text-secondary uppercase tracking-wide">
               Custom Positioning
             </h5>
+            {/* Busy while it picks, in the Loading State as Add Site is: aria-disabled, never disabled, so
+                Enter on it keeps the keyboard (My-Prompt-Manager-hwzy). It waits while Add Site is busy too.
+                Either way a press does nothing, at full strength with no hover change */}
             <button
               type="button"
               onClick={() => {
-                // Waits while Add Site is busy: a press does nothing
-                if (adding) {
+                if (adding || pickingElement) {
                   return;
                 }
                 void onStartElementPicker();
               }}
-              disabled={pickingElement}
-              aria-disabled={adding ? true : undefined}
+              aria-disabled={adding || pickingElement ? true : undefined}
               aria-describedby={pickerError ? pickerErrorId : undefined}
-              className={`flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                adding ? 'cursor-wait' : 'hover:bg-muted'
+              className={`flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors ${
+                adding || pickingElement ? 'cursor-wait' : 'hover:bg-muted'
               }`}
             >
-              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122"
-                />
-              </svg>
+              {/* The spinner of the Loading State in place of the icon, in the label's color and not read out */}
+              {pickingElement ? (
+                <span aria-hidden="true" className="size-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+              ) : (
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122"
+                  />
+                </svg>
+              )}
               {pickingElement ? 'Picking...' : 'Pick Element'}
             </button>
           </div>
@@ -449,13 +499,31 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 >
                   Placement
                 </label>
+                {/* A select cannot be readOnly: while Chrome asks it waits, aria-disabled, and neither opens
+                    nor changes, the keyboard kept on it */}
                 <select
                   id="placement-select"
                   value={placement}
                   onChange={(e) => {
+                    if (adding) {
+                      return;
+                    }
                     setPlacement(e.target.value as 'before' | 'after' | 'inside-start' | 'inside-end');
                   }}
-                  className="w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input"
+                  onMouseDown={(e) => {
+                    if (adding) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (adding && e.key !== 'Tab') {
+                      e.preventDefault();
+                    }
+                  }}
+                  aria-disabled={adding ? true : undefined}
+                  className={`w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input ${
+                    adding ? 'cursor-wait' : ''
+                  }`}
                 >
                   <option value="before">Before element</option>
                   <option value="after">After element</option>
@@ -480,6 +548,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                     onChange={(e) => {
                       setOffsetX(Number(e.target.value));
                     }}
+                    readOnly={adding}
                     className="w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input"
                     min="-500"
                     max="500"
@@ -499,6 +568,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                     onChange={(e) => {
                       setOffsetY(Number(e.target.value));
                     }}
+                    readOnly={adding}
                     className="w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input"
                     min="-500"
                     max="500"
@@ -521,6 +591,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                   onChange={(e) => {
                     setZIndex(Number(e.target.value));
                   }}
+                  readOnly={adding}
                   className="w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input"
                   min="1"
                   max="2147483647"
@@ -542,6 +613,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                   onChange={(e) => {
                     setPositioningDescription(e.target.value);
                   }}
+                  readOnly={adding}
                   placeholder="e.g., 'Next to submit button' (optional)"
                   className="w-full px-3 py-2 text-sm border border-input rounded-lg bg-subtle text-primary placeholder:text-tertiary focus-input"
                 />
@@ -551,7 +623,14 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex flex-col gap-3 pt-2">
+        <div ref={actionsRef} className="flex flex-col gap-3 pt-2">
+          {/* Chrome's refusal or a save that failed: an alert beside Add Site, which it describes and which
+              keeps the keyboard (My-Prompt-Manager-rifi) */}
+          {refusal !== null && refusal.kind !== 'address' && (
+            <div key={refusals} id={refusalId} role="alert" className="p-3 bg-danger-subtle border border-danger rounded-lg">
+              <p className="text-sm text-danger">{refusal.message}</p>
+            </div>
+          )}
           {/* Busy, it keeps the keyboard at full strength, with no hover change, and a press does nothing */}
           <button
             onClick={() => {
@@ -561,6 +640,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
               void handleAddSite();
             }}
             aria-disabled={adding ? true : undefined}
+            aria-describedby={besideAddSite ? refusalId : undefined}
             className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg transition-colors ${
               adding ? 'cursor-wait' : 'hover:bg-accent-hover'
             }`}
