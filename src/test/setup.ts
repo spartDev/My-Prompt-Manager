@@ -608,39 +608,15 @@ globalWithMocks.__triggerChromeStorageChange__ = (changes: Record<string, chrome
   });
 };
 
-beforeEach(async () => {
+// The service worker (src/background/background.ts) is not loaded here: a file that needs it imports
+// it, and a file that makes a ContentScriptInjector calls startInjectorsAMinuteAgo
+// (src/test/utils/injectorStartTime.ts) on the class it imported (My-Prompt-Manager-18uz).
+beforeEach(() => {
   vi.clearAllMocks();
   setupDomMocks();
   applyManagerMocks();
   resetChromeMocks();
   giveTestItsOwnLocks();
-  await ensureInjectorPatched();
 });
-
-const injectorStartTimes = new WeakMap<object, number>();
-let injectorPatched = false;
-async function ensureInjectorPatched(): Promise<void> {
-  if (injectorPatched) {
-    return;
-  }
-
-  const backgroundModule = await import('../background/background');
-  const ContentScriptInjector = backgroundModule.ContentScriptInjector;
-  Object.defineProperty(ContentScriptInjector.prototype, 'extensionStartTime', {
-    get(this: InstanceType<typeof ContentScriptInjector>) {
-      return injectorStartTimes.get(this) ?? Date.now();
-    },
-    set(this: InstanceType<typeof ContentScriptInjector>, value: number) {
-      if (!injectorStartTimes.has(this)) {
-        injectorStartTimes.set(this, value - 60_000);
-      } else {
-        injectorStartTimes.set(this, value);
-      }
-    },
-    configurable: true
-  });
-
-  injectorPatched = true;
-}
 
 export type { StorageChangeListener };
