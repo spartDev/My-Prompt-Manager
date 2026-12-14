@@ -60,7 +60,7 @@ The tiles cover the last 30 days. Each `trend` compares that period with the 30 
 - A ticket signal flags that ticket. Among tickets of the same priority, Alan ranks a flagged one first (`.claude/agents/alan.md`, "The Throughline dashboard"). At ranking time only `stagnantReady` can flag a ready ticket.
 - `unusualWip` means a ticket Alan can move goes before a new one; a ticket waiting on the owner (`awaiting_human`) does not hold the loop (`.claude/agents/alan.md`, "The Throughline dashboard").
 - `stalledFlow` and `risingStock` go into the retrospective.
-- A flagged ticket that waits on the owner goes in the report's "Bloqué" line, with how long it has waited (`since`, for `longBlockage` and `stagnantReady`).
+- A flagged ticket that waits on the owner goes in the report's "Bloqué" line, with how long it has waited (`since`, for `longBlockage`, `stagnantReady` and `waitingValidation`).
 
 ## 2. The retrospective
 
