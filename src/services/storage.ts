@@ -174,6 +174,28 @@ const categoryWithId = (entries: readonly unknown[], id: string): PlacedCategory
   placedAt(entries, entries.findIndex(entry => isCategory(entry) && entry.id === id));
 
 /**
+ * The stored Categories that carry the id of a Category before them, ids compared as stored, which only a
+ * hand edit leaves: importCategory matches a Backup's Category by its id, and every other route gives a new
+ * Category a new id. Two Categories with one id are one to every writer, which finds the first by it
+ * (categoryWithId), and to the screen: CategoryManager's check for a Category that appears never settled
+ * on them ("Too many re-renders"), and useCategories took both off the screen when the first was deleted
+ * (My-Prompt-Manager-szi4). An entry that is not a Category is not compared.
+ */
+const categoriesSharingAnId = (entries: readonly unknown[]): PlacedCategory[] => {
+  const ids = new Set<unknown>();
+  return entries.flatMap((entry, index) => {
+    if (!isCategory(entry)) {
+      return [];
+    }
+    if (ids.has(entry.id)) {
+      return [{ index, category: entry }];
+    }
+    ids.add(entry.id);
+    return [];
+  });
+};
+
+/**
  * The stored Categories with this name ignoring case, in their stored order, the one at `except` aside.
  * Only Categories are compared: an entry that is not one has no name to take. Category names are unique
  * ignoring case, but for a pair an earlier Release left, which the upgrade pass keeps.
@@ -742,15 +764,16 @@ export class StorageManager {
    * The Library's Categories, the default Category always among them. A stored entry that is not a
    * Category is skipped, and a stored value that is not a list reads as no Categories
    * (readCategories), so a malformed store neither fails the read nor reaches the render. When the
-   * default Category is not stored (a fresh store, or a by-id rename), it is created and written
-   * under the CATEGORIES lock, after reading the list again inside it, so the write cannot put back
-   * a list read before another context's Category write. Never call it while holding CATEGORIES (the
-   * locks are not reentrant): a locked writer reads through readCategoriesWithDefault().
+   * default Category is not stored (a fresh store, or a by-id rename), or a Category carries the id
+   * of one before it (categoriesSharingAnId), the list is written as readCategoriesWithDefault()
+   * mends it, under the CATEGORIES lock, after reading the list again inside it, so the write cannot
+   * put back a list read before another context's Category write. Never call it while holding
+   * CATEGORIES (the locks are not reentrant): a locked writer reads through readCategoriesWithDefault().
    */
   async getCategories(): Promise<Category[]> {
     try {
       const categories = readCategories(await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES));
-      if (categories.some(c => c.name === DEFAULT_CATEGORY)) {
+      if (categories.some(c => c.name === DEFAULT_CATEGORY) && categoriesSharingAnId(categories).length === 0) {
         return categories;
       }
       return await this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, async () => readCategories(await this.readCategoriesWithDefault()));
@@ -761,25 +784,31 @@ export class StorageManager {
 
   /**
    * The stored entries under the categories key, writing the default Category first when it is
-   * absent. Caller holds CATEGORIES. They are returned and written as they are, in their order, with
-   * the default Category before them: an entry that is not a Category is kept, as the upgrade pass,
-   * addPacks and importPrompts keep one; a stored value that is not a list holds none, and is written
-   * over. The writers find and compare among them only the Categories (categoryWithId,
-   * categoryNamed) and write the other entries back as they are, in their place. The default
-   * Category is written without a quota check: it is one entry, and a read must not fail
-   * (docs/SERVICES_AND_HOOKS.md, quota). A writer measures what it adds from the list returned,
-   * which is the one stored.
+   * absent, and a new id to each Category that carries the id of one before it, which only a hand
+   * edit leaves (categoriesSharingAnId, My-Prompt-Manager-szi4). Caller holds CATEGORIES. They are
+   * returned and written as they are, in their order, with the default Category before them: an
+   * entry that is not a Category is kept, as the upgrade pass, addPacks and importPrompts keep one; a
+   * stored value that is not a list holds none, and is written over. The first Category with an id
+   * keeps it, so a writer finds by it the Category it found before, and a Category given a new id
+   * keeps every other field and its place: its Prompts name it, not its id. The writers find and
+   * compare among them only the Categories (categoryWithId, categoryNamed) and write the other
+   * entries back as they are, in their place. The default Category and the new ids are written
+   * without a quota check: a read must not fail (docs/SERVICES_AND_HOOKS.md, quota). A writer
+   * measures what it adds from the list returned, which is the one stored.
    */
   private async readCategoriesWithDefault(): Promise<unknown[]> {
     const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
     const entries: unknown[] = Array.isArray(stored) ? stored : [];
-    if (entries.some(entry => isCategory(entry) && entry.name === DEFAULT_CATEGORY)) {
+    const hasDefault = entries.some(entry => isCategory(entry) && entry.name === DEFAULT_CATEGORY);
+    const sharing = categoriesSharingAnId(entries);
+    if (hasDefault && sharing.length === 0) {
       return entries;
     }
-    const defaultCategory: Category = { id: uuidv4(), name: DEFAULT_CATEGORY };
-    const withDefault = [defaultCategory, ...entries];
-    await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, withDefault);
-    return withDefault;
+    const renewed = new Map(sharing.map(({ index, category }) => [index, { ...category, id: uuidv4() }]));
+    const mended = entries.map((entry, index) => renewed.get(index) ?? entry);
+    const written = hasDefault ? mended : [{ id: uuidv4(), name: DEFAULT_CATEGORY } satisfies Category, ...mended];
+    await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, written);
+    return written;
   }
 
   updateCategory(id: string, updates: Partial<Omit<Category, 'id'>>): Promise<Category> {

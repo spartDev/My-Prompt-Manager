@@ -9,19 +9,17 @@ export const keyboardOnAnElement = (): boolean => {
 };
 
 /**
- * Ignores the auto-repeat of an Enter held down, from now until it is let go. A control pressed with
- * Enter that leaves and hands the keyboard to another (Undo, in the Notification of a deleted
- * Category) would otherwise have the repeats press that one: open the sheet of the Category's row,
- * add line breaks to a Prompt's Content (My-Prompt-Manager-zqfe). The first key that is not that
- * Enter's repeat ends it too, so after a press with the pointer the next Enter goes through
+ * Ignores the auto-repeat of the key held down, from now until it is let go: each repeat is stopped
+ * before any listener of the page hears it, and what it would do is prevented. The first key that is
+ * not that key's repeat ends it too
  */
-export const ignoreHeldEnter = (): void => {
+const ignoreHeld = (key: 'Enter' | 'Escape'): void => {
   function stop(): void {
     window.removeEventListener('keydown', ignore, true);
     window.removeEventListener('keyup', letGo, true);
   }
   function ignore(event: KeyboardEvent): void {
-    if (event.key === 'Enter' && event.repeat) {
+    if (event.key === key && event.repeat) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
@@ -29,10 +27,33 @@ export const ignoreHeldEnter = (): void => {
     stop();
   }
   function letGo(event: KeyboardEvent): void {
-    if (event.key === 'Enter') {
+    if (event.key === key) {
       stop();
     }
   }
   window.addEventListener('keydown', ignore, true);
   window.addEventListener('keyup', letGo, true);
+};
+
+/**
+ * Ignores the auto-repeat of an Enter held down, from now until it is let go. A control pressed with
+ * Enter that leaves and hands the keyboard to another (Undo, in the Notification of a deleted
+ * Category) would otherwise have the repeats press that one: open the sheet of the Category's row,
+ * add line breaks to a Prompt's Content (My-Prompt-Manager-zqfe). The first key that is not that
+ * Enter's repeat ends it too, so after a press with the pointer the next Enter goes through
+ */
+export const ignoreHeldEnter = (): void => {
+  ignoreHeld('Enter');
+};
+
+/**
+ * Ignores the auto-repeat of an Escape held down, from now until it is let go, as `ignoreHeldEnter`
+ * does for Enter. The Prompt editor's new Category row takes Escape to itself: it closes the row,
+ * handing the keyboard to "New category", or does nothing while the row creates its Category, which
+ * then hands the keyboard to the chip chosen. The repeats would otherwise reach the editor's own
+ * Escape from that control and ask "Discard changes?" or close the editor (My-Prompt-Manager-oaa2).
+ * The first key that is not that Escape's repeat ends it too
+ */
+export const ignoreHeldEscape = (): void => {
+  ignoreHeld('Escape');
 };

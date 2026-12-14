@@ -6,6 +6,7 @@ import { useBusyButton } from '../../hooks/useBusyButton';
 import { useRadioGroup } from '../../hooks/useRadioGroup';
 import type { Category } from '../../types';
 import { cn } from '../../utils/cn';
+import { ignoreHeldEscape } from '../../utils/keyboard';
 
 export interface CategoryChipsProps {
   /** Visible label of the group, also its accessible name */
@@ -196,18 +197,25 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     });
   };
 
-  // The new Category row keeps Enter and Escape to itself: Enter adds the Category instead of
-  // saving the Prompt, Escape closes the row instead of leaving the editor. While the row waits
-  // (its create runs, or the editor saves), neither does anything: the row and its name stay, the
-  // keyboard in it
+  // The new Category row keeps Escape to itself: in its name or on any of its buttons, Escape closes the
+  // row instead of leaving the editor (My-Prompt-Manager-oaa2). While the row waits (its create runs, or
+  // the editor saves), it does nothing: the row stays, the keyboard where it was. A held Escape's
+  // repeats do nothing until it is let go, so they do not reach the editor's Escape from the control the
+  // keyboard goes to: "New category", or the chip chosen as the create ends
+  const handleEscape = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape') { return; }
+    event.preventDefault();
+    event.stopPropagation();
+    ignoreHeldEscape();
+    if (!rowWaits) { closeAdd(); }
+  };
+  // Enter in the name adds the Category instead of saving the Prompt; while the row waits, it does nothing
   const handleNameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault();
       submitNew();
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!rowWaits) { closeAdd(); }
+    } else {
+      handleEscape(event);
     }
   };
 
@@ -273,6 +281,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
             <button
               type="button"
               onClick={() => { if (!rowWaits) { setColorIndex(index => (index + 1) % PRESET_COLORS.length); } }}
+              onKeyDown={handleEscape}
               aria-disabled={rowWaits ? true : undefined}
               title="Change color"
               aria-label={`Change color, now ${newColor.name}`}
@@ -302,6 +311,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
             <button
               type="button"
               onClick={submitNew}
+              onKeyDown={handleEscape}
               aria-disabled={rowWaits ? true : undefined}
               className={cn(
                 'h-8 shrink-0 inline-flex items-center gap-1.5 rounded-full bg-accent text-on-accent text-sm font-bold transition-colors focus-primary',
@@ -319,6 +329,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
             <button
               type="button"
               onClick={() => { if (!rowWaits) { closeAdd(); } }}
+              onKeyDown={handleEscape}
               aria-disabled={rowWaits ? true : undefined}
               aria-label="Cancel new category"
               title="Cancel"

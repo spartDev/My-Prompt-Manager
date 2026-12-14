@@ -88,7 +88,7 @@ input[type='search']::-webkit-search-cancel-button {
     animation-delay: 0ms !important;
   }
 
-  /* A loop has no near-instant form: the card of the Library illustration stays still */
+  /* A float has no near-instant form: the card of the Library illustration stays still */
   .animate-float {
     animation: none;
   }

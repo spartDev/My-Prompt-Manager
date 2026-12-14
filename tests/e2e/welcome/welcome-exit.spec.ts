@@ -902,19 +902,41 @@ test.describe('Leaving the Welcome in the real extension', () => {
         expect(watch.controls.close.frames.length, 'frames with the close button').toBe(watch.frames);
         expectReachableThroughout('the close button', watch.controls.close, rest);
 
-        // A one-line Notification, the copy of the first card, keeps clear of the button too
-        // (My-Prompt-Manager-dclj): centered while it can be, moved left by what it must
+        // The Notification of the copy of the first card keeps clear of the button too
+        // (My-Prompt-Manager-dclj): centered while it can be, moved left by what it must. From 360px it
+        // is one line; under 360px it is laid out whole, its sub on a line of its own (My-Prompt-Manager-2dqm)
         await firstCardCopy(page).click();
         const copied = page.getByTestId('toast');
         await expect(copied.getByText('Prompt copied', { exact: true })).toBeVisible();
         await animationsDone(page);
-        const oneLine = boxOf(await copied.boundingBox(), 'the one-line Notification');
+        const copiedPill = boxOf(await copied.boundingBox(), 'the Notification of the copy');
         const close = boxOf(await page.locator(LIBRARY_CLOSE).boundingBox(), 'the close button');
-        test.info().annotations.push({ type: 'one-line Notification (px)', description: JSON.stringify({ oneLine, close }) });
-        await fs.writeFile(path.join(EXIT_SCREENSHOTS_DIR, `close-button-free-sidepanel-${String(width)}x${String(height)}-${theme}.json`), `${JSON.stringify({ ...report, oneLine }, null, 2)}\n`);
-        expect(oneLine.height, 'one line high').toBe(40);
-        expect(oneLine.left, 'the one-line Notification, centered unless it gives way to the close button').toBeCloseTo(expectedPillLeft(oneLine, width, close), 0);
-        expect(close.left - oneLine.right, 'room between the one-line Notification and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+        // The message and the sub where their text is laid out, past a box that clips it included
+        const textOf = (testId: string) =>
+          copied.getByTestId(testId).evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const { left, top, right, bottom } = range.getBoundingClientRect();
+            return { left, top, right, bottom, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth };
+          });
+        const [message, sub] = [await textOf('toast-message'), await textOf('toast-sub')];
+        test.info().annotations.push({ type: 'Notification of the copy (px)', description: JSON.stringify({ copiedPill, message, sub, close }) });
+        await fs.writeFile(path.join(EXIT_SCREENSHOTS_DIR, `close-button-free-sidepanel-${String(width)}x${String(height)}-${theme}.json`), `${JSON.stringify({ ...report, copiedPill, message, sub }, null, 2)}\n`);
+        if (width < 360) {
+          // Laid out whole: the sub on a line of its own under the message, whole, inside the pill
+          expect(copiedPill.height, 'more than one line high: the message, then the sub').toBeGreaterThan(40);
+          expect(sub.scrollWidth, 'the sub, whole in its box').toBeLessThanOrEqual(sub.clientWidth);
+          expect(sub.top, 'the sub, under the message').toBeGreaterThanOrEqual(message.bottom - 0.5);
+          for (const [what, text] of [['the message', message], ['the sub', sub]] as const) {
+            expect(text.left, `${what}, inside the pill on the left`).toBeGreaterThanOrEqual(copiedPill.left - 0.5);
+            expect(text.right, `${what}, inside the pill on the right`).toBeLessThanOrEqual(copiedPill.right + 0.5);
+            expect(text.bottom, `${what}, inside the pill below`).toBeLessThanOrEqual(copiedPill.bottom + 0.5);
+          }
+        } else {
+          expect(copiedPill.height, 'one line high').toBe(40);
+        }
+        expect(copiedPill.left, 'the Notification of the copy, centered unless it gives way to the close button').toBeCloseTo(expectedPillLeft(copiedPill, width, close), 0);
+        expect(close.left - copiedPill.right, 'room between the Notification of the copy and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
       });
     }
 

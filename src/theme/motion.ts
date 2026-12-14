@@ -69,8 +69,13 @@ export const MOTION = {
   emptyRise: 350,
   /** Empty states: their blocks rise with cardRise, each emptyStagger after the one before */
   emptyStagger: 70,
-  /** Empty Library: the Prompt card of the illustration floating up and back, in a loop */
-  float: 5400,
+  /**
+   * Empty Library: the Prompt card of the illustration floating 8px up and back once, at rest this
+   * long after the empty Library shows. The empty Library stays as long as the Library is empty,
+   * beside its text, so its motion ends within 5s (WCAG 2.2.2 Pause, Stop, Hide, as the Welcome's
+   * welcomeMotionLimit; My-Prompt-Manager-2dqm): the mockup's 5.4s loop would never end
+   */
+  float: 4000,
   /** Empty Library: the + badge popping, badgePopDelay after the illustration */
   badgePop: 500,
   badgePopDelay: 350,

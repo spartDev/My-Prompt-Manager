@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import type { Mock } from 'vitest';
@@ -280,14 +280,17 @@ describe('SiteIntegrationSection - importing a configuration', () => {
   });
 
   // My-Prompt-Manager-b5qn, review round 1: the field is marked only for a refusal of the code itself.
-  // A valid code, previewed, whose import then fails is not refused: the failure is an alert, and the
-  // field is neither invalid nor described by it
+  // A valid code, previewed, whose import then fails is not refused: the field is neither invalid nor
+  // described by it. My-Prompt-Manager-xcyv: the failure is an alert in the preview, beside the button
+  // it describes. In the drawer and in a Notification it painted under the modal, unseen; it is the one
+  // alert, and the import sends no Notification of its own
   describe('a valid code whose import fails after Preview', () => {
     const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
 
     const importAValidCode = async (onAddCustomSite: typeof defaultProps.onAddCustomSite = noopAsync) => {
       const user = userEvent.setup();
-      render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+      const onShowToast = vi.fn();
+      render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} onShowToast={onShowToast} />);
 
       await user.click(getAddButton());
       await user.click(screen.getByText('Import Configuration'));
@@ -296,25 +299,50 @@ describe('SiteIntegrationSection - importing a configuration', () => {
       await user.paste(await ConfigurationEncoder.encode(wiki));
       await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
       await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
-      return code;
+      return { user, code, onShowToast };
     };
 
-    it('Chrome refuses the site: the alert, the field neither invalid nor described', async () => {
-      // chrome.permissions.request answers no (src/test/setup.ts)
-      const code = await importAValidCode();
+    const expectTheReasonInThePreview = async (reason: string) => {
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(reason);
+      const preview = screen.getByRole('dialog', { name: 'Review Configuration' });
+      expect(preview).toContainElement(alert);
+      expect(within(preview).getByRole('button', { name: 'Import Configuration' })).toHaveAccessibleDescription(reason);
+      expect(within(preview).getByText('wiki.example.com')).toBeInTheDocument();
+    };
 
-      expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
+    it('Chrome refuses the site: the reason in the preview, the field neither invalid nor described, no Notification', async () => {
+      // chrome.permissions.request answers no (src/test/setup.ts)
+      const { code, onShowToast } = await importAValidCode();
+
+      await expectTheReasonInThePreview('Permission denied. Please allow access to the site and try again.');
       expect(code).not.toHaveAttribute('aria-invalid');
       expect(code).not.toHaveAttribute('aria-describedby');
+      expect(onShowToast).not.toHaveBeenCalled();
     });
 
-    it('the site cannot be saved: the alert, the field neither invalid nor described', async () => {
+    it('the site cannot be saved: the reason in the preview, the field neither invalid nor described, no Notification', async () => {
       (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
-      const code = await importAValidCode(() => Promise.reject(new Error('QUOTA_BYTES quota exceeded')));
+      const { code, onShowToast } = await importAValidCode(() => Promise.reject(new Error('QUOTA_BYTES quota exceeded')));
 
-      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
+      await expectTheReasonInThePreview('Failed to import configuration. Please try again.');
       expect(code).not.toHaveAttribute('aria-invalid');
       expect(code).not.toHaveAttribute('aria-describedby');
+      expect(onShowToast).not.toHaveBeenCalled();
+    });
+
+    it('closed, the preview takes its reason with it: the drawer shows no alert, the code kept for another Preview', async () => {
+      const { user, code } = await importAValidCode();
+      await screen.findByRole('alert');
+
+      await user.keyboard('{Escape}');
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(code).toHaveValue(await ConfigurationEncoder.encode(wiki));
+      await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+      expect(await screen.findByRole('dialog', { name: 'Review Configuration' })).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
 
@@ -748,5 +776,150 @@ describe('SiteIntegrationSection - the keyboard once a custom site is added', ()
     await waitFor(() => { expect(screen.queryByRole('button', { name: /Adding Site/ })).not.toBeInTheDocument(); });
     expect(screen.getByRole('switch', { name: 'Chat' })).toBeInTheDocument();
     expect(wiki).toHaveFocus();
+  });
+});
+
+/** Each request to Chrome open until the test answers it, the oldest first */
+const holdEachPermission = (): ((granted: boolean) => void) => {
+  const answers: ((granted: boolean) => void)[] = [];
+  (chrome.permissions.request as unknown as Mock).mockImplementation(() => new Promise<boolean>((resolve) => { answers.push(resolve); }));
+  return (granted) => { answers.shift()?.(granted); };
+};
+
+/** Opens the import drawer, pastes the configuration code of `site`, and opens its preview */
+const previewTheCodeOf = async (site: CustomSite) => {
+  const user = userEvent.setup();
+  await user.click(getAddButton());
+  await user.click(screen.getByText('Import Configuration'));
+  await user.click(screen.getByLabelText('Encoded configuration string'));
+  await user.paste(await ConfigurationEncoder.encode(site));
+  await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+  return { user, preview: await screen.findByRole('dialog', { name: 'Review Configuration' }) };
+};
+
+// My-Prompt-Manager-d24h: Import Configuration and Cancel were disabled while Chrome asked, and Chrome
+// takes the keyboard from a disabled button: it fell to the page. They follow the Loading State, and a
+// press meanwhile asks Chrome nothing more
+describe('SiteIntegrationSection - Import Configuration while Chrome asks', () => {
+  const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('pressed with Enter: busy, aria-disabled and never disabled, with the keyboard; a press, Enter or Escape confirms and closes nothing, so Chrome is asked once', async () => {
+    const answer = holdThePermission();
+    const onAddCustomSite = vi.fn(noopAsync);
+    render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    const confirm = within(preview).getByRole('button', { name: 'Import Configuration' });
+    const cancel = within(preview).getByRole('button', { name: 'Cancel' });
+    const close = within(preview).getByRole('button', { name: 'Close preview' });
+    act(() => { confirm.focus(); });
+
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => { expect(confirm).toHaveAccessibleName('Importing...'); });
+    expect(confirm).toHaveAttribute('aria-disabled', 'true');
+    expect(confirm).toBeEnabled();
+    expect(confirm).toHaveFocus();
+    for (const waiting of [cancel, close]) {
+      expect(waiting).toHaveAttribute('aria-disabled', 'true');
+      expect(waiting).toBeEnabled();
+    }
+    await user.keyboard('{Enter}');
+    await user.click(confirm);
+    await user.click(cancel);
+    await user.click(close);
+    act(() => { confirm.focus(); });
+    await user.keyboard('{Escape}');
+    expect(preview).toBeInTheDocument();
+    expect(confirm).toHaveFocus();
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+
+    // Refused: once the hold has passed, the reason in the preview, the idle button with the keyboard
+    act(() => { answer(false); });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
+    expect(confirm).toHaveAccessibleName('Import Configuration');
+    expect(confirm).not.toHaveAttribute('aria-disabled');
+    expect(confirm).toHaveAccessibleDescription('Permission denied. Please allow access to the site and try again.');
+    expect(confirm).toHaveFocus();
+    expect(cancel).not.toHaveAttribute('aria-disabled');
+    expect(onAddCustomSite).not.toHaveBeenCalled();
+
+    // The retry the preview was kept for: Chrome is asked again, and the site imported
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' })); });
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(2);
+    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+  });
+});
+
+// My-Prompt-Manager-d24h, its notes: while Add Site waits for Chrome, an export the clipboard refuses
+// swaps the form for the import drawer, with the code. Its preview's Replace & Import asked Chrome a
+// second time while the first request was open; and Chrome's grant of Add Site's site closed the drawer
+// and the preview, and cleared the code the user was copying by hand
+describe('SiteIntegrationSection - the import drawer an export opens while Add Site waits for Chrome', () => {
+  const notion: CustomSite = { hostname: 'notion.so', displayName: 'Notion', enabled: true, dateAdded: 1_760_000_000_000 };
+
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  /** Add Site pressed and waiting for Chrome, then Notion exported with the clipboard refused, and its code previewed */
+  const previewAnExportWhileAddSiteWaits = async () => {
+    const answer = holdEachPermission();
+    render(<SettingsWithItsSites initial={[notion]} />);
+    const { user } = await addASiteWithEnter('chat.example.com', 'Chat');
+    await screen.findByRole('button', { name: 'Adding Site...' });
+
+    // After setup, which puts its own clipboard on navigator
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+      .mockRejectedValueOnce(new DOMException('Write permission denied.', 'NotAllowedError'));
+    await user.click(screen.getByRole('button', { name: 'More actions for Notion' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Export configuration' }));
+    const code = await screen.findByLabelText('Encoded configuration string');
+    writeText.mockRestore();
+    const exported = await ConfigurationEncoder.encode(notion);
+    expect(code).toHaveValue(exported);
+    await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+    const preview = await screen.findByRole('dialog', { name: 'Review Configuration' });
+    const replace = within(preview).getByRole('button', { name: 'Replace & Import' });
+    return { user, answer, code, exported, preview, replace };
+  };
+
+  it('Replace & Import waits with Add Site: aria-disabled with no spinner, and a press or Enter asks Chrome nothing', async () => {
+    const { user, replace } = await previewAnExportWhileAddSiteWaits();
+
+    expect(replace).toHaveAttribute('aria-disabled', 'true');
+    expect(replace).toBeEnabled();
+    expect(replace.querySelector('.animate-spin')).toBeNull();
+    await user.click(replace);
+    act(() => { replace.focus(); });
+    await user.keyboard('{Enter}');
+
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveFocus();
+  });
+
+  it('Add Site\'s grant saves its site and leaves the drawer, its code and the preview; Replace & Import is then free, and asks Chrome for its own site', async () => {
+    const { user, answer, code, exported, preview, replace } = await previewAnExportWhileAddSiteWaits();
+    act(() => { replace.focus(); });
+
+    act(() => { answer(true); });
+
+    expect(await screen.findByRole('switch', { name: 'Chat' })).toBeInTheDocument();
+    expect(preview).toBeInTheDocument();
+    expect(code).toBeInTheDocument();
+    expect(code).toHaveValue(exported);
+    await waitFor(() => { expect(replace).not.toHaveAttribute('aria-disabled'); });
+    expect(replace).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(2); });
+    expect(chrome.permissions.request).toHaveBeenLastCalledWith({ origins: ['https://notion.so/*', 'http://notion.so/*'] });
+    act(() => { answer(false); });
+    expect(await within(preview).findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
   });
 });

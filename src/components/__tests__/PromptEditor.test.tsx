@@ -55,6 +55,41 @@ const newCategoryName = () => screen.getByLabelText('New category name');
 const changeColor = () => screen.getByRole('button', { name: /^Change color/ });
 const cancelNewCategory = () => screen.getByRole('button', { name: 'Cancel new category' });
 
+/** Each control of the new Category row, reached with the keyboard from its name: Shift+Tab for Change color, Tab for Add, then Cancel */
+const rowControls = [
+  ['the name', () => { expect(newCategoryName()).toHaveFocus(); }],
+  ['Change color', async () => {
+    await userEvent.tab({ shift: true });
+    expect(changeColor()).toHaveFocus();
+  }],
+  ['Add', async () => {
+    await userEvent.tab();
+    expect(screen.getByRole('button', { name: /^(Add|Adding…)$/ })).toHaveFocus();
+  }],
+  ['Cancel', async () => {
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(cancelNewCategory()).toHaveFocus();
+  }]
+] as const;
+const rowButtons = rowControls.slice(1);
+
+/**
+ * A key the user holds down, on the element that has the keyboard: its auto-repeat, the key still down,
+ * `check` run after each repeat (a second repeat could close again a dialog the first opened)
+ */
+const autoRepeat = (keyName: string, check: () => void, times = 2): void => {
+  for (let index = 0; index < times; index += 1) {
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: keyName, repeat: true });
+    check();
+  }
+};
+
+/** The key held down let go, where the keyboard is */
+const letGo = (keyName: string): void => {
+  fireEvent.keyUp(document.activeElement ?? document.body, { key: keyName });
+};
+
 /** An opacity utility of any variant (opacity-60, disabled:opacity-50) on the element or a box around it in the editor */
 const dimmedBy = (element: HTMLElement): string[] => {
   const found: string[] = [];
@@ -85,6 +120,8 @@ const heldCreates = new Set<() => void>();
 afterEach(() => {
   heldCreates.forEach((refuse) => { refuse(); });
   heldCreates.clear();
+  // Ends the guard of an Escape a failed test left held (ignoreHeldEscape)
+  letGo('Escape');
 });
 
 /** The editor over Categories that grow: once mounted, `library.add` adds a Category to those it renders */
@@ -323,6 +360,48 @@ describe('PromptEditor - a new Category being created', () => {
     expect(keyboard.onDocument()).toEqual([]);
   });
 
+  // My-Prompt-Manager-oaa2: Escape while the Category is created does what the row's busy rule says
+  // (Loading State): nothing, from any of its controls, and its repeats do nothing either once the
+  // row has closed and the chip chosen has the keyboard, until it is let go
+  it.each(rowControls)('does nothing on Escape held on %s while the Category is created: the row, its create and the keyboard stay, and the editor neither leaves nor asks; created, the chip takes the keyboard, never on the document, and the repeats still do nothing', async (_control, reach) => {
+    const keyboard = keyboardAtCommits();
+    const { props, create } = renderWithHeldCreate({}, keyboard.wrap);
+    await startCreating('Enter');
+    await reach();
+    const control = document.activeElement;
+    keyboard.start();
+
+    const editorStays = () => {
+      expect(props.onClose).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    };
+    fireEvent.keyDown(control ?? document.body, { key: 'Escape' });
+    editorStays();
+    autoRepeat('Escape', () => {
+      editorStays();
+      expect(newCategoryName()).toHaveValue('Research');
+      expect(control).toHaveFocus();
+      expect(screen.getByRole('button', { name: 'Adding…' })).toBeInTheDocument();
+    });
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(chip('Research')).toHaveFocus(); });
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    autoRepeat('Escape', () => {
+      editorStays();
+      expect(chip('Research')).toHaveFocus();
+    });
+    letGo('Escape');
+
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+
+    // Let go, the next Escape is the editor's: the Category chosen is a change, so it asks
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
+  });
+
   it('keeps the keyboard on Add pressed with the pointer while the Category is created, then gives it to the chip of the Category created', async () => {
     const keyboard = keyboardAtCommits();
     const { create } = renderWithHeldCreate({}, keyboard.wrap);
@@ -507,7 +586,12 @@ describe('PromptEditor - the keyboard as the new Category row opens and closes',
       expect(cancelNewCategory()).toHaveFocus();
       await userEvent.keyboard('{Enter}');
     }],
-    ['Cancel pressed with the pointer', async () => { await userEvent.click(cancelNewCategory()); }]
+    ['Cancel pressed with the pointer', async () => { await userEvent.click(cancelNewCategory()); }],
+    // My-Prompt-Manager-oaa2: Escape on any of the row's buttons closes it, as in its name
+    ...rowButtons.map(([button, reach]) => [`Escape on ${button}, reached with the keyboard`, async () => {
+      await reach();
+      await userEvent.keyboard('{Escape}');
+    }] as const)
   ] as const;
 
   it.each(closings)('gives the keyboard back to New category as %s closes the row, in the commit that closes it: never on the document', async (_how, close) => {
@@ -527,6 +611,30 @@ describe('PromptEditor - the keyboard as the new Category row opens and closes',
     expect(props.onClose).not.toHaveBeenCalled();
     expect(props.onCreateCategory).not.toHaveBeenCalled();
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  // My-Prompt-Manager-oaa2: a held Escape closes the row and nothing more, as a held Enter on Undo
+  // presses nothing after it (ignoreHeldEnter)
+  it.each(rowControls)('closes only the row when Escape is held on %s: its repeats, on New category, neither leave the editor nor ask until it is let go; the next Escape then leaves', async (_control, reach) => {
+    const { props } = renderWithHeldCreate();
+    act(() => { newCategory().focus(); });
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(newCategoryName(), 'Draft');
+    await reach();
+
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(newCategory()).toHaveFocus();
+    autoRepeat('Escape', () => {
+      expect(props.onClose).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(newCategory()).toHaveFocus();
+    });
+    letGo('Escape');
+
+    // Let go, the next Escape is the editor's: with nothing changed, it leaves
+    await userEvent.keyboard('{Escape}');
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the keyboard where it is outside the row when Cancel closes it: New category does not take it', async () => {

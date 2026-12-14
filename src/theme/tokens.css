@@ -174,8 +174,10 @@
   --animate-list-rise-again: card-rise-again 500ms var(--ease-spring) both;
   --animate-empty-rise: card-rise 350ms var(--ease-spring) both;
   /* Empty states (Atelier 1C 5a to 5f): their blocks rise with card-rise; the Prompt card of the
-     Library illustration floats, its + badge pops after the card, the ghost bars of Analytics grow */
-  --animate-float: float 5400ms ease-in-out infinite;
+     Library illustration floats 8px up and back once, at rest 4s after the empty Library shows (the
+     mockup's 5.4s loop would move beside the text for as long as it shows: WCAG 2.2.2,
+     My-Prompt-Manager-2dqm), its + badge pops after the card, the ghost bars of Analytics grow */
+  --animate-float: float 4000ms ease-in-out;
   --animate-badge-pop: pop 500ms var(--ease-spring) 350ms both;
   --animate-ghost-grow: bar-grow 700ms var(--ease-spring) both;
 

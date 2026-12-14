@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { DEFAULT_CATEGORY_COLOR } from '../constants/colors';
 import { useRadioGroup } from '../hooks/useRadioGroup';
 import { ALL_PROMPTS } from '../services/libraryFilter';
+import { CHOSEN_FORCED_COLORS_MARK } from '../theme/forcedColors';
 import type { Category, LibraryFilter } from '../types';
 import { keyboardOnAnElement } from '../utils/keyboard';
 
@@ -35,6 +36,14 @@ const FIXED_OPTIONS: FilterOption[] = [
 
 /** Room kept beside a pill scrolled into view, so the edge fade does not cover it */
 const FADE_WIDTH = 32;
+
+/**
+ * The active pill's mark in forced colors (My-Prompt-Manager-cyuo), which force its fill and border as
+ * the others': the active Section tab's bar in Highlight under its label, in from each side by the pill's
+ * padding (px-3), so it runs under its icon or dot and its label. Without it only the font weight
+ * tells it apart there
+ */
+const ACTIVE_PILL_FORCED_COLORS_MARK = `${CHOSEN_FORCED_COLORS_MARK} forced-colors:after:inset-x-3`;
 
 const filterKey = (filter: LibraryFilter): string =>
   filter.kind === 'category' ? `category:${filter.categoryId}` : filter.kind;
@@ -198,7 +207,7 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
               data-testid={`library-filter-${option.key}`}
               className={`shrink-0 h-8 px-3 inline-flex items-center gap-1.5 rounded-full border text-sm whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 isActive
-                  ? 'bg-accent-selected border-accent text-accent-strong font-semibold'
+                  ? `bg-accent-selected border-accent text-accent-strong font-semibold ${ACTIVE_PILL_FORCED_COLORS_MARK}`
                   : 'bg-card border-default text-secondary font-medium hover:bg-muted'
               }`}
             >

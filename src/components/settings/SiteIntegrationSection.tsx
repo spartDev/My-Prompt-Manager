@@ -1,7 +1,7 @@
 import { type FC, type RefCallback, useCallback, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
-import { useBusyButton } from '../../hooks/useBusyButton';
+import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
 import { useIconPlacementRepairs } from '../../hooks/useIconPlacementRepairs';
 import { usePickerWindow } from '../../hooks/usePickerWindow';
@@ -74,7 +74,10 @@ interface ImportState {
   // Information about the code, which says nothing against it: a polite status, never the error
   notice: string | null;
   isDecoding: boolean;
-  isConfirming: boolean;
+  // Why the import of the code previewed failed, shown in the preview, never in the drawer under it
+  // (My-Prompt-Manager-xcyv); counted, so that each failure is a new alert
+  importFailure: string | null;
+  importFailures: number;
   previewOpen: boolean;
   pendingImport: PendingImport | null;
   exportingHostname: string | null;
@@ -86,7 +89,6 @@ type ImportAction =
   | { type: 'START_DECODE' }
   | { type: 'DECODE_SUCCESS'; payload: PendingImport }
   | { type: 'DECODE_FAILURE'; payload: string }
-  | { type: 'START_CONFIRM' }
   | { type: 'CONFIRM_SUCCESS' }
   | { type: 'CONFIRM_FAILURE'; payload: string }
   | { type: 'CLOSE_PREVIEW' }
@@ -101,7 +103,8 @@ const importInitialState: ImportState = {
   codeRefused: false,
   notice: null,
   isDecoding: false,
-  isConfirming: false,
+  importFailure: null,
+  importFailures: 0,
   previewOpen: false,
   pendingImport: null,
   exportingHostname: null,
@@ -119,14 +122,12 @@ function importReducer(state: ImportState, action: ImportAction): ImportState {
       return { ...state, isDecoding: false, pendingImport: action.payload, previewOpen: true };
     case 'DECODE_FAILURE':
       return { ...state, isDecoding: false, error: action.payload, codeRefused: true };
-    case 'START_CONFIRM':
-      return { ...state, isConfirming: true };
     case 'CONFIRM_SUCCESS':
       return { ...importInitialState };
     case 'CONFIRM_FAILURE':
-      return { ...state, isConfirming: false, error: action.payload, codeRefused: false };
+      return { ...state, importFailure: action.payload, importFailures: state.importFailures + 1 };
     case 'CLOSE_PREVIEW':
-      return { ...state, previewOpen: false, pendingImport: null };
+      return { ...state, previewOpen: false, pendingImport: null, importFailure: null };
     case 'CLEAR':
       return { ...importInitialState, exportingHostname: state.exportingHostname };
     case 'START_EXPORT':
@@ -283,7 +284,18 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   const flowRef = useRef<HTMLDivElement>(null);
   const landOn = useRef<string | null>(null);
 
+  // The view on screen as an add ends. While Add Site waits, an export the clipboard refuses swaps the
+  // form for the import drawer, with the code to copy by hand: the add then closes nothing, and the
+  // drawer, its code and a preview opened from it stay (My-Prompt-Manager-d24h)
+  const viewMode = useRef(viewState.mode);
+  useLayoutEffect(() => {
+    viewMode.current = viewState.mode;
+  }, [viewState.mode]);
+
   const handleSiteAdded = useCallback((hostname: string) => {
+    if (viewMode.current !== 'manual-form') {
+      return;
+    }
     if (flowRef.current?.contains(document.activeElement)) {
       landOn.current = hostname;
     }
@@ -392,17 +404,16 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   }, [importState.code, customSites, siteConfigs, notify, openImportFlow]);
 
   /**
-   * Confirms and completes the import of a validated configuration.
-   * Requests site permission, removes any existing duplicate site, creates the new
-   * custom site entry, and notifies the user of success or failure.
+   * Imports the configuration previewed: requests site permission, then saves the site. Run as the busy
+   * work of Import Configuration or Replace & Import (importSite below), it resolves to what shows its
+   * failure in the preview, which stays open with the configuration for another try
+   * (My-Prompt-Manager-xcyv)
    */
-  const handleConfirmImport = useCallback(async () => {
+  const handleConfirmImport = useCallback(async (): Promise<BusyResult> => {
     const { pendingImport } = importState;
     if (!pendingImport) {
-      return;
+      return undefined;
     }
-
-    importDispatch({ type: 'START_CONFIRM' });
 
     try {
       // https and http: a configuration code names a hostname, not an address (My-Prompt-Manager-v3hk)
@@ -410,15 +421,11 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
       if (!granted) {
         const message = 'Permission denied. Please allow access to the site and try again.';
-        importDispatch({ type: 'CONFIRM_FAILURE', payload: message });
-        notify("Couldn't import configuration", 'error', message);
-        return;
+        return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: message }); };
       }
 
-      if (pendingImport.duplicate && pendingImport.existingSite) {
-        await Promise.resolve(onRemoveCustomSite(pendingImport.existingSite.hostname));
-      }
-
+      // One write: the add replaces the site of the same hostname, so a save that fails leaves the
+      // user's previous site as it was. Removed first, it was lost (My-Prompt-Manager-kgro)
       const siteData: Omit<CustomSite, 'dateAdded'> = {
         hostname: pendingImport.config.hostname,
         displayName: pendingImport.config.displayName,
@@ -433,12 +440,19 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       importDispatch({ type: 'CONFIRM_SUCCESS' });
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
+      return undefined;
     } catch (error) {
       Logger.error('Failed to import configuration', toError(error));
-      importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' });
-      notify("Couldn't import configuration", 'error', 'Please try again.');
+      return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
     }
-  }, [importState, requestSitePermission, onRemoveCustomSite, onAddCustomSite, notify, closeAllForms]);
+  }, [importState, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
+
+  // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
+  // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
+  // disabled: Chrome takes the keyboard from a disabled button, and Enter then left it on the page. While
+  // Add Site waits for Chrome, it waits too, as a press would ask Chrome a second time
+  // (My-Prompt-Manager-d24h)
+  const importSite = useBusyButton();
 
   // Computed values
   const { isPickerWindow } = pickerWindowState;
@@ -559,14 +573,17 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         duplicate={Boolean(importState.pendingImport?.duplicate)}
         existingDisplayName={importState.pendingImport?.existingSite?.displayName}
         onClose={() => {
-          if (!importState.isConfirming) {
-            importDispatch({ type: 'CLOSE_PREVIEW' });
-          }
+          importDispatch({ type: 'CLOSE_PREVIEW' });
         }}
         onConfirm={() => {
-          void handleConfirmImport();
+          if (!addingSite) {
+            void importSite.run(handleConfirmImport);
+          }
         }}
-        isProcessing={importState.isConfirming}
+        isProcessing={importSite.busy}
+        waiting={addingSite}
+        error={importState.importFailure}
+        errorKey={importState.importFailures}
       />
     </>
   );
