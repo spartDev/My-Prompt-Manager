@@ -21,6 +21,7 @@ The project declares three handoff statuses (`bd config get status.custom`), the
 The server recomputes after every beads write, so a call can take a minute. Allow it up to three minutes before you call it not answering: the Bash tool stops a command after two minutes by default, so pass it `timeout: 200000` for one call, or `400000` for the two chained.
 
 ```bash
+set -o pipefail
 curl -sS --fail-with-body -m 180 'http://127.0.0.1:5179/api/metrics?project=my-prompt-manager&range=30d&timeZone=Europe%2FParis' | jq '{unreadable, tiles}'
 curl -sS --fail-with-body -m 180 'http://127.0.0.1:5179/api/signals?project=my-prompt-manager&timeZone=Europe%2FParis' | jq '{unreadable, signals}'
 ```
