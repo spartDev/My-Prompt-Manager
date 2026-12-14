@@ -266,7 +266,9 @@ export function enabledPlatforms(settings: SiteSettings): string[] {
  * - at a Custom site's host, the Custom site's own, whatever a Platform choice for the same hostname
  *   says. Such a choice names no Platform: an earlier release kept it on its list, or a Platform a
  *   later release removed left it behind (ticket My-Prompt-Manager-d5dz). Removing the Custom site
- *   removes that choice with it (`applySiteSettingsChange`), so the host stays off.
+ *   removes that choice with it (`applySiteSettingsChange`), so the host is off from then on. No
+ *   such choice is written either (`asStored`), so the host is off too after a removal made by a
+ *   release before the Platform choices, which saves the Platform choices back as they were.
  * - at any other host, a Platform choice kept for its hostname in the same way; with none, it is off.
  */
 export function isHostnameEnabled(settings: SiteSettings, hostname: string): boolean {
@@ -293,18 +295,34 @@ export async function readSiteSettings(): Promise<SiteSettings> {
 }
 
 /**
- * What storage holds for the Site settings: the Site settings, and beside them the list of the
- * Platforms that are on, which a release before the Platform choices reads, so a rollback to it
- * keeps the Platforms the user turned off off, with a copy of that list that such a release keeps
- * unchanged, so the switches it makes are seen on the next update (`listRewrittenByEarlierRelease`).
- * Both can go once no rollback to v1.9.0 or earlier is possible.
+ * The Site settings as they are stored: without a Platform choice for a Custom site's hostname.
+ * The Custom site's switch decides there (`isHostnameEnabled`), so leaving it out changes nothing
+ * the extension works on. A release before the Platform choices removes a Custom site saving the
+ * Platform choices back as they were, so a stored one would turn the host on once updated again
+ * (ticket My-Prompt-Manager-y0bh). A Platform's own choice is kept, and so is the choice for a
+ * hostname no Custom site has, such as one an earlier release kept on (ticket My-Prompt-Manager-dx8).
+ */
+function asStored(settings: SiteSettings): SiteSettings {
+  const platformChoices = Object.fromEntries(
+    Object.entries(settings.platformChoices).filter(([hostname]) => !isCustomSiteHost(settings, hostname))
+  );
+  return { ...settings, platformChoices };
+}
+
+/**
+ * What storage holds for the Site settings: the Site settings as they are stored (`asStored`), and
+ * beside them the list of the Platforms that are on, which a release before the Platform choices
+ * reads, so a rollback to it keeps the Platforms the user turned off off, with a copy of that list
+ * that such a release keeps unchanged, so the switches it makes are seen on the next update
+ * (`listRewrittenByEarlierRelease`). Both can go once no rollback to v1.9.0 or earlier is possible.
  */
 function storedShape(settings: SiteSettings): SiteSettings & { enabledSites: string[]; enabledSitesWritten: string[] } {
+  const stored = asStored(settings);
   // An earlier release switches the hosts it knows only: a host it does not know, left on its list,
   // would no longer follow its Platform once updated again. A Custom site's hostname is not on it
   // (`enabledPlatforms`): such a release turns on a hostname of its list whatever the site's switch
-  const enabledSites = enabledPlatforms(settings).filter((hostname) => !followsItsPlatform(hostname));
-  return { ...settings, enabledSites, enabledSitesWritten: [...enabledSites] };
+  const enabledSites = enabledPlatforms(stored).filter((hostname) => !followsItsPlatform(hostname));
+  return { ...stored, enabledSites, enabledSitesWritten: [...enabledSites] };
 }
 
 /** One change the user makes to the Site settings */
@@ -401,10 +419,13 @@ export function changeSiteSettings(change: SiteSettingsChange): Promise<SiteSett
 
     const before = await readSiteSettings();
     const after = applySiteSettingsChange(before, change, Date.now());
-    if (JSON.stringify(after) !== JSON.stringify(before)) {
-      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: storedShape(after) });
+    if (JSON.stringify(after) === JSON.stringify(before)) {
+      return after;
     }
-    return after;
+    // Resolves with what it stores, a Platform choice for a Custom site's hostname left out
+    const saved = asStored(after);
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: storedShape(saved) });
+    return saved;
   });
 }
 

@@ -18,7 +18,8 @@ import {
   parseSiteSettings,
   readSiteSettings,
   SITE_SETTINGS_KEY,
-  type SiteSettings
+  type SiteSettings,
+  upgradeStoredSiteSettings
 } from '../siteSettings';
 import { StorageManager } from '../storage';
 
@@ -575,6 +576,93 @@ describe('changeSiteSettings', () => {
     expect(isHostnameEnabled(parseSiteSettings(await stored()), 'off.example.com')).toBe(false);
     expect(enabledHostnames(parseSiteSettings(await stored()))).toEqual(getDefaultEnabledPlatforms());
     expect(await stored()).toMatchObject({ enabledSites: getDefaultEnabledPlatforms(), enabledSitesWritten: getDefaultEnabledPlatforms() });
+  });
+
+  // A Platform choice for a Custom site's hostname changes nothing while the site is there: its own
+  // switch decides. But v1.9.0, after a rollback, removes the site and saves the Platform choices
+  // back as they were, so a stored choice would turn the host on once updated again (ticket
+  // My-Prompt-Manager-y0bh)
+  describe('after a rollback to v1.9.0, which removes a Custom site and keeps the Platform choices as they were', () => {
+    const HOST = 'stale.example.com';
+    const storedChoices = async () => ((await stored()) as { platformChoices: Record<string, boolean> }).platformChoices;
+
+    // What v1.9.0 does: SettingsView's loadSettings spreads the stored object over its defaults (the
+    // stored object holds the list, so its default list is not used), and handleRemoveCustomSite
+    // drops the site from the list and saves the whole object back
+    const removeInVersion190 = async (hostname: string) => {
+      const loaded = { customSites: [], debugMode: false, floatingFallback: true, ...((await stored()) as Record<string, unknown>) };
+      await store({ ...loaded, customSites: (loaded.customSites as CustomSite[]).filter((site) => site.hostname !== hostname) });
+    };
+
+    it.each([
+      ['a change made on a store that holds it', async (site: CustomSite) => {
+        await store({ platformChoices: { [HOST]: true }, customSites: [site], debugMode: false });
+        await changeSiteSettings({ type: 'setDebugMode', enabled: true });
+      }],
+      ['the upgrade pass, on the list of an earlier release that holds the hostname', async (site: CustomSite) => {
+        await store({ enabledSites: ['claude.ai', HOST], customSites: [site], debugMode: false });
+        expect(await upgradeStoredSiteSettings()).toBe(true);
+      }],
+      ['the Custom site added at a hostname the list of an earlier release kept on (ticket My-Prompt-Manager-dx8)', async (site: CustomSite) => {
+        await store({ enabledSites: ['claude.ai', HOST], customSites: [], debugMode: false });
+        const { dateAdded: _dateAdded, ...added } = site;
+        await changeSiteSettings({ type: 'addCustomSite', site: added });
+      }]
+    ])('leaves the host off once v1.9.0 removed the Custom site, switched on or off, from what this release stored after %s', async (_label, writeHere) => {
+      for (const enabled of [false, true]) {
+        await writeHere(customSite({ hostname: HOST, enabled }));
+        expect(isHostnameEnabled(await readSiteSettings(), HOST)).toBe(enabled);
+        expect(await storedChoices()).not.toHaveProperty([HOST]);
+
+        await removeInVersion190(HOST);
+        // Updated again: the service worker runs the upgrade pass, then reads the Site settings
+        await upgradeStoredSiteSettings();
+        const settings = await readSiteSettings();
+
+        expect(isHostnameEnabled(settings, HOST)).toBe(false);
+        expect(enabledHostnames(settings)).not.toContain(HOST);
+      }
+    });
+
+    it('resolves with the Site settings as it stored them, without that choice', async () => {
+      await store({ platformChoices: { [HOST]: true, 'claude.ai': false }, customSites: [customSite({ hostname: HOST })], debugMode: false });
+
+      const settings = await changeSiteSettings({ type: 'setDebugMode', enabled: true });
+
+      expect(settings.platformChoices).toEqual({ 'claude.ai': false });
+      expect(await readSiteSettings()).toEqual(settings);
+    });
+
+    it('writes nothing for a change that changes nothing, on a store that holds such a choice', async () => {
+      await store({ platformChoices: { [HOST]: true }, customSites: [customSite({ hostname: HOST })], debugMode: false });
+      vi.mocked(chrome.storage.local.set).mockClear();
+
+      await changeSiteSettings({ type: 'setCustomSiteEnabled', hostname: HOST, enabled: true });
+
+      expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    });
+
+    it('keeps on a hostname an earlier release kept on where no Custom site is (ticket My-Prompt-Manager-dx8)', async () => {
+      await store({ enabledSites: ['claude.ai', 'old-platform.example.com'], customSites: [customSite({ hostname: HOST })], debugMode: false });
+      expect(await upgradeStoredSiteSettings()).toBe(true);
+      expect(await storedChoices()).toHaveProperty(['old-platform.example.com'], true);
+
+      await removeInVersion190(HOST);
+      const settings = await readSiteSettings();
+
+      expect(isHostnameEnabled(settings, 'old-platform.example.com')).toBe(true);
+      expect(enabledHostnames(settings)).toContain('old-platform.example.com');
+    });
+
+    it('keeps the choice of a Platform, even with a Custom site added at its host', async () => {
+      await store({ platformChoices: { 'claude.ai': false }, customSites: [], debugMode: false });
+
+      // Settings refuses such a site, and parseSiteSettings drops it: the Platform's switch decides
+      await changeSiteSettings({ type: 'addCustomSite', site: { hostname: 'claude.ai', displayName: 'Claude', enabled: true } });
+
+      expect(await storedChoices()).toEqual({ 'claude.ai': false });
+      expect(isHostnameEnabled(await readSiteSettings(), 'claude.ai')).toBe(false);
+    });
   });
 
   it('writes a store of an earlier release, the list of the Platforms that were on, as Platform choices on its next change', async () => {
