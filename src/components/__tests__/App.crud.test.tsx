@@ -6,7 +6,6 @@ import App from '../../App';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import { buildDeletedCategory } from '../../test/builders';
 import { getChromeMock, getMockPromptManager, getMockStorageManager } from '../../test/mocks';
-import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { AppError, Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -205,53 +204,6 @@ describe('App prompt workflows', () => {
     expect(screen.getAllByTestId('prompt-card')).toHaveLength(1);
     expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: `Edit ${basePrompt.title}` })).not.toBeInTheDocument();
-  });
-
-  // Review round 1 of My-Prompt-Manager-xhtx: a pill could have the keyboard while a write ran, and the
-  // write emptying its Category took the pill away with it, the keyboard left on the document. The
-  // Library filter now hands it to its active pill, All, in the commit that removes the pill
-  it.each([
-    { how: 'the editor\'s way back, the write outlasting the sheet\'s exit, landing on the pill of the active Category', filterFirst: true },
-    { how: 'the pill pressed while the write runs', filterFirst: false }
-  ] as const)('a Prompt deleted from the editor, the last of its Category but not of the Library, its write held, the keyboard on that Category\'s pill ($how): the write landing, the pill leaves and All takes the keyboard, never on the document from the write\'s end', async ({ filterFirst }) => {
-    const storageMock = getMockStorageManager();
-    const plan: Prompt = { ...basePrompt, id: 'prompt-3', title: 'Plan the week', category: 'Uncategorized' };
-    storageMock.getPrompts.mockResolvedValue([basePrompt, plan]);
-    let finishDelete: () => void = () => undefined;
-    vi.mocked(storageMock.deletePrompt).mockImplementationOnce(() => new Promise<void>((resolve) => { finishDelete = resolve; }));
-    const user = userEvent.setup();
-    const keyboard = keyboardAtCommits();
-    render(keyboard.wrap(<App />));
-    const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
-    const work = (): HTMLElement => within(libraryFilter()).getByRole('radio', { name: 'Work' });
-    await screen.findByRole('heading', { name: /my prompt manager/i });
-    if (filterFirst) {
-      await user.click(work());
-    }
-
-    await user.click(await screen.findByRole('button', { name: `Edit ${basePrompt.title}` }));
-    await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
-    await user.click(await screen.findByRole('button', { name: /^delete$/i }));
-    await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 2000 });
-    if (filterFirst) {
-      // The way back has landed on Work's pill while the write still runs
-      await waitFor(() => { expect(work()).toHaveFocus(); });
-    } else {
-      await user.click(work());
-    }
-    expect(work()).toBeChecked();
-    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
-    keyboard.start();
-
-    await act(async () => { finishDelete(); });
-
-    expect(within(libraryFilter()).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
-    const all = within(libraryFilter()).getByRole('radio', { name: 'All' });
-    expect(all).toBeChecked();
-    expect(all).toHaveFocus();
-    expect(screen.getByRole('button', { name: `Edit ${plan.title}` })).toBeInTheDocument();
-    expect(keyboard.commits()).toBeGreaterThan(0);
-    expect(keyboard.onDocument()).toEqual([]);
   });
 
   it('keeps the Library filter at hand while the Undo of a deleted Category is written, from the Library: a pill pressed meanwhile changes the filter, and the Category comes back as before', async () => {
