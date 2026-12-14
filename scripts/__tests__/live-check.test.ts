@@ -438,6 +438,134 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     return { tabs, tab, page };
   }
 
+  /** Options of a --cdp run whose cases wait 10 ms at most */
+  const CDP_RUN = parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222', '--timeout', '10'], {});
+
+  /**
+   * A browser whose tabs fail to load, but the third it opens: Perplexity's 'Hi //there'. There the
+   * extension opens the Prompt selector on the // and takes it out, so the case passes with the
+   * field reading `Hi there`, and the Backspace of the case's cleanup leaves a line break, as an
+   * editor may: the cleanup ends 'not emptied'. onTab is called as the browser opens each tab,
+   * numbered from 1, and as it closes one
+   */
+  function browserLeavingDraft(onTab: (event: 'open' | 'close', tab: number) => void = () => undefined) {
+    const hiThere = fakePage({ editor: true, backspaceLeaves: '\n' });
+    let selectorOpen = false;
+    const type = hiThere.page.keyboard.type.bind(hiThere.page.keyboard);
+    hiThere.page.keyboard.type = vi.fn((typed: string) => {
+      selectorOpen ||= typed === '//';
+      return selectorOpen ? Promise.resolve() : type(typed);
+    });
+    const locator = hiThere.page.locator.bind(hiThere.page);
+    hiThere.page.locator = ((selector: string) => Object.assign(locator(selector), {
+      isVisible: () => Promise.resolve(selectorOpen && selector.endsWith('[role="dialog"]'))
+    })) as Page['locator'];
+    const tab = (number: number, page: object) => Object.assign(page, {
+      on: vi.fn(),
+      close: vi.fn(() => {
+        onTab('close', number);
+        return Promise.resolve();
+      })
+    });
+    let opened = 0;
+    const context = {
+      newPage: vi.fn(() => {
+        opened++;
+        onTab('open', opened);
+        return Promise.resolve(opened === 3
+          ? tab(opened, Object.assign(hiThere.page, { goto: () => Promise.resolve(null) }))
+          : tab(opened, { goto: () => Promise.reject(new Error('page.goto: net::ERR_ABORTED')) }));
+      })
+    } as unknown as BrowserContext;
+    return { context, field: hiThere.field };
+  }
+
+  const HI_THERE_NOTE = '; perplexity, \'Hi //there\': field NOT emptied after, check for a draft';
+
+  it.each([
+    ['as the tab of \'Hi //there\' closes', 'close', 3],
+    ['as the next case\'s tab opens', 'open', 4]
+  ] as const)('names in the Interrupted line a case of the Platform cut short whose field may keep a draft, the signal coming between two cases %s', async (_when, event, at) => {
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
+    const { context, field } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === event && tab === at) {
+        signals.emit('SIGINT');
+      }
+    });
+
+    const checked = await checkPlatform(context, 'perplexity', CDP_RUN, tabs);
+    // As main: the Platform cut short is not reported, its lines dropped
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    await report(await stopped, 'in time');
+
+    expect(checked[2]).toMatchObject({ case: 'slash-inside', pass: true, detail: `selector open, field "Hi there"${cleanUpNote(true, 'not emptied')}` });
+    expect(field()).toBe('\n');
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the script's tabs are closed${HI_THERE_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('names at the deadline a case of the Platform cut short whose field may keep a draft, and that the disconnect outlived the cleanup', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+    const { context } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === 'close' && tab === 3) {
+        signals.emit('SIGTERM');
+      }
+    });
+
+    await checkPlatform(context, 'perplexity', CDP_RUN, tabs);
+    // As main once the cleanup ended: a disconnect that never ends
+    await interruption.current?.stopped;
+    interruption.disconnecting = true;
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
+
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the disconnect took more than 15 s; the script's tabs are closed${HI_THERE_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('does not repeat in the Interrupted line the note of a Platform checked whole: its own line says it', async () => {
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const results: CaseResult[] = [];
+    const interruption = stopOnSignals(tabs, results, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
+    // Perplexity's five tabs, then Claude's first, as the signal comes
+    const { context } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === 'open' && tab === CASES.length + 1) {
+        signals.emit('SIGINT');
+      }
+    });
+
+    // As main: each Platform checked whole is reported
+    for (const id of ['perplexity', 'claude']) {
+      const checked = await checkPlatform(context, id, CDP_RUN, tabs);
+      if (!interruption.current) {
+        results.push(...checked);
+      }
+    }
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    await report(await stopped, 'in time');
+
+    expect(results.map(({ platform }) => platform)).toEqual(CASES.map(() => 'perplexity'));
+    expect(results[2].detail).toContain(cleanUpNote(true, 'not emptied'));
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      `stdout: ${formatReport(results)}`
+    ]);
+  });
+
   it('starts the stop before it writes, and closes the script\'s tabs when stdout and stderr are pipes whose reader is gone', async () => {
     vi.useFakeTimers();
     const events: string[] = [];
@@ -559,7 +687,7 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     ]);
   });
 
-  it('says at the deadline what the case\'s own cleanup found once it ended (a field emptied: no note), when the disconnect is what outlives it', async () => {
+  it('says at the deadline what the case\'s own cleanup found once it ended (a field emptied: no note), and that the disconnect is what outlived it', async () => {
     vi.useFakeTimers();
     const events: string[] = [];
     const { tabs } = await caseCutShort();
@@ -568,14 +696,35 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
 
     signals.emit('SIGTERM');
-    // The field emptied and the tab closed: main then waits on a disconnect that never ends
+    // The field emptied and the tab closed: main then begins a disconnect that never ends
     await expect(interruption.current?.stopped).resolves.toBe('');
+    interruption.disconnecting = true;
     await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
     await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
 
     expect(events.slice(1)).toEqual([
-      'stderr: Interrupted: the cleanup took more than 15 s; the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      'stderr: Interrupted: the disconnect took more than 15 s; the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
       `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('says at the deadline that the run did not stop when the cleanup ended and main has not begun to disconnect', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    // No case under way: main waits for something that heeds no stop, such as the build's service worker
+    const { tabs, tab } = await scriptTabs(events);
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(2)).toEqual([
+      'stderr: Interrupted: the cleanup ended, but the run did not stop within 15 s; the script\'s tabs are closed; the other tabs stay open. Nothing checked.\n'
     ]);
   });
 
