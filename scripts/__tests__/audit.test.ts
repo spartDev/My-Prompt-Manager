@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { advisoriesOf, auditVerdict, WAIVERS } from '../audit.mjs';
+import { advisoriesOf, auditVerdict, WAIVERS, type Waiver } from '../audit.mjs';
 
 /** Shaped like `npm audit --json`: the vulnerable package carries the advisory, its dependents name it by string. */
 const advisory = (id: string, severity: string) => ({
@@ -22,8 +22,6 @@ const GLOBBER = report({
   bundler: { via: ['globber', 'walker'], nodes: ['node_modules/bundler'] },
   walker: { via: ['globber'], nodes: ['node_modules/walker'] }
 });
-
-const CLEAN = report({});
 
 const waiver = (id: string, until: string, devOnly?: boolean) => ({ id, reason: 'test', until, devOnly });
 
@@ -89,8 +87,8 @@ describe('auditVerdict', () => {
     expect(blocking.map((a) => a.id)).toEqual([ID]);
   });
 
-  it('waives on the last day of the waiver', () => {
-    expect(auditVerdict(GLOBBER, [waiver(ID, '2027-02-17')], '2027-02-17').blocking).toEqual([]);
+  it('waives on the last day of the waiver, and does not count it expired', () => {
+    expect(auditVerdict(GLOBBER, [waiver(ID, '2027-02-17')], '2027-02-17')).toEqual({ blocking: [], expired: [] });
   });
 
   it('lets low and info advisories through, as --audit-level=moderate did', () => {
@@ -132,8 +130,42 @@ describe('auditVerdict', () => {
 
     expect(blocking.map((a) => a.id)).toEqual([ID]);
   });
+});
 
-  it('passes a clean report with the real waivers after 2027-02-18, the expiry of the withdrawn picomatch waiver', () => {
-    expect(auditVerdict(CLEAN, WAIVERS, '2027-02-19')).toEqual({ blocking: [], expired: [] });
+/**
+ * What is wrong with a waiver's shape. `auditVerdict` compares `until` to today as a string, so only a real
+ * YYYY-MM-DD date expires on its day: '2027-2-17' sorts after '2027-12-31' and would waive all of 2027.
+ */
+const problemsOf = (waiver: Waiver): string[] => {
+  const problems: string[] = [];
+  if (!/^GHSA(-[0-9a-z]{4}){3}$/.test(waiver.id)) {
+    problems.push(`id ${waiver.id} is not a GHSA id`);
+  }
+  if (typeof waiver.reason !== 'string' || waiver.reason.trim() === '') {
+    problems.push(`${waiver.id} gives no reason`);
+  }
+  const day = new Date(`${waiver.until}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(waiver.until) || Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== waiver.until) {
+    problems.push(`${waiver.id} until ${waiver.until} is not a YYYY-MM-DD date`);
+  }
+  if (waiver.devOnly !== undefined && typeof waiver.devOnly !== 'boolean') {
+    problems.push(`${waiver.id} devOnly is not a boolean`);
+  }
+  return problems;
+};
+
+describe('WAIVERS', () => {
+  it('names each advisory by its GHSA id, with a reason and a YYYY-MM-DD until', () => {
+    expect(WAIVERS.flatMap(problemsOf)).toEqual([]);
+  });
+
+  it('reads as malformed a waiver whose id, reason or until is not of that shape', () => {
+    const good = { id: 'GHSA-aaaa-bbbb-cccc', reason: 'no patched release', until: '2027-02-17' };
+
+    expect(problemsOf(good)).toEqual([]);
+    expect(problemsOf({ ...good, until: '2027-2-17' })).toHaveLength(1);
+    expect(problemsOf({ ...good, until: '2027-02-30' })).toHaveLength(1);
+    expect(problemsOf({ ...good, id: 'https://github.com/advisories/GHSA-aaaa-bbbb-cccc' })).toHaveLength(1);
+    expect(problemsOf({ ...good, reason: ' ' })).toHaveLength(1);
   });
 });
