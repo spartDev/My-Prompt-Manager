@@ -41,6 +41,13 @@ interface CategoryManagerProps {
    */
   restoringId?: string | null;
   onRestoreLanded?: () => void;
+  /**
+   * Escape closed the Notification of a deletion with the keyboard on its Undo, bringing nothing back
+   * (My-Prompt-Manager-3k82): the list of Categories takes the keyboard, "Create a category" in the empty
+   * Categories, where a pressed Undo's waits, if it is on no element; then onListFocused
+   */
+  focusList?: boolean;
+  onListFocused?: () => void;
   context?: 'popup' | 'sidepanel';
 }
 
@@ -78,6 +85,8 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   onSheetOpenChange,
   restoringId = null,
   onRestoreLanded,
+  focusList = false,
+  onListFocused,
   context = 'popup'
 }) => {
   const listTitleId = useId();
@@ -244,13 +253,32 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   // scroll; a row there as the Section shows (Error Loading Data's screen gone) scrolls into view.
   // Merged into the Default Category, whose row takes no keyboard and which the empty Categories list in
   // no row, the Undo lands where the keyboard waited, the list or "Create a category", which takes it when
-  // it is on no element (Error Loading Data's screen gone) (My-Prompt-Manager-yqhd).
+  // it is on no element (Error Loading Data's screen gone) (My-Prompt-Manager-yqhd). The place it waits on
+  // can leave with the screen around it, the keyboard still on it: a starter Category created meanwhile
+  // arrives first, and the list takes the place of the empty Categories and of "Create a category". The
+  // list waits then, in that commit, and "Add category", which takes the keyboard in a passive effect as
+  // the first Category of the user's replaces the empty Categories, leaves it there. A keyboard the user
+  // has moved off that place is no longer the wait's: it stays where the user put it, or, removed with a
+  // starter pressed, goes to "Add category" as for any first Category (My-Prompt-Manager-b9y9).
   // Read at every commit while it waits, as the rows come back with the Categories
   const listRef = useRef<HTMLElement>(null);
   const restoreWaitRef = useRef<HTMLElement | null>(null);
+  // The keyboard moved off the place it waits on to another element (a Tab, a click). A place removed
+  // with the keyboard on it leaves it on no element, which no focusin says
+  const restoreWaitLeftRef = useRef(false);
+  useEffect(() => {
+    const note = (event: FocusEvent): void => {
+      if (restoreWaitRef.current !== null) {
+        restoreWaitLeftRef.current = event.target !== restoreWaitRef.current;
+      }
+    };
+    document.addEventListener('focusin', note);
+    return () => { document.removeEventListener('focusin', note); };
+  }, []);
   useLayoutEffect(() => {
     if (restoringId === null) {
       restoreWaitRef.current = null;
+      restoreWaitLeftRef.current = false;
       return;
     }
     if (categories.some(category => category.id === restoringId && category.name === DEFAULT_CATEGORY)) {
@@ -276,12 +304,30 @@ const CategoryManager: FC<CategoryManagerProps> = ({
       onRestoreLanded?.();
       return;
     }
-    if (restoreWaitRef.current === null && !keyboardOnAnElement()) {
-      const wait = listRef.current ?? addButtonRef.current;
-      wait?.focus({ preventScroll: true });
+    const waiting = restoreWaitRef.current;
+    const leftWithTheKeyboard = waiting !== null && !waiting.isConnected && !restoreWaitLeftRef.current;
+    if ((waiting === null || leftWithTheKeyboard) && !keyboardOnAnElement()) {
+      const list = listRef.current;
+      const wait = list ?? addButtonRef.current;
+      // Noted before it takes the keyboard, so its own focusin counts it as the place, not as a move
       restoreWaitRef.current = wait;
+      restoreWaitLeftRef.current = false;
+      wait?.focus({ preventScroll: true });
+      if (list !== null && !sheet.isOpen) {
+        focusAddRef.current = false;
+      }
     }
   });
+
+  // Escape on Undo brings nothing back: the keyboard lands where a pressed Undo's waits, the list or
+  // "Create a category", in the commit that removes Undo, and stays there (My-Prompt-Manager-3k82)
+  useLayoutEffect(() => {
+    if (!focusList) { return; }
+    if (!keyboardOnAnElement()) {
+      (listRef.current ?? addButtonRef.current)?.focus({ preventScroll: true });
+    }
+    onListFocused?.();
+  }, [focusList, onListFocused]);
 
   // The starter that was tapped gets the keyboard back if a full storage warning opens: the empty
   // state, and the starter with it, is still there when a creation fails

@@ -29,7 +29,7 @@ import { MOTION } from './theme/motion';
 import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt } from './types';
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
-import { ignoreHeldEnter, keyboardOnAnElement } from './utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from './utils/keyboard';
 import type { WhatsNewDestination } from './whatsNew/types';
 
 /** The editor, open over the Library: writing a new Prompt, or editing one */
@@ -111,6 +111,22 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // then the Category's row, the active Library filter, or the tab of Analytics or Settings
   const [undoLanding, setUndoLanding] = useState<string | null>(null);
   const handleUndoLanded = useCallback(() => { setUndoLanding(null); }, []);
+  // Escape on Undo, which closes its Notification and brings nothing back (My-Prompt-Manager-3k82): the
+  // keyboard Undo had lands where a pressed Undo's does, in the commit that removes Undo, and waits for no
+  // row: in Categories the list, or "Create a category" in the empty Categories; over Error Loading Data,
+  // Try again, as no read comes to take the screen away
+  const [escapeLanding, setEscapeLanding] = useState(false);
+  const handleEscapeLanded = useCallback(() => { setEscapeLanding(false); }, []);
+  // Over a Category sheet or the storage warning, the keyboard goes back into it, on its control that had
+  // it last. The same Escape closes that dialog, whose own way back follows, unless it is a Category sheet
+  // busy creating or saving, which ignores Escape: the keyboard waits in it until it closes. An Escape
+  // held does not reach the landing: the editor's Escape would ask "Discard changes?" or close it
+  const handleEscapeWithKeyboard = useCallback(() => {
+    ignoreHeldEscape();
+    if (!returnKeyboardToOpenDialog()) {
+      setEscapeLanding(true);
+    }
+  }, []);
   // Why the last save or Settings import was refused for lack of storage: the storage warning shows it
   const [storageRefusal, setStorageRefusal] = useState<string | null>(null);
   // The Category sheet is open: the tab bar is out of reach behind it
@@ -470,6 +486,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     setCurrentView(section);
     // The keyboard of an Undo lands on the Section it was pressed on: another one has its own way in
     setUndoLanding(null);
+    setEscapeLanding(false);
   }, [currentView, refreshPrompts, refreshCategories]);
 
   // Cmd/Ctrl+K, from any Section: back to the Library if need be, and the keyboard goes into its search
@@ -519,6 +536,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const handleLibraryFilterFocused = useCallback(() => {
     setFocusLibraryFilter(false);
     setUndoLanding(null);
+    setEscapeLanding(false);
   }, []);
   // The Library is read again first: Analytics counts Insertions stored since this surface opened
   const handleReviewPrompts = useCallback((filter: LibraryFilter) => {
@@ -686,8 +704,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // removes Undo, as the Sections take it for one pressed on them (My-Prompt-Manager-zqfe). Try again
   // takes it and leaves the landing waiting: the read the Undo starts takes the screen away, and the
   // Section that comes back takes it then; Try again pressed ends it, for its own. The editor gives it
-  // to its control that had it before Undo, else to its first field, and the landing is done. Read at
-  // every commit while one waits
+  // to its control that had it before Undo, else to its first field, and the landing is done. Escape on
+  // Undo lands the same way, and ends there, Try again's too (My-Prompt-Manager-3k82). Read at every
+  // commit while one waits
   const editorSheetRef = useRef<HTMLDivElement | null>(null);
   // The editor's control that had the keyboard last, noted as each one takes it
   const editorFocusRef = useRef<HTMLElement | null>(null);
@@ -703,9 +722,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     };
   }, []);
   useLayoutEffect(() => {
-    if (undoLanding === null) { return; }
+    if (undoLanding === null && !escapeLanding) { return; }
     if (errorScreenShown) {
       if (!keyboardOnAnElement()) { tryAgainRef.current?.focus(); }
+      if (escapeLanding) { setEscapeLanding(false); }
       return;
     }
     if (editor === null) { return; }
@@ -715,9 +735,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       (held !== null && sheet?.contains(held) ? held : sheet?.querySelector<HTMLElement>(EDITOR_FIELDS))?.focus();
     }
     setUndoLanding(null);
+    setEscapeLanding(false);
   });
   // On a Section, when no editor covers it
   const undoLandsOnSection = undoLanding !== null && editor === null;
+  const escapeLandsOnSection = escapeLanding && editor === null;
+  // The Library and the tab of Analytics or Settings take either the same way
+  const landsOnSection = undoLandsOnSection || escapeLandsOnSection;
   // The press an outcome belongs to: reads left pending past the bound, then overtaken by another
   // press, say nothing when they settle
   const retryAttempt = useRef(0);
@@ -733,6 +757,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const handleSectionTabFocused = useCallback(() => {
     setFocusSectionTab(false);
     setUndoLanding(null);
+    setEscapeLanding(false);
   }, []);
 
   // Try again on Error Loading Data: the Prompts and the Categories read again. Once both have ended,
@@ -879,7 +904,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         {loadStatusRegion}
         {/* A Notification stays: the Undo of a deletion whose Prompts could not be read again is in it.
             The screen has no close button, so the pill stays centered in the side panel too */}
-        <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} centered />
+        <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} centered />
       </ThemeProvider>
     );
   }
@@ -922,7 +947,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           onCopyPrompt={(prompt: Prompt) => { void handleCopyPrompt(prompt); }}
           showToast={showToast}
           onLibraryFilterChange={setLibraryFilter}
-          focusLibraryFilter={focusLibraryFilter || undoLandsOnSection}
+          focusLibraryFilter={focusLibraryFilter || landsOnSection}
           onLibraryFilterFocused={handleLibraryFilterFocused}
           focusFirstPrompt={focusFirstPrompt}
           onFirstPromptFocused={handleFirstPromptFocused}
@@ -943,6 +968,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           onSheetOpenChange={setCategorySheetOpen}
           restoringId={undoLandsOnSection ? undoLanding : null}
           onRestoreLanded={handleUndoLanded}
+          focusList={escapeLandsOnSection}
+          onListFocused={handleEscapeLanded}
           context={context}
         />
       )}
@@ -978,7 +1005,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         activeSection={currentView}
         onSelect={handleSelectSection}
         inert={categorySheetOpen}
-        focusActive={focusSectionTab || (undoLandsOnSection && (currentView === 'analytics' || currentView === 'settings'))}
+        focusActive={focusSectionTab || (landsOnSection && (currentView === 'analytics' || currentView === 'settings'))}
         onFocusActiveDone={handleSectionTabFocused}
       />
       </div>
@@ -1026,7 +1053,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         onOpen={handleWhatsNewOpen}
       />
 
-      <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} />
+      <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} />
       </div>
       {loadStatusRegion}
     </ThemeProvider>
