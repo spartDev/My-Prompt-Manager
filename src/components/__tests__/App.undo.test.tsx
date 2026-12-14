@@ -22,6 +22,12 @@
  *
  * AC2: an Undo whose read of the Prompts fails shows Error Loading Data with the keyboard on Try again.
  *
+ * Escape on Undo (My-Prompt-Manager-3k82) closes the Notification and brings nothing back: the keyboard
+ * lands where a pressed Undo's does, in the commit that removes Undo, and waits for no row. An Escape held
+ * there does not reach the landing. Two races of a pressed Undo (My-Prompt-Manager-b9y9): Undo pressed
+ * while the editor saves, the save working or failing; Undo pressed while a starter Category is created,
+ * the starter arriving before the Category that comes back.
+ *
  * StorageManager is the real one over the test storage. Each test reads the keyboard at every commit
  * from the press of Undo (keyboardAtCommits): none ends with it on the document.
  */
@@ -30,8 +36,9 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
+import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import type { StorageManager } from '../../services/storage';
-import { getMockStorageManager } from '../../test/mocks';
+import { getMockPromptManager, getMockStorageManager } from '../../test/mocks';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { type AppError, type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt } from '../../types';
 
@@ -844,5 +851,372 @@ describe('App: the keyboard after an Undo that merges the deleted Category into 
       // "Add category" the keyboard, within 3 s under load
       await waitFor(() => { expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus(); }, { timeout: 3000 });
     });
+  });
+});
+
+/** Escape pressed while Undo has the keyboard, the keyboard read at every commit from there */
+const escapeOnUndo = async (user: User, undo: HTMLElement, keyboard: KeyboardAtCommits): Promise<void> => {
+  act(() => { undo.focus(); });
+  keyboard.start();
+  await user.keyboard('{Escape}');
+  expect(undo).not.toBeInTheDocument();
+};
+
+// My-Prompt-Manager-3k82: Escape on Undo closes the Notification, Undo with it, and brings nothing back. The
+// keyboard Undo had lands where a pressed Undo's lands, in the commit that removes Undo, and ends there: no
+// row comes back to wait for
+describe('App: the keyboard after Escape on Undo (My-Prompt-Manager-3k82)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  it('in Categories: the list of Categories, in the commit that removes Undo; Work stays deleted', async () => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+
+    await escapeOnUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+    expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
+    expect(getMockStorageManager().restoreCategory).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Edit category Work' })).not.toBeInTheDocument();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('in Categories with no other Category of the user\'s: "Create a category"', async () => {
+    await seed({ prompts: [], categories: [uncategorized, work] });
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+
+    await escapeOnUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('in the Library: its active Library filter\'s pill, All', async () => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    await waitFor(() => { expect(screen.queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument(); });
+
+    await escapeOnUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('radio', { name: 'All' })).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('in the Library with no Prompt: "Write your first prompt"', async () => {
+    await seed({ prompts: [] });
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    const empty = await screen.findByTestId('library-empty');
+
+    await escapeOnUndo(user, undo, keyboard);
+
+    expect(within(empty).getByRole('button', { name: /write your first prompt/i })).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it.each(['Analytics', 'Settings'] as const)('in %s: the Section\'s tab', async (section) => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: section }));
+
+    await escapeOnUndo(user, undo, keyboard);
+
+    const tab = screen.getByRole('tab', { name: section });
+    expect(tab).toHaveFocus();
+    expect(tab).toHaveAttribute('aria-selected', 'true');
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('on Error Loading Data (the read after the deletion refused): Try again', async () => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+    const storageManager = getMockStorageManager();
+    const deleteCategory = (Object.getPrototypeOf(storageManager) as StorageManager).deleteCategory;
+    vi.mocked(storageManager.deleteCategory).mockImplementationOnce(async (id: string) => {
+      const deleted = await deleteCategory.call(storageManager, id);
+      storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      return deleted;
+    });
+    await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
+    const undo = within(await screen.findByTestId('toast')).getByRole('button', { name: 'Undo' });
+
+    await escapeOnUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('heading', { name: ERROR_TITLE })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  it('in the editor, a change typed: the editor\'s control that had the keyboard before Undo; an Escape held there asks nothing and closes nothing', async () => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
+    const content = await screen.findByLabelText('Content');
+    await user.type(content, ' more');
+    act(() => { undo.focus(); });
+    keyboard.start();
+    // Any dialog that shows from here, even one a later repeat closes again
+    let dialogShown = false;
+    const noteDialogs = (records: MutationRecord[]): void => {
+      if (records.some(record => [...record.addedNodes].some(node => node instanceof Element && (node.matches('[role="dialog"]') || node.querySelector('[role="dialog"]') !== null)))) {
+        dialogShown = true;
+      }
+    };
+    const watch = new MutationObserver(noteDialogs);
+    watch.observe(document.body, { childList: true, subtree: true });
+
+    // Escape down on Undo, then one repeat, then let go: a second repeat would press Escape on the
+    // "Discard changes?" a first one opened, and close it again
+    try {
+      await user.keyboard('{Escape>2/}');
+    } finally {
+      noteDialogs(watch.takeRecords());
+      watch.disconnect();
+    }
+
+    expect(undo).not.toBeInTheDocument();
+    expect(dialogShown).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).not.toBeInTheDocument();
+    expect(content).toHaveFocus();
+    expect(screen.getByTestId('editor-sheet')).toBeInTheDocument();
+    expect(content).toHaveValue('Content of Summarize more');
+    expectNeverOnTheDocument(keyboard);
+
+    // The next Escape is the editor's own
+    await user.keyboard('{Escape}');
+
+    expect(await screen.findByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
+  });
+
+  // A Category sheet busy saving ignores Escape and stays open (CategorySheet's dismiss), the Section behind
+  // it inert. The keyboard reaches Undo above it with a press of the pointer let go off Undo, which gives
+  // Undo the keyboard and presses nothing
+  it('over a Category sheet busy saving, which Escape does not close: back into the sheet, on its control that had the keyboard', async () => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    await user.click(screen.getByRole('button', { name: 'Edit category Writing' }));
+    const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+    const name = within(sheet).getByRole('textbox', { name: 'Category name' });
+    await waitFor(() => { expect(name).toHaveFocus(); });
+    await user.keyboard(' 2');
+    // The save held: Enter in the name, "Saving..."
+    const storageManager = getMockStorageManager();
+    const updateCategory = (Object.getPrototypeOf(storageManager) as StorageManager).updateCategory;
+    let release: () => void = () => undefined;
+    vi.mocked(storageManager.updateCategory).mockImplementationOnce((id: string, updates: Partial<Omit<Category, 'id'>>) => new Promise<Category>((resolve, reject) => {
+      release = () => { updateCategory.call(storageManager, id, updates).then(resolve, reject); };
+    }));
+    await user.keyboard('{Enter}');
+    expect(await within(sheet).findByRole('button', { name: /saving/i })).toBeInTheDocument();
+    expect(name).toHaveFocus();
+    act(() => { undo.focus(); });
+    keyboard.start();
+
+    await user.keyboard('{Escape}');
+
+    expect(undo).not.toBeInTheDocument();
+    expect(sheet).toBeInTheDocument();
+    expect(name).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+    expect(keyboard.onInert()).toEqual([]);
+
+    // The save ends: the sheet closes, and its own way back gives the keyboard to the row that opened it
+    await act(async () => { release(); });
+    await waitForSheetToLeave();
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Edit category Writing 2' })).toHaveFocus(); });
+  });
+
+  it('with the keyboard elsewhere (Writing\'s row): Escape closes the Notification and moves nothing', async () => {
+    await seed();
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    const row = screen.getByRole('button', { name: 'Edit category Writing' });
+    act(() => { row.focus(); });
+    keyboard.start();
+
+    await user.keyboard('{Escape}');
+
+    expect(undo).not.toBeInTheDocument();
+    expect(row).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+});
+
+/**
+ * The next Category created, as the store does it, held until the test lets it go: a starter's creation,
+ * from the empty Categories
+ */
+const nextCreate = (): { release: () => Promise<void> } => {
+  const storageManager = getMockStorageManager();
+  const save = (Object.getPrototypeOf(storageManager) as StorageManager).saveCategory;
+  let release: () => void = () => undefined;
+  vi.mocked(storageManager.saveCategory).mockImplementationOnce((category: Omit<Category, 'id'>) => new Promise<Category>((resolve, reject) => {
+    release = () => { save.call(storageManager, category).then(resolve, reject); };
+  }));
+  return { release: async () => { await act(async () => { release(); }); } };
+};
+
+// My-Prompt-Manager-b9y9: two races CodeRabbit found on PR #694, Undo pressed while something else runs
+describe('App: Undo pressed while something else runs (My-Prompt-Manager-b9y9)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  // Part 1. On #694's code Save was disabled while the editor saved: Undo's landing, the control that had
+  // the keyboard before Undo, could not take it. Since My-Prompt-Manager-9lfg Save is aria-disabled and the
+  // fields read-only while saving, so it can
+  describe('the editor saving', () => {
+    for (const outcome of ['works', 'fails'] as const) {
+      it(`the save ${outcome}: Save, which had the keyboard before Undo, has it again in the commit that removes Undo and keeps it, never on the document`, async () => {
+        await seed();
+        const user = userEvent.setup();
+        const keyboard = keyboardAtCommits();
+        await renderApp(keyboard);
+        const undo = await deleteWork(user);
+
+        // The editor on Summarize, a change, Enter on Save: the save held
+        await user.click(screen.getByRole('tab', { name: 'Library' }));
+        await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
+        await user.type(await screen.findByLabelText('Content'), ' more');
+        let settle: () => void = () => undefined;
+        let refuse: () => void = () => undefined;
+        vi.mocked(getMockPromptManager().updatePrompt).mockImplementationOnce(() => new Promise<Prompt>((resolve, reject) => {
+          settle = () => { resolve({ ...prompt('p2', 'Summarize', 'Writing'), content: 'Content of Summarize more' }); };
+          refuse = () => { reject(new Error('Storage unavailable')); };
+        }));
+        const save = screen.getByRole('button', { name: 'Save' });
+        act(() => { save.focus(); });
+        await user.keyboard('{Enter}');
+        expect(await screen.findByRole('button', { name: 'Saving…' })).toBe(save);
+        expect(save).toHaveFocus();
+        const restore = nextRestore();
+
+        // Undo pressed from the keyboard while the save runs
+        await pressUndo(user, undo, keyboard);
+
+        expect(save).toHaveFocus();
+
+        await restore.release();
+        await act(async () => { (outcome === 'works' ? settle : refuse)(); });
+
+        if (outcome === 'fails') {
+          // The failure shows once its hold has passed, Save idle again
+          await act(async () => { await new Promise((done) => { setTimeout(done, RETRY_FAILURE_HOLD_MS + 50); }); });
+          await waitFor(() => { expect(screen.getByRole('alert')).toHaveTextContent('Storage unavailable'); });
+          expect(save).toHaveAccessibleName('Save');
+        } else {
+          await waitFor(() => { expect(save).toHaveAccessibleName('Saved'); });
+        }
+        expect(save).toHaveFocus();
+        expectNeverOnTheDocument(keyboard);
+      });
+    }
+  });
+
+  // Part 2. Work, the user's only Category, deleted; the Writing starter tapped, its creation held; Undo
+  // pressed. Writing arrives first: the empty Categories leave, and "Create a category", where the keyboard
+  // waited, with them
+  it('a starter Category created meanwhile, arriving first: the list of Categories takes the keyboard as it shows, "Add category" leaves it there, and Work\'s row takes it as Work comes back', async () => {
+    await seed({ prompts: [prompt('p1', 'Draft email', 'Work')], categories: [uncategorized, work] });
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    const create = nextCreate();
+    await user.click(screen.getByRole('button', { name: 'Create category Writing' }));
+    expect(screen.getByRole('button', { name: 'Creating category Writing...' })).toBeInTheDocument();
+    const restore = nextRestore();
+
+    await pressUndo(user, undo, keyboard);
+
+    expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+
+    await create.release();
+
+    expect(await screen.findByRole('button', { name: 'Edit category Writing' })).toBeInTheDocument();
+    const list = screen.getByRole('region', { name: 'Your Categories' });
+    expect(list).toHaveFocus();
+    // The passive effects of that commit have run, the one that gives "Add category" the keyboard after
+    // the first Category of the user is created among them
+    await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+    expect(list).toHaveFocus();
+
+    await restore.release();
+
+    const row = await screen.findByRole('button', { name: 'Edit category Work' });
+    await waitFor(() => { expect(row).toHaveFocus(); });
+    await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+    expect(row).toHaveFocus();
+    expectNeverOnTheDocument(keyboard);
+  });
+
+  // The user moved the keyboard off "Create a category", where it waited, to the Writing starter, and
+  // pressed it: the keyboard is no longer the Undo's. Writing arrives first and takes the starter away, as
+  // any first Category of the user's does, and "Add category" takes the keyboard; the list does not take
+  // it back, nor Work's row as Work comes back
+  it('the keyboard moved by the user to a starter, pressed, its Category arriving first: "Add category" takes it as for any first Category, and neither the list nor Work\'s row takes it back', async () => {
+    await seed({ prompts: [prompt('p1', 'Draft email', 'Work')], categories: [uncategorized, work] });
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await renderApp(keyboard);
+    const undo = await deleteWork(user);
+    const restore = nextRestore();
+    await pressUndo(user, undo, keyboard);
+    expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+
+    // Tab, past the Work starter, to the Writing starter, then Enter on it: its creation held
+    const create = nextCreate();
+    await user.tab();
+    await user.tab();
+    const starter = screen.getByRole('button', { name: 'Create category Writing' });
+    expect(starter).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(starter).toHaveAccessibleName('Creating category Writing...');
+
+    await create.release();
+
+    expect(await screen.findByRole('button', { name: 'Edit category Writing' })).toBeInTheDocument();
+    const add = screen.getByRole('button', { name: 'Add category' });
+    // "Add category" takes it in a passive effect, the known case of the first Category of the user's
+    await waitFor(() => { expect(add).toHaveFocus(); }, { timeout: 3000 });
+
+    await restore.release();
+
+    const row = await screen.findByRole('button', { name: 'Edit category Work' });
+    await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+    expect(row).not.toHaveFocus();
+    expect(add).toHaveFocus();
   });
 });

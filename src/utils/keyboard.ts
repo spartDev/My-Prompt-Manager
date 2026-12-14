@@ -52,6 +52,8 @@ export const ignoreHeldEnter = (): void => {
  * handing the keyboard to "New category", or does nothing while the row creates its Category, which
  * then hands the keyboard to the chip chosen. The repeats would otherwise reach the editor's own
  * Escape from that control and ask "Discard changes?" or close the editor (My-Prompt-Manager-oaa2).
+ * Escape on Undo, which closes its Notification and gives the keyboard a landing, the editor's control
+ * that had it among them, does the same (App, My-Prompt-Manager-3k82).
  * The first key that is not that Escape's repeat ends it too
  */
 export const ignoreHeldEscape = (): void => {

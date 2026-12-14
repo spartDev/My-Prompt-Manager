@@ -70,6 +70,31 @@ describe('ToastContainer', () => {
     expect(onDismiss).toHaveBeenCalledWith('toast-1');
   });
 
+  // My-Prompt-Manager-3k82: the keyboard on Undo leaves with the pill, and the screen gives it a place
+  it('closing on Escape with the keyboard on its action, says so; with the keyboard elsewhere, says nothing', () => {
+    const onEscapeWithKeyboard = vi.fn();
+    const toast = createToast({ action: { label: 'Undo', onClick: vi.fn() } });
+    const { rerender } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    try {
+      act(() => { outside.focus(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenCalledWith('toast-1');
+      expect(onEscapeWithKeyboard).not.toHaveBeenCalled();
+
+      rerender(<ToastContainer toast={{ ...toast, id: 'toast-2' }} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+      act(() => { screen.getByRole('button', { name: 'Undo' }).focus(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenLastCalledWith('toast-2');
+      expect(onEscapeWithKeyboard).toHaveBeenCalledTimes(1);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it('ignores other keys, and Escape once the Notification is gone', () => {
     const { rerender } = render(<ToastContainer toast={createToast()} onDismiss={onDismiss} />);
     fireEvent.keyDown(window, { key: 'Enter' });
