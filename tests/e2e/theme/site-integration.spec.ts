@@ -353,7 +353,8 @@ test.describe('Site integration Settings on the tokens', () => {
     const colors = EXPECTED[theme];
 
     // My-Prompt-Manager-76r.2: a switch is one change, saved at once; a save storage refuses is said
-    test(`a Platform switch is saved at once, and one that cannot be saved goes back and says so (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`a Platform switch is saved at once, and one that cannot be saved goes back and says so (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject, then turns a switch');
       const section = await openSiteIntegration(page, storage, extensionId, theme);
       const claude = section.getByRole('switch', { name: 'Claude', exact: true });
       const chatgpt = section.getByRole('switch', { name: 'ChatGPT', exact: true });
@@ -682,7 +683,8 @@ test.describe('Site integration Settings on the tokens', () => {
 
       // My-Prompt-Manager-0qbx: a save that failed said "Please enter a valid URL", and in the extension
       // the form closed at once, the address lost. It waits for the save, and keeps the address
-      test(`a site Chrome grants that storage cannot save: the reason beside Add Site names the failure, the address kept and not marked, the keyboard on Add Site (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      test(`a site Chrome grants that storage cannot save: the reason beside Add Site names the failure, the address kept and not marked, the keyboard on Add Site (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject once Chrome grants the site');
         await holdPermissionRequests(page);
         await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
@@ -857,7 +859,8 @@ test.describe('Site integration Settings on the tokens', () => {
 
       // My-Prompt-Manager-hwzy: "Picking..." was disabled, and Chrome takes the keyboard from a disabled
       // button, so Enter on Pick Element left it on the page. It follows the Loading State, as Add Site does
-      test(`Pick Element pressed with Enter keeps the keyboard while it picks, "Picking..." aria-disabled at full strength; refused, the idle Pick Element keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`Pick Element pressed with Enter keeps the keyboard while it picks, "Picking..." aria-disabled at full strength; refused, the idle Pick Element keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to start element picker', "the test answers no to Chrome's permission prompt, so the picker does not start");
         await holdPermissionRequests(page);
         await grantNothingYet(page);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
@@ -906,7 +909,8 @@ test.describe('Site integration Settings on the tokens', () => {
       // My-Prompt-Manager-b5qn: the error was a plain paragraph, so a screen reader heard nothing when the
       // Element picker could not start. It describes Pick Element, which takes no entry and so is never
       // marked invalid
-      test(`the Pick Element error is an alert that describes Pick Element, and a second failure a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`the Pick Element error is an alert that describes Pick Element, and a second failure a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to start element picker', "the test answers no to Chrome's permission prompt, twice, so the picker does not start");
         await recordPermissionRequests(page);
         await grantNothingYet(page);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
@@ -1004,7 +1008,8 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(drawer.getByRole('alert')).toHaveCount(0);
       });
 
-      test(`an export the clipboard refuses leaves its code in the import field, said by a polite status in the accent colors, never an alert, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`an export the clipboard refuses leaves its code in the import field, said by a polite status in the accent colors, never an alert, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export cannot copy its code');
         await refuseTheClipboard(page);
         const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
         await siteRow(section, 'Notion').getByRole('button', { name: 'More actions for Notion' }).click();
@@ -1055,7 +1060,8 @@ test.describe('Site integration Settings on the tokens', () => {
       // then refuses is an alert that marks nothing (My-Prompt-Manager-b5qn, review round 1). The alert
       // is the preview's, beside the button it describes; the drawer under the preview has none
       // (My-Prompt-Manager-xcyv)
-      test(`a valid code whose import Chrome refuses after Preview: an alert in the preview, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`a valid code whose import Chrome refuses after Preview: an alert in the preview, the field neither invalid nor described (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export leaves its code in the field');
         // The clipboard refused, the export leaves a valid code in the field; Chrome answers no
         await refuseTheClipboard(page);
         await recordPermissionRequests(page);
@@ -1094,7 +1100,10 @@ test.describe('Site integration Settings on the tokens', () => {
       for (const confirm of ['Replace & Import', 'Import Configuration'] as const) {
         const { slug, sites, origins } = IMPORTS[confirm];
 
-        test(`${confirm} pressed with Enter keeps the keyboard while Chrome asks, aria-disabled at full strength, Cancel and Close waiting; refused, the reason is seen in the preview beside the idle ${confirm}, which keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        test(`${confirm} pressed with Enter keeps the keyboard while Chrome asks, aria-disabled at full strength, Cancel and Close waiting; refused, the reason is seen in the preview beside the idle ${confirm}, which keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+          if (confirm === 'Replace & Import') {
+            extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export it previews leaves its code in the field');
+          }
           await holdPermissionRequests(page);
           await refuseTheClipboard(page);
           const section = await openSiteIntegration(page, storage, extensionId, theme, sites, surface);
@@ -1173,7 +1182,10 @@ test.describe('Site integration Settings on the tokens', () => {
       // preview; with Notifications off it said nothing at all. The reason shows in the preview whatever
       // the setting, the preview and the configuration kept for another try
       for (const notifications of ['on', 'off'] as const) {
-        test(`a site Chrome grants that storage cannot save, Notifications ${notifications}: the reason is seen in the preview beside the idle Replace & Import, which keeps the keyboard, and the previous site is kept (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        test(`a site Chrome grants that storage cannot save, Notifications ${notifications}: the reason is seen in the preview beside the idle Replace & Import, which keeps the keyboard, and the previous site is kept (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+          extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export it previews leaves its code in the field');
+          extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject once Chrome grants the site');
+          extensionErrors.allow('Failed to import configuration', 'the same refused save, as the import reports it');
           const { origins } = IMPORTS['Replace & Import'];
           await holdPermissionRequests(page);
           await refuseTheClipboard(page);
@@ -1271,7 +1283,8 @@ test.describe('Site integration Settings on the tokens', () => {
   // swaps the form for the import drawer, with the code. Its preview's Replace & Import asked Chrome a
   // second time while the first request was open, and Chrome's grant of Add Site's site closed the drawer
   // and the preview, clearing the code the user was copying by hand
-  test('while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it, and Add Site\'s grant leaves the drawer, its code and the preview', async ({ context, page, storage, extensionId }) => {
+  test('while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it, and Add Site\'s grant leaves the drawer, its code and the preview', async ({ context, page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export leaves its code in the import field');
     await holdPermissionRequests(page);
     await refuseTheClipboard(page);
     await allowTheServiceWorkersRequest(context, extensionId);

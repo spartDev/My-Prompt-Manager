@@ -58,7 +58,10 @@ test.describe('Element picker after a rebuild Chrome has not reloaded', () => {
   });
   test.use({ extensionPath: STALE_BUILD_PATH });
 
-  test('Pick Element asks to reload the extension', async ({ context, extensionId }) => {
+  test('Pick Element asks to reload the extension', async ({ context, extensionId, extensionErrors }) => {
+    // The service worker logs the injection it cannot make, then the forced one it falls back to
+    extensionErrors.allow('Unexpected injection failure for tab', 'the test removes the loader the manifest names, so the injection of the content script fails');
+    extensionErrors.allow('Force injection failed for tab', 'the same failure, as the forced injection reports it');
     // What a rebuild does once Chrome has read the manifest: the loader it names is no longer on disk
     const assets = path.join(STALE_BUILD_PATH, 'assets');
     const loader = fs.readdirSync(assets).find((file) => file.startsWith('index.ts-loader-'));

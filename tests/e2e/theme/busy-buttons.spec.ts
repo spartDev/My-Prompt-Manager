@@ -459,7 +459,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         expect((await heldWrites(page))?.writes).toBe(1);
       });
 
-      test(`"Open in" when the mode chosen is not saved (${surface.name}, ${theme}): the control free again, the keyboard still in it, the Notification whole, the choice storage holds; then the next choice saved`, async ({ page, storage, extensionId }) => {
+      test(`"Open in" when the mode chosen is not saved (${surface.name}, ${theme}): the control free again, the keyboard still in it, the Notification whole, the choice storage holds; then the next choice saved`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to save interface mode', 'the test refuses the held write of the mode, as Chrome refuses a write');
         await seedLibrary(storage, { settings: { theme } });
         await open(page, extensionId, surface, theme);
         await page.getByTestId('tab-settings').click();

@@ -16,7 +16,13 @@ const resolveBackgroundWorker = async (context: BrowserContext): Promise<Worker>
 };
 
 test.describe('Element picker integration', () => {
-  test('displays selected element after picker flow completes', async ({ context, page, storage, extensionId }) => {
+  test('displays selected element after picker flow completes', async ({ context, page, storage, extensionId, extensionErrors }) => {
+    // The popup is open in a tab of its own, the active tab Pick Element starts on: the permission it
+    // asks for is the popup's chrome-extension:// origin, which Chrome refuses, and the start fails
+    // before the message this test patches; the result the service worker sends below still lands
+    extensionErrors.allow('Failed to check permission', "Pick Element asks Chrome about the popup's own origin, an invalid permission pattern");
+    extensionErrors.allow('Failed to request permission', 'the same refusal, as the request for that origin reports it');
+    extensionErrors.allow('Failed to start element picker', 'the start, stopped by that refusal');
     await seedLibrary(storage, {
       settings: {
         ...DEFAULT_SETTINGS,
