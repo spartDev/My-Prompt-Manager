@@ -588,7 +588,8 @@ describe('changeSiteSettings', () => {
 
     // What v1.9.0 does: SettingsView's loadSettings spreads the stored object over its defaults (the
     // stored object holds the list, so its default list is not used), and handleRemoveCustomSite
-    // drops the site from the list and saves the whole object back
+    // drops the site from the Custom sites, leaves the list of the Platforms that were on as it was,
+    // and saves the whole object back
     const removeInVersion190 = async (hostname: string) => {
       const loaded = { customSites: [], debugMode: false, floatingFallback: true, ...((await stored()) as Record<string, unknown>) };
       await store({ ...loaded, customSites: (loaded.customSites as CustomSite[]).filter((site) => site.hostname !== hostname) });
@@ -662,6 +663,180 @@ describe('changeSiteSettings', () => {
 
       expect(await storedChoices()).toEqual({ 'claude.ai': false });
       expect(isHostnameEnabled(await readSiteSettings(), 'claude.ai')).toBe(false);
+    });
+
+    // 2.0.0 and 2.0.1 wrote the Platform choices as they were, and put a hostname with a choice
+    // turned on on the list for a rollback, a Custom site's included; v1.9.0 keeps both when, after a
+    // rollback, it adds a Custom site at a hostname of its list that is no Platform's. The upgrade
+    // pass writes a store with such a choice or list entry back without them, once (ticket
+    // My-Prompt-Manager-rxpt)
+    describe('on a store with a Platform choice or a list entry at the Custom site\'s host', () => {
+      // The Platform choices v2.0.1's upgrade pass wrote for the list ['claude.ai'] of v1.9.0
+      const claudeOnly = Object.fromEntries(PLATFORMS_OF_THE_ENABLED_LIST.map((hostname) => [hostname, hostname === 'claude.ai']));
+
+      // What v1.9.0 does when its user turns a Platform off: it changes the list and saves the whole object back
+      const switchOffInVersion190 = async (hostname: string) => {
+        const loaded: Record<string, unknown> = { customSites: [], debugMode: false, floatingFallback: true, ...((await stored()) as Record<string, unknown>) };
+        await store({ ...loaded, enabledSites: (loaded.enabledSites as string[]).filter((listed) => listed !== hostname) });
+      };
+
+      const STORES_TO_REWRITE: Array<[string, (site: CustomSite) => Record<string, unknown>]> = [
+        // What v2.0.1's real upgrade pass (git show v2.0.1:src/services/siteSettings.ts) wrote for the
+        // list ['claude.ai', HOST] of v1.9.0 with a Custom site at HOST
+        ['a choice turned on and a list entry, as 2.0.1 wrote a list of v1.9.0 that held the hostname', (site) => ({
+          platformChoices: { ...claudeOnly, [HOST]: true },
+          customSites: [site],
+          debugMode: false,
+          enabledSites: ['claude.ai', HOST],
+          enabledSitesWritten: ['claude.ai', HOST]
+        })],
+        // Not what 2.0.1 writes: its Settings switches only the Platform rows, and its list holds such
+        // a hostname only while its choice is on. Each of these two shapes tests one half of the check alone
+        ['a choice turned off and no list entry (the check of the Platform choices alone)', (site) => ({
+          platformChoices: { ...claudeOnly, [HOST]: false },
+          customSites: [site],
+          debugMode: false,
+          enabledSites: ['claude.ai'],
+          enabledSitesWritten: ['claude.ai']
+        })],
+        ['a list entry and no choice (the check of the list alone)', (site) => ({
+          platformChoices: claudeOnly,
+          customSites: [site],
+          debugMode: false,
+          enabledSites: ['claude.ai', HOST],
+          enabledSitesWritten: ['claude.ai', HOST]
+        })]
+      ];
+
+      it.each(STORES_TO_REWRITE)('rewrites %s once, without them, and what the extension works on stays as it was', async (_label, storeOf) => {
+        for (const enabled of [false, true]) {
+          await store(storeOf(customSite({ hostname: HOST, enabled })));
+          const before = await readSiteSettings();
+
+          expect(await upgradeStoredSiteSettings()).toBe(true);
+
+          expect(await stored()).toEqual({
+            platformChoices: claudeOnly,
+            customSites: [customSite({ hostname: HOST, enabled })],
+            debugMode: false,
+            enabledSites: ['claude.ai'],
+            enabledSitesWritten: ['claude.ai']
+          });
+          const after = await readSiteSettings();
+          expect(isHostnameEnabled(after, HOST)).toBe(enabled);
+          expect(enabledHostnames(after)).toEqual(enabledHostnames(before));
+          expect(await upgradeStoredSiteSettings()).toBe(false);
+        }
+      });
+
+      it.each(STORES_TO_REWRITE)(
+        'leaves the host off once updated to this release, rolled back to v1.9.0, which removed the Custom site, switched on or off, and updated again, on %s',
+        async (_label, storeOf) => {
+          // In v1.9.0, the Custom site removed alone, or then a Platform turned off, which changes the list
+          for (const platformTurnedOffThere of [false, true]) {
+            for (const enabled of [false, true]) {
+              await store(storeOf(customSite({ hostname: HOST, enabled })));
+              // Updated to this release: the service worker runs the upgrade pass
+              await upgradeStoredSiteSettings();
+
+              await removeInVersion190(HOST);
+              if (platformTurnedOffThere) {
+                await switchOffInVersion190('claude.ai');
+              }
+              await upgradeStoredSiteSettings();
+              const settings = await readSiteSettings();
+
+              expect(isHostnameEnabled(settings, HOST)).toBe(false);
+              expect(enabledHostnames(settings)).not.toContain(HOST);
+            }
+          }
+        }
+      );
+
+      it('rewrites once a store where v1.9.0 added a Custom site at a hostname this release kept on from its list, and a later removal there leaves the host off', async () => {
+        const KEPT = 'old-platform.example.com';
+        // What v1.9.0 does: SiteIntegrationSection's handleAddSite refuses only a Platform's hostname
+        // or a Custom site's, and SettingsView's handleAddCustomSite appends the site and saves the
+        // whole object back; its switch is then on, or turned off with handleCustomSiteToggle, which
+        // also saves the whole object back
+        const addInVersion190 = async (site: CustomSite) => {
+          const loaded: Record<string, unknown> = { customSites: [], debugMode: false, floatingFallback: true, ...((await stored()) as Record<string, unknown>) };
+          await store({ ...loaded, customSites: [...(loaded.customSites as CustomSite[]), site] });
+        };
+
+        for (const enabled of [false, true]) {
+          // A list of v1.9.0, updated to this release: the hostname that is no Platform's is kept on,
+          // in the Platform choices and on the list (ticket My-Prompt-Manager-dx8)
+          await store({ enabledSites: ['claude.ai', KEPT], customSites: [], debugMode: false });
+          expect(await upgradeStoredSiteSettings()).toBe(true);
+          expect(await stored()).toMatchObject({ enabledSites: ['claude.ai', KEPT], enabledSitesWritten: ['claude.ai', KEPT] });
+
+          // Rolled back to v1.9.0, which adds a Custom site there; updated again
+          await addInVersion190(customSite({ hostname: KEPT, enabled }));
+          const before = await readSiteSettings();
+          expect(isHostnameEnabled(before, KEPT)).toBe(enabled);
+          expect(await upgradeStoredSiteSettings()).toBe(true);
+
+          expect(await storedChoices()).toEqual(claudeOnly);
+          expect(await stored()).toMatchObject({ enabledSites: ['claude.ai'], enabledSitesWritten: ['claude.ai'] });
+          expect(enabledHostnames(await readSiteSettings())).toEqual(enabledHostnames(before));
+          expect(await upgradeStoredSiteSettings()).toBe(false);
+
+          // Rolled back to v1.9.0 again, which removes the Custom site; updated again
+          await removeInVersion190(KEPT);
+          await upgradeStoredSiteSettings();
+          const settings = await readSiteSettings();
+
+          expect(isHostnameEnabled(settings, KEPT)).toBe(false);
+          expect(enabledHostnames(settings)).not.toContain(KEPT);
+        }
+      });
+
+      it.each([
+        ['a store 2.0.1 wrote with a Custom site and nothing at its host', {
+          platformChoices: claudeOnly,
+          customSites: [customSite({ hostname: HOST })],
+          debugMode: false,
+          enabledSites: ['claude.ai'],
+          enabledSitesWritten: ['claude.ai']
+        }],
+        ['a choice for a hostname an earlier release kept on, where no Custom site is (ticket My-Prompt-Manager-dx8)', {
+          platformChoices: { ...claudeOnly, 'old-platform.example.com': true },
+          customSites: [customSite({ hostname: HOST })],
+          debugMode: false,
+          enabledSites: ['claude.ai', 'old-platform.example.com'],
+          enabledSitesWritten: ['claude.ai', 'old-platform.example.com']
+        }],
+        ['the choice of a Platform, with a Custom site stored at its host', {
+          platformChoices: { 'claude.ai': false },
+          customSites: [customSite({ hostname: 'claude.ai' })],
+          debugMode: false,
+          enabledSites: getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'claude.ai'),
+          enabledSitesWritten: getDefaultEnabledPlatforms().filter((hostname) => hostname !== 'claude.ai')
+        }]
+      ])('writes nothing on %s', async (_label, value) => {
+        await store(value);
+        vi.mocked(chrome.storage.local.set).mockClear();
+
+        expect(await upgradeStoredSiteSettings()).toBe(false);
+
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+        expect(await stored()).toEqual(value);
+      });
+
+      it('writes nothing on a store this release wrote, with Custom sites switched on and off and Platform choices', async () => {
+        await changeSiteSettings({ type: 'setPlatformEnabled', hostname: 'chatgpt.com', enabled: false });
+        for (const [hostname, enabled] of [[HOST, false], ['on.example.com', true]] as const) {
+          await changeSiteSettings({ type: 'addCustomSite', site: { hostname, displayName: 'Example chat', enabled } });
+        }
+        const value = await stored();
+        vi.mocked(chrome.storage.local.set).mockClear();
+
+        expect(await upgradeStoredSiteSettings()).toBe(false);
+
+        expect(chrome.storage.local.set).not.toHaveBeenCalled();
+        expect(await stored()).toEqual(value);
+      });
     });
   });
 

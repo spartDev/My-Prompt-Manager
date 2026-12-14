@@ -15,6 +15,7 @@ import AddCustomSiteForm from './AddCustomSiteForm';
 import AddMethodChooser from './AddMethodChooser';
 import ConfigurationPreview from './ConfigurationPreview';
 import CustomSitesList from './CustomSitesList';
+import { ROW_CONTROL_FOCUS_CLASSES } from './rowStyles';
 import SettingsGroup from './SettingsGroup';
 import SiteImportDrawer from './SiteImportDrawer';
 import SupportedSitesList, { type SiteConfig } from './SupportedSitesList';
@@ -64,6 +65,12 @@ interface PendingImport {
 interface ImportState {
   code: string;
   error: string | null;
+  // The error refuses the code itself (it cannot be decoded, or names a host a Platform holds): only
+  // then is the field marked invalid and described by it. A valid code whose import then fails, Chrome
+  // refusing the site or the save failing, is not refused
+  codeRefused: boolean;
+  // Information about the code, which says nothing against it: a polite status, never the error
+  notice: string | null;
   isDecoding: boolean;
   isConfirming: boolean;
   previewOpen: boolean;
@@ -89,6 +96,8 @@ type ImportAction =
 const importInitialState: ImportState = {
   code: '',
   error: null,
+  codeRefused: false,
+  notice: null,
   isDecoding: false,
   isConfirming: false,
   previewOpen: false,
@@ -99,21 +108,21 @@ const importInitialState: ImportState = {
 function importReducer(state: ImportState, action: ImportAction): ImportState {
   switch (action.type) {
     case 'SET_CODE':
-      return { ...state, code: action.payload, error: null };
+      return { ...state, code: action.payload, error: null, codeRefused: false, notice: null };
     case 'SET_ERROR':
-      return { ...state, error: action.payload };
+      return { ...state, error: action.payload, codeRefused: action.payload !== null };
     case 'START_DECODE':
-      return { ...state, isDecoding: true, error: null, pendingImport: null, previewOpen: false };
+      return { ...state, isDecoding: true, error: null, codeRefused: false, notice: null, pendingImport: null, previewOpen: false };
     case 'DECODE_SUCCESS':
       return { ...state, isDecoding: false, pendingImport: action.payload, previewOpen: true };
     case 'DECODE_FAILURE':
-      return { ...state, isDecoding: false, error: action.payload };
+      return { ...state, isDecoding: false, error: action.payload, codeRefused: true };
     case 'START_CONFIRM':
       return { ...state, isConfirming: true };
     case 'CONFIRM_SUCCESS':
       return { ...importInitialState };
     case 'CONFIRM_FAILURE':
-      return { ...state, isConfirming: false, error: action.payload };
+      return { ...state, isConfirming: false, error: action.payload, codeRefused: false };
     case 'CLOSE_PREVIEW':
       return { ...state, previewOpen: false, pendingImport: null };
     case 'CLEAR':
@@ -122,8 +131,10 @@ function importReducer(state: ImportState, action: ImportAction): ImportState {
       return { ...state, exportingHostname: action.payload };
     case 'END_EXPORT':
       return { ...state, exportingHostname: null };
+    // The code an export could not copy waits in the import field. That is information, not an error:
+    // as an error it was an alert and marked the code invalid
     case 'EXPORT_FALLBACK':
-      return { ...state, exportingHostname: null, code: action.payload, error: 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.' };
+      return { ...state, exportingHostname: null, code: action.payload, error: null, codeRefused: false, notice: 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.' };
     default:
       return state;
   }
@@ -415,6 +426,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                   }}
                   loading={importState.isDecoding}
                   error={importState.error}
+                  codeRefused={importState.codeRefused}
+                  notice={importState.notice}
                 />
               )}
 
@@ -459,7 +472,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           onClick={openAddMethodSelector}
           disabled={addActionDisabled}
           title={addActionReason}
-          className="w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent hover:bg-muted transition-colors focus-interactive -outline-offset-2 disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed"
+          className={`w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent hover:bg-muted transition-colors ${ROW_CONTROL_FOCUS_CLASSES} disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed`}
         >
           <span aria-hidden="true" className="size-[30px] rounded-full flex items-center justify-center shrink-0 bg-accent-subtle">
             <svg className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">

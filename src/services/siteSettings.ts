@@ -166,11 +166,6 @@ function listRewrittenByEarlierRelease(stored: Record<string, unknown>): string[
   return same ? null : list;
 }
 
-/** Whether the upgrade pass has a store to write back: a list of an earlier release, or one it rewrote */
-function needsUpgrade(stored: unknown): boolean {
-  return isEnabledListStore(stored) || (isRecord(stored) && listRewrittenByEarlierRelease(stored) !== null);
-}
-
 /**
  * The Site settings a stored value stands for. A value that is not an object gives the defaults;
  * a field that is missing or of the wrong type takes its default; an entry of a list or of the
@@ -267,8 +262,13 @@ export function enabledPlatforms(settings: SiteSettings): string[] {
  *   says. Such a choice names no Platform: an earlier release kept it on its list, or a Platform a
  *   later release removed left it behind (ticket My-Prompt-Manager-d5dz). Removing the Custom site
  *   removes that choice with it (`applySiteSettingsChange`), so the host is off from then on. No
- *   such choice is written either (`asStored`), so the host is off too after a removal made by a
- *   release before the Platform choices, which saves the Platform choices back as they were.
+ *   such choice is written either (`asStored`), nor the hostname on the list written for a rollback
+ *   (`storedShape`), and the upgrade pass drops both from a store that holds them
+ *   (`upgradeStoredSiteSettings`: 2.0.0 and 2.0.1 wrote them, and a release before the Platform
+ *   choices leaves them when, after a rollback, it adds a Custom site at a hostname of its list that
+ *   is no Platform's). So after a rollback from this release to one before the Platform choices,
+ *   removing there a Custom site stored before the rollback, which saves the Platform choices back
+ *   as they were, leaves the host off too once updated again.
  * - at any other host, a Platform choice kept for its hostname in the same way; with none, it is off.
  */
 export function isHostnameEnabled(settings: SiteSettings, hostname: string): boolean {
@@ -430,11 +430,44 @@ export function changeSiteSettings(change: SiteSettingsChange): Promise<SiteSett
 }
 
 /**
- * The upgrade of stored data for the Site settings: a store an earlier release wrote with the list
- * of the Platforms that were on, or one whose list it changed after a rollback, is written back as
- * the Platform choices it stands for, under the Site settings lock. Resolves with whether it wrote. Writes nothing on any other store, so it
- * is safe to run any number of times. The tabs see the write, and change nothing on it: what the
- * extension works on is the same before and after. Rejects when storage cannot be read or written, leaving the store as it was.
+ * Whether a stored value holds, at a Custom site's host, a Platform choice or an entry of the list
+ * written for a rollback, neither of which is written any more (`asStored`, `storedShape`). 2.0.0
+ * and 2.0.1 wrote them, and a release before the Platform choices leaves them when, after a
+ * rollback, it adds a Custom site at a hostname of its list that is no Platform's. Such a release
+ * turns on a hostname of its list whatever the Custom site's switch, and removes a Custom site
+ * saving the Platform choices back as they were, so a choice kept would turn the host on once
+ * updated again (ticket My-Prompt-Manager-rxpt). Neither a Platform's own choice, even with a Custom
+ * site stored at its host, nor the choice for a hostname no Custom site has counts (ticket
+ * My-Prompt-Manager-dx8).
+ */
+function holdsEntryAtCustomSiteHost(stored: Record<string, unknown>): boolean {
+  const settings = parseSiteSettings(stored);
+  const atCustomSiteHost = (hostname: string) => isCustomSiteHost(settings, hostname);
+  return Object.keys(settings.platformChoices).some(atCustomSiteHost) ||
+    (hostnamesOf(stored.enabledSites) ?? []).some(atCustomSiteHost);
+}
+
+/**
+ * Whether the upgrade pass has a store to write back: a list of an earlier release, one such a
+ * release changed after a rollback, or a store with a Platform choice or a list entry at a Custom
+ * site's host
+ */
+function needsUpgrade(stored: unknown): boolean {
+  return isRecord(stored) &&
+    (isEnabledListStore(stored) || listRewrittenByEarlierRelease(stored) !== null || holdsEntryAtCustomSiteHost(stored));
+}
+
+/**
+ * The upgrade of stored data for the Site settings, under the Site settings lock: a store an earlier
+ * release wrote with the list of the Platforms that were on, or one whose list such a release
+ * changed after a rollback, is written back as the Platform choices it stands for, and a store with
+ * a Platform choice or a list entry at a Custom site's host (2.0.0 and 2.0.1 wrote them, and a
+ * release before the Platform choices leaves them when, after a rollback, it adds a Custom site at a
+ * hostname of its list that is no Platform's) is written back without them. Each is written as a
+ * change writes it (`storedShape`), so without a choice or a list entry at a Custom site's host.
+ * Resolves with whether it wrote. Writes nothing on any other store, so it is safe to run any number
+ * of times. The tabs see the write, and change nothing on it: what the extension works on is the
+ * same before and after. Rejects when storage cannot be read or written, leaving the store as it was.
  */
 export function upgradeStoredSiteSettings(): Promise<boolean> {
   return withSiteSettingsLock(async () => {

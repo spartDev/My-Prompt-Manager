@@ -629,6 +629,27 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
   return storedNames.find((stored) => stored.toLowerCase() === key) ?? name;
 }
 
+/**
+ * Admission for the name of a Category whose deletion is undone (restoreCategory): a name the
+ * Library held moments before, so it is admitted as the upgrade pass admits a stored name
+ * (scrubStoredCategories, planCategoryMerge). It is cleaned of Hidden characters and trimmed, and
+ * never shortened. A name over the limit, or one stored as "", which creating a Category refuses but
+ * a hand edit or an earlier Release can leave stored, and which the pass keeps, comes back as it
+ * was: the Undo gives back what the deletion took, and refused, it would lose the Category
+ * (My-Prompt-Manager-1d9p). Those two are the only refusals of admit() the Undo lifts; it keeps
+ * every other, so a refusal added to admit() later refuses the Undo too. A name that cleaning
+ * empties (" ", U+200B) is refused, as admit() refuses it: the pass would merge that Category into
+ * the default Category, where its Prompts stay. Cleaning a clean name changes nothing, so a name
+ * the pass cleaned comes back unchanged.
+ */
+export function readmitCategoryName(name: string): Admission<string> {
+  const admission = admit({ category: name });
+  if (!admission.ok && name !== '' && admission.errors.category?.reason !== 'too_long') {
+    return admission;
+  }
+  return { ok: true, text: cleanLabel(name) };
+}
+
 /** A non-text change that keeps the result typed: counts one use. */
 export function recordUse(prompt: StoredPrompt, now: number): StoredPrompt {
   return mintStored({ ...prompt, usageCount: prompt.usageCount + 1, lastUsedAt: now });

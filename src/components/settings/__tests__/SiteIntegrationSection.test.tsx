@@ -271,6 +271,161 @@ describe('SiteIntegrationSection - importing a configuration', () => {
 
     expect(await screen.findByText('This hostname already has a built-in integration and cannot be imported as custom.')).toBeInTheDocument();
     expect(onShowToast).toHaveBeenCalled();
+    // A refusal of the code itself: the field is marked invalid and described by it
+    const field = screen.getByLabelText('Encoded configuration string');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    expect(field).toHaveAccessibleDescription('This hostname already has a built-in integration and cannot be imported as custom.');
+  });
+
+  // My-Prompt-Manager-b5qn, review round 1: the field is marked only for a refusal of the code itself.
+  // A valid code, previewed, whose import then fails is not refused: the failure is an alert, and the
+  // field is neither invalid nor described by it
+  describe('a valid code whose import fails after Preview', () => {
+    const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+
+    const importAValidCode = async (onAddCustomSite: typeof defaultProps.onAddCustomSite = noopAsync) => {
+      const user = userEvent.setup();
+      render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+
+      await user.click(getAddButton());
+      await user.click(screen.getByText('Import Configuration'));
+      const code = screen.getByLabelText('Encoded configuration string');
+      await user.click(code);
+      await user.paste(await ConfigurationEncoder.encode(wiki));
+      await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+      await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
+      return code;
+    };
+
+    it('Chrome refuses the site: the alert, the field neither invalid nor described', async () => {
+      // chrome.permissions.request answers no (src/test/setup.ts)
+      const code = await importAValidCode();
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
+      expect(code).not.toHaveAttribute('aria-invalid');
+      expect(code).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('the site cannot be saved: the alert, the field neither invalid nor described', async () => {
+      (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+      const code = await importAValidCode(() => Promise.reject(new Error('QUOTA_BYTES quota exceeded')));
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
+      expect(code).not.toHaveAttribute('aria-invalid');
+      expect(code).not.toHaveAttribute('aria-describedby');
+    });
+  });
+
+  // My-Prompt-Manager-b5qn: a screen reader announces an alert as it enters the page, not the same text
+  // left in place. Each Preview clears the error before it decodes, so a second refusal of the same code
+  // is a new alert
+  it('a code refused twice: the field invalid and described by the error each time, the second refusal a new alert', async () => {
+    const user = userEvent.setup();
+    render(<SiteIntegrationSection {...defaultProps} />);
+
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Import Configuration'));
+    const code = screen.getByLabelText('Encoded configuration string');
+    await user.click(code);
+    await user.paste('not-a-configuration-code');
+    const preview = screen.getByRole('button', { name: 'Preview Configuration' });
+    await user.click(preview);
+
+    const first = await screen.findByRole('alert');
+    expect(first).toHaveTextContent('Invalid configuration code. Please check the value and try again.');
+    expect(code).toHaveAttribute('aria-invalid', 'true');
+    expect(code).toHaveAttribute('aria-describedby', first.id);
+
+    await user.click(preview);
+
+    await waitFor(() => { expect(screen.getByRole('alert')).not.toBe(first); });
+    expect(first).not.toBeInTheDocument();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid configuration code. Please check the value and try again.');
+    expect(code).toHaveAttribute('aria-describedby', screen.getByRole('alert').id);
+    expect(code).toHaveAccessibleDescription('Invalid configuration code. Please check the value and try again.');
+  });
+});
+
+// An export the clipboard refuses leaves its code in the import field. That is information, not an
+// error of the code: a polite status, never an alert, and the field neither invalid nor described by it
+describe('SiteIntegrationSection - an export the clipboard refuses', () => {
+  const notion: CustomSite = { hostname: 'notion.so', displayName: 'Notion', enabled: true, dateAdded: 1_760_000_000_000 };
+  const information = 'Clipboard access was blocked. The configuration code is now in the import field for manual copying.';
+
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  const exportWithTheClipboardRefused = async () => {
+    const user = userEvent.setup();
+    const onShowToast = vi.fn();
+    // After setup, which puts its own clipboard on navigator
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+      .mockRejectedValueOnce(new DOMException('Write permission denied.', 'NotAllowedError'));
+    render(<SiteIntegrationSection {...defaultProps} customSites={[notion]} onShowToast={onShowToast} />);
+
+    await user.click(screen.getByRole('button', { name: 'More actions for Notion' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Export configuration' }));
+    const code = await screen.findByLabelText('Encoded configuration string');
+    writeText.mockRestore();
+    return { user, onShowToast, code };
+  };
+
+  it('announces the code left in the import field politely, and leaves the field neither invalid nor described', async () => {
+    const { onShowToast, code } = await exportWithTheClipboardRefused();
+
+    expect(code).toHaveValue(await ConfigurationEncoder.encode(notion));
+    const status = screen.getByText(information).closest('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(code).not.toHaveAttribute('aria-invalid');
+    expect(code).not.toHaveAttribute('aria-describedby');
+    // The copy that failed stays a failure Notification
+    expect(onShowToast).toHaveBeenCalledWith('Clipboard access blocked', 'error', { sub: 'The code is in the import field.' });
+  });
+
+  it('takes the information away once the code is changed, as it took the error away before', async () => {
+    const { user, code } = await exportWithTheClipboardRefused();
+
+    await user.type(code, ' ');
+
+    expect(screen.queryByText(information)).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(code).not.toHaveAttribute('aria-invalid');
+  });
+});
+
+// My-Prompt-Manager-b5qn: through the real usePickerWindow, which clears its error as each start begins
+describe('SiteIntegrationSection - the Pick Element error', () => {
+  beforeEach(() => {
+    // No active tab: the Element picker cannot start
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('an alert that describes Pick Element, and a new alert for a second failure', async () => {
+    const user = userEvent.setup();
+    render(<SiteIntegrationSection {...defaultProps} />);
+
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    const pick = screen.getByRole('button', { name: 'Pick Element' });
+    await user.click(pick);
+
+    const first = await screen.findByRole('alert');
+    expect(first).toHaveTextContent('No active tab found');
+    expect(pick).toHaveAttribute('aria-describedby', first.id);
+    expect(pick).toHaveAccessibleDescription('No active tab found');
+
+    await waitFor(() => { expect(pick).toBeEnabled(); });
+    await user.click(pick);
+
+    await waitFor(() => { expect(screen.getByRole('alert')).not.toBe(first); });
+    expect(first).not.toBeInTheDocument();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getByRole('alert')).toHaveTextContent('No active tab found');
+    expect(pick).toHaveAttribute('aria-describedby', screen.getByRole('alert').id);
   });
 });
 
