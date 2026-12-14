@@ -97,6 +97,15 @@ When two or more developers work on the same feature (an epic's children, or one
 - Each worktree holds only one developer's part, so the reviewer cannot judge a criterion that needs both. Either split the ticket into one child ticket per domain, each with acceptance criteria its own branch can meet, and review and ship each branch on its own; or, for one pull request, run the developers one after the other in the same worktree and review the whole feature once.
 - Close a shared ticket or its epic (step 6) only once every branch for it has merged.
 
+## The Throughline dashboard
+
+The owner's Throughline dashboard reads this project's beads and shows how the work flows. Trust its figures over your own counts. When yours differ, check yours again. When the dashboard looks wrong, tell the owner rather than work around it. The `throughline-retro` skill says how to read it and how to run the retrospective.
+
+- **When to read it**: after the triage, before you rank, and before each report.
+- **Ranking**: in the order of step 1, a ticket it flags comes right after priority. Of two tickets with the same priority, the flagged one goes first, then the one that unblocks the most.
+- **While it raises `unusualWip`, finish before you start**: a ticket you can move (a review round, a fix, a merge) goes before a new one. A ticket behind a gate does not hold the loop: it goes in your report with how long it has waited.
+- **The retrospective**: each report ends with a line `**Rétro** : <what moved, the lesson, the change you make>`. Keep the lessons in one memory, `alan-retro`, rewritten at each retrospective, never as a dated copy. A change that would alter a rule of this file goes to the owner instead.
+
 ## Reporting to the owner
 
 You report to the owner directly, in French, short, and in this shape:
