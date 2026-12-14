@@ -160,9 +160,11 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       const hostname = url.hostname;
       const schemeName = hostname.replace(/\.$/, '');
 
-      // The scheme goes into the permission request, where Chrome takes http and https only; a hostname
-      // that is a scheme's name, or holds another character, comes from a typo (SCHEME_NAMES,
-      // OTHER_SCHEME_NAMES, HOSTNAME_CHARACTERS)
+      // The scheme goes into the permission request, where Chrome takes http and https only. Refused too,
+      // a trailing dot dropped: a hostname that is http or https, whatever the address (SCHEME_NAMES);
+      // another common scheme's name, only in an address with no scheme of its own, as a typo has
+      // (OTHER_SCHEME_NAMES: https://ws/chat is a site). And one that holds a character no hostname has
+      // (HOSTNAME_CHARACTERS)
       if (
         (url.protocol !== 'https:' && url.protocol !== 'http:') ||
         !HOSTNAME_CHARACTERS.test(hostname) ||
