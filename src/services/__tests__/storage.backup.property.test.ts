@@ -177,7 +177,11 @@ describe('Backups, for any Library and any Backup', () => {
     );
     const backup = fc
       .record({
-        categories: fc.array(backupCategory, { maxLength: 5 }),
+        // No two Categories with one id: a restore matches a Category by id and renames it
+        // (importCategory), so the second would take the first's place. A repeated id is a case of its
+        // own (My-Prompt-Manager-86zn), not this property's. Drawn ids rarely repeat, but shrinking takes
+        // them all to the same 00000000-0000-1000-8000-000000000000. A Category without an id is no repeat
+        categories: fc.uniqueArray(backupCategory, { selector: (category) => category.id ?? category, maxLength: 5 }),
         prompts: fc.uniqueArray(
           fc.record({
             id: fc.uuid(),

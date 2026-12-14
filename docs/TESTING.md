@@ -87,7 +87,7 @@ What the test cleans up itself:
 
 ### Property-based tests
 
-A property states what holds for any input, such as "a Share code gives back the title, content and Category it was made from"; [fast-check](https://fast-check.dev/) generates the inputs, runs the property on each, and shrinks a failure to its smallest counterexample. The properties are in the unit suite, `npm test` runs them, in `src/services/__tests__/*.property.test.ts` (My-Prompt-Manager-aac8). Their generators are in `src/test/arbitraries.ts`: emoji (sequences with a zero-width joiner, a skin tone, regional indicators, the England, Scotland and Wales flags), Hidden characters (zero-width, byte-order mark, bidirectional controls), the invisible characters Admission keeps, CRLF, lone surrogates, text up to 1,000 characters past the content limit, titles, contents and Category names a few characters under, at or over their limits (`nearLimit`), and Category names that differ only by case or spacing.
+A property states what holds for any input, such as "a Share code gives back the title, content and Category it was made from"; [fast-check](https://fast-check.dev/) generates the inputs, runs the property on each, and shrinks a failure to its smallest counterexample. The properties are in the unit suite, `npm test` runs them, in `src/services/__tests__/*.property.test.ts` (My-Prompt-Manager-aac8). Their generators are in `src/test/arbitraries.ts`: emoji (sequences with a zero-width joiner, a skin tone, regional indicators, the England, Scotland and Wales flags), Hidden characters (zero-width, byte-order mark, bidirectional controls), the invisible characters Admission keeps, CRLF, lone surrogates, text up to 1,000 characters past the content limit, titles, contents and Category names a few characters under, at or over their limits (`nearLimit`), and Category names that differ only by case or spacing. No generator draws a lone U+DB40: with a Hidden character, then a low half from U+DC00 to U+DC7F after it, it makes a tag character once Admission removes the Hidden character, and Admission leaves that tag character, a bug (My-Prompt-Manager-jqca) whose fix puts U+DB40 back into `anyText`.
 
 Where the expected result comes from:
 
@@ -98,8 +98,8 @@ Where the expected result comes from:
 | File | Property | Runs |
 |------|----------|------|
 | `promptAdmission.property.test.ts` | Admission removes the Hidden characters and nothing else: content Verbatim, title and Category name trimmed; a field empty or over its limit once admitted is refused for that reason, never shortened | 500 |
-| | Admission leaves no Hidden character in a field it admits, whatever the text holds | 1,000 |
-| | Admission changes nothing in text it has admitted (idempotent) | 1,000 |
+| | Admission leaves no Hidden character in a field it admits, whatever the text holds but a lone U+DB40 (below) | 1,000 |
+| | Admission changes nothing in text it has admitted (idempotent), for the same text | 1,000 |
 | | `readmitCategoryName` gives back the name cleaned and trimmed, never shortened, and refuses only a name cleaning empties | 500 |
 | | `readmitCategoryName` matches the Default Category ignoring case only once Hidden characters are removed and the name trimmed | 500 |
 | `promptEncoder.property.test.ts` | A Share code gives back exactly the title, content and Category of any Prompt; the encoder refuses only a Prompt too large to share | 300 |
@@ -109,7 +109,7 @@ Where the expected result comes from:
 | | A configuration code gives back the Custom site cleaned as the model says (hostname trimmed and in lowercase, display name cut to 80 characters, description to 160, the fingerprint's texts to theirs, offset and z-index within bounds), and the encoder refuses a site only when it is not valid or not safe | 200 |
 | | Any string that is not a configuration code is refused with `ConfigurationEncoderError`, or gives back a configuration `validate` accepts | 300 |
 | `storage.backup.property.test.ts` | A Library exported to a Backup, then restored into an empty Library, gives back the same Prompts field for field and the same Categories | 100 |
-| | Any Backup is restored through Admission: a Prompt is refused exactly when a field is empty or over its limit once admitted, else kept with its Hidden characters removed and in a Category the Library has; a Backup Category refused is not in the Library, and Category names stay unique ignoring case | 100 |
+| | Any Backup is restored through Admission: a Prompt is refused exactly when a field is empty or over its limit once admitted, else kept with its Hidden characters removed and in a Category the Library has; a Backup Category refused is not in the Library, and Category names stay unique ignoring case. Its Categories have ids of their own: a repeated id is another case, My-Prompt-Manager-86zn | 100 |
 
 The configuration file runs in jsdom: the encoder cleans text with DOMPurify, which happy-dom parses unlike a browser. The thirteen properties take 2.8 s in all, 1.1 s of it the Share code round trip, which compresses text up to 21,000 characters (2026-12-14, the four files alone at a load of 19 on 10 cores).
 
@@ -126,7 +126,7 @@ Counterexample: [{"raw":"\u000eWork\u0000","visible":"Work"}]
 Shrunk 4 time(s)
 ```
 
-Copy the path into that property's parameters, `fc.assert(property, { ...runs(500), path: '9:0:1:0:1', endOnFailure: true })`, and run its file alone (`npx vitest run src/services/__tests__/promptAdmission.property.test.ts`): fast-check runs the counterexample only. Then write it, once fixed, as an example test in the unit file of the code beside the property, with a comment that the property found it, as the five bugs these properties found on 2026-12-14 are in `promptEncoder.test.ts`, `configurationEncoder.test.ts` and `promptAdmission.test.ts`, and take the path out. A path is only good for the seed, the generators and the fast-check it came from: a change to any of them moves it.
+Copy the seed and the path it reports into that property's parameters, `fc.assert(property, { ...runs(500), seed: 20261214, path: '9:0:1:0:1', endOnFailure: true })`, the seed too: `runs(n)` gives `PROPERTY_SEED`, which is not the seed of a failure found while you explored another. Run its file alone (`npx vitest run src/services/__tests__/promptAdmission.property.test.ts`): fast-check runs the counterexample only. Then write it, once fixed, as an example test in the unit file of the code beside the property, with a comment that the property found it, as the five bugs these properties found on 2026-12-14 are in `promptEncoder.test.ts`, `configurationEncoder.test.ts` and `promptAdmission.test.ts`, and take the path out. A path is only good for the seed, the generators and the fast-check it came from: a change to any of them moves it.
 
 A new property proves it bites as the other tests do: a mutation of the code it covers turns it red, with the counterexample in the ticket. A property whose inputs never reach a case says nothing of it: generate the case, such as text over a limit, and prove it with the mutation that would break it there.
 
