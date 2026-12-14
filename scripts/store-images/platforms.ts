@@ -11,8 +11,8 @@ export const COMPOSER_PLATFORMS = [
   { id: 'gemini', name: 'Gemini', shown: true },
   { id: 'mistral', name: 'Mistral', shown: true },
   { id: 'perplexity', name: 'Perplexity', shown: true },
-  // My-Prompt-Manager-1c88: copilot.microsoft.com redirects to copilot.com, a host 2.0.0 does not run on; the release after it
-  // runs there once the user allows it in Settings. Showing a Platform that needs that step is the owner's call (store-assets/README.md)
+  // My-Prompt-Manager-1c88: copilot.microsoft.com redirects to copilot.com, a host 2.0.0 and 2.0.1 do not run on; the release after
+  // 2.0.1 runs there once the user allows it in Settings. Showing a Platform that needs that step is the owner's call (store-assets/README.md)
   { id: 'copilot', name: 'Copilot', shown: false }
 ] as const;
 

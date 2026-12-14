@@ -239,7 +239,7 @@ src/content/
    - **Search:** Use the search bar for instant filtering
 
 3. **Using in AI Platforms:**
-   - Microsoft Copilot only: 2.0.0 does not run at copilot.com or copilot.cloud.microsoft, where Microsoft now sends you. From the version after 2.0.0, in Settings, under AI sites, turn on copilot.com (personal account) or copilot.cloud.microsoft (work account) under the Microsoft Copilot row. Each asks Chrome for that one site, and the extension works there once you allow it
+   - Microsoft Copilot only: 2.0.1 does not run at copilot.com or copilot.cloud.microsoft, where Microsoft now sends you. From the version after 2.0.1, in Settings, under AI sites, turn on copilot.com (personal account) or copilot.cloud.microsoft (work account) under the Microsoft Copilot row. Each asks Chrome for that one site, and the extension works there once you allow it
    - Visit any supported AI platform
    - Look for the prompt library icon near the input field
    - Click to open your prompt selector
@@ -327,7 +327,7 @@ npm test -- src/content/platforms/__tests__/claude-strategy.test.ts
 
 - **Content Security Policy (CSP):** Strict CSP prevents XSS attacks
 - **DOMPurify Integration:** Used for custom site configuration security only; Prompt text is stored as written (Hidden characters are removed once, when it is saved) and is never rewritten on read, on insertion or on display
-- **Permissions:** `storage`, `activeTab`, `tabs`, `sidePanel` and `scripting`, each explained in the [privacy policy](privacy-policy.md#permissions). The addresses of the seven Platforms are granted at install; any other site only when you allow it, one site at a time (from the version after 2.0.0, copilot.com and copilot.cloud.microsoft too, from the Microsoft Copilot row in Settings)
+- **Permissions:** `storage`, `activeTab`, `tabs`, `sidePanel` and `scripting`, each explained in the [privacy policy](privacy-policy.md#permissions). The addresses of the seven Platforms are granted at install; any other site only when you allow it, one site at a time (from the version after 2.0.1, copilot.com and copilot.cloud.microsoft too, from the Microsoft Copilot row in Settings)
 - **Restricted Host Access:** The extension's script is added only to the Platforms and the sites you allowed
 - **Chrome Web Store Compliance:** Follows security best practices
 - **Stored on your device:** What the extension keeps is in Chrome's storage on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it

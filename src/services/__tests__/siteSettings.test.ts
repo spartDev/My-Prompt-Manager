@@ -218,7 +218,7 @@ describe('isPlatformEnabled', () => {
     });
 
     /**
-     * A user of 2.0.0 or earlier may have added copilot.com or copilot.cloud.microsoft as a Custom
+     * A user of 2.0.1 or earlier may have added copilot.com or copilot.cloud.microsoft as a Custom
      * site, and granted it then. It is kept with every choice it holds, and its switch alone decides
      * at its host, as before the update (owner rule of 2026-12-07: none of the user's sites
      * disappears silently, ticket My-Prompt-Manager-j74b).

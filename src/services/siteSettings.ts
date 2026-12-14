@@ -225,7 +225,7 @@ export function enabledCustomSite(settings: SiteSettings, hostname: string): Cus
 
 /**
  * The Custom site the user added at a host to grant (copilot.com, copilot.cloud.microsoft) before
- * the host was its Platform's, on or off: a release up to 2.0.0 ran nothing there, so a user could
+ * the host was its Platform's, on or off: a release up to 2.0.1 ran nothing there, so a user could
  * add it, and so has already granted it. It is kept with every choice the user made (its name, its
  * switch, the element picked for the Prompts button) until the user removes it, and while it is
  * there its switch alone decides whether the extension works at its host, as before the update,
