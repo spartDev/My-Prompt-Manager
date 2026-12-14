@@ -2,7 +2,11 @@
 # What failed in a pull request's CI, read from the logs of its failed jobs.
 #
 #   scripts/ci-failed-log.sh <PR number>
-#     Reads the checks of the PR's head commit, of each workflow its latest run.
+#     Reads the checks of the PR's head commit, of each workflow its latest run. Workflows are told
+#     apart by their ids, read from the latest 100 runs of the commit; a run older than those is
+#     left out when one of them has its workflow's name, else read by name. When the runs cannot be
+#     listed, workflows are told apart by their names, and of two workflows of the same name only
+#     the run with the highest id is read.
 #   scripts/ci-failed-log.sh --run <run id>
 #     Reads the jobs of that workflow run, an earlier run of the PR for instance.
 #
@@ -74,29 +78,39 @@ JQ_DEFS='def tsv: map(. // "" | tostring | gsub("[\t\n\r]"; " ")) | join("\t");
 # A PR's rollup holds, of each name, the latest check run of each run on its head commit: after a
 # new run, the jobs of the earlier run are still there, next to the new run's. Of each workflow only
 # its latest run counts, the one the runs of the commit name: a newer run still queued has no check,
-# and hides the checks of the older one all the same. When the runs cannot be listed, the run with
-# the highest id among the checks of the workflow (run ids grow). A re-run is a new attempt of the
-# same run, and the rollup keeps the check of a job's earlier attempt until the new attempt queues
-# the job: of a run re-run, only the checks of the jobs of its latest attempt count. Then of each
-# name in each workflow, its latest check; in the order they started, which puts the Quality Gate
-# after the jobs it sums up.
+# and hides the checks of the older one all the same. A check names its workflow by name only, and
+# two workflows may share one: the runs of the commit give each run's workflow id, which tells them
+# apart. The list holds the latest 100 runs, newest first: a run it leaves out is older than every
+# run it names, so is dropped when a listed run bears its workflow's name. When the runs cannot be
+# listed, or a run is left out and no listed run bears its workflow's name, its workflow is told
+# apart by name, and of its runs the one with the highest id among the checks counts (run ids
+# grow). A re-run is a new attempt of the same run, and the rollup keeps the check of a job's
+# earlier attempt until the new attempt queues the job: of a run re-run, only the checks of the jobs
+# of its latest attempt count. Then of each name in each run, its latest check; in the order they
+# started, which puts the Quality Gate after the jobs it sums up.
 pr_checks() {
   jq -r --arg runs "$1" "$JQ_DEFS"'
     def started: if . == null or startswith("0001") then "9999" else . end;
     ($runs | split("\n") | map(split("\t"))) as $lines
     | ($lines | map(select(.[0] == "superseded") | .[1])) as $superseded
+    | ($lines | map(select(.[0] == "run" and .[2] != "-") | {key: .[1], value: .[2]}) | from_entries) as $workflow
     | ($lines | map(select(.[0] == "attempt") | {key: .[1], value: (.[2] // "" | split(","))}) | from_entries) as $attempt
-    | "head\t\(.headRefOid)",
+    | ($lines | map(select(.[0] == "run"))) as $listed
+    | ($listed | map(.[1])) as $listedruns
+    | ($listed | map(.[5])) as $listednames
+    | def workflow: if $workflow[.run] then "id\t" + $workflow[.run] else "name\t" + (.workflowName // "") end;
+    "head\t\(.headRefOid)",
     (select(.state == "OPEN") | "base\t\(.baseRefName)"),
     (select(.isDraft == true) | "draft\ttrue"),
     (.statusCheckRollup
       | map(. + {url: (.detailsUrl // .targetUrl // "")}
           | . + (.url | capture("/actions/runs/(?<run>[0-9]+)/job/(?<job>[0-9]+)") // {run: "-", job: "-"}))
       | map(select(.run as $run | ($run | IN($superseded[]) | not) and ($attempt[$run] == null or (.job | IN($attempt[$run][])))))
-      | (map(select(.run != "-")) | group_by(.workflowName)
-          | map({key: .[0].workflowName, value: (map(.run | tonumber) | max | tostring)}) | from_entries) as $latest
-      | map(select(.run == "-" or .run == $latest[.workflowName]))
-      | group_by([.workflowName, (.name // .context)]) | map(max_by(.startedAt | started))
+      | map(select(.run == "-" or (.run | IN($listedruns[])) or (.workflowName | IN($listednames[]) | not)))
+      | (map(select(.run != "-")) | group_by(workflow)
+          | map({key: (.[0] | workflow), value: (map(.run | tonumber) | max | tostring)}) | from_entries) as $latest
+      | map(select(.run == "-" or .run == $latest[workflow]))
+      | group_by([.run, .workflowName, (.name // .context)]) | map(max_by(.startedAt | started))
       | sort_by(.startedAt | started)
       | .[]
       | (if .state then
@@ -170,21 +184,67 @@ branch_base() {
 # checks are named "<job> / <called job>", or is "-". The jobs are the keys under the top-level
 # "jobs:", their name, strategy and uses the keys at their own first level: a step's name, a
 # "with:" name or a script's line are deeper, so left out. A quoted key or value reads as YAML
-# reads it ('' a quote in single quotes; \", \\ and \/ in double quotes), its comment left out.
+# reads it ('' a quote in single quotes; each escape in double quotes, a surrogate pair as the one
+# character it stands for, a lone surrogate as U+FFFD), its comment left out, a name that is only a
+# comment read as none; a control character an escape gives reads as a space, as a tab or a line
+# break in a check's name does. A line may end in CRLF. Not read, the job named by its id: a name
+# that goes on past its line (a block scalar, | or >, or a plain or quoted name over several lines),
+# and a job written as a flow mapping ({ }). Not read either: an anchor, alias or tag (&n, *n,
+# !!str), read as the text it is.
 workflow_jobs() {
   LC_ALL=C awk -v q="'" '
+    # The value of the hexadecimal digits h.
+    function hex(h,   i, v) {
+      for (i = 1; i <= length(h); i++) v = v * 16 + index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
+      return v
+    }
+    # The code point n in UTF-8, a space for a control character.
+    function utf8(n) {
+      if (n < 32 || (n >= 127 && n < 160)) return " "
+      if (n < 128) return sprintf("%c", n)
+      if (n < 2048) return sprintf("%c%c", 192 + int(n / 64), 128 + n % 64)
+      if (n < 65536) return sprintf("%c%c%c", 224 + int(n / 4096), 128 + int(n / 64) % 64, 128 + n % 64)
+      return sprintf("%c%c%c%c", 240 + int(n / 262144), 128 + int(n / 4096) % 64, 128 + int(n / 64) % 64, 128 + n % 64)
+    }
+    # The escape that starts at the backslash s[i] of a double-quoted scalar, as YAML reads it; its
+    # length in esclen. A high surrogate followed by the escape of a low one (\u or \U), the one
+    # character they stand for; any other surrogate, U+FFFD, as a UTF-8 encoder writes it. Not an
+    # escape, the backslash alone.
+    function unescape(s, i,   e, h, low, n, v) {
+      e = substr(s, i + 1, 1); esclen = 2
+      if (e == "\"" || e == "/" || e == "\\") return e
+      if (index("0abtnvfre\t N", e)) return " "
+      if (e == "_") return "\302\240"
+      if (e == "L") return "\342\200\250"
+      if (e == "P") return "\342\200\251"
+      n = e == "x" ? 2 : e == "u" ? 4 : e == "U" ? 8 : 0
+      h = substr(s, i + 2, n)
+      if (n && length(h) == n && h !~ /[^0-9A-Fa-f]/ && hex(h) <= 1114111) {
+        esclen = 2 + n; v = hex(h)
+        if (v < 55296 || v >= 57344) return utf8(v)
+        low = substr(s, i + esclen, 10)
+        if (v >= 56320) return "\357\277\275"
+        if (low ~ /^\\u[dD][c-fC-F][0-9A-Fa-f][0-9A-Fa-f]/) { esclen += 6; low = substr(low, 3, 4) }
+        else if (low ~ /^\\U0000[dD][c-fC-F][0-9A-Fa-f][0-9A-Fa-f]/) { esclen += 10; low = substr(low, 7, 4) }
+        else return "\357\277\275"
+        return utf8(65536 + (v - 55296) * 1024 + hex(low) - 56320)
+      }
+      esclen = 1
+      return "\\"
+    }
     # The scalar at the start of s, a key when iskey; what follows it in rest, the ":" of a key
-    # taken off. A job id has no ":", nor have the keys read here.
+    # taken off; in multi, whether it goes on past s: a quote left open, or a block scalar. A job
+    # id has no ":", nor have the keys read here.
     function scalar(s, iskey,   c, d, i, n, out) {
       sub(/^[ \t]+/, "", s)
-      c = substr(s, 1, 1)
+      c = substr(s, 1, 1); multi = 0
       if (c == "\"" || c == q) {
-        n = length(s); out = ""
+        n = length(s); out = ""; multi = 1
         for (i = 2; i <= n; i++) {
           d = substr(s, i, 1)
           if (c == q && d == q && substr(s, i + 1, 1) == q) { out = out q; i++; continue }
-          if (d == c) break
-          if (c == "\"" && d == "\\" && i < n && index("\"\\/", substr(s, i + 1, 1))) d = substr(s, ++i, 1)
+          if (d == c) { multi = 0; break }
+          if (c == "\"" && d == "\\" && i < n) { out = out unescape(s, i); i += esclen - 1; continue }
           out = out d
         }
         rest = substr(s, i + 1)
@@ -199,13 +259,15 @@ workflow_jobs() {
         return out
       }
       rest = ""
-      sub(/[ \t]+#.*$/, "", s); sub(/[ \t]+$/, "", s)
+      sub(/(^|[ \t]+)#.*$/, "", s); sub(/[ \t]+$/, "", s)
+      multi = c == "|" || c == ">"
       return s
     }
     function flush() {
-      if (id != "") print (kind != "" ? kind : "-") "\t" (name != "" ? name : id)
-      id = ""; name = ""; kind = ""
+      if (id != "") print (kind != "" ? kind : "-") "\t" (name != "" && !unread ? name : id)
+      id = ""; name = ""; kind = ""; unread = 0
     }
+    { sub(/\r$/, "") }
     /^[ \t]*(#.*)?$/ { next }
     /^[^ ]/ { flush(); injobs = ($0 ~ /^jobs:[ \t]*(#.*)?$/); jobindent = 0; next }
     !injobs { next }
@@ -214,13 +276,16 @@ workflow_jobs() {
       if (!jobindent) jobindent = indent
       if (indent <= jobindent) {
         flush(); id = scalar(substr($0, indent + 1), 1); propindent = 0
-      } else {
+        flow = rest ~ /^[ \t]*[{[]/
+      } else if (!flow) {
         if (!propindent) propindent = indent
         if (indent == propindent) {
           key = scalar(substr($0, indent + 1), 1)
-          if (key == "name") name = scalar(rest)
+          if (key == "name") { name = scalar(rest); unread = multi }
           else if (key == "strategy") kind = kind "m"
           else if (key == "uses") kind = kind "c"
+        } else if (indent > propindent && key == "name") {
+          unread = 1
         }
       }
     }
