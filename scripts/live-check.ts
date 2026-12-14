@@ -128,7 +128,8 @@ export function parseLiveCheckArgs(argv: readonly string[], env: NodeJS.ProcessE
     flags.push(flag);
     switch (flag) {
       case '--only':
-        options.only = value(index, flag).split(',').map((id) => id.trim()).filter(Boolean);
+        // Each Platform once: the Interrupted line tells a case's draft by its Platform and case alone
+        options.only = [...new Set(value(index, flag).split(',').map((id) => id.trim()).filter(Boolean))];
         index++;
         break;
       case '--dist':
@@ -1047,14 +1048,24 @@ export const extensionIdFrom = (bytes: Uint8Array): string =>
     .join('');
 
 /**
- * A PEM wrapper as Chromium finds it around a manifest's key (Extension::ParsePEMKeyBytes): from
- * -----BEGIN at the start to the first KEY----- after it, then from the last -----END on. The base64
- * between them is the key
+ * A PEM wrapper as Chromium finds it around a manifest's key (Extension::ParsePEMKeyBytes), once the
+ * line breaks are out: from -----BEGIN at the start to the first KEY----- after it, then from the
+ * last -----END on. The base64 between them is the key
  */
 const PEM_WRAPPED = /^-----BEGIN[\s\S]*?KEY-----([\s\S]*)-----END/;
 
+/**
+ * Each run of ASCII whitespace that holds a line break: Chromium takes these out of a key that
+ * begins with -----BEGIN before it looks for the wrapper (CollapseWhitespaceASCII), so a line break
+ * may even split a marker
+ */
+const LINE_BREAKS = /[\t\n\v\f\r ]*[\n\r][\t\n\v\f\r ]*/g;
+
 /** The bytes of a manifest's key, as Chromium reads them: base64, its PEM wrapper stripped first when it has one */
-const keyBytesOf = (key: string): Buffer => Buffer.from(PEM_WRAPPED.exec(key)?.[1] ?? key, 'base64');
+const keyBytesOf = (key: string): Buffer => {
+  const base64 = key.startsWith('-----BEGIN') ? PEM_WRAPPED.exec(key.replace(LINE_BREAKS, ''))?.[1] : undefined;
+  return Buffer.from(base64 ?? key, 'base64');
+};
 
 /**
  * The ID Chromium gives the build in dist when --load-extension loads it: from the manifest's key
@@ -1170,7 +1181,7 @@ type StopSignal = (typeof STOP_SIGNALS)[number];
  * The step of an interrupted run under way at STOP_DEADLINE_MS, which the Interrupted line names:
  * the cleanup (ScriptTabs.stop: the case under way ended, then the script's tabs closed), the run's
  * own step once the cleanup ended (one that heeds no stop, such as requireBuild's wait for the
- * service worker), or the disconnect main began after them
+ * service worker), or the disconnect main began after them (RunStop.disconnect)
  */
 export type StopStep = 'cleanup' | 'run' | 'disconnect';
 
@@ -1229,8 +1240,11 @@ export interface Interruption {
 /** What stopOnSignals and main share: the interruption, once a signal came, and how far main has got */
 export interface RunStop {
   current: Interruption | null;
-  /** Set by main as it begins to disconnect: once the cleanup ended, the step the deadline names */
-  disconnecting: boolean;
+  /**
+   * Main's disconnect: calls close and resolves when it does. From the call on, once the cleanup
+   * ended, the disconnect is the step STOP_DEADLINE_MS names (StopStep)
+   */
+  disconnect: (close: () => Promise<void>) => Promise<void>;
 }
 
 /** Where an interrupted run gets its signals, writes, and exits: the process's own, or a test's */
@@ -1281,7 +1295,14 @@ export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], 
   for (const stream of [io.stdout, io.stderr]) {
     stream.on('error', () => undefined);
   }
-  const interruption: RunStop = { current: null, disconnecting: false };
+  let disconnecting = false;
+  const interruption: RunStop = {
+    current: null,
+    disconnect: (close) => {
+      disconnecting = true;
+      return close();
+    }
+  };
   // The first call's writes: a later call waits for them, as the deadline does for main's under way
   let reporting: Promise<void> | null = null;
   const report = (note: string, end: StopEnd): Promise<void> => {
@@ -1304,7 +1325,7 @@ export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], 
       void stopped.then(() => { cleanedUp = true; });
       interruption.current = { code, stopped, report };
       setTimeout(() => {
-        const outlived: StopStep = !cleanedUp ? 'cleanup' : interruption.disconnecting ? 'disconnect' : 'run';
+        const outlived: StopStep = !cleanedUp ? 'cleanup' : disconnecting ? 'disconnect' : 'run';
         void (async () => {
           const tabsClosed = await Promise.race([tabs.closeAll().then(() => true), delay(DEADLINE_CLOSE_MS).then(() => false)]);
           await Promise.race([report(tabs.notes(results), { outlived, tabsClosed }), delay(DEADLINE_WRITE_MS)]);
@@ -1378,11 +1399,7 @@ async function main(): Promise<number> {
     }
   } finally {
     await interruption?.current?.stopped;
-    if (interruption) {
-      // From here, the step the deadline names: the disconnect
-      interruption.disconnecting = true;
-    }
-    await session.close();
+    await (interruption ? interruption.disconnect(session.close) : session.close());
   }
   if (interruption?.current) {
     const { code, stopped, report } = interruption.current;

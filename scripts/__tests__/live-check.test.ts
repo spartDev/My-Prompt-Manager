@@ -67,6 +67,10 @@ describe('parseLiveCheckArgs', () => {
     });
   });
 
+  it('checks a Platform named twice in --only once, where it is first named', () => {
+    expect(parseLiveCheckArgs(['--only', 'perplexity,claude, perplexity'], {}).only).toEqual(['perplexity', 'claude']);
+  });
+
   it.each([
     [['--only', 'bard'], 'Unknown platform bard'],
     [['--dist'], '--dist needs a value'],
@@ -173,8 +177,9 @@ describe('extensionIdOf', () => {
   });
 
   // A throwaway RSA public key (its SubjectPublicKeyInfo, base64), made for this test, and the ID
-  // Chrome for Testing 158 gave an unpacked extension whose manifest held it as its key, bare and
-  // wrapped in PEM lines alike: Chromium strips the PEM header, footer and line breaks first
+  // Chrome for Testing 158 gave an unpacked extension whose manifest held it as its key, bare,
+  // wrapped in PEM lines, and with a line break inside the BEGIN marker alike: Chromium first takes
+  // out each run of whitespace that holds a line break, then strips the PEM header and footer
   const KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAygVAWKQde4W6QCPCAbjJI86whxBOFTCCWSbEJZmurlNG16Cs5ycNSD5Ou/xfN1E/IQqF8KqH'
     + '+xLsQwmxMdGg08u8s9XcVQSvZMDsOUXKxAlrH/DMS7jzCScz4yi+LS9lZn720kTWEaJ2j+RDzW8i6VzTvqs7OQFb7XmOueAcUhusgkn11lnKBe9ImOMCZZGW3OGu8xyG'
     + 'cE7VH/3QKIkFFpcT2v0cVAgqLoXcND0+GWmAr8EDyWL7j2uAymrKXDPam6dWI72cJWeeALrLZffiiQLavz1S62efzABcdqL7ad7uk6YeM9f7h7aipLrpbMEuczEkbmQn'
@@ -183,7 +188,8 @@ describe('extensionIdOf', () => {
 
   it.each([
     ['bare', KEY],
-    ['wrapped in PEM lines', ['-----BEGIN PUBLIC KEY-----', ...(KEY.match(/.{1,64}/g) ?? []), '-----END PUBLIC KEY-----', ''].join('\n')]
+    ['wrapped in PEM lines', ['-----BEGIN PUBLIC KEY-----', ...(KEY.match(/.{1,64}/g) ?? []), '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines whose BEGIN marker a line break splits', ['-----BEGIN PUBLIC KEY', '-----', ...(KEY.match(/.{1,64}/g) ?? []), '-----END PUBLIC KEY-----', ''].join('\n')]
   ])('gives the ID Chromium gives a manifest\'s key %s', (_form, key) => {
     expect(extensionIdOf(build({ key }))).toBe(CHROMIUM_ID);
   });
@@ -477,25 +483,34 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
   /** Options of a --cdp run whose cases wait 10 ms at most */
   const CDP_RUN = parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222', '--timeout', '10'], {});
 
+  /** The tab of 'Hi //there' among the tabs of a Platform's pass: the third case */
+  const HI_THERE_TAB = 3;
+
   /**
-   * A browser whose tabs fail to load, but the third it opens: Perplexity's 'Hi //there'. There the
-   * extension opens the Prompt selector on the // and takes it out, so the case passes with the
-   * field reading `Hi there`, and the Backspace of the case's cleanup leaves a line break, as an
-   * editor may: the cleanup ends 'not emptied'. onTab is called as the browser opens each tab,
-   * numbered from 1, and as it closes one
+   * A browser whose tabs fail to load, but those numbered in hiThereTabs (the first pass's
+   * HI_THERE_TAB by default): Perplexity's 'Hi //there', each in a page of its own. There the extension opens the
+   * Prompt selector on the // and takes it out, so the case passes with the field reading
+   * `Hi there`, and the Backspace of the case's cleanup leaves a line break, as an editor may: the
+   * cleanup ends 'not emptied'. onTab is called as the browser opens each tab, numbered from 1, and
+   * as it closes one. fields reads the field of each 'Hi //there' page, in the order they opened
    */
-  function browserLeavingDraft(onTab: (event: 'open' | 'close', tab: number) => void = () => undefined) {
-    const hiThere = fakePage({ editor: true, backspaceLeaves: '\n' });
-    let selectorOpen = false;
-    const type = hiThere.page.keyboard.type.bind(hiThere.page.keyboard);
-    hiThere.page.keyboard.type = vi.fn((typed: string) => {
-      selectorOpen ||= typed === '//';
-      return selectorOpen ? Promise.resolve() : type(typed);
-    });
-    const locator = hiThere.page.locator.bind(hiThere.page);
-    hiThere.page.locator = ((selector: string) => Object.assign(locator(selector), {
-      isVisible: () => Promise.resolve(selectorOpen && selector.endsWith('[role="dialog"]'))
-    })) as Page['locator'];
+  function browserLeavingDraft(onTab: (event: 'open' | 'close', tab: number) => void = () => undefined, hiThereTabs: readonly number[] = [HI_THERE_TAB]) {
+    const fields: (() => string)[] = [];
+    const hiTherePage = () => {
+      const hiThere = fakePage({ editor: true, backspaceLeaves: '\n' });
+      let selectorOpen = false;
+      const type = hiThere.page.keyboard.type.bind(hiThere.page.keyboard);
+      hiThere.page.keyboard.type = vi.fn((typed: string) => {
+        selectorOpen ||= typed === '//';
+        return selectorOpen ? Promise.resolve() : type(typed);
+      });
+      const locator = hiThere.page.locator.bind(hiThere.page);
+      hiThere.page.locator = ((selector: string) => Object.assign(locator(selector), {
+        isVisible: () => Promise.resolve(selectorOpen && selector.endsWith('[role="dialog"]'))
+      })) as Page['locator'];
+      fields.push(hiThere.field);
+      return Object.assign(hiThere.page, { goto: () => Promise.resolve(null) });
+    };
     const tab = (number: number, page: object) => Object.assign(page, {
       on: vi.fn(),
       close: vi.fn(() => {
@@ -508,12 +523,12 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
       newPage: vi.fn(() => {
         opened++;
         onTab('open', opened);
-        return Promise.resolve(opened === 3
-          ? tab(opened, Object.assign(hiThere.page, { goto: () => Promise.resolve(null) }))
-          : tab(opened, { goto: () => Promise.reject(new Error('page.goto: net::ERR_ABORTED')) }));
+        return Promise.resolve(tab(opened, hiThereTabs.includes(opened)
+          ? hiTherePage()
+          : { goto: () => Promise.reject(new Error('page.goto: net::ERR_ABORTED')) }));
       })
     } as unknown as BrowserContext;
-    return { context, field: hiThere.field };
+    return { context, fields };
   }
 
   const HI_THERE_NOTE = '; perplexity, \'Hi //there\': field NOT emptied after, check for a draft';
@@ -526,7 +541,7 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     const signals = new EventEmitter();
     const tabs = new ScriptTabs();
     const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
-    const { context, field } = browserLeavingDraft((tabEvent, tab) => {
+    const { context, fields } = browserLeavingDraft((tabEvent, tab) => {
       if (tabEvent === event && tab === at) {
         signals.emit('SIGINT');
       }
@@ -538,7 +553,7 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     await report(await stopped, 'in time');
 
     expect(checked[2]).toMatchObject({ case: 'slash-inside', pass: true, detail: `selector open, field "Hi there"${cleanUpNote(true, 'not emptied')}` });
-    expect(field()).toBe('\n');
+    expect(fields.map((field) => field())).toEqual(['\n']);
     expect(events.slice(1)).toEqual([
       `stderr: Interrupted: the script's tabs are closed${HI_THERE_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
       `stdout: ${formatReport(CHECKED)}`
@@ -561,7 +576,7 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     await checkPlatform(context, 'perplexity', CDP_RUN, tabs);
     // As main once the cleanup ended: a disconnect that never ends
     await interruption.current?.stopped;
-    interruption.disconnecting = true;
+    void interruption.disconnect(() => new Promise<void>(() => undefined));
     await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
     await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
 
@@ -600,6 +615,40 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
       'stderr: Interrupted: the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
       `stdout: ${formatReport(results)}`
     ]);
+  });
+
+  it.each([
+    ['as its \'Hi //there\' tab closes', HI_THERE_TAB],
+    ['as its last tab closes', CASES.length]
+  ] as const)('names once each draft the run left when --only names Perplexity twice, the signal coming in the last pass %s', async (_when, tabOfPass) => {
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const results: CaseResult[] = [];
+    const interruption = stopOnSignals(tabs, results, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
+    const options = parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222', '--only', 'perplexity,perplexity', '--timeout', '10'], {});
+    const tabsBeforeLastPass = (options.only.length - 1) * CASES.length;
+    const { context, fields } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === 'close' && tab === tabsBeforeLastPass + tabOfPass) {
+        signals.emit('SIGINT');
+      }
+    }, options.only.map((_id, pass) => pass * CASES.length + HI_THERE_TAB));
+
+    // As main: a pass over each Platform --only names, each checked whole reported
+    for (const id of options.only) {
+      const checked = await checkPlatform(context, id, options, tabs);
+      if (!interruption.current) {
+        results.push(...checked);
+      }
+    }
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    await report(await stopped, 'in time');
+
+    // Each field left holding a draft is named once: in its case's line, or in the Interrupted line
+    const drafts = fields.filter((field) => field() !== '').length;
+    const named = events.join('').split('field NOT emptied after, check for a draft').length - 1;
+    expect(drafts).toBeGreaterThan(0);
+    expect(named).toBe(drafts);
   });
 
   it('starts the stop before it writes, and closes the script\'s tabs when stdout and stderr are pipes whose reader is gone', async () => {
@@ -734,7 +783,9 @@ describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cd
     signals.emit('SIGTERM');
     // The field emptied and the tab closed: main then begins a disconnect that never ends
     await expect(interruption.current?.stopped).resolves.toBe('');
-    interruption.disconnecting = true;
+    const close = vi.fn(() => new Promise<void>(() => undefined));
+    void interruption.disconnect(close);
+    expect(close).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
     await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
 
