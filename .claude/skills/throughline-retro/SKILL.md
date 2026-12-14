@@ -22,7 +22,7 @@ The server recomputes after every beads write, so a call can take a minute. Allo
 
 ```bash
 set -o pipefail
-curl -sS --fail-with-body -m 180 'http://127.0.0.1:5179/api/metrics?project=my-prompt-manager&range=30d&timeZone=Europe%2FParis' | jq '{unreadable, tiles}'
+curl -sS --fail-with-body -m 180 'http://127.0.0.1:5179/api/metrics?project=my-prompt-manager&range=30d&timeZone=Europe%2FParis' | jq '{unreadable, tiles}' &&
 curl -sS --fail-with-body -m 180 'http://127.0.0.1:5179/api/signals?project=my-prompt-manager&timeZone=Europe%2FParis' | jq '{unreadable, signals}'
 ```
 
@@ -66,7 +66,7 @@ The tiles cover the last 30 days. Each `trend` compares that period with the 30 
 
 Alan runs it before each report:
 
-1. Read `bd recall alan-retro`, which prints the memory whole (`bd memories` cuts each one short). It holds the figures of the last retrospective and the lessons still in force, each with the change it made and its exit condition.
+1. Read `bd recall alan-retro`, which prints the memory whole (`bd memories` cuts each one short). It holds the figures of the last retrospective and the lessons still in force, each with the change it made and its exit condition. When it answers `No memory with key`, this is the first retrospective: there is nothing to compare, so today's figures become the baseline, and a lesson is added only for a problem those figures show.
 2. Compare the tiles and signals with the figures the memory recorded last time:
    - what moved;
    - which signals appeared or cleared;
@@ -81,6 +81,6 @@ Alan runs it before each report:
 
    Never write a dated copy.
 5. At the same time, prune Alan's other `alan-*` memories:
-   - forget one that is done (`bd forget <key>`);
+   - forget one that is done (`bd forget <key>`): a lesson whose exit condition is met, or a rule now written in `.claude/agents/alan.md`. Never forget `alan-status`, the handoff to the next session, nor a memory that holds an owner's rule not yet in `.claude/agents/alan.md`;
    - merge two that overlap into one.
 6. End the report with `**Rétro** : <what moved, the lesson, the change>` in one line. A change that would alter a rule of `.claude/agents/alan.md` (review rounds, merge conditions, the agent limit) goes to the owner as a question instead.
