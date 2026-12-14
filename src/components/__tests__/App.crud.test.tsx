@@ -97,6 +97,9 @@ describe('App prompt workflows', () => {
   it('edits an existing prompt and shows a confirmation toast', async () => {
     const storageMock = getMockStorageManager();
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
+    // StorageManager.updatePrompt reads the Prompt from storage, raw, to count what its write puts back
+    // (My-Prompt-Manager-7cnp)
+    await chrome.storage.local.set({ prompts: [basePrompt] });
     const promptMock = getMockPromptManager();
 
     await renderApp();
