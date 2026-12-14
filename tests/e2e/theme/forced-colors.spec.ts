@@ -1,8 +1,9 @@
 /**
  * E2E: a focused field's ring and a filled button's edge in forced colors (My-Prompt-Manager-uqdb), a
  * switch's state and the active Section tab (My-Prompt-Manager-8r1d), a keyboard ring drawn as a
- * ring-2 outside them (My-Prompt-Manager-cyom), the active Library filter pill (My-Prompt-Manager-cyuo)
- * and a Dropdown menu's item with the keyboard (My-Prompt-Manager-rkko), on the built extension, in
+ * ring-2 outside them (My-Prompt-Manager-cyom), the active Library filter pill (My-Prompt-Manager-cyuo),
+ * a Dropdown menu's item with the keyboard (My-Prompt-Manager-rkko) and a row that is itself the
+ * control (My-Prompt-Manager-znxp), on the built extension, in
  * Chrome's light and dark palettes (with the app's theme of the same name), in the popup (400 x 500) and
  * a side panel 320 x 600.
  *
@@ -57,9 +58,14 @@
  *   Canvas, draws a 2px ring in Highlight 2px inside its box (My-Prompt-Manager-rkko): a custom site's
  *   menu of actions in Settings, opened with Enter, Export configuration then Remove by ArrowDown; the
  *   other item none, and each drawn otherwise with the keyboard than without, read from the pixels.
+ * - A row that is itself the control, whose card clips what lies past its edges, draws the 2px ring of
+ *   ROW_CONTROL_RING_CLASSES in Highlight 3px inside it, whole on its four sides (My-Prompt-Manager-znxp):
+ *   Settings' Help links and "Add a custom site", and the three rows of Your Categories that open the
+ *   Category sheet, each reached with Tab.
  *
- * Each screen is shot outside forced colors and in them, but the third group's and ChatGPT's switch with
- * the keyboard (switch-keyboard, and switch-keyboard-saving while its change saves), shot in them only.
+ * Each screen is shot outside forced colors and in them, but the third group's, ChatGPT's switch with
+ * the keyboard (switch-keyboard, and switch-keyboard-saving while its change saves) and the rows that are
+ * the control (row-*), shot in them only.
  * Screenshots in FORCED_COLORS_SCREENSHOTS (test-results/forced-colors when unset):
  * <screen>-<surface>-<theme>.png outside forced colors, <screen>-forced-colors-<surface>-<theme>.png
  * in them.
@@ -1308,6 +1314,78 @@ test.describe("Forced colors: a Dropdown menu's item with the keyboard draws a r
           const changed = changedPixels(readings[index][index], readings[1 - index][index]);
           test.info().annotations.push({ type: 'menu-item-focus', description: JSON.stringify({ surface: surface.name, theme, item: name, changed, width }) });
           expect.soft(changed, `${name} (${surface.name}, ${theme} palette): the pixels it draws otherwise with the keyboard than without, in forced colors`).toBeGreaterThanOrEqual(width);
+        }
+      });
+    }
+  }
+});
+
+/**
+ * The ring of a row that is itself the control in forced colors (ROW_CONTROL_RING_CLASSES,
+ * My-Prompt-Manager-y2ml, My-Prompt-Manager-znxp): a 2px outline in Highlight 3px inside the row, as
+ * its card clips what lies past its edges
+ */
+const ROW_RING = { width: 2, reach: -3 };
+
+/** Three Categories under the Default one: the first row under it, one between, and the card's last row */
+const ROW_CATEGORIES: Category[] = [
+  { id: 'writing', name: 'Writing', color: '#2563EB' },
+  { id: 'code', name: 'Code', color: '#0F766E' },
+  { id: 'research', name: 'Research', color: '#D97706' }
+];
+
+/** Reaches `target` with a Tab from `before`, the row first scrolled to the middle of its Section */
+const tabFrom = async (page: Page, before: Locator, target: Locator, label: string): Promise<void> => {
+  await target.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+  await before.evaluate((element: HTMLElement) => { element.focus({ preventScroll: true }); });
+  await page.keyboard.press('Tab');
+  await expect(target, `${label} has the keyboard`).toBeFocused();
+  expect(await target.evaluate((element) => element.matches(':focus-visible')), `${label}: focused by the keyboard`).toBe(true);
+};
+
+test.describe('Forced colors: a row that is itself the control draws its ring inside it in Highlight (My-Prompt-Manager-znxp)', () => {
+  test.beforeAll(async () => {
+    await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of SURFACES) {
+      test(`Help's links, Add a custom site and the Category rows, reached with the keyboard (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: ROW_CATEGORIES, settings: { theme } });
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [] } });
+        await open(page, extensionId, surface);
+        await forcedColors(page, theme, true);
+        const palette = await systemColors(page);
+        test.info().annotations.push({ type: 'palette', description: JSON.stringify(palette) });
+
+        // Settings: Help's three links, then "Add a custom site", the last row of AI sites, with no custom site
+        await page.getByTestId('tab-settings').click();
+        await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+        const help = page.getByRole('region', { name: 'Help' });
+        const aiSites = page.getByRole('region', { name: 'AI sites' });
+        const settingsRows: Array<{ screen: string; label: string; target: Locator; before: Locator }> = [
+          { screen: 'row-help-github', label: 'GitHub Repository', target: help.getByRole('link', { name: 'GitHub Repository' }), before: page.getByRole('region', { name: 'Notifications' }).getByRole('switch', { name: 'Show notifications' }) },
+          { screen: 'row-help-report-issue', label: 'Report an Issue', target: help.getByRole('link', { name: 'Report an Issue' }), before: help.getByRole('link', { name: 'GitHub Repository' }) },
+          { screen: 'row-help-documentation', label: 'Documentation', target: help.getByRole('link', { name: 'Documentation' }), before: help.getByRole('link', { name: 'Report an Issue' }) },
+          { screen: 'row-add-custom-site', label: 'Add a custom site', target: aiSites.getByRole('button', { name: /Add a custom site/ }), before: aiSites.getByRole('switch').last() }
+        ];
+        for (const { screen, label, target, before } of settingsRows) {
+          const named = `${label} with the keyboard (${surface.name}, ${theme} palette)`;
+          await tabFrom(page, before, target, named);
+          await expectHighlightRing(page, target, ROW_RING, palette, named);
+          await shoot(page, screen, surface, theme, true);
+        }
+
+        // Categories: each row that opens the Category sheet, the first by a Tab from the list
+        await page.getByTestId('tab-categories').click();
+        await expect(page.getByTestId('category-row')).toHaveCount(ROW_CATEGORIES.length + 1);
+        const rowOf = (name: string): Locator => page.getByRole('button', { name: `Edit category ${name}` });
+        for (const [index, category] of ROW_CATEGORIES.entries()) {
+          const named = `The Category row ${category.name} with the keyboard (${surface.name}, ${theme} palette)`;
+          const before = index === 0 ? page.getByRole('region', { name: 'Your Categories' }) : rowOf(ROW_CATEGORIES[index - 1].name);
+          await tabFrom(page, before, rowOf(category.name), named);
+          await expectHighlightRing(page, rowOf(category.name), ROW_RING, palette, named);
+          await shoot(page, `row-category-${category.id}`, surface, theme, true);
         }
       });
     }

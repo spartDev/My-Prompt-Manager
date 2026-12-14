@@ -13,6 +13,7 @@ import CategorySheet from './CategorySheet';
 import ConfirmDialog from './ConfirmDialog';
 import CategoriesEmpty from './emptyStates/CategoriesEmpty';
 import SectionHeader from './SectionHeader';
+import { ROW_CONTROL_RING_CLASSES } from './settings/rowStyles';
 import ViewHeader from './ViewHeader';
 
 interface CategoryManagerProps {
@@ -63,6 +64,14 @@ const isStorageFull = (error: unknown): boolean =>
 
 const prefersReducedMotion = (): boolean =>
   typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/**
+ * The focus ring of a Category row (My-Prompt-Manager-znxp): the list's card clips its rows, so the ring
+ * is drawn 3px inside the row, clear of the dividers and the card's border. The last row rounds its
+ * bottom as the inside of the card does (rounded-2xl less its 1px border), so the card's corners do not
+ * cut the ring and its hover fill meets the card's edge; the card's top corners are its title's, never a row's
+ */
+const CATEGORY_ROW_FOCUS_CLASSES = `${ROW_CONTROL_RING_CLASSES} last:rounded-b-[calc(var(--radius-2xl)-1px)]`;
 
 const PlusIcon = (
   <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden="true">
@@ -436,7 +445,7 @@ const CategoryManager: FC<CategoryManagerProps> = ({
                     aria-label={`Edit category ${category.name}`}
                     onClick={() => { sheet.openEdit(category); }}
                     {...rowProps}
-                    className={cn(rowProps.className, 'cursor-pointer hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent')}
+                    className={cn(rowProps.className, 'cursor-pointer hover:bg-muted', CATEGORY_ROW_FOCUS_CLASSES)}
                     // While the sheet edits it, the row keeps a border of its color, seen behind the backdrop
                     style={editedId === category.id ? { boxShadow: `inset 0 0 0 2px ${swatchColor}` } : undefined}
                   >
