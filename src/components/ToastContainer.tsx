@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import type { Toast } from '../types/hooks';
 import { cn } from '../utils';
@@ -17,6 +17,24 @@ const AlertGlyph = (
     <path d="M12 18.5h.01" />
   </svg>
 );
+
+/**
+ * Under 360px, which only a side panel is (the popup is 400px wide, src/popup.css), the room a
+ * floating pill keeps from the close button leaves its text 170px, 124px beside Undo: a one-line pill
+ * would cut a long message and most of its sub there (My-Prompt-Manager-2dqm). Every Notification is
+ * then laid out as one read whole, in that same room
+ */
+const NARROW = '(width < 360px)';
+
+const subscribeToNarrow = (onChange: () => void): (() => void) => {
+  const query = window.matchMedia(NARROW);
+  query.addEventListener('change', onChange);
+  return () => {
+    query.removeEventListener('change', onChange);
+  };
+};
+
+const isNarrow = (): boolean => window.matchMedia(NARROW).matches;
 
 interface ToastContainerProps {
   /** The one Notification on screen, or none */
@@ -58,7 +76,9 @@ interface ToastContainerProps {
  * Floating, every pill keeps clear of the side panel's close button, in its band: moved left by what
  * it must, and, unless it is read whole, its room ending short of the button (`toast-clear-close` and
  * `toast-room-clear-close`, in src/sidepanel.css, My-Prompt-Manager-h1dh and My-Prompt-Manager-dclj).
- * In a 320px side panel that room cuts more (docs/DESIGN_GUIDELINES.md, Notification).
+ * In a side panel under 360px, where that room is too narrow for one line, every Notification is laid
+ * out as one read whole, its room kept, a word longer than the room broken where it must, so nothing is
+ * cut (My-Prompt-Manager-2dqm; docs/DESIGN_GUIDELINES.md, Notification).
  * One can ask its action to take the keyboard as it shows (`Toast.focusAction`, the Welcome's Try
  * again refused again): it does when the keyboard is on no element, the pressed action having left
  * with the Notification before; otherwise no Notification ever moves the keyboard.
@@ -68,6 +88,8 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
   const actionRef = useRef<HTMLButtonElement>(null);
   const toastId = toast?.id;
   const focusAction = toast?.focusAction === true;
+  // Read as it renders, and again whenever the side panel is resized across 360px
+  const narrow = useSyncExternalStore(subscribeToNarrow, isNarrow);
 
   // Once, as each Notification shows (a Try again refused twice in a row shows two that ask it): its
   // action takes the keyboard, unless the user has put it on an element
@@ -141,7 +163,9 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
   const isFailure = toast.type === 'error' || toast.type === 'warning';
   // A Notification to read whole (the exit of the Welcome, My-Prompt-Manager-ojz.19) grows as `wrap`
   // makes it, on whichever screen it shows, its sub on a line of its own under the message
-  const whole = toast.whole === true;
+  const readWhole = toast.whole === true;
+  // Under 360px every Notification is laid out so, as one line would cut it (My-Prompt-Manager-2dqm)
+  const whole = readWhole || narrow;
   const grows = wrap || whole;
   // Floating over a screen with the side panel's close button, which is in its band
   const clearsClose = !inFlow && !centered;
@@ -165,9 +189,13 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
         grows ? 'w-max min-h-10 py-1.5 rounded-[20px]' : 'h-10 rounded-full',
         // Floating, it is in the band of the side panel's close button: there it moves left by what it
         // must, and the room of a pill whose text gives way ends short of the button, so even as wide as
-        // that room it covers none of it. Read whole, it keeps the width of its two lines (src/sidepanel.css)
+        // that room it covers none of it. The one asked to be read whole keeps the width of its two lines
+        // (src/sidepanel.css); one laid out whole by the width keeps the room, its lines wrapping there
         clearsClose && 'toast-clear-close',
-        clearsClose && !whole && 'toast-room-clear-close'
+        clearsClose && !readWhole && 'toast-room-clear-close',
+        // Laid out whole by the width, as wide as its lines rounded up to whole pixels, so it stands on them
+        // (src/sidepanel.css). The one read whole by choice is not: wider than its room, it stands at 16px
+        narrow && !readWhole && 'toast-whole-pixels'
       )}
     >
       <span
@@ -178,13 +206,16 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       </span>
       {/* The text is the one part that gives way, so the round, the gaps and the action keep their room.
           Inside it, the message never gives way to the sub: only a message longer than the room left is
-          cut, or, wrapped, goes on to the next line. Read whole, the sub is the second line, never cut */}
+          cut, or, wrapped, goes on to the next line. Read whole, the sub is the second line, never cut.
+          Wrapped, a word longer than the room (a Prompt title or a Category name with no space) breaks
+          where it must: unbroken, it would size its line past the pill, over the side panel's close
+          button (wrap-anywhere, My-Prompt-Manager-2dqm) */}
       <span data-testid="toast-text" className={cn('flex min-w-0', whole ? 'flex-col items-start' : 'items-center gap-[9px]')}>
-        <span data-testid="toast-message" className={cn('text-[13px] font-semibold', grows ? 'min-w-0' : 'shrink-0 max-w-full truncate')}>
+        <span data-testid="toast-message" className={cn('text-[13px] font-semibold', grows ? 'min-w-0 wrap-anywhere' : 'shrink-0 max-w-full truncate')}>
           {toast.message}
         </span>
         {toast.sub && (
-          <span data-testid="toast-sub" className={cn('min-w-0 text-[12.5px] text-on-inverse', !whole && 'truncate')}>
+          <span data-testid="toast-sub" className={cn('min-w-0 text-[12.5px] text-on-inverse', whole ? 'wrap-anywhere' : 'truncate')}>
             {toast.sub}
           </span>
         )}
