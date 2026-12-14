@@ -1,0 +1,618 @@
+/**
+ * The hosts the user grants (tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b): copilot.com
+ * for Copilot and copilot.cloud.microsoft for M365 Copilot, which the manifest does not list. The
+ * service worker injects the content script there only while Chrome holds the grant, follows every
+ * grant and revoke Chrome tells it of (chrome.permissions.onAdded and onRemoved), and tells the
+ * content script of the open tabs there (HOST_GRANT_CHANGED).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { HostGrantChangedMessage } from '../../services/hostGrants';
+import { SITE_SETTINGS_KEY } from '../../services/siteSettings';
+import { getChromeMock } from '../../test/mocks';
+
+vi.mock('../../utils/logger', () => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn()
+}));
+
+type MessageListener = (
+  message: { type: string; data?: Record<string, unknown> },
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (response?: unknown) => void
+) => boolean | undefined;
+type UpdatedListener = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => void;
+type InstalledListener = (details: chrome.runtime.InstalledDetails) => void;
+
+const COPILOT_COM_TAB = { id: 21, url: 'https://copilot.com/chats/1', status: 'complete' } as chrome.tabs.Tab;
+const WORK_TAB = { id: 22, url: 'https://copilot.cloud.microsoft/chat', status: 'complete' } as chrome.tabs.Tab;
+const CLAUDE_TAB = { id: 23, url: 'https://claude.ai/new', status: 'complete' } as chrome.tabs.Tab;
+const OTHER_SITE_TAB = { id: 24, url: 'https://example.com/', status: 'complete' } as chrome.tabs.Tab;
+
+/**
+ * The browser as the service worker sees it: the open tabs, the hosts Chrome holds a grant for (the
+ * manifest's are always held), and the pages: a tab holds the content script once it was injected
+ * there, until it reloads. Chrome refuses to run a script where the extension has no host permission.
+ * A tab at a host the user withheld (Chrome's site access "On click", or the toggle in
+ * chrome://extensions) runs no script of the extension and never settles one, even once the host is
+ * granted again (seen on Chrome for Testing 158), until its page reloads. A page busy as it loads
+ * (a long task) runs a script only once it is done.
+ */
+function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
+  const MANIFEST_HOSTS = ['claude.ai', 'chatgpt.com', 'gemini.google.com', 'www.perplexity.ai', 'chat.mistral.ai', 'copilot.microsoft.com', 'm365.cloud.microsoft'];
+  const withScript = new Set<number>();
+  const stuck = new Set<number>();
+  const busyUntil = new Map<number, Promise<void>>();
+  const hostOf = (tabId: number): string => new URL(tabs.find((tab) => tab.id === tabId)?.url ?? 'about:blank').hostname;
+  const holds = (hostname: string): boolean => MANIFEST_HOSTS.includes(hostname) || granted.has(hostname);
+  const injections: number[] = [];
+  const messages: Array<{ tabId: number; message: HostGrantChangedMessage }> = [];
+
+  vi.mocked(chrome.tabs.query).mockResolvedValue(tabs as never);
+  vi.mocked(chrome.tabs.get).mockImplementation((async (tabId: number) => {
+    const tab = tabs.find((candidate) => candidate.id === tabId);
+    if (!tab) {
+      throw new Error(`No tab with id: ${String(tabId)}`);
+    }
+    return tab;
+  }) as never);
+  vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) => {
+    const origin = origins?.[0] ?? '';
+    return origin.startsWith('https://') && holds(new URL(origin.replace('/*', '/')).hostname);
+  }) as never);
+  vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number }; files?: string[]; func?: () => unknown }) => {
+    const { tabId } = injection.target;
+    await busyUntil.get(tabId);
+    if (stuck.has(tabId)) {
+      return new Promise(() => undefined);
+    }
+    if (!holds(hostOf(tabId))) {
+      throw new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.');
+    }
+    if (injection.files) {
+      injections.push(tabId);
+      withScript.add(tabId);
+      return [{ result: undefined }];
+    }
+    // The marker check reads window.__promptLibraryInjected; the probe returns true
+    return String(injection.func).includes('__promptLibraryInjected')
+      ? [{ result: { isInjected: withScript.has(tabId), orphanedElements: 0 } }]
+      : [{ result: true }];
+  }) as never);
+  vi.mocked(chrome.tabs.sendMessage).mockImplementation((async (tabId: number, message: HostGrantChangedMessage) => {
+    if (!withScript.has(tabId)) {
+      throw new Error('Could not establish connection. Receiving end does not exist.');
+    }
+    messages.push({ tabId, message });
+  }) as never);
+
+  return {
+    injections,
+    messages,
+    /** The page reloads: its content script goes with it, and it runs the extension's scripts again */
+    reload(tabId: number) {
+      withScript.delete(tabId);
+      stuck.delete(tabId);
+    },
+    /** The page of the tab is busy, and runs no script until the function returned is called */
+    busy(tabId: number): () => void {
+      let done = (): void => undefined;
+      busyUntil.set(tabId, new Promise<void>((resolve) => { done = resolve; }));
+      return () => {
+        busyUntil.delete(tabId);
+        done();
+      };
+    },
+    /** The user withholds the host of these tabs: Chrome removes its grant, and never settles a script run in them */
+    withhold(hostname: string, ...tabIds: number[]) {
+      granted.delete(hostname);
+      tabIds.forEach((tabId) => stuck.add(tabId));
+    },
+    hasScript: (tabId: number) => withScript.has(tabId),
+  };
+}
+
+/** Loads the service worker afresh, as Chrome starts it, and returns the listeners it registered */
+async function startServiceWorker() {
+  vi.resetModules();
+  const chromeMock = getChromeMock();
+  for (const event of [
+    chromeMock.runtime.onMessage,
+    chromeMock.runtime.onInstalled,
+    chromeMock.tabs.onUpdated,
+    chromeMock.permissions.onAdded,
+    chromeMock.permissions.onRemoved
+  ]) {
+    vi.mocked(event.addListener).mockClear();
+  }
+  const background = await import('../background');
+  const Logger = await import('../../utils/logger');
+  const listeners = <T>(event: { addListener: unknown }): T[] =>
+    vi.mocked(event.addListener as (listener: T) => void).mock.calls.map(([listener]) => listener);
+
+  const onMessage = listeners<MessageListener>(chromeMock.runtime.onMessage).at(-1);
+  if (!onMessage) {
+    throw new Error('The service worker did not register a runtime.onMessage listener');
+  }
+  return {
+    Logger,
+    PAGE_PROBE_TIMEOUT_MS: background.PAGE_PROBE_TIMEOUT_MS,
+    PICKER_PAGE_WAIT_MS: background.PICKER_PAGE_WAIT_MS,
+    granted: () => { for (const listener of listeners<() => void>(chromeMock.permissions.onAdded)) { listener(); } },
+    revoked: () => { for (const listener of listeners<() => void>(chromeMock.permissions.onRemoved)) { listener(); } },
+    loaded: (tab: chrome.tabs.Tab) => {
+      for (const listener of listeners<UpdatedListener>(chromeMock.tabs.onUpdated)) {
+        listener(tab.id as number, { status: 'complete' }, tab);
+      }
+    },
+    /** A new page starts loading in the tab */
+    loading: (tab: chrome.tabs.Tab) => {
+      for (const listener of listeners<UpdatedListener>(chromeMock.tabs.onUpdated)) {
+        listener(tab.id as number, { status: 'loading' }, tab);
+      }
+    },
+    installed: (details: chrome.runtime.InstalledDetails) => {
+      for (const listener of listeners<InstalledListener>(chromeMock.runtime.onInstalled)) {
+        listener(details);
+      }
+    },
+    ask: (message: { type: string; data?: Record<string, unknown> }, sender: chrome.runtime.MessageSender) =>
+      new Promise<unknown>((resolve) => { onMessage(message, sender, resolve); })
+  };
+}
+
+const settle = () => new Promise((resolve) => { setTimeout(resolve, 30); });
+const grantMessage = (granted: boolean): HostGrantChangedMessage => ({ type: 'HOST_GRANT_CHANGED', granted });
+
+describe('background: the hosts the user grants', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.runtime.getManifest).mockReturnValue({ content_scripts: [{ js: ['content.js'] }] } as never);
+  });
+
+  describe('as a page loads there', () => {
+    it.each([COPILOT_COM_TAB, WORK_TAB])('injects nothing at $url before the user grants it', async (tab) => {
+      const page = browser([tab], new Set());
+      const worker = await startServiceWorker();
+
+      worker.loaded(tab);
+      await settle();
+
+      expect(page.injections).toEqual([]);
+    });
+
+    it.each([COPILOT_COM_TAB, WORK_TAB])('injects the content script at $url once the user granted it', async (tab) => {
+      const page = browser([tab], new Set([new URL(tab.url as string).hostname]));
+      const worker = await startServiceWorker();
+
+      worker.loaded(tab);
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([tab.id]); });
+    });
+
+    it('injects nothing at a granted host while the user has its Platform off', async () => {
+      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { platformChoices: { 'copilot.microsoft.com': false }, customSites: [] } });
+      const page = browser([COPILOT_COM_TAB, WORK_TAB], new Set(['copilot.com', 'copilot.cloud.microsoft']));
+      const worker = await startServiceWorker();
+
+      worker.loaded(COPILOT_COM_TAB);
+      worker.loaded(WORK_TAB);
+      await settle();
+
+      expect(page.injections).toEqual([]);
+    });
+
+    it('injects the content script again when the page at a granted host reloads: the manifest gives it none there', async () => {
+      const page = browser([WORK_TAB], new Set(['copilot.cloud.microsoft']));
+      const worker = await startServiceWorker();
+      worker.loaded(WORK_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id]); });
+
+      page.reload(WORK_TAB.id as number);
+      worker.loaded(WORK_TAB);
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id, WORK_TAB.id]); });
+    });
+  });
+
+  describe('a Custom site the user kept at a host to grant (added before the host was its Platform\'s)', () => {
+    const keptAt = async (enabled: boolean, platformChoices: Record<string, boolean>) => {
+      await chrome.storage.local.set({
+        [SITE_SETTINGS_KEY]: {
+          platformChoices,
+          customSites: [{ hostname: 'copilot.cloud.microsoft', displayName: 'Work Copilot', enabled, dateAdded: 1 }]
+        }
+      });
+    };
+
+    it('runs there while it is on, though the user turned Copilot off', async () => {
+      await keptAt(true, { 'copilot.microsoft.com': false, 'm365.cloud.microsoft': false });
+      const page = browser([WORK_TAB], new Set(['copilot.cloud.microsoft']));
+      const worker = await startServiceWorker();
+
+      worker.loaded(WORK_TAB);
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id]); });
+    });
+
+    it('keeps the extension off there while it is off, though Copilot is on', async () => {
+      await keptAt(false, {});
+      const page = browser([WORK_TAB], new Set(['copilot.cloud.microsoft']));
+      const worker = await startServiceWorker();
+
+      worker.loaded(WORK_TAB);
+      await settle();
+
+      expect(page.injections).toEqual([]);
+    });
+  });
+
+  describe('when the user grants or revokes a host', () => {
+    it('gives the content script to the open tabs of the host granted, and to no other tab', async () => {
+      const granted = new Set<string>();
+      const page = browser([CLAUDE_TAB, COPILOT_COM_TAB, WORK_TAB, OTHER_SITE_TAB], granted);
+      const worker = await startServiceWorker();
+
+      granted.add('copilot.com');
+      worker.granted();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+      await settle();
+      expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+      // The grant was told before the injection, to tabs with no content script: the one injected
+      // asks for it as it starts (GET_HOST_GRANT)
+      expect(page.messages).toEqual([]);
+    });
+
+    it('tells the content script at a host revoked to stop, and gives none to the page reloaded there', async () => {
+      const granted = new Set(['copilot.cloud.microsoft']);
+      const page = browser([WORK_TAB, CLAUDE_TAB], granted);
+      const worker = await startServiceWorker();
+      worker.loaded(WORK_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id]); });
+
+      granted.delete('copilot.cloud.microsoft');
+      worker.revoked();
+      await vi.waitFor(() => { expect(page.messages).toEqual([{ tabId: WORK_TAB.id, message: grantMessage(false) }]); });
+
+      page.reload(WORK_TAB.id as number);
+      worker.loaded(WORK_TAB);
+      await settle();
+      expect(page.injections).toEqual([WORK_TAB.id]);
+    });
+
+    it('starts the content script a revoke stopped again when the user grants the host again, without injecting a second one', async () => {
+      const granted = new Set(['copilot.com']);
+      const page = browser([COPILOT_COM_TAB], granted);
+      const worker = await startServiceWorker();
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+
+      granted.delete('copilot.com');
+      worker.revoked();
+      await vi.waitFor(() => { expect(page.messages.map(({ message }) => message)).toEqual([grantMessage(false)]); });
+      granted.add('copilot.com');
+      worker.granted();
+
+      await vi.waitFor(() => {
+        expect(page.messages.map(({ message }) => message)).toEqual([grantMessage(false), grantMessage(true)]);
+      });
+      expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+    });
+
+    it('leaves a tab on the grant Chrome holds last, whatever order the passes would end in', async () => {
+      const granted = new Set(['copilot.com']);
+      const page = browser([COPILOT_COM_TAB], granted);
+      const worker = await startServiceWorker();
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+      // The grant's pass read the host granted; the user revokes it while its message is on its way,
+      // which takes long to arrive: the revoke's pass must not overtake it
+      const deliver = vi.mocked(chrome.tabs.sendMessage).getMockImplementation();
+      vi.mocked(chrome.tabs.sendMessage).mockImplementationOnce((async (...args: Parameters<typeof chrome.tabs.sendMessage>) => {
+        granted.delete('copilot.com');
+        worker.revoked();
+        await new Promise((resolve) => { setTimeout(resolve, 40); });
+        return deliver?.(...args);
+      }) as never);
+
+      worker.granted();
+
+      await vi.waitFor(() => { expect(page.messages).toHaveLength(2); });
+      expect(page.messages.map(({ message }) => message)).toEqual([grantMessage(true), grantMessage(false)]);
+    });
+
+    it('logs nothing for a tab with no content script to tell', async () => {
+      const granted = new Set<string>();
+      browser([COPILOT_COM_TAB, WORK_TAB], granted);
+      const worker = await startServiceWorker();
+
+      worker.revoked();
+      await settle();
+
+      expect(worker.Logger.warn).not.toHaveBeenCalled();
+      expect(worker.Logger.error).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * Chrome never settles a script run in a tab at a host the user withheld, even once the host is
+   * granted again: no wait on such a tab may hold back the message to its content script, the
+   * passes after it, or a later injection in it. Fake timers: each step lands past the bound of a
+   * page probe (PAGE_PROBE_TIMEOUT_MS), whatever the load of the machine.
+   */
+  describe('when the user withholds a host: a script run in its tabs never settles', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** The tab at copilot.cloud.microsoft, granted and with its content script */
+    const withScriptAtWork = async (others: chrome.tabs.Tab[] = []) => {
+      const granted = new Set(['copilot.cloud.microsoft', 'copilot.com']);
+      const page = browser([WORK_TAB, ...others], granted);
+      const worker = await startServiceWorker();
+      worker.loaded(WORK_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id]); });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      return { granted, page, worker };
+    };
+    const toWork = (page: ReturnType<typeof browser>) =>
+      page.messages.filter(({ tabId }) => tabId === WORK_TAB.id).map(({ message }) => message);
+
+    it('tells the content script there to stop at once', async () => {
+      const { page, worker } = await withScriptAtWork();
+
+      page.withhold('copilot.cloud.microsoft', WORK_TAB.id as number);
+      worker.revoked();
+
+      await vi.waitFor(() => { expect(toWork(page)).toEqual([grantMessage(false)]); });
+    });
+
+    it('holds back no later pass: the grants and revokes after it reach every tab, in order', async () => {
+      const { granted, page, worker } = await withScriptAtWork([COPILOT_COM_TAB]);
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id, COPILOT_COM_TAB.id]); });
+
+      const toCopilotCom = () => page.messages.filter(({ tabId }) => tabId === COPILOT_COM_TAB.id).map(({ message }) => message);
+
+      page.withhold('copilot.cloud.microsoft', WORK_TAB.id as number);
+      worker.revoked();
+      await vi.waitFor(() => { expect(toCopilotCom()).toEqual([grantMessage(true)]); });
+      // Granted again: its tab still never settles a script, and the pass tries to inject there
+      granted.add('copilot.cloud.microsoft');
+      worker.granted();
+      await vi.waitFor(() => { expect(toCopilotCom()).toEqual([grantMessage(true), grantMessage(true)]); });
+      granted.delete('copilot.com');
+      worker.revoked();
+
+      await vi.waitFor(() => {
+        expect(toCopilotCom()).toEqual([grantMessage(true), grantMessage(true), grantMessage(false)]);
+        expect(toWork(page)).toEqual([grantMessage(false), grantMessage(true), grantMessage(true)]);
+      });
+    });
+
+    it('holds back no later injection in the tab: once its page reloads, it gets the content script again', async () => {
+      const { granted, page, worker } = await withScriptAtWork();
+      page.withhold('copilot.cloud.microsoft', WORK_TAB.id as number);
+      worker.revoked();
+      await vi.waitFor(() => { expect(toWork(page)).toEqual([grantMessage(false)]); });
+      // Granted again: the pass tries to inject, and Chrome never settles its access test
+      granted.add('copilot.cloud.microsoft');
+      worker.granted();
+      await vi.waitFor(() => { expect(toWork(page)).toEqual([grantMessage(false), grantMessage(true)]); });
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+
+      page.reload(WORK_TAB.id as number);
+      worker.loaded(WORK_TAB);
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id, WORK_TAB.id]); });
+    });
+
+    it('holds back no later injection in the tab when its page loaded as the user withheld its host: the revoke forgets the check under way', async () => {
+      const { granted, page, worker } = await withScriptAtWork();
+      // The page reports a load before Chrome tells the service worker of the withhold: the check of
+      // its content script (the marker) never settles
+      page.withhold('copilot.cloud.microsoft', WORK_TAB.id as number);
+      worker.loaded(WORK_TAB);
+      worker.revoked();
+      await vi.waitFor(() => { expect(toWork(page)).toEqual([grantMessage(false)]); });
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+
+      granted.add('copilot.cloud.microsoft');
+      page.reload(WORK_TAB.id as number);
+      worker.loaded(WORK_TAB);
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id, WORK_TAB.id]); });
+    });
+
+    it('answers the Element picker started in such a tab with an error, rather than never', async () => {
+      const { granted, page, worker } = await withScriptAtWork();
+      Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(WORK_TAB) });
+      page.withhold('copilot.cloud.microsoft', WORK_TAB.id as number);
+      granted.add('copilot.cloud.microsoft');
+
+      const answer: { response?: unknown } = {};
+      void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: WORK_TAB.id } }, {}).then((response) => { answer.response = response; });
+      // Waited for as a page busy as it loads would be, then given up on
+      await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS - 1_000);
+      expect(answer.response).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      // The tab counts as one no script reaches: a reload of its page lets the extension in again
+      await vi.waitFor(() => { expect(answer.response).toEqual({ success: false, error: expect.stringMatching(/refresh/) }); });
+    });
+  });
+
+  /**
+   * A page busy as it loads (a long task) runs a script of the extension only once it is done, past
+   * the bound of a page probe (PAGE_PROBE_TIMEOUT_MS): it gets the content script then, as it did
+   * before the bound, and the Element picker starts there (review round 1 of tickets
+   * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b: a page busy 3.5 s got no Prompts button).
+   */
+  describe('a page busy as it loads, past the bound of a page probe', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const CUSTOM_TAB = { id: 25, url: 'https://custom-site.example/', status: 'complete' } as chrome.tabs.Tab;
+
+    /** The service worker, with the page of `tab` busy as it loads */
+    const busyAt = async (tab: chrome.tabs.Tab, granted: string[]) => {
+      const page = browser([tab], new Set(granted));
+      const worker = await startServiceWorker();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const done = page.busy(tab.id as number);
+      return { page, worker, done };
+    };
+
+    it.each([COPILOT_COM_TAB, WORK_TAB])('gets the content script at $url once it is done, at its first load', async (tab) => {
+      const { page, worker, done } = await busyAt(tab, [new URL(tab.url as string).hostname]);
+
+      worker.loaded(tab);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([]);
+      done();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([tab.id]); });
+    });
+
+    it('gets the content script on a Custom site once it is done', async () => {
+      await chrome.storage.local.set({
+        [SITE_SETTINGS_KEY]: { platformChoices: {}, customSites: [{ hostname: 'custom-site.example', displayName: 'Probe', enabled: true, dateAdded: 1 }] }
+      });
+      const { page, worker, done } = await busyAt(CUSTOM_TAB, ['custom-site.example']);
+
+      worker.loaded(CUSTOM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([]);
+      done();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([CUSTOM_TAB.id]); });
+    });
+
+    it('gets one content script, whatever loads and grants came while it was busy', async () => {
+      const { page, worker, done } = await busyAt(COPILOT_COM_TAB, ['copilot.com']);
+
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      // Each one ends past the bound, and holds back none after it
+      worker.loaded(COPILOT_COM_TAB);
+      worker.granted();
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([]);
+      done();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+    });
+
+    it('starts nothing from the answer of a page the tab left: the next page loads on its own', async () => {
+      const { page, worker, done } = await busyAt(COPILOT_COM_TAB, ['copilot.com']);
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+
+      worker.loading(COPILOT_COM_TAB);
+      done();
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([]);
+
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+    });
+
+    it('starts nothing once the host is revoked meanwhile', async () => {
+      const granted = new Set(['copilot.com']);
+      const page = browser([COPILOT_COM_TAB], granted);
+      const worker = await startServiceWorker();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const done = page.busy(COPILOT_COM_TAB.id as number);
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+
+      granted.delete('copilot.com');
+      worker.revoked();
+      done();
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+
+      expect(page.injections).toEqual([]);
+    });
+
+    describe('the Element picker started there', () => {
+      /** A page at copilot.cloud.microsoft with its content script, then busy */
+      const pickerOnBusyPage = async () => {
+        const page = browser([WORK_TAB], new Set(['copilot.cloud.microsoft']));
+        const worker = await startServiceWorker();
+        worker.loaded(WORK_TAB);
+        await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id]); });
+        Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(WORK_TAB) });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const done = page.busy(WORK_TAB.id as number);
+        const answer: { response?: unknown } = {};
+        void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: WORK_TAB.id } }, {}).then((response) => { answer.response = response; });
+        return { page, worker, done, answer };
+      };
+
+      it('starts once the page is done, rather than asking for a refresh', async () => {
+        const { page, worker, done, answer } = await pickerOnBusyPage();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+        expect(answer.response).toBeUndefined();
+
+        done();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: WORK_TAB.id }); });
+        // The content script it had: none injected again
+        expect(page.injections).toEqual([WORK_TAB.id]);
+      });
+
+      it('is answered as stopped when the user stops it while it waits', async () => {
+        const { worker, answer } = await pickerOnBusyPage();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+
+        void worker.ask({ type: 'STOP_ELEMENT_PICKER' }, {});
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(answer.response).toEqual({ success: false, error: 'The element picker was stopped' });
+      });
+    });
+  });
+
+  describe('a content script that asks, as it starts, whether its host is granted', () => {
+    it.each([
+      [true, new Set(['copilot.com'])],
+      [false, new Set<string>()]
+    ])('is answered granted: %s for the host of its own tab', async (granted, hosts) => {
+      browser([COPILOT_COM_TAB], hosts);
+      const worker = await startServiceWorker();
+
+      expect(await worker.ask({ type: 'GET_HOST_GRANT' }, { tab: COPILOT_COM_TAB })).toEqual({ granted });
+    });
+
+    it('is answered for its tab, never for a host the message names', async () => {
+      browser([CLAUDE_TAB], new Set(['copilot.com']));
+      const worker = await startServiceWorker();
+
+      expect(await worker.ask({ type: 'GET_HOST_GRANT', data: { hostname: 'copilot.com' } }, { tab: CLAUDE_TAB }))
+        .toEqual({ error: expect.any(String) });
+      expect(await worker.ask({ type: 'GET_HOST_GRANT' }, {})).toEqual({ error: expect.any(String) });
+    });
+  });
+
+  describe('on an update of the extension', () => {
+    const UPDATE = { reason: 'update', previousVersion: '2.0.0' } as chrome.runtime.InstalledDetails;
+
+    it('gives the content script again to the tabs of a granted host, and leaves out, with no warning, those of a host not granted', async () => {
+      const page = browser([CLAUDE_TAB, COPILOT_COM_TAB, WORK_TAB], new Set(['copilot.cloud.microsoft']));
+      const worker = await startServiceWorker();
+
+      worker.installed(UPDATE);
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([CLAUDE_TAB.id, WORK_TAB.id]); });
+      await settle();
+      expect(page.injections).toEqual([CLAUDE_TAB.id, WORK_TAB.id]);
+      expect(worker.Logger.warn).not.toHaveBeenCalled();
+    });
+  });
+});

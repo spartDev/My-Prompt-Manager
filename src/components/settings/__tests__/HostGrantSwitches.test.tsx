@@ -1,0 +1,280 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import HostGrantSwitches from '../HostGrantSwitches';
+
+/**
+ * The switches of the Microsoft Copilot row for its hosts to grant (tickets My-Prompt-Manager-1c88
+ * and My-Prompt-Manager-j74b). Chrome is the fake of src/test/setup.ts: `held` stands for the grants
+ * Chrome holds, and a test calls the listener the component registered on onAdded or onRemoved as
+ * Chrome does when the user changes a grant elsewhere (chrome://extensions, the site access menu).
+ */
+
+const HOSTS = ['copilot.com', 'copilot.cloud.microsoft'] as const;
+const origin = (host: string): string => `https://${host}/*`;
+
+let held: Set<string>;
+
+const permissions = (): {
+  request: Mock;
+  contains: Mock;
+  remove: Mock;
+  onAdded: { addListener: Mock; removeListener: Mock };
+  onRemoved: { addListener: Mock; removeListener: Mock };
+} => chrome.permissions as never;
+
+/** What Chrome tells the extension when a grant changes, wherever the user changed it */
+const chromeChanges = async (event: 'onAdded' | 'onRemoved'): Promise<void> => {
+  const listeners = permissions()[event].addListener.mock.calls.map(([listener]) => listener as () => void);
+  await act(async () => {
+    for (const listener of listeners) {
+      listener();
+    }
+    await Promise.resolve();
+  });
+};
+
+const deferred = <T,>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } => {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+};
+
+const hostSwitch = (host: string) => screen.findByRole('switch', { name: host });
+
+describe('HostGrantSwitches', () => {
+  beforeEach(() => {
+    held = new Set();
+    permissions().contains.mockImplementation(({ origins }: { origins: string[] }) =>
+      Promise.resolve(origins.every((value) => held.has(value))));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('shows one switch per host, named by it, with the account it serves, as Chrome holds each grant', async () => {
+    held.add(origin('copilot.com'));
+    render(<HostGrantSwitches hosts={HOSTS} />);
+
+    const personal = await hostSwitch('copilot.com');
+    const work = screen.getByRole('switch', { name: 'copilot.cloud.microsoft' });
+    expect(personal).toHaveAttribute('aria-checked', 'true');
+    expect(work).toHaveAttribute('aria-checked', 'false');
+    expect(personal).toHaveAccessibleDescription('Personal account');
+    expect(work).toHaveAccessibleDescription('Work account');
+    // A list named by its heading: "Allow in Chrome, list, 2 items"
+    expect(within(screen.getByRole('list', { name: 'Allow in Chrome' })).getAllByRole('listitem')).toHaveLength(2);
+    // Showing them asked Chrome nothing
+    expect(permissions().request).not.toHaveBeenCalled();
+    expect(permissions().remove).not.toHaveBeenCalled();
+  });
+
+  it('shows no switch before Chrome is read, so a granted one never slides on as Settings opens', async () => {
+    const read = deferred<boolean>();
+    permissions().contains.mockReturnValue(read.promise);
+    render(<HostGrantSwitches hosts={HOSTS} />);
+
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    await act(async () => { read.resolve(true); await read.promise; });
+
+    expect(await hostSwitch('copilot.com')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('asks Chrome for the host in the click itself, before anything is awaited', async () => {
+    permissions().request.mockReturnValue(new Promise(() => { /* Chrome's prompt stays open */ }));
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+
+    fireEvent.click(personal);
+
+    // Synchronously, in the click: Chrome shows its prompt only in the user's gesture
+    expect(permissions().request).toHaveBeenCalledTimes(1);
+    expect(permissions().request).toHaveBeenCalledWith({ origins: [origin('copilot.com')] });
+    // The switch shows what Chrome holds, not what was asked
+    expect(personal).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('turns on once Chrome grants the host, and sends no message: the service worker follows Chrome itself', async () => {
+    const user = userEvent.setup();
+    permissions().request.mockImplementation(({ origins }: { origins: string[] }) => {
+      origins.forEach((value) => held.add(value));
+      return Promise.resolve(true);
+    });
+    render(<HostGrantSwitches hosts={HOSTS} />);
+
+    await user.click(await hostSwitch('copilot.cloud.microsoft'));
+
+    await waitFor(() => { expect(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' })).toHaveAttribute('aria-checked', 'true'); });
+    expect(screen.getByRole('switch', { name: 'copilot.com' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' })).toHaveAccessibleDescription('Work account');
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('stays off when the user refuses Chrome\'s prompt, says so, and keeps the keyboard on the switch', async () => {
+    const user = userEvent.setup();
+    permissions().request.mockResolvedValue(false);
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+
+    await user.tab();
+    expect(personal).toHaveFocus();
+    await user.keyboard(' ');
+
+    await waitFor(() => { expect(personal).toHaveAccessibleDescription("Personal account You didn't allow it in Chrome. Turn it on to ask again."); });
+    expect(personal).toHaveAttribute('aria-checked', 'false');
+    expect(personal).toHaveFocus();
+    // Said in the status of its own line, in the document from the start
+    const said = screen.getAllByRole('status').find((status) => status.textContent !== '');
+    expect(said).toHaveTextContent("You didn't allow it in Chrome. Turn it on to ask again.");
+    expect(said?.closest('li')).toHaveAttribute('data-host', 'copilot.com');
+    expect(said).toHaveClass('text-secondary');
+
+    // Asking again clears it while Chrome's prompt is open
+    permissions().request.mockReturnValue(new Promise(() => { /* open */ }));
+    await user.keyboard(' ');
+    expect(permissions().request).toHaveBeenCalledTimes(2);
+    expect(personal).toHaveAccessibleDescription('Personal account');
+  });
+
+  it('says so when Chrome refuses to ask', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => { /* logged */ });
+    const user = userEvent.setup();
+    permissions().request.mockRejectedValue(new Error('This function must be called during a user gesture'));
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+
+    await user.click(personal);
+
+    await waitFor(() => { expect(personal).toHaveAccessibleDescription("Personal account Couldn't ask Chrome. Try again."); });
+    expect(personal).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText("Couldn't ask Chrome. Try again.")).toHaveClass('text-danger');
+  });
+
+  it('gives the grant back when turned off', async () => {
+    const user = userEvent.setup();
+    HOSTS.forEach((host) => held.add(origin(host)));
+    permissions().remove.mockImplementation(({ origins }: { origins: string[] }) => {
+      origins.forEach((value) => held.delete(value));
+      return Promise.resolve(true);
+    });
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const work = await hostSwitch('copilot.cloud.microsoft');
+    expect(work).toHaveAttribute('aria-checked', 'true');
+
+    await user.click(work);
+
+    expect(permissions().remove).toHaveBeenCalledWith({ origins: [origin('copilot.cloud.microsoft')] });
+    expect(permissions().request).not.toHaveBeenCalled();
+    await waitFor(() => { expect(work).toHaveAttribute('aria-checked', 'false'); });
+    expect(work).toHaveAccessibleDescription('Work account');
+    expect(screen.getByRole('switch', { name: 'copilot.com' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('stays on and says so when Chrome keeps the grant after the revoke (a wider grant covers the host)', async () => {
+    const user = userEvent.setup();
+    held.add(origin('copilot.com'));
+    permissions().remove.mockResolvedValue(true);
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+
+    await user.click(personal);
+
+    await waitFor(() => { expect(personal).toHaveAccessibleDescription("Personal account Chrome kept access. Change it in the extension's site access in Chrome."); });
+    expect(personal).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText("Chrome kept access. Change it in the extension's site access in Chrome.")).toHaveClass('text-danger');
+  });
+
+  it('follows a grant the user changes elsewhere, and drops an outcome Chrome no longer bears out', async () => {
+    const user = userEvent.setup();
+    permissions().request.mockResolvedValue(false);
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+    await user.click(personal);
+    await waitFor(() => { expect(personal).toHaveAccessibleDescription(/You didn't allow it/); });
+
+    // Granted from chrome://extensions or Chrome's site access menu
+    held.add(origin('copilot.com'));
+    await chromeChanges('onAdded');
+    await waitFor(() => { expect(personal).toHaveAttribute('aria-checked', 'true'); });
+    expect(personal).toHaveAccessibleDescription('Personal account');
+
+    held.delete(origin('copilot.com'));
+    await chromeChanges('onRemoved');
+    await waitFor(() => { expect(personal).toHaveAttribute('aria-checked', 'false'); });
+    // The refusal was about an earlier ask: it does not come back
+    expect(personal).toHaveAccessibleDescription('Personal account');
+  });
+
+  it('asks Chrome once while its prompt is open, however often the switch is pressed', async () => {
+    const user = userEvent.setup();
+    const prompt = deferred<boolean>();
+    permissions().request.mockReturnValue(prompt.promise);
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+
+    await user.click(personal);
+    await user.click(personal);
+    expect(permissions().request).toHaveBeenCalledTimes(1);
+    // The other host is not held up
+    permissions().request.mockReturnValue(new Promise(() => { /* open */ }));
+    await user.click(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' }));
+    expect(permissions().request).toHaveBeenCalledTimes(2);
+
+    // Once the prompt is answered, the switch asks again
+    await act(async () => { prompt.resolve(false); await prompt.promise; });
+    await waitFor(() => { expect(personal).toHaveAccessibleDescription(/You didn't allow it/); });
+    await user.click(personal);
+    expect(permissions().request).toHaveBeenCalledTimes(3);
+  });
+
+  it('says when Chrome\'s permissions cannot be read, and shows no switch it cannot bear out', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => { /* logged */ });
+    permissions().contains.mockRejectedValue(new Error('Extension context invalidated'));
+    render(<HostGrantSwitches hosts={HOSTS} />);
+
+    expect(await screen.findByText("Couldn't read Chrome's permissions. Reopen Settings to try again.")).toHaveClass('text-danger');
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+
+    // A later change read well brings the switches
+    permissions().contains.mockImplementation(({ origins }: { origins: string[] }) =>
+      Promise.resolve(origins.every((value) => held.has(value))));
+    await chromeChanges('onAdded');
+    expect(await hostSwitch('copilot.com')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByText(/Couldn't read Chrome's permissions/)).not.toBeInTheDocument();
+  });
+
+  it('says on the host where a Custom site the user kept decides, and only there', async () => {
+    held.add(origin('copilot.com'));
+    render(<HostGrantSwitches hosts={HOSTS} keptHosts={['copilot.com']} />);
+    const personal = await hostSwitch('copilot.com');
+
+    const line = screen.getByTestId('host-grant-kept');
+    expect(line).toHaveTextContent('A Custom site you added decides here');
+    expect(line.closest('li')).toHaveAttribute('data-host', 'copilot.com');
+    // Information takes the accent family (docs/DESIGN_GUIDELINES.md, States)
+    expect(line).toHaveClass('bg-accent-subtle', 'border-accent', 'text-accent-strong');
+    expect(screen.getAllByTestId('host-grant-kept')).toHaveLength(1);
+    expect(personal).toHaveAccessibleDescription('Personal account A Custom site you added decides here');
+    // No extra action: its switch is the grant, which the kept Custom site runs on too
+    const item = within(line.closest('li') as HTMLElement);
+    expect(item.getAllByRole('switch')).toEqual([personal]);
+    expect(item.queryAllByRole('button')).toHaveLength(0);
+    expect(item.queryAllByRole('link')).toHaveLength(0);
+  });
+
+  it('stops following Chrome once it is gone', async () => {
+    const { unmount } = render(<HostGrantSwitches hosts={HOSTS} />);
+    await hostSwitch('copilot.com');
+    const added = permissions().onAdded.addListener.mock.calls[0][0];
+    const removed = permissions().onRemoved.addListener.mock.calls[0][0];
+
+    unmount();
+
+    expect(permissions().onAdded.removeListener).toHaveBeenCalledWith(added);
+    expect(permissions().onRemoved.removeListener).toHaveBeenCalledWith(removed);
+  });
+});

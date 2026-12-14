@@ -8,6 +8,8 @@ interface SwitchProps {
   labelledBy?: string;
   /** Name of the switch when no visible label names it */
   ariaLabel?: string;
+  /** Ids of the elements that describe the switch beyond its name (a detail, an outcome) */
+  describedBy?: string;
   ref?: Ref<HTMLButtonElement>;
 }
 
@@ -24,7 +26,7 @@ interface SwitchProps {
  * With the keyboard, the ring of focus-interactive, whose :focus outranks these classes, takes the edge's
  * place.
  */
-const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel, ref }) => (
+const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelledBy, ariaLabel, describedBy, ref }) => (
   <button
     ref={ref}
     type="button"
@@ -32,6 +34,7 @@ const Switch: FC<SwitchProps> = ({ checked, onChange, disabled = false, labelled
     aria-checked={checked}
     aria-labelledby={labelledBy}
     aria-label={labelledBy ? undefined : ariaLabel}
+    aria-describedby={describedBy}
     onClick={() => { onChange(!checked); }}
     disabled={disabled}
     className={`

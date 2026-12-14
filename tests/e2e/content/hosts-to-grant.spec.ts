@@ -1,0 +1,249 @@
+/**
+ * The hosts to grant (tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b): copilot.com, where
+ * copilot.microsoft.com now redirects (HTTP 301, seen on 2026-11-25), a host of Copilot; and
+ * copilot.cloud.microsoft, where a work account lands from m365.cloud.microsoft and
+ * copilot.microsoft.com, a host of Microsoft 365 Copilot. The manifest lists neither, so an update
+ * disables no one (src/test/guardrails/manifestHosts.test.ts): the extension runs on each once the
+ * user grants it, through the optional host permission, and stops when the grant is revoked.
+ *
+ * Playwright cannot accept Chrome's permission prompt: the grants come from the test-only build of
+ * fixtures/hosts-to-grant-build.ts, as utils/hostGrants.ts says.
+ *
+ * - Before the grant, on dist/ as built: Chrome holds no grant, the page gets no Prompts button,
+ *   and a // typed there stays in the field.
+ * - Granted while its page is open: the page gets the content script with no reload, the Prompts
+ *   button shows in its toolbar, // opens the Prompt selector, and a Prompt is inserted.
+ * - Revoked with the call Settings makes, on dist/ as built holding an optional grant: the open
+ *   Prompt selector and the Prompts button go, and a // typed there stays.
+ * - Withheld while its page is open, as Chrome's site access "On click" or the toggle in
+ *   chrome://extensions does: Chrome then never settles a script the service worker runs in that
+ *   tab, so the service worker tells the content script before anything else. The Prompts button
+ *   goes, a // typed there stays, and the button comes back when the host is granted again, with no
+ *   reload.
+ *
+ * Each host runs on the stand-in of its Platform's composer (fixtures/platform-pages.ts): Copilot's
+ * textarea, and the Lexical editor read at copilot.cloud.microsoft with Copilot's own slash menu.
+ * Screenshots, light and dark, in test-results/hosts-to-grant/.
+ */
+import type { BrowserContext, Page } from '@playwright/test';
+
+import { DEFAULT_CATEGORY } from '../../../src/types';
+import { expect, test } from '../fixtures/extension';
+import { HOSTS_TO_GRANT_EXTENSION_PATH } from '../fixtures/hosts-to-grant-build';
+import { insertionPill } from '../fixtures/insertion-flow';
+import { type EditorFixture, openPlatform, PLATFORM_FIELD, type PlatformFixture, promptRow, promptSelector, promptsButton } from '../fixtures/platform-pages';
+import { isGranted, launchWithOptionalGrant, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
+import { createPromptSeed, seedLibrary } from '../utils/storage';
+
+const SCREENSHOT_DIR = 'test-results/hosts-to-grant';
+
+const REVIEW = createPromptSeed({
+  id: 'review',
+  title: 'Review a pull request',
+  content: 'Review this pull request as a senior engineer, and end with a one-line verdict.',
+  category: DEFAULT_CATEGORY,
+});
+
+interface HostToGrant {
+  hostname: string;
+  /** The stand-in of its Platform's composer, served at this host */
+  composer: PlatformFixture | EditorFixture;
+  /** A host of the same Platform the manifest lists, where the content script runs on its own */
+  manifestHost: string;
+}
+
+const HOSTS: readonly HostToGrant[] = [
+  { hostname: 'copilot.com', composer: 'copilot', manifestHost: 'copilot.microsoft.com' },
+  { hostname: 'copilot.cloud.microsoft', composer: 'm365copilot-editor', manifestHost: 'm365.cloud.microsoft' },
+];
+
+const openAt = (context: BrowserContext, host: HostToGrant, hostname: string): Promise<Page> =>
+  openPlatform(context, host.composer, { url: `https://${hostname}/` });
+
+/**
+ * What the composer holds: the textarea's value, or the text of the Lexical editor, less the hidden
+ * zero-width marks Copilot's slash menu puts in the paragraph while it is open
+ */
+const composerText = (page: Page, host: HostToGrant): Promise<string> =>
+  host.composer === 'copilot'
+    ? page.locator(PLATFORM_FIELD.copilot).inputValue()
+    : page.locator('[data-lexical-editor] [data-lexical-text]:not([aria-hidden])').allTextContents().then((parts) => parts.join(''));
+
+/**
+ * Proves the content script is not in a page opened first: the same composer, opened after it at
+ * a host of the manifest, gets its Prompts button, and by then the content script would have run
+ * in the page opened first too.
+ */
+async function expectNothingRuns(context: BrowserContext, host: HostToGrant, page: Page): Promise<void> {
+  const reference = await openAt(context, host, host.manifestHost);
+  await expect(promptsButton(reference)).toHaveCount(1, { timeout: 30_000 });
+  await reference.close();
+  await expect(promptsButton(page)).toHaveCount(0);
+}
+
+/** Types // at the end of the composer: it stays, and no Prompt selector opens */
+async function expectSlashesStay(page: Page, host: HostToGrant, before: string): Promise<void> {
+  await page.locator(PLATFORM_FIELD[host.composer]).click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('//');
+  await page.waitForTimeout(400);
+  await expect.poll(() => composerText(page, host), { message: 'the // stays where it was typed' }).toBe(`${before}//`);
+  await expect(page.locator('#mpm-prompt-selector')).toHaveCount(0);
+}
+
+/** Dark screenshots are of a dark page, beside the extension's dark theme */
+const darkenPage = (page: Page) =>
+  page.addStyleTag({ content: 'html { color-scheme: dark; } body { background: #16181d; color: #e4e7eb; } .field { background: #1f2329; color: #e4e7eb; border-color: #3e4c59; }' });
+
+test.describe('Before the grant, as built', () => {
+  for (const host of HOSTS) {
+    test(`${host.hostname}: Chrome holds no grant, no Prompts button, and a // typed there stays`, async ({ context, storage }) => {
+      await seedLibrary(storage, { prompts: [REVIEW] });
+      expect(await isGranted(context, host.hostname)).toBe(false);
+
+      const page = await openAt(context, host, host.hostname);
+      await page.waitForLoadState('load');
+      await expectNothingRuns(context, host, page);
+
+      await expectSlashesStay(page, host, '');
+      await expect(promptsButton(page)).toHaveCount(0);
+    });
+  }
+});
+
+test.describe('Granted while its page is open', () => {
+  test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
+
+  for (const host of HOSTS) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${host.hostname} (${theme}): the page gets the Prompts button in its toolbar, // opens the Prompt selector, and a Prompt is inserted`, async ({
+        context,
+        storage,
+        extensionId,
+      }) => {
+        test.setTimeout(120_000);
+        await seedLibrary(storage, { prompts: [REVIEW], settings: { theme } });
+        // The test build holds the grant from its install: take it back while no tab is open there
+        await setHostGrant(context, extensionId, host.hostname, false);
+
+        const page = await openAt(context, host, host.hostname);
+        await page.waitForLoadState('load');
+        if (theme === 'dark') {
+          await darkenPage(page);
+        }
+        await page.setViewportSize({ width: 900, height: 600 });
+        const field = page.locator(PLATFORM_FIELD[host.composer]);
+        const text = () => composerText(page, host);
+        await expectNothingRuns(context, host, page);
+
+        // Granted: the tab already open gets the content script, with no reload
+        await setHostGrant(context, extensionId, host.hostname, true);
+        const button = promptsButton(page);
+        await expect(button).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+        await expect(button).toHaveClass(theme === 'dark' ? /dark-theme/ : /^(?!.*dark-theme)/);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/${host.hostname}-granted-${theme}.png`, animations: 'disabled' });
+
+        // // opens the Prompt selector, and goes
+        await field.click();
+        await page.keyboard.type('//');
+        const selector = promptSelector(page);
+        await expect(selector).toBeVisible({ timeout: 30_000 });
+        await expect(page.locator('#mpm-prompt-selector')).toHaveAttribute('data-theme', theme);
+        await expect.poll(text, { message: 'the // is gone' }).toBe('');
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/${host.hostname}-selector-${theme}.png`, animations: 'disabled' });
+
+        // Insertion: the Prompt, once, as stored
+        await promptRow(page, REVIEW.id).click();
+        await expect(selector).toBeHidden();
+        await expect.poll(text, { message: 'the Prompt, once' }).toBe(REVIEW.content);
+        await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
+      });
+    }
+  }
+});
+
+test.describe('Withheld while its page is open', () => {
+  test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
+
+  for (const host of HOSTS) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${host.hostname} (${theme}): the Prompts button goes, and comes back when the host is granted again`, async ({
+        context,
+        storage,
+        extensionId,
+      }) => {
+        test.setTimeout(120_000);
+        await seedLibrary(storage, { prompts: [REVIEW], settings: { theme } });
+        // The test build holds the grant from its install: the page gets the content script
+        const page = await openAt(context, host, host.hostname);
+        if (theme === 'dark') {
+          await darkenPage(page);
+        }
+        await page.setViewportSize({ width: 900, height: 600 });
+        const button = promptsButton(page);
+        await expect(button).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+
+        await setHostGrant(context, extensionId, host.hostname, false);
+
+        await expect(button).toHaveCount(0);
+        await expectSlashesStay(page, host, '');
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/${host.hostname}-withheld-${theme}.png`, animations: 'disabled' });
+
+        // Granted again: the content script the withhold stopped starts again, with no reload
+        await setHostGrant(context, extensionId, host.hostname, true);
+        await expect(button).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+      });
+    }
+  }
+});
+
+test.describe('Revoked with the call Settings makes', () => {
+  for (const host of HOSTS) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${host.hostname} (${theme}): the open Prompt selector and the Prompts button go, and // opens nothing`, async () => {
+        test.setTimeout(180_000);
+        const install = await launchWithOptionalGrant();
+        try {
+          const { context, worker, storage } = install;
+          // dist/ as built: the host is no host of the manifest, and Chrome holds its grant as an optional one
+          expect(await worker.evaluate(() => chrome.runtime.getManifest().host_permissions)).not.toContain(`https://${host.hostname}/*`);
+          expect(await isGranted(context, host.hostname)).toBe(true);
+          await seedLibrary(storage, { prompts: [REVIEW], settings: { theme } });
+
+          const page = await openAt(context, host, host.hostname);
+          if (theme === 'dark') {
+            await darkenPage(page);
+          }
+          await page.setViewportSize({ width: 900, height: 600 });
+          const button = promptsButton(page);
+          await expect(button).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+
+          // An Insertion, then the Prompt selector open from the Prompts button when the grant goes
+          await page.locator(PLATFORM_FIELD[host.composer]).click();
+          await page.keyboard.type('//');
+          await expect(promptSelector(page)).toBeVisible({ timeout: 30_000 });
+          await promptRow(page, REVIEW.id).click();
+          await expect.poll(() => composerText(page, host), { message: 'the Prompt, once' }).toBe(REVIEW.content);
+          await expect(insertionPill(page)).toBeHidden({ timeout: 15_000 });
+          await button.click();
+          await expect(promptSelector(page)).toBeVisible();
+
+          await revokeAsSettingsDoes(worker, host.hostname);
+
+          await expect(button).toHaveCount(0);
+          await expect(page.locator('#mpm-prompt-selector')).toHaveCount(0);
+          await expectSlashesStay(page, host, REVIEW.content);
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/${host.hostname}-revoked-${theme}.png`, animations: 'disabled' });
+          // Still nothing a moment later: no restart behind the user's back
+          await page.waitForTimeout(1_000);
+          await expect(button).toHaveCount(0);
+        } finally {
+          await install.close();
+        }
+      });
+    }
+  }
+});

@@ -45,9 +45,9 @@ export class PlacementRepair {
   /**
    * Whether storage holds a repair for this Platform, at this host or at a host that redirects here:
    * until it does, a Toolbar needs no report. A repair at a host that redirects here is cleared only
-   * by a report of this one. None in 2.0.0, where no Platform has another hostname:
-   * m365.cloud.microsoft, which sends a work account to copilot.cloud.microsoft, counts as one once
-   * ticket My-Prompt-Manager-j74b gives that host back to M365 Copilot
+   * by a report of this one. The hosts that redirect are the Platforms' own hostnames, toward their
+   * hosts to grant: m365.cloud.microsoft, which sends a work account to copilot.cloud.microsoft,
+   * and copilot.microsoft.com, which sends everyone to copilot.com
    */
   private hasRepair = false;
   /** This host, then the hosts that redirect here (redirectSourcesOf) */

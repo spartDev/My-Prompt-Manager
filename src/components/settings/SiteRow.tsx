@@ -21,6 +21,8 @@ interface SiteRowProps {
   onExport?: (hostname: string) => Promise<void> | void;
   exporting?: boolean;
   saving?: boolean;
+  /** Shown under the row, before the placement notice: the switches of a Platform's hosts to grant */
+  children?: ReactNode;
   /** The ref of the switch: a custom site just added takes the keyboard there */
   switchRef?: Ref<HTMLButtonElement>;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
@@ -72,6 +74,7 @@ const SiteRow: FC<SiteRowProps> = ({
   onExport,
   exporting = false,
   saving = false,
+  children,
   switchRef,
   placement
 }) => {
@@ -149,6 +152,7 @@ const SiteRow: FC<SiteRowProps> = ({
         </div>
       }
     >
+      {children}
       {isEnabled && placement && <PlacementNotice name={name} {...placement} />}
     </SettingsRow>
   );

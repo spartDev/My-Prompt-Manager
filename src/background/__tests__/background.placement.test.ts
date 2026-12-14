@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../services/iconPlacementRepairs';
 import { withoutWritten } from '../../test/helpers/icon-placement-repairs';
-import { giveTheWorkAccountHostBack } from '../../test/helpers/work-account-host';
 import { getChromeMock } from '../../test/mocks';
 
 vi.mock('../../utils/logger', () => ({
@@ -241,10 +240,13 @@ describe('background: the icon placement of each tab of a Platform', () => {
       const before = await startServiceWorker();
       await report(before, OTHER_CLAUDE_TAB, 'toolbar');
       await pickInClaudeTab(before);
-      // What the service worker knew of the tabs when it started re-injecting one (its permission check)
+      // What the service worker knew of the tabs when it started re-injecting one (its permission check
+      // of the tab's host; the grants of the hosts to grant are read before, to leave out those not granted)
       const knownAtInjection: unknown[] = [];
-      vi.mocked(chrome.permissions.contains).mockImplementation((async () => {
-        knownAtInjection.push((await chrome.storage.session.get('iconPlacementTabs')).iconPlacementTabs);
+      vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) => {
+        if (origins?.[0]?.includes('claude.ai')) {
+          knownAtInjection.push((await chrome.storage.session.get('iconPlacementTabs')).iconPlacementTabs);
+        }
         return false;
       }) as never);
 
@@ -291,23 +293,11 @@ describe('background: the icon placement of each tab of a Platform', () => {
       return listener;
     };
 
-    describe('with a tab at copilot.cloud.microsoft, once ticket My-Prompt-Manager-j74b gives it back to M365 Copilot', () => {
-      /** Takes the host away again from the Platform list the test's service worker loaded */
-      let takeBack: (() => void) | undefined;
-      afterEach(() => {
-        takeBack?.();
-        takeBack = undefined;
-      });
-
-      /**
-       * The service worker started on a Platform list where M365 Copilot has copilot.cloud.microsoft
-       * back, as ticket My-Prompt-Manager-j74b brings it: it loads a list of its own (vi.resetModules),
-       * so the host is given back on that list, and taken away after the test
-       */
+    describe('with a tab at copilot.cloud.microsoft, the host of M365 Copilot the user granted', () => {
+      /** The service worker starts with every host granted, copilot.cloud.microsoft included */
       const startWithTheWorkAccountHost = async (): Promise<MessageListener> => {
-        const listener = await startServiceWorker();
-        takeBack = giveTheWorkAccountHostBack((await import('../../config/platforms')).SUPPORTED_PLATFORMS);
-        return listener;
+        vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+        return startServiceWorker();
       };
 
       it('keeps the pick of a restored M365 Copilot tab when a tab at its other host reports first', async () => {
@@ -773,8 +763,12 @@ describe('background: a picker that could not be activated leaves no session', (
 
     expect(await stoppedStart).toEqual({ success: false, error: 'The element picker was stopped' });
     expect(await laterStart).toEqual({ success: true, tabId: CLAUDE_TAB.id });
-    const [stoppedActivation, laterActivation, deactivation] = pickerMessages();
-    expect(deactivation).toMatchObject({ type: 'DEACTIVATE_ELEMENT_PICKER', attempt: stoppedActivation?.attempt });
+    // Each start's messages in their order; the two starts' may interleave either way
+    const ofType = (type: string) => pickerMessages().filter((message) => message.type === type);
+    const [stoppedActivation, laterActivation] = ofType('ACTIVATE_ELEMENT_PICKER');
+    const [deactivation, ...more] = ofType('DEACTIVATE_ELEMENT_PICKER');
+    expect(more).toEqual([]);
+    expect(deactivation).toMatchObject({ attempt: stoppedActivation?.attempt });
     expect(deactivation?.attempt).not.toBe(laterActivation?.attempt);
     const stored = (await chrome.storage.session.get(`pickerSession:${CLAUDE_TAB.id}`))[`pickerSession:${CLAUDE_TAB.id}`];
     expect(stored).toMatchObject({ attempt: laterActivation?.attempt });

@@ -123,7 +123,8 @@ test.describe('The Welcome steps in the real extension', () => {
         await expectInView(page, pack, `the Pack ${(await pack.textContent()) ?? ''}`);
       }
       const pills = page.getByRole('list', { name: CAPTION }).getByRole('listitem');
-      await expect(pills).toHaveCount(6);
+      // Copilot, whose hosts are granted in Settings, is not named (ticket My-Prompt-Manager-1c88)
+      await expect(pills).toHaveCount(5);
       for (const pill of await pills.all()) {
         await expectInView(page, pill, `the pill ${(await pill.textContent()) ?? ''}`);
       }
