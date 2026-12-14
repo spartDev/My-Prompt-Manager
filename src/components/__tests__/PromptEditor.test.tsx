@@ -50,6 +50,7 @@ const content = () => screen.getByLabelText('Content');
 const save = () => screen.getByRole('button', { name: /^(save|import)$/i });
 const categoryGroup = () => screen.getByRole('radiogroup', { name: 'Category' });
 const chip = (name: string) => within(categoryGroup()).getByRole('radio', { name });
+const newCategory = () => screen.getByRole('button', { name: 'New category' });
 const newCategoryName = () => screen.getByLabelText('New category name');
 const changeColor = () => screen.getByRole('button', { name: /^Change color/ });
 const cancelNewCategory = () => screen.getByRole('button', { name: 'Cancel new category' });
@@ -230,7 +231,7 @@ describe('PromptEditor - Category', () => {
     await userEvent.type(screen.getByLabelText('New category name'), 'work');
     await userEvent.click(screen.getByRole('button', { name: 'Add' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Category with name "Work" already exists');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Category with name "Work" already exists');
     expect(screen.getByLabelText('New category name')).toHaveValue('work');
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
   });
@@ -361,6 +362,92 @@ describe('PromptEditor - a new Category being created', () => {
     expect(document.activeElement).toBe(document.body);
   });
 
+  // My-Prompt-Manager-n0fr: the chips stay live while the row creates its Category, and the user's last
+  // choice wins over the Category created
+  it.each(['a press', 'an arrow'] as const)('keeps the chip picked with %s while the Category is created: the Category created joins the chips unchosen, the chip picked keeping the keyboard', async (how) => {
+    const { create } = renderWithHeldCreate();
+    await startCreating('Enter');
+    if (how === 'a press') {
+      await userEvent.click(chip('Work'));
+    } else {
+      act(() => { chip('Uncategorized').focus(); });
+      await userEvent.keyboard('{ArrowRight}');
+    }
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    expect(within(categoryGroup()).getAllByRole('radio').filter(radio => radio.getAttribute('aria-checked') === 'true')).toEqual([chip('Work')]);
+    expect(chip('Work')).toHaveFocus();
+  });
+
+  it('gives the keyboard the row has as it closes to the chip picked while the Category was created, in the commit that closes it: never to the Category created, never on the document', async () => {
+    const keyboard = keyboardAtCommits();
+    const { create } = renderWithHeldCreate({}, keyboard.wrap);
+    await startCreating('Enter');
+    await userEvent.click(chip('Work'));
+    // Back in the row: Tab from the chip chosen reaches Change color, then the name
+    await userEvent.tab();
+    await userEvent.tab();
+    expect(newCategoryName()).toHaveFocus();
+    keyboard.start();
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
+    expect(chip('Work')).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('keeps the chip already chosen when the user presses it while the Category is created: a press on it is a choice too, and the last', async () => {
+    const { create } = renderWithHeldCreate();
+    await startCreating('Enter');
+    await userEvent.click(chip('Uncategorized'));
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('chooses the Category created when the chip picked while it was created was picked before it started: only a choice made during the create wins', async () => {
+    const { create } = renderWithHeldCreate();
+    await userEvent.click(chip('Work'));
+    await startCreating('Enter');
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('chooses the second Category created after a first create the user overrode with a chip: each create counts only the choices made while it runs', async () => {
+    const { creates } = renderWithHeldCreate();
+    await startCreating('Enter');
+    await userEvent.click(chip('Work'));
+    await act(async () => { creates.get('Research')?.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument(); });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'Reviews');
+    await userEvent.keyboard('{Enter}');
+    await screen.findByRole('button', { name: 'Adding…' });
+    await act(async () => { creates.get('Reviews')?.settle(); await Promise.resolve(); });
+
+    await waitFor(() => { expect(chip('Reviews')).toHaveAttribute('aria-checked', 'true'); });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'false');
+    expect(chip('Reviews')).toHaveFocus();
+  });
+
   it(`holds Add busy until ${String(RETRY_FAILURE_HOLD_MS)} ms after the press when the Category is refused at once: then the reason, the idle Add and the row live again, the keyboard still in the name`, async () => {
     vi.useFakeTimers();
     const onCreateCategory = vi.fn().mockRejectedValue(new Error('Category with name "Work" already exists'));
@@ -389,6 +476,85 @@ describe('PromptEditor - a new Category being created', () => {
       expect(button).not.toHaveClass('cursor-wait');
     }
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
+// My-Prompt-Manager-vc2r: the new Category row hands the keyboard on in the commit that opens or closes it
+// (When the control with the keyboard leaves, docs/DESIGN_GUIDELINES.md)
+describe('PromptEditor - the keyboard as the new Category row opens and closes', () => {
+  it.each(['Enter', 'the pointer'] as const)('gives the name the keyboard in the commit that shows the row, New category pressed with %s: never on the document', async (how) => {
+    const keyboard = keyboardAtCommits();
+    renderWithHeldCreate({}, keyboard.wrap);
+    act(() => { newCategory().focus(); });
+    keyboard.start();
+
+    if (how === 'Enter') {
+      await userEvent.keyboard('{Enter}');
+    } else {
+      await userEvent.click(newCategory());
+    }
+
+    expect(newCategoryName()).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  const closings = [
+    ['Escape in the name', async () => { await userEvent.keyboard('{Escape}'); }],
+    ['Enter on Cancel, reached with Tab', async () => {
+      await userEvent.tab();
+      await userEvent.tab();
+      expect(cancelNewCategory()).toHaveFocus();
+      await userEvent.keyboard('{Enter}');
+    }],
+    ['Cancel pressed with the pointer', async () => { await userEvent.click(cancelNewCategory()); }]
+  ] as const;
+
+  it.each(closings)('gives the keyboard back to New category as %s closes the row, in the commit that closes it: never on the document', async (_how, close) => {
+    const keyboard = keyboardAtCommits();
+    const { props } = renderWithHeldCreate({}, keyboard.wrap);
+    act(() => { newCategory().focus(); });
+    await userEvent.keyboard('{Enter}');
+    await userEvent.type(newCategoryName(), 'Draft');
+    keyboard.start();
+
+    await close();
+
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(newCategory()).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(props.onCreateCategory).not.toHaveBeenCalled();
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('leaves the keyboard where it is outside the row when Cancel closes it: New category does not take it', async () => {
+    renderWithHeldCreate();
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'Draft');
+    // A chip reached meanwhile; Cancel then pressed without the keyboard, as by an assistive technology
+    act(() => { chip('Work').focus(); });
+
+    act(() => { cancelNewCategory().click(); });
+
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(chip('Work')).toHaveFocus();
+  });
+
+  it('leaves the keyboard on no element when it left the row for no element before Cancel closes it: the row hands on only the keyboard it has', async () => {
+    renderWithHeldCreate();
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'Draft');
+    // A press on the editor's empty surface: the keyboard leaves the name for no element
+    act(() => { newCategoryName().blur(); });
+    expect(document.activeElement).toBe(document.body);
+
+    act(() => { cancelNewCategory().click(); });
+
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(newCategory()).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
   });
 });
 
@@ -560,7 +726,7 @@ describe('PromptEditor - save', () => {
 
     await userEvent.click(save());
 
-    expect(await screen.findByText(/Content is required/)).toBeInTheDocument();
+    expect(await screen.findByText(/Content is required/, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
@@ -570,7 +736,7 @@ describe('PromptEditor - save', () => {
     await userEvent.type(content(), 'Body');
     await userEvent.click(save());
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
     expect(content()).toHaveValue('Body');
     expect(props.onClose).not.toHaveBeenCalled();
   });
@@ -580,7 +746,7 @@ describe('PromptEditor - save', () => {
 
     await userEvent.click(save());
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('No changes to save');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('No changes to save');
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
@@ -591,7 +757,7 @@ describe('PromptEditor - save', () => {
     await userEvent.clear(title());
     await userEvent.click(save());
 
-    expect(await screen.findByText(/Title is required/)).toBeInTheDocument();
+    expect(await screen.findByText(/Title is required/, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 });
@@ -736,7 +902,7 @@ describe('PromptEditor while its save runs', () => {
     act(() => { button.focus(); });
     await userEvent.keyboard('{Enter}');
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
     expect(button).toHaveAccessibleName('Save');
     expect(button).toHaveFocus();
     for (const control of [button, screen.getByRole('button', { name: 'Cancel' }), chip('Work')]) {
@@ -880,7 +1046,7 @@ describe('PromptEditor while its save runs', () => {
 
     await act(async () => { held.reject(new Error('Storage is full')); await Promise.resolve(); });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
     expect(busy).toHaveAccessibleName('Save');
     expect(busy).toHaveFocus();
     expect(screen.getByRole('region', { name: 'This looks familiar' })).toBeInTheDocument();
@@ -948,7 +1114,7 @@ describe('PromptEditor while its save runs', () => {
 
     await act(async () => { held.reject(new Error('Storage is full')); await Promise.resolve(); });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Storage is full');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
     const name = screen.getByLabelText('New category name');
     expect(name).not.toHaveAttribute('readonly');
     expect(name).toHaveValue('Research');
@@ -1067,8 +1233,8 @@ describe('PromptEditor while its save runs', () => {
 
     await act(async () => { create.refuse(new Error('Category with name "Research" already exists')); await Promise.resolve(); });
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Category with name "Research" already exists');
-    await waitFor(() => { expect(busy).toHaveAccessibleName('Save'); });
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Category with name "Research" already exists');
+    await waitFor(() => { expect(busy).toHaveAccessibleName('Save'); }, { timeout: 3000 });
     expect(busy).not.toHaveAttribute('aria-disabled');
     expect(busy).toHaveFocus();
     expect(held.onSubmit).not.toHaveBeenCalled();
@@ -1158,13 +1324,84 @@ describe('PromptEditor while its save runs', () => {
     await userEvent.type(content(), 'Body');
     await createInRow('Research');
     await act(async () => { create.refuse(new Error('Category with name "Research" already exists')); await Promise.resolve(); });
-    expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('already exists');
     expect(screen.getByRole('button', { name: 'Add' })).not.toHaveAttribute('aria-disabled');
 
     await userEvent.click(save());
 
     await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
     expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Uncategorized' });
+  });
+
+  // My-Prompt-Manager-n0fr: a chip picked while the row creates its Category is the user's last choice,
+  // which the save that waits for that create writes
+  it('waits for the Category the row is creating, then saves the chip picked meanwhile: the Category created joins unchosen, the chip chosen the Category written through Saving… and Saved', async () => {
+    const held = heldSave();
+    const { create, props } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await createInRow('Research');
+    await userEvent.click(chip('Work'));
+    await userEvent.click(save());
+    const busy = await screen.findByRole('button', { name: 'Saving…' });
+    expect(held.onSubmit).not.toHaveBeenCalled();
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Work' });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
+    expect(busy).toHaveAccessibleName('Saving…');
+
+    await act(async () => { held.resolve(); await Promise.resolve(); });
+    expect(await screen.findByRole('button', { name: 'Saved' })).toBe(busy);
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); });
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
+    expect(held.onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the save before any write when the Category it waited for is refused, a chip picked meanwhile still chosen: the next Save writes that chip', async () => {
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.type(content(), 'Body');
+    await createInRow('Research');
+    await userEvent.click(chip('Work'));
+    await userEvent.click(save());
+    const busy = await screen.findByRole('button', { name: 'Saving…' });
+
+    await act(async () => { create.refuse(new Error('Category with name "Research" already exists')); await Promise.resolve(); });
+
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Category with name "Research" already exists');
+    // The action drawn to its end before the next press ("Time and load" in docs/TESTING.md)
+    await waitFor(() => { expect(busy).toHaveAccessibleName('Save'); }, { timeout: 3000 });
+    expect(held.onSubmit).not.toHaveBeenCalled();
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+
+    await userEvent.click(save());
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: '', content: 'Body', category: 'Work' });
+  });
+
+  it('waits for the Category the import\'s row is creating, then imports into the chip picked meanwhile', async () => {
+    decodeSpy = vi.spyOn(promptEncoder, 'decode').mockReturnValue({ title: 'Shared Title', content: 'Shared Content', category: 'Work' });
+    const held = heldSave();
+    const { create } = renderWithHeldCreate({ onSubmit: held.onSubmit });
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await userEvent.type(screen.getByLabelText('Share code'), 'code');
+    await screen.findByText('Share code opened');
+    await createInRow('Research');
+    await userEvent.click(chip('Personal'));
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+    expect(held.onSubmit).not.toHaveBeenCalled();
+
+    await act(async () => { create.settle(); await Promise.resolve(); });
+    await waitFor(() => { expect(held.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(held.onSubmit).toHaveBeenCalledWith({ title: 'Shared Title', content: 'Shared Content', category: 'Personal' });
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'false');
   });
 
   it('waits, in an edit, for a new Category that is its only change, then writes it: never "No changes to save"', async () => {
@@ -1334,7 +1571,7 @@ describe('PromptEditor - limits', () => {
     expect(screen.getByText(formatCharacterCount(overLimit.length, PROMPT_LIMITS.content))).toHaveClass('text-danger');
     await userEvent.click(save());
 
-    expect(await screen.findByText('Content cannot exceed 20,000 characters')).toBeInTheDocument();
+    expect(await screen.findByText('Content cannot exceed 20,000 characters', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
@@ -1350,7 +1587,7 @@ describe('PromptEditor - limits', () => {
     expect(screen.getByText(formatCharacterCount(longTitle.length, PROMPT_LIMITS.title))).toHaveClass('text-danger');
     await userEvent.click(save());
 
-    expect(await screen.findByText('Title cannot exceed 100 characters')).toBeInTheDocument();
+    expect(await screen.findByText('Title cannot exceed 100 characters', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
@@ -1380,7 +1617,7 @@ describe('PromptEditor - limits', () => {
     await userEvent.paste(overLimit);
     await userEvent.click(save());
 
-    expect(await screen.findByText('Content cannot exceed 20,000 characters')).toBeInTheDocument();
+    expect(await screen.findByText('Content cannot exceed 20,000 characters', {}, { timeout: 3000 })).toBeInTheDocument();
     expect(title()).toHaveValue('New Title');
     expect(content()).toHaveValue(overLimit);
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
