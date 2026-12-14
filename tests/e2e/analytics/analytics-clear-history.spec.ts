@@ -207,6 +207,12 @@ test.describe('Analytics clear history', () => {
 
       // Verify Full Dashboard button is hidden after clearing
       await expect(expandButton).toBeHidden();
+
+      // The error view hides the button too: the clear went through, the empty state shows and storage
+      // holds no usage history
+      await analyticsAssertions.tabEmptyState(page);
+      const usageData = await storage.get<{ [USAGE_STORAGE_KEY]: unknown[] }>(USAGE_STORAGE_KEY);
+      expect(usageData[USAGE_STORAGE_KEY]).toEqual([]);
     });
   });
 
@@ -257,6 +263,12 @@ test.describe('Analytics clear history', () => {
 
       // Verify clear button is now hidden
       await expect(analyticsPage.getClearHistoryButton()).toBeHidden();
+
+      // The error view hides the button too: the clear went through, the empty state shows and storage
+      // holds no usage history
+      await analyticsAssertions.tabEmptyState(page);
+      const usageData = await storage.get<{ [USAGE_STORAGE_KEY]: unknown[] }>(USAGE_STORAGE_KEY);
+      expect(usageData[USAGE_STORAGE_KEY]).toEqual([]);
     });
   });
 
