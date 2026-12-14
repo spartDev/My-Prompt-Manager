@@ -1,5 +1,5 @@
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   CustomSite,
@@ -316,5 +316,74 @@ describe('ConfigurationEncoder', () => {
 
     const decoded = await ConfigurationEncoder.decode(encodedWithoutWebCrypto);
     expect(decoded).toEqual(expectedConfiguration);
+  });
+
+  // Found by the properties in configurationEncoder.property.test.ts. Before, a payload that is null, a
+  // version that is not text, no checksum and a fingerprint without its attributes threw a TypeError; a
+  // list and a number were refused as UNSUPPORTED_VERSION, whose message asks for a newer version
+  describe('a code whose payload is not a configuration, refused with its own error', () => {
+    const codeOf = (payload: unknown): string => compressToEncodedURIComponent(JSON.stringify(payload));
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    });
+
+    it.each([
+      ['null', null],
+      ['a list', [{ v: '1.0' }]],
+      ['a number', 5]
+    ])('a payload that is %s: INVALID_FORMAT', async (_, payload) => {
+      await expect(ConfigurationEncoder.decode(codeOf(payload))).rejects.toMatchObject({ code: 'INVALID_FORMAT' });
+    });
+
+    it('a version that is not text, which no message can name: UNSUPPORTED_VERSION', async () => {
+      await expect(ConfigurationEncoder.decode(codeOf({ v: { toString: '' } }))).rejects.toMatchObject({
+        code: 'UNSUPPORTED_VERSION',
+        message: expect.stringContaining('(unknown)') as unknown
+      });
+    });
+
+    it('no checksum: CHECKSUM_FAILED', async () => {
+      await expect(ConfigurationEncoder.decode(codeOf({ v: '1.0', h: 'example.com', n: 'Example' }))).rejects.toMatchObject({
+        code: 'CHECKSUM_FAILED'
+      });
+    });
+
+    it('a fingerprint without its attributes: INVALID_FORMAT', async () => {
+      const payload = { v: '1.0', h: 'example.com', n: 'Example', p: { pl: 'after', fp: { secondary: { tagName: 'div' } } }, c: '0' };
+      await expect(ConfigurationEncoder.decode(codeOf(payload))).rejects.toBeInstanceOf(ConfigurationEncoderError);
+      await expect(ConfigurationEncoder.decode(codeOf(payload))).rejects.toMatchObject({ code: 'INVALID_FORMAT' });
+    });
+  });
+
+  // Found by the properties in configurationEncoder.property.test.ts: decoding cleans the configuration
+  // again, which changed what a first cleaning had left
+  describe('a code gives back the configuration it carried', () => {
+    const roundTrip = async (site: CustomSite): Promise<void> => {
+      const carried = ConfigurationEncoder.validate(site).sanitizedConfig;
+      expect(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).toEqual(carried);
+    };
+
+    it('a description of spaces only: no description, before and after', async () => {
+      const site: CustomSite = { ...baseCustomSite, positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: ' ' } };
+
+      expect(ConfigurationEncoder.validate(site).sanitizedConfig.positioning?.description).toBeUndefined();
+      await roundTrip(site);
+    });
+
+    it.each([
+      ['a display name', 80, (text: string): CustomSite => ({ ...baseCustomSite, displayName: text })],
+      [
+        'a description',
+        160,
+        (text: string): CustomSite => ({ ...baseCustomSite, positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description: text } })
+      ]
+    ])('%s cut at %i characters on a space: cut without the space', async (_, cut, siteWith) => {
+      const site = siteWith(`${'x'.repeat(cut - 1)} tail`);
+      const carried = ConfigurationEncoder.validate(site).sanitizedConfig;
+
+      expect([carried.displayName, carried.positioning?.description]).toContain('x'.repeat(cut - 1));
+      await roundTrip(site);
+    });
   });
 });
