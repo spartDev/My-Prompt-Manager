@@ -117,10 +117,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // Try again, as no read comes to take the screen away
   const [escapeLanding, setEscapeLanding] = useState(false);
   const handleEscapeLanded = useCallback(() => { setEscapeLanding(false); }, []);
-  // Over a Category sheet or the storage warning, the keyboard goes back into it, on its control that had
-  // it last. The same Escape closes that dialog, whose own way back follows, unless it is a Category sheet
-  // busy creating or saving, which ignores Escape: the keyboard waits in it until it closes. An Escape
-  // held does not reach the landing: the editor's Escape would ask "Discard changes?" or close it
+  // Over a Category sheet, the keyboard goes back into it, on its control that had it last. The same
+  // Escape closes the sheet, whose own way back follows, unless the sheet is busy (a create, save or
+  // deletion running, or the hold of its failure: DESIGN_GUIDELINES.md, Category Sheet), which ignores
+  // Escape: the keyboard waits in it until it closes, as in the storage warning while its data clears.
+  // The storage warning that Escape closes is not here: its listener, on the document, closes it and
+  // gives the keyboard to the control that opened it before the Notification reads where it was. An
+  // Escape held does not reach the landing: the editor's Escape would ask "Discard changes?" or close it
   const handleEscapeWithKeyboard = useCallback(() => {
     ignoreHeldEscape();
     if (!returnKeyboardToOpenDialog()) {
