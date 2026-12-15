@@ -169,8 +169,10 @@ describe('App: a Prompt deleted from the editor while its write runs (My-Prompt-
       await deleteFromTheEditor(user, probes);
       await write.reached;
 
-      // The write is held: the Library waits on it, Work's pill gone, All active with the keyboard
-      expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+      // The write is held: the Library shows the Prompt left, not its loading state (My-Prompt-Manager-21d9),
+      // Work's pill gone, All active with the keyboard
+      expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: `Edit ${plan.title}` })).toBeInTheDocument();
       expect(within(screen.getByRole('radiogroup', { name: 'Library filter' })).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
       expect(libraryFilterPill('All')).toBeChecked();
       expect(libraryFilterPill('All')).toHaveFocus();

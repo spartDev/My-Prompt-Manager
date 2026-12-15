@@ -295,7 +295,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   };
 
   // The Prompt's card or Most used row leaves in the commit that closes the editor: the deletion takes it
-  // out of the Prompts shown at once (deletingIds), and the Library shows its loading state meanwhile
+  // out of the Prompts shown at once (deletingIds), and the Library shows the Prompts left meanwhile, or its
+  // loading state when none is left (LibraryView, My-Prompt-Manager-21d9)
   const handleDeleteFromEdit = (id: string) => {
     closeEditor(true);
     void handleDeletePrompt(id);
