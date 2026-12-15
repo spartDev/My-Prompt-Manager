@@ -2111,6 +2111,61 @@ describe('PromptEditor - a Prompt that looks familiar', () => {
     expect(await screen.findByRole('region', { name: 'This looks familiar' })).toBeInTheDocument();
   });
 
+  // My-Prompt-Manager-3keq: Keep both leaves with "This looks familiar", which it hides. The keyboard it
+  // had goes back to the Content, the text the callout pointed out, before the callout leaves
+  it.each([
+    ['Enter', async () => { await userEvent.keyboard('{Enter}'); }],
+    ['Space', async () => { await userEvent.keyboard(' '); }],
+    ['a press of the pointer', async () => { await userEvent.click(screen.getByRole('button', { name: 'Keep both' })); }]
+  ])('%s on Keep both hands its keyboard to the Content as the callout leaves: no commit leaves it on the document or a removed element, and the text is unchanged', async (_how, press) => {
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(
+      <PromptEditor categories={[...categories]} library={[summarize]} onSubmit={vi.fn()} onClose={vi.fn()} />
+    ));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    keyboard.start();
+
+    await press();
+
+    expect(callout()).not.toBeInTheDocument();
+    expect(content()).toHaveFocus();
+    expect(content()).toHaveValue(SIXTY_PERCENT_LIKE);
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('an Enter held on Keep both adds no line break to the Content it hands the keyboard to; let go, the next Enter does', async () => {
+    renderEditor({ library: [summarize] });
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+
+    // Enter down on Keep both, then two repeats on the Content, then let go
+    await userEvent.keyboard('{Enter>3/}');
+
+    expect(callout()).not.toBeInTheDocument();
+    expect(content()).toHaveFocus();
+    expect(content()).toHaveValue(SIXTY_PERCENT_LIKE);
+
+    await userEvent.keyboard('{Enter}');
+    expect(content()).toHaveValue(`${SIXTY_PERCENT_LIKE}\n`);
+  });
+
+  it('leaves the keyboard where it is when Keep both is pressed while another control has it', async () => {
+    renderEditor({ library: [summarize] });
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { title().focus(); });
+
+    // A press that does not take the keyboard (a screen reader's, or a click the browser does not focus)
+    fireEvent.click(keepBoth);
+
+    expect(callout()).not.toBeInTheDocument();
+    expect(title()).toHaveFocus();
+  });
+
   it('never points out the Prompt being edited', async () => {
     const another = { ...summarize, id: 'another', title: 'Summarize again', content: `${summarize.content} Please.` };
     renderEdit({ prompt: summarize, library: [summarize, another] });

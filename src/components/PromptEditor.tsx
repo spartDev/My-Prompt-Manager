@@ -10,6 +10,7 @@ import { type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import type { PromptEditorProps } from '../types/components';
 import { type FieldErrors, Logger, toError, validatePromptFields } from '../utils';
 import { cn } from '../utils/cn';
+import { ignoreHeldEnter } from '../utils/keyboard';
 import { extractVariables } from '../utils/promptVariables';
 
 import ConfirmDialog from './ConfirmDialog';
@@ -67,6 +68,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const shareCodeStatusId = useId();
   const saveRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLTextAreaElement>(null);
   const calloutRef = useRef<HTMLElement>(null);
   const formId = useId();
 
@@ -93,6 +95,16 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const [confirming, setConfirming] = useState<'discard' | 'delete' | null>(null);
   // Keep both: no more "This looks familiar" until the editor closes
   const [keepBoth, setKeepBoth] = useState(false);
+  // Keep both leaves with the callout it hides. The keyboard it had goes back to the Content, the text the
+  // callout pointed out, before the callout leaves, never to the document; the repeats of an Enter held
+  // on it add no line break there. With the keyboard elsewhere, it stays there (My-Prompt-Manager-3keq)
+  const pressKeepBoth = () => {
+    if (calloutRef.current?.contains(document.activeElement) === true) {
+      ignoreHeldEnter();
+      contentRef.current?.focus();
+    }
+    setKeepBoth(true);
+  };
 
   const [importCategory, setImportCategory] = useState(DEFAULT_CATEGORY);
   // A Share code naming a Category of the Library imports into it; otherwise into the default one
@@ -475,6 +487,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
               <div className="flex flex-col gap-1">
                 <VariableTextarea
+                  ref={contentRef}
                   id={contentId}
                   name="content"
                   ariaLabel="Content"
@@ -495,7 +508,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   ref={calloutRef}
                   lookalike={lookalike}
                   yours={content}
-                  onKeepBoth={() => { setKeepBoth(true); }}
+                  onKeepBoth={pressKeepBoth}
                 />
               )}
 
