@@ -2112,7 +2112,7 @@ describe('PromptEditor - a Prompt that looks familiar', () => {
   });
 
   // My-Prompt-Manager-3keq: Keep both leaves with "This looks familiar", which it hides. The keyboard it
-  // had goes back to the Content, the text the callout pointed out, before the callout leaves
+  // had goes to the Content, the field the callout is about, in the commit that removes the callout
   it.each([
     ['Enter', async () => { await userEvent.keyboard('{Enter}'); }],
     ['Space', async () => { await userEvent.keyboard(' '); }],
@@ -2151,6 +2151,96 @@ describe('PromptEditor - a Prompt that looks familiar', () => {
 
     await userEvent.keyboard('{Enter}');
     expect(content()).toHaveValue(`${SIXTY_PERCENT_LIKE}\n`);
+  });
+
+  // The callout leaves with no press too: a read of the Library takes its Lookalike away, as an Undo's
+  // does when it finds the Prompt pointed out deleted, or edited below 60% alike, in another window
+  it.each([
+    ['deleted', [] as Prompt[]],
+    ['edited below 60% alike', [{ ...summarize, content: 'Draft a polite reply to this customer email.' }]]
+  ])('hands the keyboard Keep both has to the Content when a read finds the Prompt it pointed out %s: in the commit that removes the callout, never on the document', async (_how, library) => {
+    const keyboard = keyboardAtCommits();
+    const editor = (prompts: Prompt[]) => keyboard.wrap(
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} />
+    );
+    const { rerender } = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    keyboard.start();
+
+    rerender(editor(library));
+    await waitFor(() => { expect(callout()).not.toBeInTheDocument(); });
+
+    expect(content()).toHaveFocus();
+    expect(content()).toHaveValue(SIXTY_PERCENT_LIKE);
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('leaves the keyboard where it is when a read takes the callout away while another control has it', async () => {
+    const editor = (prompts: Prompt[]) => (
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} />
+    );
+    const { rerender } = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { title().focus(); });
+
+    rerender(editor([]));
+    await waitFor(() => { expect(callout()).not.toBeInTheDocument(); });
+
+    expect(title()).toHaveFocus();
+  });
+
+  it('leaves the keyboard on no element when a read takes the callout away with the keyboard on none', async () => {
+    const editor = (prompts: Prompt[]) => (
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} />
+    );
+    const { rerender } = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    expect(document.body).toHaveFocus();
+
+    rerender(editor([]));
+    await waitFor(() => { expect(callout()).not.toBeInTheDocument(); });
+
+    expect(document.body).toHaveFocus();
+  });
+
+  // The Content takes the keyboard only in the commit that removes the callout: while the callout stays,
+  // a commit with the keyboard on Keep both leaves it there
+  const withKeepBothFocused = async () => {
+    const editor = (prompts: Prompt[], notification?: React.ReactNode) => (
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} notification={notification} />
+    );
+    const view = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    return { rerender: view.rerender, editor, keepBoth };
+  };
+
+  it('leaves the keyboard on Keep both when a read points out another Prompt: the callout stays, with the same Keep both', async () => {
+    const { rerender, editor, keepBoth } = await withKeepBothFocused();
+    const closer: Prompt = { ...summarize, id: 'closer', title: 'Closer one', content: SIXTY_PERCENT_LIKE };
+
+    rerender(editor([summarize, closer]));
+    await waitFor(() => { expect(callout()).toHaveTextContent('100% like “Closer one”'); });
+
+    expect(within(callout() as HTMLElement).getByRole('button', { name: 'Keep both' })).toBe(keepBoth);
+    expect(keepBoth).toHaveFocus();
+  });
+
+  it('leaves the keyboard on Keep both when a Notification shows in the editor\'s room: the callout stays', async () => {
+    const { rerender, editor, keepBoth } = await withKeepBothFocused();
+
+    rerender(editor([summarize], <p>Category deleted</p>));
+    await screen.findByText('Category deleted');
+
+    expect(callout()).toBeInTheDocument();
+    expect(keepBoth).toHaveFocus();
   });
 
   it('leaves the keyboard where it is when Keep both is pressed while another control has it', async () => {
