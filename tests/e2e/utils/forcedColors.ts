@@ -76,12 +76,17 @@ export interface EdgeSide {
 
 /**
  * The edge of `locator`'s element as drawn in `color` on `surface` (My-Prompt-Manager-uqdb): at points
- * along each side of its border box, every 3px of its straight part, or the middle of a side that is all
- * curve (a pill's end, a round button), the ink of the pixels from 1px outside the box to 2px inside it,
- * how far each has gone from `surface` toward `color`, from 0 to 1, summed. A 1px edge drawn whole sums
- * to about 1 at each point wherever its box falls on the pixels, as Chrome spreads it over two when it
- * falls between them; with no edge drawn, the pixels there are the surface and the button's fill (both
- * Canvas in forced colors), 0. Read with nothing within 1px outside the box: no focus ring, no neighbour
+ * along each side of its border box, every 3px of its straight part less 1px at each end, or the middle
+ * of a side whose straight part is under 2px (a pill's end, a round button: all curve), the ink of the
+ * pixels from 1px outside the box to 2px inside it, how far each has gone from `surface` toward `color`,
+ * from 0 to 1, summed. A 1px edge drawn whole sums to about 1 at each point wherever its box falls on
+ * the pixels, as Chrome spreads it over two when it falls between them; with no edge drawn, the pixels
+ * there are the surface and the button's fill (both Canvas in forced colors), 0. Read with nothing
+ * within 1px outside the box: no focus ring, no neighbour.
+ *
+ * The 1px left out at each end is the pixel where a rounded corner meets the straight part
+ * (My-Prompt-Manager-0i6i): there, a Notification's action in the popup, drawn whole, read 0.75 to 0.78
+ * on its top and bottom, and 1 at every other point of its sides
  */
 export const edgeAsDrawn = async (page: Page, locator: Locator, { color, surface }: { color: string; surface: string }): Promise<EdgeSide[]> => {
   const { left, top, right, bottom, radius } = await locator.evaluate((element) => {
@@ -101,13 +106,17 @@ export const edgeAsDrawn = async (page: Page, locator: Locator, { color, surface
     }
     return ink;
   };
-  /** Points along a side's straight part, every 3px; its middle when it is all curve */
+  /**
+   * Points along a side's straight part, from `from` to `to`, every 3px, 1px clear of each end, so past
+   * the pixel each end falls in; its middle when that part is under 2px
+   */
   const along = (from: number, to: number): number[] => {
-    if (to - from < 1) {
+    if (to - from < 2) {
       return [(from + to) / 2];
     }
-    const count = Math.max(2, Math.ceil((to - from) / 3));
-    return Array.from({ length: count + 1 }, (_, index) => from + ((to - from) * index) / count);
+    const [start, end] = [from + 1, to - 1];
+    const count = Math.max(2, Math.ceil((end - start) / 3));
+    return Array.from({ length: count + 1 }, (_, index) => start + ((end - start) * index) / count);
   };
   const across = { x: along(left + radius, right - radius), y: along(top + radius, bottom - radius) };
   const side = (name: EdgeSide['side'], points: number[], read: (point: number) => number): EdgeSide => ({
