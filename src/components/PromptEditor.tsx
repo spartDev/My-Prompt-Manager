@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useActionState, useEffect, useId, useRef, useState } from 'react';
+import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { formatCharacterCount } from '../constants/validation';
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
@@ -10,6 +10,7 @@ import { type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import type { PromptEditorProps } from '../types/components';
 import { type FieldErrors, Logger, toError, validatePromptFields } from '../utils';
 import { cn } from '../utils/cn';
+import { ignoreHeldEnter, keyboardOnAnElement } from '../utils/keyboard';
 import { extractVariables } from '../utils/promptVariables';
 
 import ConfirmDialog from './ConfirmDialog';
@@ -67,7 +68,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const shareCodeStatusId = useId();
   const saveRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLTextAreaElement>(null);
   const calloutRef = useRef<HTMLElement>(null);
+  const calloutId = useId();
   const formId = useId();
 
   // The title takes the keyboard as the editor opens, while the sheet is still rising. It must not
@@ -93,6 +96,14 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const [confirming, setConfirming] = useState<'discard' | 'delete' | null>(null);
   // Keep both: no more "This looks familiar" until the editor closes
   const [keepBoth, setKeepBoth] = useState(false);
+  // Keep both leaves with the callout it hides, and the Content takes the keyboard it had (below): the
+  // repeats of an Enter held on it add no line break there (My-Prompt-Manager-3keq)
+  const pressKeepBoth = () => {
+    if (calloutRef.current?.contains(document.activeElement) === true) {
+      ignoreHeldEnter();
+    }
+    setKeepBoth(true);
+  };
 
   const [importCategory, setImportCategory] = useState(DEFAULT_CATEGORY);
   // A Share code naming a Category of the Library imports into it; otherwise into the default one
@@ -236,6 +247,22 @@ const PromptEditor: FC<PromptEditorProps> = ({
   // while a Share code is imported instead
   const found = useLookalike(content, library, prompt?.id);
   const lookalike = keepBoth || locked || isImport ? null : found;
+  // "This looks familiar" can leave with the keyboard on Keep both: pressed, or with a read of the Library
+  // that takes its Lookalike away (an Undo's, its landing having given Keep both the keyboard back, that
+  // finds the Prompt pointed out deleted, or edited below 60% alike, in another window). The Content, the
+  // field the callout is about, just before it in the Tab order, then takes the keyboard in the commit that
+  // removes the callout, the caret where the user left it, so it is never on the document
+  // (My-Prompt-Manager-3keq). Whether the callout has it is read while rendering, before the commit removes
+  // anything, through its id as a ref is not read while rendering, as LibraryFilterBar reads its row. The
+  // effect runs at every commit: it moves the keyboard only from a callout that had it to no element, so
+  // a commit that keeps the callout (another Lookalike, a Notification in the room) leaves it on Keep
+  // both, and with the keyboard on another control or on none, nothing moves
+  const keyboardInCallout = document.getElementById(calloutId)?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (keyboardInCallout && !keyboardOnAnElement()) {
+      contentRef.current?.focus();
+    }
+  });
   const saveBlocked = isImport && (!shareCode.decoded || !!shareCode.error || shareCode.validating);
 
   const requestClose = () => {
@@ -475,6 +502,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
               <div className="flex flex-col gap-1">
                 <VariableTextarea
+                  ref={contentRef}
                   id={contentId}
                   name="content"
                   ariaLabel="Content"
@@ -493,9 +521,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
               {lookalike && (
                 <LookalikeCallout
                   ref={calloutRef}
+                  id={calloutId}
                   lookalike={lookalike}
                   yours={content}
-                  onKeepBoth={() => { setKeepBoth(true); }}
+                  onKeepBoth={pressKeepBoth}
                 />
               )}
 
