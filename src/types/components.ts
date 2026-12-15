@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import type { ShowToast, UseSearchWithDebounceReturn } from './hooks';
 
@@ -61,6 +61,12 @@ export interface PromptEditorProps {
   onDelete?: (id: string) => void;
   /** Creates a Category from the editor and resolves to it as stored */
   onCreateCategory?: (category: { name: string; color: string }) => Promise<Category>;
+  /**
+   * The Notification over the editor (App's ToastContainer, in the flow), or null while none shows
+   * there: the editor makes room for it under its bar, where a floating pill lay over Cancel, the
+   * heading or Save (My-Prompt-Manager-apyz), and its form gives way below. Left out, no room
+   */
+  notification?: ReactNode;
 }
 
 export interface LibraryViewProps {

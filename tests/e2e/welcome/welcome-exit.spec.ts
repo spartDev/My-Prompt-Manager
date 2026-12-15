@@ -996,7 +996,9 @@ test.describe('Leaving the Welcome in the real extension', () => {
     // Round 1 of My-Prompt-Manager-h1dh (Codex on PR #636): moved left, the pill, over everything
     // (z-50), covered nearly all of the Cancel of an editor opened while it showed, the editor's bar
     // being in its band. In the side panel it now leaves as the editor opens: in no frame is a pixel of
-    // Cancel or Save under it, and once the editor rests both are whole
+    // Cancel or Save under it, and once the editor rests both are whole. In the popup it stays, as every
+    // other Notification does, in the room the editor makes under its bar, off Cancel, the heading and
+    // Save (My-Prompt-Manager-apyz, tests/e2e/library/editor-notification.spec.ts)
     for (const theme of ['light', 'dark'] as const) {
       test(`the editor opened while the exit Notification shows: the Notification leaves as it opens, and every pixel of its Cancel and Save is reachable (sidepanel ${String(width)} x ${String(height)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
@@ -1015,7 +1017,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
         await animationsDone(page);
         await fs.mkdir(EXIT_SCREENSHOTS_DIR, { recursive: true });
         await page.screenshot({ path: path.join(EXIT_SCREENSHOTS_DIR, `editor-after-exit-notification-sidepanel-${String(width)}x${String(height)}-${theme}.png`) });
-        // Gone with the editor, or, where it stays over the editor, at the end of its time
+        // Gone with the editor, or, where it stays (in the editor's room under its bar), at the end of its time
         await expect.poll(async () => (await notificationWatchOf(page)).goneAt, { timeout: GONE_BY_MS * 2 }).toBeDefined();
 
         const names = Object.keys(EDITOR_CONTROLS);

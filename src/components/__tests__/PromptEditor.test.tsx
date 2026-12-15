@@ -1643,6 +1643,69 @@ describe('PromptEditor - Cancel', () => {
   });
 });
 
+// My-Prompt-Manager-apyz: a floating Notification lay over Cancel, the heading and Save at 320px
+describe('PromptEditor - the room of a Notification under its bar', () => {
+  const pill = (
+    <div data-testid="toast" role="status">
+      Category created <button type="button">Undo</button>
+    </div>
+  );
+
+  it('given a Notification, holds it between the bar and the form, the scroll line under both', () => {
+    renderEditor({ notification: pill });
+
+    const room = screen.getByTestId('editor-notification');
+    const bar = screen.getByRole('banner');
+    expect(room).toContainElement(screen.getByTestId('toast'));
+    expect(bar).not.toContainElement(room);
+    expect(within(bar).getAllByRole('button').map((button) => button.textContent)).toEqual(['Cancel', 'Save']);
+    expect(bar.compareDocumentPosition(room) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(room.compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 16px from each side at its widest, 12px under it; the line that shows once the editor scrolls is
+    // under the room, where the form scrolls away
+    expect(room).toHaveClass('flex-none', 'px-4', 'pb-3');
+    expect(room.parentElement).toBe(bar.parentElement);
+    expect(room.parentElement).toHaveClass('shrink-0', 'border-b', 'border-transparent', 'scroll-edge-top');
+    expect(bar).not.toHaveClass('scroll-edge-top');
+  });
+
+  it('with no Notification on screen, takes no room; left out, has none', () => {
+    const { rerender, props } = renderEditor({ notification: null });
+
+    expect(screen.getByTestId('editor-notification')).toBeEmptyDOMElement();
+    expect(screen.getByTestId('editor-notification')).toHaveClass('empty:hidden');
+
+    rerender(<PromptEditor {...props} notification={undefined} />);
+    expect(screen.queryByTestId('editor-notification')).not.toBeInTheDocument();
+  });
+
+  it('leaves an Escape from the Notification to it: the editor neither asks nor closes', async () => {
+    const { props } = renderEditor({ notification: pill });
+    await userEvent.type(content(), 'A change');
+    const undo = within(screen.getByTestId('editor-notification')).getByRole('button', { name: 'Undo' });
+    const heardByTheWindow = vi.fn();
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      act(() => { undo.focus(); });
+      await userEvent.keyboard('{Escape}');
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+    }
+
+    // The window, where ToastContainer listens, hears it, unprevented
+    expect(heardByTheWindow).toHaveBeenCalledTimes(1);
+    expect((heardByTheWindow.mock.calls[0][0] as KeyboardEvent).defaultPrevented).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).not.toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // From the editor's own controls, Escape is Cancel still
+    await userEvent.click(content());
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
+  });
+});
+
 describe('PromptEditor - counter', () => {
   it('counts characters, and shows the date of the last edit when editing', () => {
     renderEdit();

@@ -98,8 +98,9 @@ test.describe('App shell and Library on the tokens', () => {
 
     test(`the Prompt editor, new and edit, shows the header line once it scrolls (${theme})`, async ({ page, storage, extensionId }) => {
       await openLibrary(page, storage, extensionId, { theme, library: [{ ...prompts[0], content: 'Ligne\n'.repeat(40) }] });
-      // The editor's own header: the Library's waits inert beneath the sheet
-      const header = page.getByTestId('editor-sheet').getByRole('banner');
+      // The editor's own header: the Library's waits inert beneath the sheet. Its line is drawn by the band
+      // that holds the bar and the Notification's room under it (My-Prompt-Manager-apyz), the bar's parent
+      const header = page.getByTestId('editor-sheet').getByRole('banner').locator('..');
 
       for (const form of ['add', 'edit'] as const) {
         await page.getByRole('button', { name: form === 'add' ? 'Add new prompt' : `Edit ${prompts[0].title}` }).click();

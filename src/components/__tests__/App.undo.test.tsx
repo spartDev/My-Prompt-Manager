@@ -83,6 +83,17 @@ const deleteWork = async (user: User): Promise<HTMLElement> => {
 };
 
 /**
+ * The Undo of the Notification once the editor is open: the Notification has moved into the room the
+ * editor makes for it under its bar, off Cancel, the heading and Save (My-Prompt-Manager-apyz), a new
+ * pill and a new Undo there
+ */
+const undoInTheEditor = (): HTMLElement => {
+  const room = screen.getByTestId('editor-notification');
+  expect(within(room).getByTestId('toast')).toHaveTextContent('Category deleted');
+  return within(room).getByRole('button', { name: 'Undo' });
+};
+
+/**
  * The next restore of a Category, as the store does it, held until the test lets it go; with
  * `failNextRead`, the read of the Prompts that follows it (the Undo's own) is refused
  */
@@ -103,9 +114,15 @@ const nextRestore = ({ failNextRead = false }: { failNextRead?: boolean } = {}):
   return { release: async () => { await act(async () => { release(); }); } };
 };
 
-/** Undo pressed from the keyboard: Enter on it, the keyboard read at every commit from there */
+/**
+ * Undo pressed from the keyboard: Enter on it, the keyboard read at every commit from there. Undo is the
+ * one on screen and has the keyboard as the key goes down: an Undo the screen has replaced (a pill that
+ * moved into the editor's room, My-Prompt-Manager-apyz) takes no focus, and the key would press nothing
+ */
 const pressUndo = async (user: User, undo: HTMLElement, keyboard: KeyboardAtCommits): Promise<void> => {
   act(() => { undo.focus(); });
+  expect(undo).toBeInTheDocument();
+  expect(undo).toHaveFocus();
   keyboard.start();
   await user.keyboard('{Enter}');
   expect(undo).not.toBeInTheDocument();
@@ -113,11 +130,16 @@ const pressUndo = async (user: User, undo: HTMLElement, keyboard: KeyboardAtComm
 
 /**
  * Undo clicked, as above a Category sheet or the storage warning, which keep Tab inside: the press
- * gives Undo the keyboard, as in Chrome; read at every commit from there
+ * gives Undo the keyboard, as in Chrome; read at every commit from there. Undo is the one on screen, and
+ * the press gave it the keyboard before it left
  */
 const clickUndo = async (user: User, undo: HTMLElement, keyboard: KeyboardAtCommits): Promise<void> => {
+  expect(undo).toBeInTheDocument();
+  let focused = false;
+  undo.addEventListener('focus', () => { focused = true; }, { once: true });
   keyboard.start();
   await user.click(undo);
+  expect(focused, 'the press gave Undo the keyboard').toBe(true);
   expect(undo).not.toBeInTheDocument();
 };
 
@@ -356,10 +378,11 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       const user = userEvent.setup();
       const keyboard = keyboardAtCommits();
       await renderApp(keyboard);
-      const undo = await deleteWork(user);
+      await deleteWork(user);
       await user.click(screen.getByRole('tab', { name: 'Library' }));
       await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
       const content = await screen.findByLabelText('Content');
+      const undo = undoInTheEditor();
       act(() => { content.focus(); });
       const restore = nextRestore();
 
@@ -379,10 +402,11 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       const user = userEvent.setup();
       const keyboard = keyboardAtCommits();
       await renderApp(keyboard);
-      const undo = await deleteWork(user);
+      await deleteWork(user);
       await user.click(screen.getByRole('tab', { name: 'Library' }));
       await user.click(await screen.findByRole('button', { name: 'Add new prompt' }));
       const title = await screen.findByLabelText('Title');
+      const undo = undoInTheEditor();
       act(() => { title.focus(); });
       act(() => { undo.focus(); });
       // From the pointer, which leaves the keyboard on Undo: the title field leaves with the switch
@@ -401,10 +425,11 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       await seed();
       const user = userEvent.setup();
       await renderApp(keyboardAtCommits());
-      const undo = await deleteWork(user);
+      await deleteWork(user);
       await user.click(screen.getByRole('tab', { name: 'Library' }));
       await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
       const content = await screen.findByLabelText('Content');
+      const undo = undoInTheEditor();
       act(() => { content.focus(); });
       const before = (content as HTMLTextAreaElement).value;
       act(() => { undo.focus(); });
@@ -887,9 +912,11 @@ describe('App: the keyboard after an Undo that merges the deleted Category into 
   });
 });
 
-/** Escape pressed while Undo has the keyboard, the keyboard read at every commit from there */
+/** Escape pressed while Undo has the keyboard, the keyboard read at every commit from there; as pressUndo, Undo the one on screen */
 const escapeOnUndo = async (user: User, undo: HTMLElement, keyboard: KeyboardAtCommits): Promise<void> => {
   act(() => { undo.focus(); });
+  expect(undo).toBeInTheDocument();
+  expect(undo).toHaveFocus();
   keyboard.start();
   await user.keyboard('{Escape}');
   expect(undo).not.toBeInTheDocument();
@@ -1008,11 +1035,12 @@ describe('App: the keyboard after Escape on Undo (My-Prompt-Manager-3k82)', () =
     const user = userEvent.setup();
     const keyboard = keyboardAtCommits();
     await renderApp(keyboard);
-    const undo = await deleteWork(user);
+    await deleteWork(user);
     await user.click(screen.getByRole('tab', { name: 'Library' }));
     await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
     const content = await screen.findByLabelText('Content');
     await user.type(content, ' more');
+    const undo = undoInTheEditor();
     act(() => { undo.focus(); });
     keyboard.start();
     // Any dialog that shows from here, even one a later repeat closes again
@@ -1137,12 +1165,13 @@ describe('App: Undo pressed while something else runs (My-Prompt-Manager-b9y9)',
         const user = userEvent.setup();
         const keyboard = keyboardAtCommits();
         await renderApp(keyboard);
-        const undo = await deleteWork(user);
+        await deleteWork(user);
 
         // The editor on Summarize, a change, Enter on Save: the save held
         await user.click(screen.getByRole('tab', { name: 'Library' }));
         await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
         await user.type(await screen.findByLabelText('Content'), ' more');
+        const undo = undoInTheEditor();
         let settle: () => void = () => undefined;
         let refuse: () => void = () => undefined;
         vi.mocked(getMockPromptManager().updatePrompt).mockImplementationOnce(() => new Promise<Prompt>((resolve, reject) => {
@@ -1251,5 +1280,51 @@ describe('App: Undo pressed while something else runs (My-Prompt-Manager-b9y9)',
     await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
     expect(row).not.toHaveFocus();
     expect(add).toHaveFocus();
+  });
+});
+
+// My-Prompt-Manager-apyz, review round 1: the Notification is in the editor's room under its bar, inside
+// the editor, so Cmd/Ctrl+S pressed on Undo is the editor's: it saves as a press of Save does. Save takes
+// the keyboard with the press, as from "This looks familiar" (My-Prompt-Manager-l5g8). Refused for a full
+// storage, the save opens the storage warning, which the Notification shows above, out of the room: the
+// Undo that had the keyboard is gone, and the warning, as it closes, gives the keyboard back to Save
+describe('App: Cmd/Ctrl+S on Undo in the editor, the storage full (My-Prompt-Manager-apyz)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  it.each([
+    ['Continue', async (user: User, warning: HTMLElement): Promise<void> => { await user.click(within(warning).getByRole('button', { name: 'Continue' })); }],
+    ['Escape', async (user: User): Promise<void> => { await user.keyboard('{Escape}'); }]
+  ] as const)('Save takes the keyboard with the press, and gets it back as the storage warning closes (%s), never the document', async (_closedBy, close) => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
+    await user.type(await screen.findByLabelText('Content'), ' more');
+    const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
+    vi.mocked(getMockPromptManager().updatePrompt).mockRejectedValueOnce(quotaError);
+    // Tab from Save to Undo, right after it in the room under the bar
+    const save = screen.getByRole('button', { name: 'Save' });
+    act(() => { save.focus(); });
+    await user.tab();
+    const undo = undoInTheEditor();
+    expect(undo).toHaveFocus();
+
+    await user.keyboard('{Meta>}s{/Meta}');
+
+    const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+    await waitFor(() => { expect(within(warning).getByRole('button', { name: 'Continue' })).toHaveFocus(); });
+    // The Notification shows above the warning, out of the room: that Undo is gone
+    expect(undo).not.toBeInTheDocument();
+
+    await close(user, warning);
+
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: 'Storage Limit Reached' })).not.toBeInTheDocument(); });
+    expect(save).toBeInTheDocument();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(save).toHaveFocus();
   });
 });

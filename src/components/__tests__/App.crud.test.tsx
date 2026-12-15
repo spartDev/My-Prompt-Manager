@@ -624,6 +624,80 @@ describe('App prompt workflows', () => {
     setSpy.mockRestore();
   });
 
+  // My-Prompt-Manager-apyz: a floating pill lay over the editor's bar (Cancel, the heading, Save) at 320px
+  describe('the Notification over the editor: in the room the editor makes under its bar', () => {
+    const createFromTheEditor = async (name: string): Promise<HTMLElement> => {
+      vi.mocked(getMockStorageManager().saveCategory).mockImplementation((category: Omit<Category, 'id'>) =>
+        Promise.resolve({ id: name.toLowerCase(), ...category, name: category.name.trim() }));
+      const editor = screen.getByTestId('editor-sheet');
+      await userEvent.click(within(editor).getByRole('button', { name: 'New category' }));
+      await userEvent.type(within(editor).getByRole('textbox', { name: 'New category name' }), `${name}{Enter}`);
+      const notification = await screen.findByTestId('toast');
+      expect(notification).toHaveTextContent('Category created');
+      return notification;
+    };
+
+    it('shows "Category created" under the editor\'s bar, the form below it, and at the top again once the editor has closed', async () => {
+      await renderApp();
+      await userEvent.click(await within(await screen.findByTestId('library-empty')).findByRole('button', { name: /write your first prompt/i }));
+
+      const notification = await createFromTheEditor('Research');
+
+      const room = screen.getByTestId('editor-notification');
+      expect(room).toContainElement(notification);
+      expect(screen.getByTestId('editor-sheet')).toContainElement(room);
+      const bar = within(screen.getByTestId('editor-sheet')).getByRole('banner');
+      expect(bar).not.toContainElement(notification);
+      expect(bar.compareDocumentPosition(room) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(room.compareDocumentPosition(screen.getByLabelText('Title')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // In the flow, as wide as its text, never floating over the bar
+      expect(notification).toHaveClass('relative', 'w-max', 'max-w-full');
+      expect(notification).not.toHaveClass('fixed');
+      expect(screen.getAllByTestId('toast')).toHaveLength(1);
+
+      // Cancel, the chip of Research chosen: Discard changes?, then the editor closes
+      await userEvent.click(within(screen.getByTestId('editor-sheet')).getByRole('button', { name: 'Cancel' }));
+      await userEvent.click(within(await screen.findByRole('dialog', { name: 'Discard changes?' })).getByRole('button', { name: 'Discard' }));
+
+      const atTheTop = screen.getByTestId('toast');
+      expect(atTheTop).toHaveTextContent('Category created');
+      expect(atTheTop).toHaveClass('fixed', 'top-3');
+      expect(screen.queryByTestId('editor-notification')).not.toContainElement(atTheTop);
+    });
+
+    it('takes a Notification shown before the editor opened into its room, and shows it above the storage warning that opens over the editor', async () => {
+      const storageMock = getMockStorageManager();
+      storageMock.getStorageUsage.mockResolvedValue({ used: 5120000, total: 5242880 });
+      storageMock.getPrompts.mockResolvedValue([basePrompt]);
+      const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
+      (getMockPromptManager().createPrompt as any).mockRejectedValue(quotaError);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: vi.fn().mockResolvedValue(undefined) },
+        configurable: true
+      });
+
+      await renderApp();
+      await userEvent.click(await screen.findByRole('button', { name: /copy/i }));
+      expect(await screen.findByTestId('toast')).toHaveClass('fixed');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Add new prompt' }));
+      const moved = within(screen.getByTestId('editor-notification')).getByTestId('toast');
+      expect(moved).toHaveTextContent('Prompt copied');
+      expect(screen.getAllByTestId('toast')).toHaveLength(1);
+
+      await userEvent.type(screen.getByLabelText('Content'), 'Some content');
+      await userEvent.click(within(screen.getByTestId('editor-sheet')).getByRole('button', { name: 'Save' }));
+      const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+
+      // Above the warning, as everywhere: floating, after it in the document, at the same z-50
+      const above = screen.getByTestId('toast');
+      expect(above).toHaveTextContent('Prompt copied');
+      expect(above).toHaveClass('fixed', 'z-50');
+      expect(screen.getByTestId('editor-notification')).not.toContainElement(above);
+      expect(warning.compareDocumentPosition(above) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+  });
+
   it('keeps the Edit form, the typed text and the refusal in the form when a save is refused', async () => {
     const storageMock = getMockStorageManager();
     storageMock.getPrompts.mockResolvedValue([basePrompt]);

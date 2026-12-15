@@ -17,6 +17,7 @@ import CategoryChips from './editor/CategoryChips';
 import LookalikeCallout from './editor/LookalikeCallout';
 import { useShareCodeImport } from './editor/useShareCodeImport';
 import VariableTextarea from './editor/VariableTextarea';
+import NotificationSlot, { NOTIFICATION_SLOT } from './NotificationSlot';
 
 type EditorMode = 'write' | 'import';
 
@@ -41,9 +42,9 @@ const CheckIcon: FC = () => (
 
 /**
  * The one editor for writing a new Prompt, opening a Share code, and editing a Prompt. One header
- * bar (Cancel, the heading, Save), then the title, the Category chips, the text with its Variables
- * highlighted, and the list of those Variables. Cmd/Ctrl+S saves; Escape is Cancel, which asks
- * before discarding changes.
+ * bar (Cancel, the heading, Save), the room of a Notification under it while one shows, then the
+ * title, the Category chips, the text with its Variables highlighted, and the list of those Variables.
+ * Cmd/Ctrl+S saves; Escape is Cancel, which asks before discarding changes.
  */
 const PromptEditor: FC<PromptEditorProps> = ({
   prompt,
@@ -54,7 +55,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
   onSubmit,
   onClose,
   onDelete,
-  onCreateCategory
+  onCreateCategory,
+  notification
 }) => {
   const isEdit = prompt !== undefined;
   const titleId = useId();
@@ -230,9 +232,14 @@ const PromptEditor: FC<PromptEditorProps> = ({
     if (confirming !== null || event.defaultPrevented) { return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      // "This looks familiar" leaves as the save starts, Keep both with it: the keyboard goes with the
-      // press to Save, which says "Saving…" and keeps it, never to the document (My-Prompt-Manager-l5g8)
-      if (event.target instanceof Node && calloutRef.current?.contains(event.target)) {
+      // The keyboard goes with the press to Save, which says "Saving…" and keeps it, never to the document,
+      // when the key comes from a part that the save takes away: "This looks familiar", which leaves as
+      // the save starts, Keep both with it (My-Prompt-Manager-l5g8), and the Notification's room, whose
+      // pill leaves it for the storage warning a refused save opens, Undo with it: the warning gives the
+      // keyboard back to Save as it closes (My-Prompt-Manager-apyz)
+      const fromCallout = event.target instanceof Node && calloutRef.current?.contains(event.target) === true;
+      const fromNotification = event.target instanceof Element && event.target.closest(NOTIFICATION_SLOT) !== null;
+      if (fromCallout || fromNotification) {
         saveRef.current?.focus();
       }
       // Pressing Save submits exactly like a click, through the form's action
@@ -276,52 +283,62 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
   return (
     <div ref={rootRef} className="h-full flex flex-col bg-card">
-      {/* Seamless until the editor scrolls, like every Section header (scroll-edge-top) */}
-      <header className="shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-3 bg-card border-b border-transparent scroll-edge-top">
-        <button
-          type="button"
-          onClick={requestClose}
-          aria-disabled={locked ? true : undefined}
-          aria-keyshortcuts="Escape"
-          className={cn(
-            'justify-self-start h-9 px-3 rounded-full text-sm font-semibold text-accent transition-colors focus-interactive',
-            locked ? 'cursor-wait' : 'hover:bg-muted'
-          )}
-        >
-          Cancel
-        </button>
-        <h1 className="text-base font-extrabold text-primary tracking-tight">
-          {isEdit ? 'Edit prompt' : 'New prompt'}
-        </h1>
-        <button
-          ref={saveRef}
-          type="submit"
-          form={formId}
-          // Import without a Share code that opens stays disabled: that is not a save running
-          disabled={saveBlocked && !locked}
-          aria-disabled={locked ? true : undefined}
-          // A press, Enter in a field (the form's implicit submission clicks Save) and Cmd+S, which
-          // clicks it too, save nothing more while it is busy
-          onClick={(event) => { if (locked) { event.preventDefault(); } }}
-          aria-keyshortcuts="Meta+S Control+S"
-          title={isImport ? 'Import (⌘S)' : 'Save (⌘S)'}
-          className={cn(
-            'justify-self-end h-9 inline-flex items-center gap-1.5 rounded-full text-sm font-bold transition-save focus-primary disabled:cursor-not-allowed',
-            // Busy, it gives 4px a side of its padding to the spinner, as the Category sheet's buttons do:
-            // at 320 px its column is narrower than "Saving…", and the heading moves less to make room
-            saving ? 'px-3' : 'px-4',
-            saved ? 'bg-success-subtle text-success' : 'bg-accent text-on-accent',
-            locked ? 'cursor-wait' : 'hover:bg-accent-hover disabled:opacity-50 active:scale-94'
-          )}
-        >
-          {saved && <CheckIcon />}
-          {/* The spinner of the Loading State, in the label's color and not read out */}
-          {saving && (
-            <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
-          )}
-          {saveLabel}
-        </button>
-      </header>
+      {/* Seamless until the editor scrolls, like every Section header (scroll-edge-top): the line comes
+          under the Notification's room, where the form scrolls away */}
+      <div className="shrink-0 bg-card border-b border-transparent scroll-edge-top">
+        <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-3">
+          <button
+            type="button"
+            onClick={requestClose}
+            aria-disabled={locked ? true : undefined}
+            aria-keyshortcuts="Escape"
+            className={cn(
+              'justify-self-start h-9 px-3 rounded-full text-sm font-semibold text-accent transition-colors focus-interactive',
+              locked ? 'cursor-wait' : 'hover:bg-muted'
+            )}
+          >
+            Cancel
+          </button>
+          <h1 className="text-base font-extrabold text-primary tracking-tight">
+            {isEdit ? 'Edit prompt' : 'New prompt'}
+          </h1>
+          <button
+            ref={saveRef}
+            type="submit"
+            form={formId}
+            // Import without a Share code that opens stays disabled: that is not a save running
+            disabled={saveBlocked && !locked}
+            aria-disabled={locked ? true : undefined}
+            // A press, Enter in a field (the form's implicit submission clicks Save) and Cmd+S, which
+            // clicks it too, save nothing more while it is busy
+            onClick={(event) => { if (locked) { event.preventDefault(); } }}
+            aria-keyshortcuts="Meta+S Control+S"
+            title={isImport ? 'Import (⌘S)' : 'Save (⌘S)'}
+            className={cn(
+              'justify-self-end h-9 inline-flex items-center gap-1.5 rounded-full text-sm font-bold transition-save focus-primary disabled:cursor-not-allowed',
+              // Busy, it gives 4px a side of its padding to the spinner, as the Category sheet's buttons do:
+              // at 320 px its column is narrower than "Saving…", and the heading moves less to make room
+              saving ? 'px-3' : 'px-4',
+              saved ? 'bg-success-subtle text-success' : 'bg-accent text-on-accent',
+              locked ? 'cursor-wait' : 'hover:bg-accent-hover disabled:opacity-50 active:scale-94'
+            )}
+          >
+            {saved && <CheckIcon />}
+            {/* The spinner of the Loading State, in the label's color and not read out */}
+            {saving && (
+              <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+            )}
+            {saveLabel}
+          </button>
+        </header>
+
+        {/* The Notification, under the bar: a floating pill lay over Cancel, the heading and Save at 320px
+            (My-Prompt-Manager-apyz). The bar's 12px above it, 12px under it, 16px from each side at its
+            widest; the form gives way below, and the room stays while the editor does */}
+        {notification !== undefined && (
+          <NotificationSlot testId="editor-notification" className="px-4 pb-3">{notification}</NotificationSlot>
+        )}
+      </div>
 
       {errors?.general && (
         <div role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">

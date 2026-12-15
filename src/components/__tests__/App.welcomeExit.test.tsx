@@ -1188,9 +1188,10 @@ describe('App: leaving the Welcome for a ready Library', () => {
     });
   });
 
-  // My-Prompt-Manager-h1dh, round 1 (Codex on PR #636): in the side panel the exit Notification stands
-  // left of center, off the close button, and so over the editor's Cancel. It leaves as the editor
-  // opens there; any other Notification, and the popup's, stay
+  // My-Prompt-Manager-h1dh, round 1 (Codex on PR #636): in the side panel the exit Notification is about
+  // the Library the user has moved on from, and its 6 s would keep it in the editor long after. It leaves
+  // as the editor opens there; any other Notification, and the popup's, stay, in the room the editor
+  // makes under its bar, off Cancel, the heading and Save (My-Prompt-Manager-apyz)
   describe('the exit Notification as the editor opens', () => {
     /** From the Welcome's last step on `context`, the Packs added: the Library under "9 prompts added" */
     const exitTo = async (context: 'popup' | 'sidepanel'): Promise<void> => {
@@ -1225,15 +1226,15 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
     });
 
-    it('in the popup, which has no close button to keep clear of, the exit Notification stays over the editor', async () => {
+    it('in the popup, the exit Notification stays, in the editor\'s room under its bar', async () => {
       await exitTo('popup');
 
       await openNewPrompt();
 
-      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(within(screen.getByTestId('editor-notification')).getByTestId('toast')).toHaveTextContent(ADDED);
     });
 
-    it('in the side panel, any other Notification stays as the editor opens', async () => {
+    it('in the side panel, any other Notification stays as the editor opens, in its room under the bar', async () => {
       await exitTo('sidepanel');
       const card = screen.getAllByTestId('prompt-card')[0];
       const title = within(card).getByRole('heading').textContent ?? '';
@@ -1242,7 +1243,7 @@ describe('App: leaving the Welcome for a ready Library', () => {
 
       await openNewPrompt();
 
-      expect(screen.getByTestId('toast')).toHaveTextContent('Prompt copied');
+      expect(within(screen.getByTestId('editor-notification')).getByTestId('toast')).toHaveTextContent('Prompt copied');
     });
   });
 });
