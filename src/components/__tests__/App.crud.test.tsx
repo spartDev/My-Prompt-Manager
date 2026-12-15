@@ -185,9 +185,10 @@ describe('App prompt workflows', () => {
     await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
     await user.click(await screen.findByRole('button', { name: /^delete$/i }));
 
-    // The deletion is being written
+    // The deletion is being written: the Prompts left stay listed, not the loading state (My-Prompt-Manager-21d9)
     expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id);
-    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
     // The editor leaves over 250 ms, its own Category radios with it: the Library filter's pill
     const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
     const work = within(libraryFilter()).getByRole('radio', { name: 'Work' });
@@ -225,9 +226,10 @@ describe('App prompt workflows', () => {
 
     await user.click(within(notification).getByRole('button', { name: 'Undo' }));
 
-    // The Undo is being written
+    // The Undo is being written: the cards stay, not the loading state (My-Prompt-Manager-21d9)
     expect(storageMock.restoreCategory).toHaveBeenCalledWith(deleted);
-    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Edit ${basePrompt.title}` })).toBeInTheDocument();
     const pinned = screen.getByRole('radio', { name: 'Pinned' });
     expect(pinned).toBeEnabled();
     await user.click(pinned);

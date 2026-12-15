@@ -18,6 +18,11 @@ export interface LibraryFilterBarProps {
   /** Move focus to the active pill (arriving from Review in Analytics), then call onFocusActiveDone */
   focusActive?: boolean;
   onFocusActiveDone?: () => void;
+  /**
+   * The id of the list the filter filters, the cards: when a change takes away the card whose control has
+   * the keyboard, the active pill takes it, as when a pill of the row leaves with it
+   */
+  listId?: string;
 }
 
 interface FilterOption {
@@ -65,7 +70,8 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
   activeFilter,
   onChange,
   focusActive = false,
-  onFocusActiveDone
+  onFocusActiveDone,
+  listId
 }) => {
   const rowRef = useRef<HTMLDivElement>(null);
   const rowId = useId();
@@ -133,12 +139,18 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
   // Category with no Prompt, as the Undo of a deleted Category's, which takes its Prompts back out of the
   // Default Category (My-Prompt-Manager-y1k1). The active pill then takes the keyboard, All once the
   // filter is back on it, in the commit that removes the one that had it, so it is never on the document
-  // (My-Prompt-Manager-xhtx). Whether the keyboard is in the row is read while rendering, before the
-  // commit removes anything, through the row's id as a ref is not read while rendering; with the keyboard
-  // elsewhere, or on no element, nothing moves
-  const keyboardInRow = document.getElementById(rowId)?.contains(document.activeElement) ?? false;
+  // (My-Prompt-Manager-xhtx). So does a card's control with the keyboard that leaves the list the filter
+  // filters (listId) with its card: a read that lands takes the card out of the active filter, as the Undo
+  // of a deleted Category's, the Library on Uncategorized, after the editor's way back gave the card's Edit
+  // the keyboard (My-Prompt-Manager-21d9); the active pill is where that way back goes when the card has
+  // already left (My-Prompt-Manager-dfai). Whether the keyboard is in the row or the list is read while
+  // rendering, before the commit removes anything, through their ids as a ref is not read while rendering;
+  // with the keyboard elsewhere, or on no element, nothing moves
+  const keyboardInRowOrList = [rowId, listId].some(
+    id => id !== undefined && (document.getElementById(id)?.contains(document.activeElement) ?? false)
+  );
   useLayoutEffect(() => {
-    if (keyboardInRow && !keyboardOnAnElement() && activeIndex >= 0) {
+    if (keyboardInRowOrList && !keyboardOnAnElement() && activeIndex >= 0) {
       pills.current[activeIndex]?.focus();
     }
   });

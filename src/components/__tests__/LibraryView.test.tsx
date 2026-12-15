@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ALL_PROMPTS } from '../../services/libraryFilter';
 import { triggerChromeStorageChange } from '../../test/mocks';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { Category, LibraryFilter, Prompt } from '../../types';
 import type { UseSearchWithDebounceReturn } from '../../types/hooks';
 import LibraryView from '../LibraryView';
@@ -299,10 +300,141 @@ describe('LibraryView', () => {
   });
 
   describe('Loading state', () => {
-    it('shows loading spinner when loading', () => {
-      render(<LibraryView {...defaultProps} loading={true} />);
-      expect(screen.getByRole('status')).toBeInTheDocument();
-      expect(screen.getByText(/loading your prompts/i)).toBeInTheDocument();
+    // My-Prompt-Manager-21d9: only while there is no Prompt to show, as before the first read lands
+    it('shows the loading state while a read runs and the Library has no Prompt to show', () => {
+      render(<LibraryView {...defaultProps} prompts={[]} searchWithDebounce={createMockSearchWithDebounce([])} loading={true} />);
+      expect(screen.getByRole('status')).toHaveTextContent(/loading your prompts/i);
+      expect(screen.queryByTestId('prompt-card')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('search-status')).not.toBeInTheDocument();
+    });
+
+    // My-Prompt-Manager-21d9: the loading state replaced the cards at every read and write of the Library,
+    // and a card's control that had the keyboard left it on the document
+    describe('a read or a write of a Library that has Prompts (My-Prompt-Manager-21d9)', () => {
+      const library: Prompt[] = [
+        { id: 'prompt-1', title: 'Draft email', content: 'Dear team', category: 'Work', createdAt: 1, updatedAt: 1 },
+        { id: 'prompt-2', title: 'Summarize', content: 'In short', category: 'Uncategorized', createdAt: 2, updatedAt: 2 }
+      ];
+      /** What the read brings back: the same Prompts, new objects, one of them changed elsewhere */
+      const read: Prompt[] = library.map(prompt => ({ ...prompt, content: `${prompt.content} again`, updatedAt: prompt.updatedAt + 10 }));
+      const libraryAt = (prompts: Prompt[], loading: boolean) => (
+        <LibraryView {...defaultProps} prompts={prompts} searchWithDebounce={createMockSearchWithDebounce(prompts)} loading={loading} />
+      );
+
+      it.each([
+        { control: 'Edit Summarize' },
+        { control: 'Pin Summarize' },
+        { control: 'Copy content of Summarize to clipboard' },
+        { control: 'Share Summarize' }
+      ] as const)('the cards stay while it runs, and $control keeps the keyboard at every commit, never on the document', ({ control }) => {
+        const keyboard = keyboardAtCommits();
+        const { rerender } = render(keyboard.wrap(libraryAt(library, false)));
+        const button = screen.getByRole('button', { name: control });
+        act(() => { button.focus(); });
+        keyboard.start();
+
+        rerender(keyboard.wrap(libraryAt(library, true)));
+
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(button).toHaveFocus();
+        expect(screen.queryByText(/loading your prompts/i)).not.toBeInTheDocument();
+        expect(screen.getAllByTestId('prompt-card')).toHaveLength(2);
+        // The count and the search's status stay with the cards they speak of
+        expect(screen.getByText('2 prompts')).toBeInTheDocument();
+        expect(screen.getByTestId('search-status')).toBeInTheDocument();
+
+        rerender(keyboard.wrap(libraryAt(read, false)));
+
+        expect(button.isConnected).toBe(true);
+        expect(button).toHaveFocus();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      // What the read brings can take the card whose control has the keyboard out of the active Library
+      // filter, as the Undo of a deleted Category's read takes its Prompts back out of Uncategorized: the
+      // control leaves with its card, and the active pill takes the keyboard in the commit that removes it.
+      // Under All every Prompt is listed: a card leaves it only with its Prompt, deleted from another
+      // surface, which with the active Category's last Prompt brings the filter back on All
+      const notes: Prompt = { id: 'prompt-3', title: 'Notes', content: 'To keep', category: 'Uncategorized', createdAt: 3, updatedAt: 3 };
+      it.each([
+        {
+          read: 'moves Summarize to Work',
+          pill: 'Uncategorized',
+          before: [...library, notes],
+          after: [library[0], { ...library[1], category: 'Work', updatedAt: 12 }, notes]
+        },
+        {
+          // The last Prompt of Uncategorized, deleted from another surface
+          read: 'finds Summarize deleted',
+          pill: 'All',
+          before: library,
+          after: [library[0]]
+        }
+      ])('a read that $read, the Library on Uncategorized and Summarize\'s Pin with the keyboard: the $pill pill, the active one once the read lands, takes the keyboard in the commit that removes the Pin, never on the document', ({ pill, before, after }) => {
+        const uncategorizedAt = (prompts: Prompt[]) => (
+          <LibraryView
+            {...defaultProps}
+            prompts={prompts}
+            searchWithDebounce={createMockSearchWithDebounce(prompts)}
+            libraryFilter={{ kind: 'category', categoryId: 'default' }}
+            loading={false}
+          />
+        );
+        const keyboard = keyboardAtCommits();
+        const { rerender } = render(keyboard.wrap(uncategorizedAt(before)));
+        const pin = screen.getByRole('button', { name: 'Pin Summarize' });
+        act(() => { pin.focus(); });
+        keyboard.start();
+
+        rerender(keyboard.wrap(uncategorizedAt(after)));
+
+        expect(pin).not.toBeInTheDocument();
+        const filter = screen.getByRole('radiogroup', { name: 'Library filter' });
+        expect(within(filter).getByRole('radio', { name: pill })).toHaveFocus();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      // The same for any change that takes the card away: the Prompt unpinned from its card under Pinned
+      it('Summarize unpinned from its card, the Library on Pinned: the Pinned pill takes the keyboard in the commit that removes the card, never on the document', () => {
+        const pinned: Prompt[] = library.map(prompt => ({ ...prompt, pinned: true }));
+        const pinnedAt = (prompts: Prompt[]) => (
+          <LibraryView
+            {...defaultProps}
+            prompts={prompts}
+            searchWithDebounce={createMockSearchWithDebounce(prompts)}
+            libraryFilter={{ kind: 'pinned' }}
+            loading={false}
+          />
+        );
+        const keyboard = keyboardAtCommits();
+        const { rerender } = render(keyboard.wrap(pinnedAt(pinned)));
+        const unpin = screen.getByRole('button', { name: 'Unpin Summarize' });
+        act(() => { unpin.focus(); });
+        keyboard.start();
+
+        rerender(keyboard.wrap(pinnedAt(pinned.map(prompt => (prompt.id === 'prompt-2' ? { ...prompt, pinned: false } : prompt)))));
+
+        expect(unpin).not.toBeInTheDocument();
+        expect(within(screen.getByRole('radiogroup', { name: 'Library filter' })).getByRole('radio', { name: 'Pinned' })).toHaveFocus();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('a read that takes a card out of the list while the keyboard is outside the cards moves nothing', () => {
+        const keyboard = keyboardAtCommits();
+        const { rerender } = render(keyboard.wrap(libraryAt(library, false)));
+        const search = screen.getByRole('searchbox');
+        act(() => { search.focus(); });
+        keyboard.start();
+
+        rerender(keyboard.wrap(libraryAt(library.slice(0, 1), false)));
+
+        expect(screen.queryByRole('button', { name: 'Pin Summarize' })).not.toBeInTheDocument();
+        expect(search).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+      });
     });
 
     // My-Prompt-Manager-xhtx: the Library filter was disabled while the Library was read or written, so
