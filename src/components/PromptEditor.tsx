@@ -221,7 +221,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
   // The Category the Prompt edited is stored in, as the chip last followed it. A read that moves the Prompt
   // (the Undo of its deleted Category, landing while the editor is open) moves the chip with it unless the
   // user picked one: the chip shows where Save puts the Prompt, and Save does not undo that Undo
-  // (My-Prompt-Manager-nvfi). Not while the save runs or Saved shows: the chip stays the Category written
+  // (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write, before its read
+  // lands, which writes the chip as it was (My-Prompt-Manager-s4jk). Not while the save runs or Saved
+  // shows: the chip stays the Category written
   const [followedCategory, setFollowedCategory] = useState(prompt?.category);
   if (prompt !== undefined && prompt.category !== followedCategory && !locked) {
     setFollowedCategory(prompt.category);

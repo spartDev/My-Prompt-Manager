@@ -346,6 +346,10 @@ describe('PromptEditor - the Prompt edited moved to another Category by a read',
 
     rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
     expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    // A second read: React replays the press's own setCategory('Work') after the first move, so only this
+    // one tells a pick from a press that changed nothing
+    rerender(<PromptEditor {...props} prompt={{ ...prompt, category: 'Uncategorized' }} />);
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
 
     await userEvent.keyboard('{ArrowLeft}');
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');

@@ -76,6 +76,9 @@ const holdTheNextRestore = (): { release: () => Promise<void> } => {
 
 const editorSheet = (): HTMLElement => screen.getByTestId('editor-sheet');
 
+/** The editor's "Edited" line, as it reads for a Prompt last edited at `time` */
+const editedLine = (time: number): string => `Edited ${new Date(time).toLocaleDateString(undefined, { dateStyle: 'medium' })}`;
+
 /** A chip of the editor's Category radio group */
 const chip = (name: string): HTMLElement =>
   within(within(editorSheet()).getByRole('radiogroup', { name: 'Category' })).getByRole('radio', { name });
@@ -155,6 +158,8 @@ describe('App: the editor on a Prompt whose deleted Category the Undo brings bac
 
         // Soft, so a chip left behind still shows where Save puts the Prompt
         expect.soft(chosenChip(), 'the chip chosen once the restore has landed').toBe('Work');
+        // The restore gives Draft email back its time from before the deletion, which the editor shows too
+        expect.soft(within(editorSheet()).getByText(/^Edited /).textContent, 'the "Edited" line once the restore has landed').toBe(editedLine(DRAFT_EMAIL.updatedAt));
         await typeAndSave(user);
         expect(await storedCategoryOf(DRAFT_EMAIL)).toBe('Work');
       });
