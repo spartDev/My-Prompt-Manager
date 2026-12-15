@@ -27,7 +27,8 @@
  *   from the keyboard, its card's node moves from first to last (an in-page MutationObserver sees it leave
  *   and come back); its Pin keeps the keyboard, :focus-visible, and no pill takes it (a focusin listener on
  *   the Library filter). React gives the keyboard back to the moved control before the layout effects run,
- *   so the handoff above, which acts only on a keyboard on no element, moves nothing.
+ *   so the handoff above, which acts only on a keyboard on no element, moves nothing. The list then scrolls
+ *   until the Pin is in view (My-Prompt-Manager-5pz8, its own spec card-moved-keyboard-in-view.spec.ts).
  *
  * The probe of tests/e2e/utils/keyboardProbe.ts, started before the press that lets the write go (AC1, the
  * Copy taken out) or Undo (AC2, the Edit taken out), never finds the keyboard on the document.
@@ -38,7 +39,7 @@
  * (the same Copy with it, Work's pill back), way-back-<surface>-<theme>.png (Summarize's Edit with the
  * keyboard after the editor has closed), card-left-copy-<surface>-<theme>.png and
  * card-left-edit-<surface>-<theme>.png (Uncategorized's pill with the keyboard once Draft email's card has
- * left its list), and card-moved-<surface>-<theme>.png (Alpha's Pin with the keyboard, its card last).
+ * left its list), and card-moved-<surface>-<theme>.png (Alpha's Pin with the keyboard, its card last, in view).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -396,9 +397,27 @@ test.describe('The Library\'s cards while a read or a write of the Library runs 
         expect(await isFocusVisible(pin)).toBe(true);
         expect(noted?.pillsFocused).toEqual([]);
         await expectNeverOnTheDocument(page, `Alpha's Pin, its card moved from first to last (${surface.name}, ${theme})`);
-        // React gives the moved Pin the keyboard back but keeps the list's scroll, which can leave it below
-        // the fold: scrolled to, without moving the keyboard, for the screenshot
-        await pin.scrollIntoViewIfNeeded();
+        // React gives the moved Pin the keyboard back but keeps the list's scroll; the Library then scrolls
+        // the list until the Pin is in view (My-Prompt-Manager-5pz8), with no scroll of the test's own
+        await expect.poll(() => pin.evaluate((element) => {
+          const list = element.closest('[data-scroll-container]');
+          if (list === null) { return false; }
+          const box = element.getBoundingClientRect();
+          const view = list.getBoundingClientRect();
+          return box.top >= view.top && box.bottom <= view.bottom;
+        })).toBe(true);
+        // The smooth scroll ended, the list at rest five frames, for the screenshot
+        await pin.evaluate((element) => new Promise<void>((resolve) => {
+          const list = element.closest('[data-scroll-container]');
+          let last = list?.scrollTop;
+          let still = 0;
+          const frame = (): void => {
+            still = list?.scrollTop === last ? still + 1 : 0;
+            last = list?.scrollTop;
+            if (still >= 5) { resolve(); } else { requestAnimationFrame(frame); }
+          };
+          requestAnimationFrame(frame);
+        }));
         await expect(pin).toBeFocused();
         await shoot(page, `card-moved-${surface.name}-${theme}.png`);
       });
