@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DEFAULT_SETTINGS } from '../constants';
 import {
@@ -57,7 +57,20 @@ const LibraryView: FC<LibraryViewProps> = ({
     onLibraryFilterFocused?.();
   }, [onLibraryFilterFocused]);
 
-  // With no Prompt there is nothing to search, filter or list: the empty state takes the whole Section
+  // The loading state shows only while a read or write runs and the Library has no Prompt to show: before
+  // its first read lands, while an empty Library is read again, and while the deletion of its last Prompt
+  // is written. A read or write of a Library that has Prompts runs behind its cards, which stay mounted, the
+  // same elements, until what it brings shows in the commit it lands in: a card's control keeps the
+  // keyboard while it runs, and the editor's opener noted on a card is still there as the editor closes
+  // (My-Prompt-Manager-21d9). What it brings can take a card out of the list, its control with the keyboard
+  // with it: the active Library filter's pill then takes the keyboard (LibraryFilterBar's listId). No
+  // Category at all is the Categories not read yet, as a read always gives the Default Category
+  // (isCategoriesEmpty): the first cards wait for their Categories, and their pills
+  const loadingShown = loading && (prompts.length === 0 || categories.length === 0);
+  const cardsId = useId();
+
+  // With no Prompt there is nothing to search, filter or list: the empty state takes the whole Section.
+  // Not while a read or write runs: what it brings decides
   const libraryEmpty = !loading && isLibraryEmpty(prompts);
 
   // The search and the Library filter go out of sight with the last Prompt, so they go back to
@@ -212,7 +225,8 @@ const LibraryView: FC<LibraryViewProps> = ({
       <ViewHeader
         icon="logo"
         title="My Prompt Manager"
-        subtitle={loading ? undefined : countLabel}
+        // The count of the cards shown, which stay while a read runs
+        subtitle={loadingShown ? undefined : countLabel}
         // While a search runs, the number of results is the one announcement (the status below)
         subtitleLive={!isSearchActive}
         context={context}
@@ -247,6 +261,7 @@ const LibraryView: FC<LibraryViewProps> = ({
             onChange={onLibraryFilterChange}
             focusActive={focusLibraryFilter === true || focusAll}
             onFocusActiveDone={handleFilterFocused}
+            listId={cardsId}
           />
         </div>
         )}
@@ -256,12 +271,12 @@ const LibraryView: FC<LibraryViewProps> = ({
       <main className="flex-1 overflow-auto custom-scrollbar" data-scroll-container aria-label="My Prompt Manager content">
         {/* The one announcement of a search: the number found. It is in the document before any search,
             empty, since a screen reader says what changes in a status it already knows */}
-        {!loading && (
+        {!loadingShown && (
           <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="search-status">
             {isSearchActive ? resultsLabel : ''}
           </p>
         )}
-        {loading ? (
+        {loadingShown ? (
           <div className="flex flex-col items-center justify-center h-full space-y-4" role="status" aria-live="polite">
             <div className="w-8 h-8 border-4 border-current/30 border-t-current text-accent rounded-full animate-spin" aria-hidden="true"></div>
             <div className="text-secondary font-medium">Loading your prompts...</div>
@@ -336,6 +351,7 @@ const LibraryView: FC<LibraryViewProps> = ({
               </div>
             ) : (
               <div
+                id={cardsId}
                 className={cn('grid grid-cols-1 gap-3 px-4 pb-3', !isSearchActive && 'pt-3')}
                 role="list"
                 aria-label={`${String(resultCount)} prompt${resultCount !== 1 ? 's' : ''} found`}

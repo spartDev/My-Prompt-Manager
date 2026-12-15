@@ -34,8 +34,9 @@
  * - Undo pressed while the editor saves (My-Prompt-Manager-b9y9), the write of the Prompts held from an
  *   init script, Undo reached by Tab from Save: Save, "Saving…", the editor's control that had the
  *   keyboard before Undo, aria-disabled while the save runs, takes it back; the write let go, the editor
- *   closes and its way back takes the keyboard (Edit, which opened it, or All once the Undo's reads have
- *   replaced the cards); the write refused, the failure shows and Save keeps it.
+ *   closes and its way back gives the keyboard to Edit, which opened it: the Undo's write and read run
+ *   behind the cards, which stay (My-Prompt-Manager-21d9); the write refused, the failure shows and Save
+ *   keeps it.
  *
  * In each, an in-page probe (tests/e2e/utils/keyboardProbe.ts) reads document.activeElement at every
  * frame and every change of the document from the press of Undo, and never finds it on the document.
@@ -606,17 +607,17 @@ test.describe('Undo pressed while the editor saves: the keyboard (My-Prompt-Mana
           await expectNeverOnTheDocument(page, `the editor's control before Undo, the save refused (${theme})`);
         } else {
           // Saved, then the editor closes, Work back. Its way back (My-Prompt-Manager-dfai): Edit, which opened
-          // it, if still there; the Undo's reads, let go with the save's write, show the Library's loading
-          // state in place of the cards, so its Edit is a new element by then, and the active Library
-          // filter's pill, All, takes the keyboard
+          // it. The Undo's write and read, let go with the save's write, run behind the cards, which stay the
+          // same elements (My-Prompt-Manager-21d9); before, they showed the Library's loading state in place
+          // of the cards, its Edit was a new element by then, and All took the keyboard
           await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
           await expect.poll(async () => (await storage.getCategories()).map((category) => category.name)).toContain('Work');
           await expect(page.getByRole('radiogroup', { name: 'Library filter' }).getByRole('radio', { name: 'Work' })).toBeVisible();
           await expect.poll(async () => (await storage.getPrompts()).find((prompt) => prompt.id === 'summarize')?.content).toContain(' more');
-          const openerStays = (await page.locator('[data-opener]').count()) > 0;
-          test.info().annotations.push({ type: 'way back', description: openerStays ? 'Edit, its opener' : 'All, the opener replaced by the Undo\'s reads' });
-          const wayBack = openerStays ? page.locator('[data-opener]') : page.getByRole('radiogroup', { name: 'Library filter' }).getByRole('radio', { name: 'All' });
+          const wayBack = page.locator('[data-opener]');
+          await expect(wayBack).toHaveCount(1);
           await expect(wayBack).toBeFocused();
+          expect(await isFocusVisible(wayBack)).toBe(true);
           await expectNeverOnTheDocument(page, `the editor's control before Undo, then the editor's way back (${theme})`);
         }
       });
