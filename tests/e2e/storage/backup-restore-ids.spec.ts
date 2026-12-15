@@ -10,10 +10,14 @@
  *   U+FFFD in its place, so the next restore of the same Backup did not find the Prompt by its id and added
  *   it a second time, under the same stored id; a Category renamed in between was not found by its id
  *   either, and came back beside itself. The restore now matches the id as Chrome stores it.
+ * - A Category name that holds a lone surrogate, which Admission keeps (My-Prompt-Manager-imoy waits on that
+ *   rule): Chrome stores it with U+FFFD in its place too, so the restore did not find the Category its Prompt
+ *   names, and made a second one of the same stored name, with no color, at each restore. The restore now
+ *   matches the name as Chrome stores it.
  *
  * The Backup is read from a file, as Import reads it: JSON escapes each lone surrogate (`\ud800`), and
- * parsing the file gives it back. The stored ids are read as JSON inside the page, where a lone surrogate
- * stays escaped, so its way back to the test cannot change it.
+ * parsing the file gives it back. The stored ids and names are read as JSON inside the page, where a lone
+ * surrogate stays escaped, so their way back to the test cannot change them.
  *
  * Popup 400 x 500, light and dark. Screenshots in BACKUP_RESTORE_IDS_SCREENSHOTS
  * (test-results/backup-restore-ids when unset): <case>-<theme>.png.
@@ -52,12 +56,15 @@ const restore = async (page: Page, backup: unknown): Promise<void> => {
   await expect(notification).toHaveCount(0);
 };
 
-/** The ids stored under `key`, each as JSON written inside the page: a lone surrogate stays `\ud800` */
-const storedIds = (page: Page, key: 'prompts' | 'categories'): Promise<string[]> =>
-  page.evaluate(async (storageKey) => {
-    const stored = (await chrome.storage.local.get(storageKey))[storageKey] as { id: unknown }[];
-    return stored.map((entry) => JSON.stringify(entry.id));
-  }, key);
+/** A field of each entry stored under `key`, as JSON written inside the page: a lone surrogate stays `\ud800` */
+const storedField = (page: Page, key: 'prompts' | 'categories', field: 'id' | 'name' | 'category'): Promise<string[]> =>
+  page.evaluate(async ([storageKey, entryField]) => {
+    const stored = (await chrome.storage.local.get(storageKey))[storageKey] as Record<string, unknown>[];
+    return stored.map((entry) => JSON.stringify(entry[entryField]));
+  }, [key, field] as const);
+
+/** The ids stored under `key`, each as JSON written inside the page */
+const storedIds = (page: Page, key: 'prompts' | 'categories'): Promise<string[]> => storedField(page, key, 'id');
 
 const shoot = async (page: Page, name: string): Promise<void> => {
   await page.mouse.move(1, 1);
@@ -187,6 +194,32 @@ test.describe('Backup restore: the ids of its Prompts and Categories', () => {
       await openCategories(page, 'Work');
       await expect(page.getByTestId('category-row')).toHaveCount(2);
       await shoot(page, `lone-surrogate-renamed-then-restored-${theme}`);
+    });
+
+    test(`a Category whose name holds a lone surrogate, with its Prompt, restored into an empty Library and again: one Category, with its color, holding the Prompt (${theme})`, async ({ page, storage, extensionId }) => {
+      const backup = {
+        version: '1.0',
+        prompts: [createPromptSeed({ id: 'weekly', title: 'Weekly report', category: 'Work\uD800' })],
+        categories: [createCategorySeed({ id: 'w', name: 'Work\uD800', color: PINK })]
+      };
+      const expectOneCategory = async (): Promise<void> => {
+        expect(await storedIds(page, 'categories')).toEqual([JSON.stringify('default-category'), JSON.stringify('w')]);
+        expect(await storedField(page, 'categories', 'name')).toEqual([JSON.stringify(DEFAULT_CATEGORY), JSON.stringify('Work\uFFFD')]);
+        expect((await storage.getCategories()).map((category) => category.color)).toEqual([undefined, PINK]);
+        expect(await storedField(page, 'prompts', 'category')).toEqual([JSON.stringify('Work\uFFFD')]);
+      };
+      await seedLibrary(storage, { settings: { theme } });
+      await openSettings(page, extensionId, theme);
+
+      await restore(page, backup);
+      await expectOneCategory();
+
+      await restore(page, backup);
+      await expectOneCategory();
+
+      await openCategories(page, 'Work\uFFFD');
+      await expect(page.getByTestId('category-row')).toHaveCount(2);
+      await shoot(page, `lone-surrogate-name-restored-twice-${theme}`);
     });
   }
 });

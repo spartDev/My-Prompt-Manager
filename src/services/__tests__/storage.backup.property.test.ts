@@ -20,7 +20,20 @@ import { categoriesToRestore, StorageManager } from '../storage';
  * into an empty one gives back the same Prompts, field for field, and the same Categories, and the
  * text of any Backup is admitted on restore (Hidden characters removed, labels trimmed, content
  * Verbatim), each Prompt in a Category the Library has, no two named the same ignoring case.
+ *
+ * Chrome stores each lone surrogate as U+FFFD (tests/e2e/storage/backup-restore-ids.spec.ts), and a restore
+ * matches Category names in that form (My-Prompt-Manager-86zn): two names that differ only by a lone
+ * surrogate are one Category. The storage fake keeps a lone surrogate as given, so these properties
+ * compare names as Chrome stores them (asChromeStoresIt).
  */
+
+const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
+
+/** Text as Chrome stores it, the model written apart from asStored: UTF-8 writes a lone surrogate as U+FFFD */
+const asChromeStoresIt = (text: string): string => utf8.decoder.decode(utf8.encoder.encode(text));
+
+/** A Category name as a restore matches it: as Chrome stores it, ignoring case */
+const nameKey = (name: string): string => asChromeStoresIt(name).toLowerCase();
 
 /**
  * The Backup file, as Settings' Export writes it (DataStorageSection, handleExport): the Library's
@@ -92,11 +105,14 @@ const libraryPromptText = pastedPromptText
 
 const PROMPT_FIELDS = ['title', 'content', 'category'] as const;
 
-/** A Library as the extension holds it: admitted text, Category names unique ignoring case, every Prompt in one of them */
+/**
+ * A Library as the extension holds it: admitted text, Category names unique ignoring case as Chrome stores
+ * them, every Prompt in one of them
+ */
 const library = fc
   .record({
     categories: fc.uniqueArray(fc.record({ name: libraryCategoryName, color: fc.option(color, { nil: undefined }) }), {
-      selector: (category) => category.name.toLowerCase(),
+      selector: (category) => nameKey(category.name),
       maxLength: 5
     }),
     prompts: fc.array(
@@ -221,14 +237,14 @@ describe('Backups, for any Library and any Backup', () => {
         const prompts = await storageManager.getPrompts();
         const categoryNames = (await storageManager.getCategories()).map((category) => category.name);
 
-        // No two Categories named the same ignoring case
-        expect(new Set(categoryNames.map((name) => name.toLowerCase())).size).toBe(categoryNames.length);
+        // No two Categories named the same ignoring case, as Chrome stores them
+        expect(new Set(categoryNames.map(nameKey)).size).toBe(categoryNames.length);
 
-        // Each Category of the Backup that Admission must admit is in the Library, ignoring case; one it
-        // must refuse is not (no route admits a name that is empty or over the limit)
-        const storedNames = categoryNames.map((stored) => stored.toLowerCase());
+        // Each Category of the Backup that Admission must admit is in the Library, ignoring case, as Chrome
+        // stores it; one it must refuse is not (no route admits a name that is empty or over the limit)
+        const storedNames = categoryNames.map(nameKey);
         for (const category of pasted.categories) {
-          const name = admittedText('category', category.name).toLowerCase();
+          const name = nameKey(admittedText('category', category.name));
           if (refusalOf('category', category.name) === undefined) {
             expect(storedNames).toContain(name);
           } else {
@@ -248,9 +264,9 @@ describe('Backups, for any Library and any Backup', () => {
           expect(restored.imported).toContain(prompt.id);
           expect(stored?.title).toBe(admittedText('title', prompt.title));
           expect(stored?.content).toBe(admittedText('content', prompt.content));
-          // In the Category of that name, as the Library spells it, ignoring case
-          expect(stored?.category.toLowerCase()).toBe(admittedText('category', prompt.category).toLowerCase());
-          expect(categoryNames).toContain(stored?.category);
+          // In the Category of that name, as the Library spells it, ignoring case, as Chrome stores it
+          expect(nameKey(stored?.category ?? '')).toBe(nameKey(admittedText('category', prompt.category)));
+          expect(categoryNames.map(asChromeStoresIt)).toContain(asChromeStoresIt(stored?.category ?? ''));
         }
       }),
       runs(100)
