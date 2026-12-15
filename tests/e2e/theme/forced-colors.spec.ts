@@ -427,24 +427,23 @@ const expectEdgesOn = async (page: Page, screen: string, surface: Surface, theme
  * while it is read: Saved, 620 ms before the editor closes, and a Notification, 6 s for the Undo of a
  * deleted Category. pauseAt jumps to a time to come, and fires what falls due before it: 50 ms past
  * the page's now, which runs on meanwhile, so the jump takes little of a Notification's time. On a
- * machine so slow that this time is past when pauseAt runs, it throws: again from the page's new now,
- * with a longer lead
+ * machine so slow that this time is past when pauseAt runs, it throws, having stopped the clock first:
+ * the page's now stands still from then, so a second try from it cannot be past, whatever its lead of
+ * 0 or more. It takes 200 ms, a margin should a later Playwright check for the past before it stops
+ * the clock
  */
 const stopTimers = async (page: Page): Promise<void> => {
-  let past: unknown;
-  for (const lead of [50, 200, 800]) {
-    const now = await page.evaluate(() => Date.now());
-    try {
-      await page.clock.pauseAt(now + lead);
-      return;
-    } catch (error) {
-      if (!String(error).includes('Cannot fast-forward to the past')) {
-        throw error;
-      }
-      past = error;
+  const pauseAfter = async (lead: number): Promise<void> => {
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + lead);
+  };
+  try {
+    await pauseAfter(50);
+  } catch (error) {
+    if (!String(error).includes('Cannot fast-forward to the past')) {
+      throw error;
     }
+    await pauseAfter(200);
   }
-  throw past;
 };
 
 test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-uqdb)', () => {
