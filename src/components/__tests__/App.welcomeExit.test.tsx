@@ -4,7 +4,8 @@
  * (scenario 2); or no Pack, the Library, then the editor on a new Prompt (scenario 3); a refused
  * add keeping the Welcome at its last step, its failure Notification staying with Try again
  * (My-Prompt-Manager-ojz.20) until a Pack is toggled, and its Try again refused again keeping the
- * keyboard (My-Prompt-Manager-5lf); never What's new right after the Welcome out of Debug
+ * keyboard (My-Prompt-Manager-5lf), which the primary button holds while the add runs, as after Escape
+ * on Try again (My-Prompt-Manager-o9ro); never What's new right after the Welcome out of Debug
  * mode. StorageManager is the real one over the test storage, so the Prompts listed are the ones
  * stored.
  */
@@ -653,6 +654,144 @@ describe('App: leaving the Welcome for a ready Library', () => {
       await waitFor(() => { expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus(); });
       expect(document.activeElement).not.toBe(document.body);
       expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+    });
+
+    // My-Prompt-Manager-o9ro: Try again leaves with its Notification, pressed or closed by Escape. The
+    // primary button, the same add with the same Packs, takes the keyboard before it leaves, so it is
+    // never on the document; a Try again refused again then takes it back from there (5lf)
+    describe('the keyboard as Try again leaves, pressed or closed by Escape (My-Prompt-Manager-o9ro)', () => {
+      const quotaError = (): Error => Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' });
+
+      /** The first add refused from the primary button: the failure Notification, its Try again with the keyboard */
+      const tryAgainWithTheKeyboard = async (): Promise<HTMLElement> => {
+        refuseOnce();
+        fireEvent.click(primary());
+        const tryAgain = within(await screen.findByRole('alert')).getByRole('button', { name: 'Try again' });
+        act(() => { tryAgain.focus(); });
+        return tryAgain;
+      };
+
+      /** The next add waits until the test settles it: refused, or done as the real one does */
+      const holdTheNextAdd = (): { refuse: () => void; release: () => void } => {
+        const addPacks = vi.mocked(getMockStorageManager().addPacks);
+        const add = addPacks.getMockImplementation() as typeof addPacks;
+        let settle: (refused: boolean) => void = () => undefined;
+        const decided = new Promise<boolean>((resolve) => { settle = resolve; });
+        addPacks.mockImplementationOnce(async (packs) => {
+          if (await decided) {
+            throw quotaError();
+          }
+          return add(packs);
+        });
+        return { refuse: () => { settle(true); }, release: () => { settle(false); } };
+      };
+
+      it('Enter on Try again, refused again: the primary button has the keyboard while the add runs, then the new Try again, never the document at a commit', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, keyboard.wrap);
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+
+        await user.keyboard('{Enter}');
+
+        // The Notification gone, the add running
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(primary()).toHaveFocus();
+        act(() => { next.refuse(); });
+        const again = await screen.findByRole('alert');
+        await waitFor(() => { expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus(); });
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('Enter on Try again, the add done: the primary button has the keyboard while the add runs, then the first card\'s Copy as the cards show, never the document at a commit', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, keyboard.wrap);
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+
+        await user.keyboard('{Enter}');
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(primary()).toHaveFocus();
+        act(() => { next.release(); });
+        const cards = await screen.findAllByTestId('prompt-card');
+        const title = within(cards[0]).getByRole('heading').textContent ?? '';
+        await waitFor(() => { expect(within(cards[0]).getByRole('button', { name: `Copy content of ${title} to clipboard` })).toHaveFocus(); });
+        expect(screen.queryByTestId('welcome')).not.toBeInTheDocument();
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('Escape on Try again: the Notification closes and the primary button has the keyboard, never the document at a commit; Enter there adds the Packs', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, keyboard.wrap);
+        await tryAgainWithTheKeyboard();
+        const user = userEvent.setup();
+        keyboard.start();
+
+        await user.keyboard('{Escape}');
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(primary()).toHaveFocus();
+        expect(primary()).toHaveTextContent(`Add ${String(DEFAULT_PROMPTS.length)} prompts`);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(1);
+
+        await user.keyboard('{Enter}');
+
+        await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+        expect(cardTitles()).toHaveLength(DEFAULT_PROMPTS.length);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('Escape with the keyboard off Try again closes the Notification and leaves the keyboard where it is', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2);
+        await tryAgainWithTheKeyboard();
+        const back = screen.getByRole('button', { name: 'Back' });
+        act(() => { back.focus(); });
+
+        fireEvent.keyDown(back, { key: 'Escape' });
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(back).toHaveFocus();
+      });
+
+      // Each repeat would press the control the keyboard went to: the primary button while the add
+      // runs, the new Try again once it is refused again, and add the Packs again and again
+      it('an Enter held on Try again presses it once: its repeats press neither the primary button nor the next Try again', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2);
+        await tryAgainWithTheKeyboard();
+        // Refused every time: a repeat that presses anything adds again
+        refuseOnce();
+        refuseOnce();
+        refuseOnce();
+        refuseOnce();
+        // Room between the repeats for the add to be refused and its Notification to show
+        const user = userEvent.setup({ delay: 30 });
+
+        await user.keyboard('{Enter>4/}');
+
+        await settle(60);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        const again = screen.getByRole('alert');
+        expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus();
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
     });
 
     it('Start empty stays on the step: the Packs unselected, the primary button, now Start empty, leaves for the Library, then the editor, the failure Notification gone with the Welcome', async () => {

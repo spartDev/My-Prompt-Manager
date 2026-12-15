@@ -1,10 +1,17 @@
-import type { FC, ReactNode } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { FC, ReactNode, RefObject } from 'react';
+import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { cn } from '../utils';
 
 /** Marks the slot: what is in it belongs to the Notification, not to the screen around it */
 export const NOTIFICATION_SLOT = '[data-notification-slot]';
+
+/**
+ * The control of the screen around a slot that takes the keyboard when the Notification in the slot
+ * leaves with it (its action pressed, or Escape on it), read by ToastContainer: the slot's `landing`.
+ * None outside a slot, nor in a slot given none
+ */
+export const NotificationLanding = createContext<RefObject<HTMLElement | null> | null>(null);
 
 export interface NotificationSlotProps {
   /** The Notification in the flow (App's ToastContainer with `inFlow`), or nothing while none shows */
@@ -13,6 +20,13 @@ export interface NotificationSlotProps {
   testId: string;
   /** Its room around the pill: the screen's spacing (the Welcome's `pt-2`, the editor's) */
   className?: string;
+  /**
+   * The control that takes the keyboard when the Notification leaves with it, before its pill leaves,
+   * so the keyboard is never on the document: the Welcome's primary button, which tries the same add
+   * again (My-Prompt-Manager-o9ro). Left out, the Notification moves no keyboard as it leaves: the
+   * editor's room, where App gives Undo's keyboard its place
+   */
+  landing?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -25,9 +39,11 @@ export interface NotificationSlotProps {
  * the next one shows in the same room. The screen mounts it anew where it gives the room back (the
  * Welcome at each step change, the editor as it opens).
  * The Notification takes Escape itself (ToastContainer): a screen whose own Escape listener would act on
- * a key from inside the slot, the editor's Cancel, leaves the keys of `data-keeps-escape` to it
+ * a key from inside the slot, the editor's Cancel, leaves the keys of `data-keeps-escape` to it.
+ * A screen can name the control that takes the keyboard when the Notification leaves with it
+ * (`landing`, given to the Notification through NotificationLanding)
  */
-const NotificationSlot: FC<NotificationSlotProps> = ({ children, testId, className }) => {
+const NotificationSlot: FC<NotificationSlotProps> = ({ children, testId, className, landing }) => {
   const slotRef = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState<number | null>(null);
 
@@ -68,7 +84,7 @@ const NotificationSlot: FC<NotificationSlotProps> = ({ children, testId, classNa
       className={cn('flex-none', className, room === null && 'empty:hidden')}
       style={room === null ? undefined : { minHeight: room }}
     >
-      {children}
+      <NotificationLanding value={landing ?? null}>{children}</NotificationLanding>
     </div>
   );
 };

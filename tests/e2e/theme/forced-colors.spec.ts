@@ -683,8 +683,9 @@ test.describe("Forced colors: a Notification's action with the keyboard, without
         // Marked, so that the Notification of the second refusal is known to be another one
         await page.getByTestId('toast').evaluate((pill) => { pill.setAttribute('data-e2e-first', 'true'); });
 
-        // Try again clicked: its Notification leaves with it, the keyboard on the document while the add
-        // runs; refused again, the next Notification's Try again takes it (focusAction), after a click
+        // Try again clicked: its Notification leaves with it, the keyboard going to the primary button while
+        // the add runs (My-Prompt-Manager-o9ro); refused again, the next Notification's Try again takes it
+        // back (focusAction), after a click
         const tryAgain = failure.getByRole('button', { name: 'Try again', exact: true });
         await tryAgain.click();
         await expect(page.locator('[data-testid="toast"][data-e2e-first]')).toHaveCount(0);

@@ -141,6 +141,9 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
   // Read once: a setting changed while the Welcome is open never starts the opening fade late
   const [animated] = useState(() => !prefersReducedMotion());
   const closeName = context === 'sidepanel' ? 'Close side panel' : 'Close';
+  // The primary button: the landing of the Notification's Try again, which leaves with the keyboard
+  // pressed or closed by Escape (My-Prompt-Manager-o9ro)
+  const primaryRef = useRef<HTMLButtonElement>(null);
 
   // The latest step and handler, for the one key listener: taken in the commit, as its layout effects
   // run, so a key acts with the render on screen. A passive effect can run later: React 19.3.1 runs
@@ -225,8 +228,13 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
 
         {/* The Notification, under the header: the room it takes comes from the step, whose own 12px
             (py-3) stand between it and the title. Keyed by the step: the room a Notification took stays
-            until the step changes */}
-        {notification !== undefined && <NotificationSlot key={step} testId="welcome-notification" className="pt-2">{notification}</NotificationSlot>}
+            until the step changes. Its Try again, pressed or closed by Escape, gives the keyboard to the
+            primary button, the same add, before it leaves (My-Prompt-Manager-o9ro) */}
+        {notification !== undefined && (
+          <NotificationSlot key={step} testId="welcome-notification" className="pt-2" landing={primaryRef}>
+            {notification}
+          </NotificationSlot>
+        )}
 
         {/* The step slot: centered in the room left, scrolling there when taller. Clipped sideways for
             the slide, at the screen's edge rather than the content's (-mx/px), so a card's shadow fades
@@ -271,6 +279,7 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
             />
           )}
           <button
+            ref={primaryRef}
             type="button"
             data-testid="welcome-primary"
             onClick={() => {
