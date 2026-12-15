@@ -25,17 +25,27 @@
  * - AC3: Enter on Try again, the add refused again: the keyboard is on the Try again of the failure
  *   Notification now on screen, its ring drawn whole, never on the body. A seventh screenshot,
  *   error-try-again-refused-again-focus-popup-400x500-light.png, in WELCOME_FAILURE_SCREENSHOTS.
+ *
+ * My-Prompt-Manager-o9ro, the keyboard as Try again leaves, in the popup (400 x 500) and a side panel
+ * of 320 x 500, light and dark, the probe of tests/e2e/utils/keyboardProbe.ts started before the key:
+ * - Enter held on Try again: the primary button has the keyboard while the add runs, then, refused
+ *   again, the new Try again, `:focus-visible`; the repeats press nothing, so the add is refused once.
+ *   With room, Enter on that Try again: the primary button, then the first card's Copy. Never on the
+ *   document. Screenshots o9ro-refused-again-* and o9ro-done-*.
+ * - Escape on Try again: the Notification closes and the primary button has the keyboard, its ring
+ *   drawn whole at 3:1 or more, never on the document; Enter there tries again. Screenshots o9ro-escape-*.
  */
 import fs from 'node:fs/promises';
 
-import type { Page } from '@playwright/test';
+import type { Page, Worker } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { PACKS } from '../../../src/welcome/packs';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import type { PromptPack } from '../../../src/welcome/types';
-import { expect, test } from '../fixtures/extension';
-import { type FocusRing, RING_TOLERANCE, ringSides } from '../utils/focusRing';
+import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { type FocusRing, focusedAsDrawn, RING_TOLERANCE, ringSides } from '../utils/focusRing';
+import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { backgroundWorker, emptyFiller, fillStorage } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.WELCOME_FAILURE_SCREENSHOTS ?? 'test-results/welcome-add-failure';
@@ -65,6 +75,62 @@ const packNamed = (name: string): PromptPack => {
   }
   return pack;
 };
+
+/** Tabs until Try again has the keyboard, as a keyboard user reaches it */
+const tabToTryAgain = async (page: Page): Promise<void> => {
+  for (let presses = 0; presses < 30; presses++) {
+    if (await tryAgain(page).evaluate((button) => button === document.activeElement)) {
+      break;
+    }
+    await page.keyboard.press('Tab');
+  }
+  await expect(tryAgain(page)).toBeFocused();
+};
+
+/** From now on, notes in the page each control that takes the keyboard, by its test id, name or text */
+const watchTheLandings = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const seen: string[] = [];
+    (window as Window & { __landings?: string[] }).__landings = seen;
+    document.addEventListener('focusin', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      seen.push(target?.getAttribute('data-testid') ?? target?.getAttribute('aria-label') ?? target?.textContent?.trim() ?? 'unknown');
+    });
+  });
+
+/** The controls that took the keyboard since watchTheLandings, in order */
+const landings = (page: Page): Promise<string[]> => page.evaluate(() => (window as Window & { __landings?: string[] }).__landings ?? []);
+
+/** From now on, counts in the page the failure Notifications that show, even one gone before the test looks */
+const countTheFailures = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const count = { shown: 0 };
+    (window as Window & { __failures?: { shown: number } }).__failures = count;
+    const failure = '[data-testid="toast"][data-type="error"]';
+    new MutationObserver((records) => {
+      for (const node of records.flatMap((record) => [...record.addedNodes])) {
+        if (node instanceof Element && (node.matches(failure) || node.querySelector(failure) !== null)) {
+          count.shown += 1;
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+
+/** Two frames of the page go by: the probe of keyboardProbe.ts reads the keyboard at each, past any passive effect */
+const twoFrames = (page: Page): Promise<void> =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      })
+  );
+
+/** The failure Notifications shown since countTheFailures */
+const failuresShown = (page: Page): Promise<number> => page.evaluate(() => (window as Window & { __failures?: { shown: number } }).__failures?.shown ?? -1);
 
 /** The pixels a pill and the step's title must keep between them (the guidelines' mb-2, "between related elements") */
 const TITLE_GAP_PX = 8;
@@ -428,13 +494,7 @@ test.describe('The failure Notification of a refused add', () => {
     await notification(page).evaluate((pill) => { pill.setAttribute('data-e2e-first', 'true'); });
 
     // The keyboard alone to Try again
-    for (let presses = 0; presses < 30; presses++) {
-      if (await tryAgain(page).evaluate((button) => button === document.activeElement)) {
-        break;
-      }
-      await page.keyboard.press('Tab');
-    }
-    await expect(tryAgain(page)).toBeFocused();
+    await tabToTryAgain(page);
 
     await page.keyboard.press('Enter');
 
@@ -481,4 +541,136 @@ test.describe('The failure Notification of a refused add', () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
     await page.screenshot({ path: `${SCREENSHOTS_DIR}/error-try-again-refused-again-focus-popup-400x500-light.png` });
   });
+});
+
+// My-Prompt-Manager-o9ro: Try again left with its Notification, pressed or closed by Escape, and the
+// keyboard with it, on the document. The primary button, the same add, now takes it before it leaves
+test.describe("The keyboard as the failure Notification's Try again leaves (My-Prompt-Manager-o9ro)", () => {
+  const O9RO_SURFACES = [
+    { surface: 'popup', file: 'popup', width: 400, height: 500 },
+    { surface: 'sidepanel', file: 'sidepanel', width: 320, height: 500 }
+  ] as const;
+  /** focus-primary, the primary button's ring: a 2px outline, 2px off the button */
+  const PRIMARY_RING = { width: 2, offset: 2 };
+  /** A focus indicator against what is beside it (WCAG 2.2, 1.4.11) */
+  const FOCUS_CONTRAST = 3;
+
+  /** The Welcome at its last step in `theme`, the store full, the first add refused from the primary button */
+  const refusedOnce = async (
+    page: Page,
+    { storage, extensionId, worker }: { storage: ExtensionStorage; extensionId: string; worker: Worker },
+    { file, width, height, theme }: { file: string; width: number; height: number; theme: Theme }
+  ): Promise<void> => {
+    await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
+    await atLastStepWithStoreFull(page, extensionId, file, width, height);
+    if (theme === 'dark') {
+      await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+    } else {
+      await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+    }
+    await fillStorage(worker);
+    await primary(page).click();
+    await expect(page.getByRole('alert')).toContainText(MESSAGE);
+    await expect(tryAgain(page)).toBeVisible();
+  };
+
+  for (const { surface, file, width, height } of O9RO_SURFACES) {
+    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+      const combination = `${surface}-${String(width)}x${String(height)}-${theme}`;
+
+      test(`Enter held on Try again: the primary button while the add runs, then the new Try again once refused again, or the first card's Copy once done; never the document, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
+        const worker = await backgroundWorker(context);
+        await refusedOnce(page, { storage, extensionId, worker }, { file, width, height, theme });
+        // Marked, so the Notification after the second refusal is known to be another one
+        await notification(page).evaluate((pill) => { pill.setAttribute('data-e2e-first', 'true'); });
+        await tabToTryAgain(page);
+        await watchTheKeyboard(page);
+        await watchTheLandings(page);
+        await countTheFailures(page);
+
+        // Enter down on Try again, and held: refused again, the store still full
+        await page.keyboard.down('Enter');
+
+        await expect(page.locator('[data-testid="toast"][data-e2e-first]')).toHaveCount(0);
+        await expect(page.getByRole('alert')).toContainText(MESSAGE);
+        await expect(tryAgain(page)).toBeFocused();
+        await twoFrames(page);
+        await expectNeverOnTheDocument(page, 'the primary button while the add runs, then the new Try again');
+        expect(await landings(page), 'the controls that took the keyboard, in order').toEqual(['welcome-primary', 'Try again']);
+        expect(await tryAgain(page).evaluate((button) => button.matches(':focus-visible')), 'the new Try again matches :focus-visible').toBe(true);
+        // Its repeats, once the new Try again has the keyboard, press it no more than they pressed the
+        // primary button while the add ran
+        await notification(page).evaluate((pill) => { pill.setAttribute('data-e2e-second', 'true'); });
+        await page.keyboard.down('Enter');
+        await page.keyboard.down('Enter');
+        await page.keyboard.up('Enter');
+        // Time for an add a repeat would start to be refused and show, as the first one was
+        await page.waitForTimeout(500);
+        expect(await failuresShown(page), 'failure Notifications shown since the press: one refusal, none from the repeats').toBe(1);
+        await expect(page.locator('[data-testid="toast"][data-e2e-second]')).toHaveCount(1);
+        await expect(tryAgain(page)).toBeFocused();
+        await expectNeverOnTheDocument(page, 'the new Try again, the repeats let go');
+        expect(await storage.getPrompts()).toEqual([]);
+        await expect(welcome(page)).toHaveAttribute('data-welcome-step', '2');
+        await animationsDone(page);
+        await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+        await page.screenshot({ path: `${SCREENSHOTS_DIR}/o9ro-refused-again-${combination}.png` });
+
+        // Room again: Enter on the new Try again adds the Packs
+        await emptyFiller(worker);
+        await watchTheKeyboard(page);
+        await watchTheLandings(page);
+        await page.keyboard.press('Enter');
+
+        await expect(welcome(page)).toHaveCount(0);
+        await expect(page.getByTestId('prompt-card')).toHaveCount(DEFAULT_COUNT);
+        const copy = page.getByTestId('prompt-card').first().getByRole('button', { name: /^Copy content of / });
+        await expect(copy).toBeFocused();
+        await twoFrames(page);
+        await expectNeverOnTheDocument(page, "the primary button while the add runs, then the first card's Copy");
+        const copyName = await copy.getAttribute('aria-label');
+        expect(await landings(page), 'the controls that took the keyboard, in order').toEqual(['welcome-primary', copyName]);
+        await expect.poll(async () => (await storage.get<Record<string, unknown>>(WELCOME_KEY))[WELCOME_KEY]).toEqual({ status: 'done' });
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOTS_DIR}/o9ro-done-${combination}.png` });
+      });
+
+      test(`Escape on Try again: the Notification closes and the primary button has the keyboard, its ring drawn whole, never the document, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
+        const worker = await backgroundWorker(context);
+        await refusedOnce(page, { storage, extensionId, worker }, { file, width, height, theme });
+        await tabToTryAgain(page);
+        await watchTheKeyboard(page);
+        await watchTheLandings(page);
+
+        await page.keyboard.press('Escape');
+
+        await expect(notification(page)).toHaveCount(0);
+        await twoFrames(page);
+        await expectNeverOnTheDocument(page, 'the primary button');
+        await expect(primary(page)).toBeFocused();
+        await expect(primary(page)).toHaveText(`Add ${String(DEFAULT_COUNT)} prompts`);
+        expect(await landings(page), 'the controls that took the keyboard, in order').toEqual(['welcome-primary']);
+        expect(await primary(page).evaluate((button) => button.matches(':focus-visible')), 'the primary button matches :focus-visible').toBe(true);
+        const { opacity, ring, sides, contrast } = await focusedAsDrawn(page);
+        test.info().annotations.push({ type: 'ring', description: JSON.stringify({ combination, opacity, ring, sides, contrast }) });
+        expect(opacity, "the primary button's opacity times its ancestors'").toBe(1);
+        expect({ style: ring.style, width: ring.width, reach: ring.reach }).toEqual({ style: 'solid', width: PRIMARY_RING.width, reach: PRIMARY_RING.width + PRIMARY_RING.offset });
+        for (const side of sides) {
+          expect(side.worst, `the primary button's ring, its ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+        }
+        expect(contrast.lowest, `its ring ${contrast.ring} against ${contrast.surface}, at its lowest of ${String(contrast.samples)} points`).toBeGreaterThanOrEqual(FOCUS_CONTRAST);
+        await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+        await page.screenshot({ path: `${SCREENSHOTS_DIR}/o9ro-escape-${combination}.png` });
+
+        // Enter there tries again, the store still full: refused, and the primary button keeps the keyboard
+        await page.keyboard.press('Enter');
+
+        await expect(page.getByRole('alert')).toContainText(MESSAGE);
+        await expect(primary(page)).toBeFocused();
+        expect(await storage.getPrompts()).toEqual([]);
+      });
+    }
+  }
 });

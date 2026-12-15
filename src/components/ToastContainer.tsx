@@ -1,8 +1,11 @@
 import type { FC } from 'react';
-import { memo, useEffect, useRef, useSyncExternalStore } from 'react';
+import { memo, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import type { Toast } from '../types/hooks';
 import { cn } from '../utils';
+import { ignoreHeldEnter } from '../utils/keyboard';
+
+import { NotificationLanding } from './NotificationSlot';
 
 // Module-scope glyphs: the round under them carries the color
 const CheckGlyph = (
@@ -46,8 +49,9 @@ interface ToastContainerProps {
   onResume?: (id: string) => void;
   /**
    * Escape closed the Notification while the keyboard was in it, on its action: the keyboard leaves with
-   * the pill, and the screen gives it a place in the same update (Undo, My-Prompt-Manager-3k82). Left out,
-   * nothing moves it
+   * the pill, and the screen gives it a place in the same update (Undo, My-Prompt-Manager-3k82). Not
+   * called when the landing of the slot the Notification is in took the keyboard (NotificationLanding).
+   * Left out, nothing else moves it
    */
   onEscapeWithKeyboard?: () => void;
   /**
@@ -88,10 +92,13 @@ interface ToastContainerProps {
  * In a side panel under 360px, where that room is too narrow for one line, every Notification is laid
  * out as one read whole, its room kept, a word longer than the room broken where it must, so nothing is
  * cut (My-Prompt-Manager-2dqm; docs/DESIGN_GUIDELINES.md, Notification).
+ * In a slot that names a landing (`NotificationLanding`, the Welcome's primary button), a Notification
+ * that leaves with the keyboard on its action, pressed or closed by Escape, gives the keyboard to that
+ * landing before its pill leaves, so the keyboard is never on the document (My-Prompt-Manager-o9ro).
  * One can ask its action to take the keyboard as it shows (`Toast.focusAction`, the Welcome's Try
- * again refused again): it does when the keyboard is on no element, the pressed action having left
- * with the Notification before; otherwise no Notification ever moves the keyboard. Escape closing one
- * with the keyboard on its action says so (`onEscapeWithKeyboard`), for the screen to give it a place.
+ * again refused again): it does when the keyboard is on no element, or still on the landing the pressed
+ * action gave it to; otherwise no Notification ever moves the keyboard. Escape closing one with the
+ * keyboard on its action says so (`onEscapeWithKeyboard`), for the screen to give it a place.
  */
 const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, onResume, onEscapeWithKeyboard, wrap = false, inFlow = false, centered = false }) => {
   const pillRef = useRef<HTMLDivElement>(null);
@@ -100,13 +107,34 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
   const focusAction = toast?.focusAction === true;
   // Read as it renders, and again whenever the side panel is resized across 360px
   const narrow = useSyncExternalStore(subscribeToNarrow, isNarrow);
+  const landing = useContext(NotificationLanding);
+  // The landing a Notification gave the keyboard to as it left, for as long as the landing keeps it: the
+  // next Notification's focusAction takes it back from there, not from a control the user moved it to
+  const handedTo = useRef<HTMLElement | null>(null);
+
+  // The keyboard still on the pill as it leaves goes to the slot's landing, before the pill leaves: in
+  // the handler of the press or of the Escape that takes it away, ahead of the commit that removes it
+  const handOn = useCallback((): boolean => {
+    const target = landing?.current;
+    if (!target || pillRef.current?.contains(document.activeElement) !== true) {return false;}
+    target.focus();
+    if (document.activeElement !== target) {return false;}
+    handedTo.current = target;
+    target.addEventListener('blur', () => {
+      if (handedTo.current === target) {
+        handedTo.current = null;
+      }
+    }, { once: true });
+    return true;
+  }, [landing]);
 
   // Once, as each Notification shows (a Try again refused twice in a row shows two that ask it): its
-  // action takes the keyboard, unless the user has put it on an element
+  // action takes the keyboard, unless the user has put it on an element: on no element, or still on the
+  // landing the last one gave it to, it takes it
   useEffect(() => {
     if (toastId === undefined || !focusAction) {return;}
     const active = document.activeElement;
-    if (active === null || active === document.body) {
+    if (active === null || active === document.body || active === handedTo.current) {
       actionRef.current?.focus();
     }
   }, [toastId, focusAction]);
@@ -165,10 +193,13 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
     if (!toast) {return;}
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') {return;}
-      // Read before the pill goes: the keyboard on its action leaves with it
+      // Read before the pill goes: the keyboard on its action leaves with it, unless the slot's landing
+      // takes it first; the screen is asked for a place only when none did. The one landing named, the
+      // Welcome's primary button, is on a screen that hears no Escape: the repeats of one held reach nothing
       const hadKeyboard = pillRef.current?.contains(document.activeElement) === true;
+      const handed = hadKeyboard && handOn();
       onDismiss(toast.id);
-      if (hadKeyboard) {
+      if (hadKeyboard && !handed) {
         onEscapeWithKeyboard?.();
       }
     };
@@ -176,7 +207,7 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [toast, onDismiss, onEscapeWithKeyboard]);
+  }, [toast, onDismiss, onEscapeWithKeyboard, handOn]);
 
   if (!toast) {return null;}
 
@@ -243,9 +274,11 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       </span>
       {/* Pressed, the action leaves with its Notification, the keyboard with it. Undo's gets a place
           from App in the commit that removes it (My-Prompt-Manager-zqfe), and so it does when Escape
-          closes the Notification (My-Prompt-Manager-3k82). The Welcome's Try again leaves it on the
-          document while the add runs: the first card's Copy takes it when the add works, the next
-          Notification's Try again (focusAction) when it fails; Escape on it leaves it there */}
+          closes the Notification (My-Prompt-Manager-3k82). The Welcome's Try again gives it to the
+          primary button before it leaves, pressed or closed by Escape (the slot's landing,
+          My-Prompt-Manager-o9ro): the first card's Copy takes it from there when the add works, the
+          next Notification's Try again (focusAction) when it is refused again. An action whose press
+          moved the keyboard itself (Undo, back into an open dialog) keeps that place */}
       {toast.action ? (
         <button
           ref={actionRef}
@@ -253,6 +286,12 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
           onClick={() => {
             toast.action?.onClick();
             onDismiss(toast.id);
+            // From the landing on, the repeats of an Enter held on the action press nothing: neither the
+            // landing (the Welcome's primary button, which would add again once a refusal shows) nor the
+            // next Notification's action once it takes the keyboard back
+            if (handOn()) {
+              ignoreHeldEnter();
+            }
           }}
           // Its ring is a box-shadow, which forced colors drop: there, a 2px outline in Highlight. The outline
           // is cleared on :focus-visible only: focused without the keyboard, it keeps its edge (src/popup.css)

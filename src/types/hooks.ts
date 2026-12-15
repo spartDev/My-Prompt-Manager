@@ -134,8 +134,10 @@ export interface ToastOptions {
   whole?: boolean;
   /**
    * For a Notification that follows one whose action the user pressed, which left with the keyboard
-   * on it (the Welcome's Try again refused again): its own action takes the keyboard as it shows,
-   * unless the keyboard is on an element already. Left out, a Notification never takes the keyboard
+   * on it (the Welcome's Try again refused again): its own action takes the keyboard as it shows, when
+   * the keyboard is on no element or still on the landing the pressed action gave it to (the Welcome's
+   * primary button, My-Prompt-Manager-o9ro), not from a control the user has moved it to. Left out, a
+   * Notification never takes the keyboard
    */
   focusAction?: boolean;
 }
@@ -149,7 +151,7 @@ export interface Toast {
   action?: ToastAction;
   /** Read whole: the sub on a line of its own, nothing cut (ToastOptions.whole) */
   whole?: boolean;
-  /** Its action takes the keyboard as it shows, when the keyboard is on no element (ToastOptions.focusAction) */
+  /** Its action takes the keyboard as it shows, from no element or the landing the last one gave it to (ToastOptions.focusAction) */
   focusAction?: boolean;
 }
 
