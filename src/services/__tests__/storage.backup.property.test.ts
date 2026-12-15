@@ -13,7 +13,7 @@ import {
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { findInvalidImportCategory, findInvalidImportPrompt } from '../../utils';
 import { AdmissionRefusedError, PROMPT_LIMITS } from '../promptAdmission';
-import { StorageManager } from '../storage';
+import { categoriesToRestore, StorageManager } from '../storage';
 
 /**
  * A Backup (CONTEXT.md, Backup) exported then restored, as properties: an exported Library restored
@@ -46,15 +46,15 @@ interface Restored {
 
 /**
  * Restores a Backup file as Settings' Import does: the file read and checked as DataStorageSection's
- * importFile checks it, then its Categories one by one and its Prompts in one batch, a refusal of
- * Admission skipped (SettingsView, handleImportData)
+ * importFile checks it, then its Categories one by one, each with an id of its own (categoriesToRestore),
+ * and its Prompts in one batch, a refusal of Admission skipped (SettingsView, handleImportData)
  */
 const restoreBackup = async (storageManager: StorageManager, file: string): Promise<Restored> => {
   const data = JSON.parse(file) as { prompts: Prompt[]; categories?: Category[] };
   expect(findInvalidImportPrompt(data.prompts)).toBeUndefined();
   expect(findInvalidImportCategory(data.categories ?? [])).toBeUndefined();
 
-  for (const category of data.categories ?? []) {
+  for (const category of categoriesToRestore(data.categories ?? [])) {
     try {
       await storageManager.importCategory(category);
     } catch (error) {
@@ -169,7 +169,9 @@ describe('Backups, for any Library and any Backup', () => {
   it('admits the text of any Backup on restore: Hidden characters removed, labels trimmed, content Verbatim, each Prompt in a Category the Library has', async () => {
     const backupCategory = fc.record(
       {
-        id: fc.uuid(),
+        // Two Categories of a Backup can share an id: a Backup taken before the read gave each Category an
+        // id of its own (My-Prompt-Manager-szi4) can hold them. A few ids, drawn often, make it a common case
+        id: fc.oneof(fc.uuid(), fc.constantFrom('shared-a', 'shared-b')),
         name: fc.oneof({ weight: 4, arbitrary: pastedCategoryName }, { weight: 1, arbitrary: nearLimit(PROMPT_LIMITS.category) }),
         color: fc.oneof(color, fc.constant('not a colour'))
       },
@@ -177,11 +179,7 @@ describe('Backups, for any Library and any Backup', () => {
     );
     const backup = fc
       .record({
-        // No two Categories with one id: a restore matches a Category by id and renames it
-        // (importCategory), so the second would take the first's place. A repeated id is a case of its
-        // own (My-Prompt-Manager-86zn), not this property's. Drawn ids rarely repeat, but shrinking takes
-        // them all to the same 00000000-0000-1000-8000-000000000000. A Category without an id is no repeat
-        categories: fc.uniqueArray(backupCategory, { selector: (category) => category.id ?? category, maxLength: 5 }),
+        categories: fc.array(backupCategory, { maxLength: 5 }),
         prompts: fc.uniqueArray(
           fc.record({
             id: fc.uuid(),

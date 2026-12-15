@@ -176,9 +176,11 @@ const categoryWithId = (entries: readonly unknown[], id: string): PlacedCategory
 /**
  * The stored Categories that carry the id of a Category before them, ids compared as stored, which only a
  * hand edit leaves: importCategory matches a Backup's Category by its id, and every other route gives a new
- * Category a new id. Two Categories with one id are one to every writer, which finds the first by it
- * (categoryWithId), and to the screen: CategoryManager's check for a Category that appears never settled
- * on them ("Too many re-renders"), and useCategories took both off the screen when the first was deleted
+ * Category a new id. Before My-Prompt-Manager-86zn, a restore did leave them from a Backup edited by hand
+ * whose Category ids differ only by a lone surrogate, which Chrome stores alike (asStoredId). Two
+ * Categories with one id are one to every writer, which finds the first by it (categoryWithId), and to the
+ * screen: CategoryManager's check for a Category that appears never settled on them ("Too many
+ * re-renders"), and useCategories took both off the screen when the first was deleted
  * (My-Prompt-Manager-szi4). An entry that is not a Category is not compared.
  */
 const categoriesSharingAnId = (entries: readonly unknown[]): PlacedCategory[] => {
@@ -194,6 +196,51 @@ const categoriesSharingAnId = (entries: readonly unknown[]): PlacedCategory[] =>
     return [];
   });
 };
+
+/**
+ * The entries with a new id given to each Category that carries the id of a Category before it
+ * (categoriesSharingAnId), every other field of it and every other entry as it is, in its place: the first
+ * keeps the id. The one rule of the read (readCategoriesWithDefault, My-Prompt-Manager-szi4) and of a
+ * restore (categoriesToRestore, My-Prompt-Manager-86zn), so the two agree on which Category keeps an id.
+ */
+const withOwnIds = <T>(entries: readonly T[]): (T | Category)[] => {
+  const renewed = new Map(categoriesSharingAnId(entries).map(({ index, category }) => [index, { ...category, id: uuidv4() }]));
+  return entries.map((entry, index) => renewed.get(index) ?? entry);
+};
+
+/**
+ * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
+ * low half (U+DC00 to U+DFFF) not after a high half.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * An id as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
+ * Chrome writes a string it is given (tests/e2e/storage/backup-restore-ids.spec.ts). An id is not admitted,
+ * but a Backup's is compared with the stored ones, which Chrome wrote so: compared as given, an id that holds
+ * a lone surrogate, which only a hand edit of the Backup leaves, never found its own stored copy, and the
+ * next restore of the Backup added the Prompt again, under the same stored id (My-Prompt-Manager-86zn).
+ */
+const asStoredId = (id: string): string => id.replace(LONE_SURROGATE, '\uFFFD');
+
+/**
+ * A Backup's Categories as its restore takes them, in their order, before importCategory takes each one
+ * (SettingsView, handleImportData): each id as Chrome stores it (asStoredId), then a new id given to each
+ * Category that carries the id of one before it, as the read gives one (withOwnIds), every other field as
+ * it is. A Backup taken before the read did so (My-Prompt-Manager-szi4) can hold two Categories with one
+ * id, and two ids that differ only by a lone surrogate are one once stored: importCategory matches a
+ * Category by its id, so the second took the first's place, over the Library its color, into an empty
+ * Library its name (My-Prompt-Manager-86zn). A Category without a string id is left as it is:
+ * importCategory gives it one.
+ */
+export const categoriesToRestore = (backup: readonly Category[]): Category[] =>
+  withOwnIds(backup.map(category => {
+    if (typeof category.id !== 'string') {
+      return category;
+    }
+    const id = asStoredId(category.id);
+    return id === category.id ? category : { ...category, id };
+  }));
 
 /**
  * The stored Categories with this name ignoring case, in their stored order, the one at `except` aside.
@@ -596,15 +643,18 @@ export class StorageManager {
 
   /**
    * Restores one Prompt of a Backup into `library`, which it updates once the write is done: the
-   * Library's Prompt with the same id is replaced, else the Prompt is added. Caller holds CATEGORIES
-   * and PROMPTS. Nothing is written, and `library` is left as it was, when it throws.
+   * Library's Prompt with the same id, as Chrome stores it (asStoredId), is replaced, else the Prompt is
+   * added under that id. Caller holds CATEGORIES and PROMPTS. Nothing is written, and `library` is left
+   * as it was, when it throws.
    */
   private async restorePrompt(library: RestoringLibrary, prompt: Prompt): Promise<Prompt> {
-    const existing = library.prompts.find(p => p.id === prompt.id);
+    // The Backup's id as Chrome stores it (asStoredId): the Library's copy of the Prompt is found by it
+    const restoring = typeof prompt.id === 'string' ? { ...prompt, id: asStoredId(prompt.id) } : prompt;
+    const existing = library.prompts.find(p => p.id === restoring.id);
 
     // A Backup saved before usage tracking has no usage fields: the Prompt it replaces keeps its
     // own, and the Backup's values win wherever it has them (as `{ ...existing, ...prompt }` did).
-    const merged = existing ? { ...existing, ...prompt } : prompt;
+    const merged = existing ? { ...existing, ...restoring } : restoring;
 
     // The Library may spell the Prompt's Category differently (`Work` for `work`): the Prompt takes
     // the stored spelling. The default Category is written only when the Prompt names it and it is
@@ -688,12 +738,13 @@ export class StorageManager {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, async () => {
       try {
         // Admission: the name is admitted like every other Category name. A Category from a Backup
-        // may have no id (or not a string one); it is given one, so none is ever stored without. A
-        // colour that is not a hex colour, by the same test as importData's, is dropped, not refused.
+        // may have no id (or not a string one); it is given one, so none is ever stored without. Its
+        // id is matched as Chrome stores it (asStoredId). A colour that is not a hex colour, by the
+        // same test as importData's, is dropped, not refused.
         const { color, ...rest } = incoming;
         const category: Category = {
           ...rest,
-          id: typeof incoming.id === 'string' ? incoming.id : uuidv4(),
+          id: typeof incoming.id === 'string' ? asStoredId(incoming.id) : uuidv4(),
           name: this.admitCategoryName(incoming.name),
           ...(typeof color === 'string' && (color === '' || isValidHexColor(color)) && { color })
         };
@@ -785,10 +836,11 @@ export class StorageManager {
   /**
    * The stored entries under the categories key, writing the default Category first when it is
    * absent, and a new id to each Category that carries the id of one before it, which only a hand
-   * edit leaves (categoriesSharingAnId, My-Prompt-Manager-szi4). Caller holds CATEGORIES. They are
-   * returned and written as they are, in their order, with the default Category before them: an
-   * entry that is not a Category is kept, as the upgrade pass, addPacks and importPrompts keep one; a
-   * stored value that is not a list holds none, and is written over. The first Category with an id
+   * edit leaves (withOwnIds, My-Prompt-Manager-szi4), as a restore gives a Backup's Categories one
+   * (categoriesToRestore). Caller holds CATEGORIES. They are returned and written as they are, in
+   * their order, with the default Category before them: an entry that is not a Category is kept, as
+   * the upgrade pass, addPacks and importPrompts keep one; a stored value that is not a list holds
+   * none, and is written over. The first Category with an id
    * keeps it, so a writer finds by it the Category it found before, and a Category given a new id
    * keeps every other field and its place: its Prompts name it, not its id. The writers find and
    * compare among them only the Categories (categoryWithId, categoryNamed) and write the other
@@ -800,12 +852,10 @@ export class StorageManager {
     const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
     const entries: unknown[] = Array.isArray(stored) ? stored : [];
     const hasDefault = entries.some(entry => isCategory(entry) && entry.name === DEFAULT_CATEGORY);
-    const sharing = categoriesSharingAnId(entries);
-    if (hasDefault && sharing.length === 0) {
+    if (hasDefault && categoriesSharingAnId(entries).length === 0) {
       return entries;
     }
-    const renewed = new Map(sharing.map(({ index, category }) => [index, { ...category, id: uuidv4() }]));
-    const mended = entries.map((entry, index) => renewed.get(index) ?? entry);
+    const mended = withOwnIds(entries);
     const written = hasDefault ? mended : [{ id: uuidv4(), name: DEFAULT_CATEGORY } satisfies Category, ...mended];
     await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, written);
     return written;
