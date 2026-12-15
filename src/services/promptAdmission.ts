@@ -715,13 +715,31 @@ export function admitRestored(
 }
 
 /**
+ * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
+ * low half (U+DC00 to U+DFFF) not after a high half.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Text as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
+ * Chrome writes a string it is given (tests/e2e/storage/backup-restore-ids.spec.ts). Not Admission, which
+ * keeps a lone surrogate: what it should make of one waits on My-Prompt-Manager-imoy. A restore compares a
+ * Backup's ids and Category names with the stored ones in this form, the one Chrome wrote them in:
+ * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
+ * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn).
+ */
+export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
+
+/**
  * Restore (Backup), the Category a Prompt names: a Backup names it by exact name, but the
  * Library may spell it differently (`Work` for a Backup's `work`), because Category names are
  * unique ignoring case. Returns the stored spelling when the name, once admitted, equals a
- * stored Category's name ignoring case and none exactly; otherwise the name unchanged. The default
- * Category counts as stored when it is not, as every Library has it (getCategories writes it when it
- * is missing): `uncategorized` is spelled Uncategorized, never a Category of its own beside it. It never
- * invents a Category, and a name that would be refused is left for the route to refuse.
+ * stored Category's name ignoring case and none exactly; otherwise the name unchanged. Names are
+ * compared as Chrome stores them (asStored), so a name that holds a lone surrogate meets the stored
+ * one Chrome wrote from it. The default Category counts as stored when it is not, as every Library has
+ * it (getCategories writes it when it is missing): `uncategorized` is spelled Uncategorized, never a
+ * Category of its own beside it. It never invents a Category, and a name that would be refused is left
+ * for the route to refuse.
  * `storedCategories` is the raw stored value, so reading it never writes.
  */
 export function matchStoredCategory(name: string, storedCategories: unknown): string {
@@ -730,18 +748,18 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
     return name;
   }
 
-  const admitted = admission.text.category;
+  const admitted = asStored(admission.text.category);
   const stored = Array.isArray(storedCategories)
     ? storedCategories.flatMap((entry: unknown) => (isRecord(entry) && typeof entry.name === 'string' ? [entry.name] : []))
     : [];
   // After the stored names: a name an earlier Release left beside it ignoring case keeps its Prompts
   const storedNames = stored.includes(DEFAULT_CATEGORY) ? stored : [...stored, DEFAULT_CATEGORY];
-  if (storedNames.includes(admitted)) {
+  if (storedNames.some((stored) => asStored(stored) === admitted)) {
     return name;
   }
 
   const key = admitted.toLowerCase();
-  return storedNames.find((stored) => stored.toLowerCase() === key) ?? name;
+  return storedNames.find((stored) => asStored(stored).toLowerCase() === key) ?? name;
 }
 
 /**

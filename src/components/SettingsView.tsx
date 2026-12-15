@@ -15,7 +15,7 @@ import {
   type SiteSettings,
   type SiteSettingsChange
 } from '../services/siteSettings';
-import { StorageManager } from '../services/storage';
+import { categoriesToRestore, StorageManager } from '../services/storage';
 import type { AppError, Category, CustomSite, Prompt, SortOrder, Settings as UserSettings } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 import type { ShowToast, ToastSettings } from '../types/hooks';
@@ -374,8 +374,9 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     };
 
     try {
-      // Import categories first (prompts reference categories)
-      await importEach(data.categories, 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
+      // Import categories first (prompts reference categories), each with an id of its own, as Chrome
+      // stores it (My-Prompt-Manager-86zn)
+      await importEach(categoriesToRestore(data.categories), 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
       const namesBefore = new Set((await storageManager.getCategories()).map((category) => category.name));
       // The Prompts in one batch, which checks the Library cap without measuring the whole Library
       // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does
