@@ -44,7 +44,11 @@ export interface SearchEmptyStateProps {
 }
 
 export interface PromptEditorProps {
-  /** The Prompt to edit; omit to write a new one (or open a Share code) */
+  /**
+   * The Prompt to edit; omit to write a new one (or open a Share code). Its Category and its `updatedAt`
+   * (shown as "Edited") are the ones the Library holds now: when a read changes the Category, the Category
+   * chip follows, unless the user picked one (My-Prompt-Manager-nvfi)
+   */
   prompt?: Prompt;
   /** A new Prompt starts with this title (Create it, from a search that found nothing) */
   initialTitle?: string;

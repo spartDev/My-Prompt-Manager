@@ -187,6 +187,25 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
   const handleEditPrompt = (prompt: Prompt) => { openEditor({ mode: 'edit', prompt }); };
 
+  // The Prompt the editor edits, as Edit opened it, with the Category and the time of its last edit the
+  // Library holds now. A read that moves it while the editor is open (the Undo of its deleted Category,
+  // whose restore lands after Edit and gives back its time from before the deletion) moves the editor's
+  // chip with it unless the user picked one, so Save does not store it back in the Category the Undo took
+  // it out of (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write
+  // (My-Prompt-Manager-s4jk). Its title and text stay as Edit opened them; the time is only shown
+  // ("Edited"), as Save stamps its own
+  const editing = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.prompt : undefined;
+  const storedPrompt = editing === undefined ? undefined : prompts.find(candidate => candidate.id === editing.id);
+  const storedCategory = storedPrompt?.category;
+  const storedUpdatedAt = storedPrompt?.updatedAt;
+  const editedPrompt = useMemo(
+    () => (editing === undefined || storedCategory === undefined || storedUpdatedAt === undefined
+      || (storedCategory === editing.category && storedUpdatedAt === editing.updatedAt)
+      ? editing
+      : { ...editing, category: storedCategory, updatedAt: storedUpdatedAt }),
+    [editing, storedCategory, storedUpdatedAt]
+  );
+
   // The editor on a new Prompt, from What's new or after the Welcome: an editor already open keeps
   // its draft, as a new one would remount it (editorKey)
   const openNewPrompt = () => {
@@ -1044,7 +1063,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         >
           <PromptEditor
             key={editorKey}
-            prompt={editorSheet.shown.mode === 'edit' ? editorSheet.shown.prompt : undefined}
+            prompt={editedPrompt}
             initialTitle={editorSheet.shown.mode === 'add' ? editorSheet.shown.title : undefined}
             initialCategory={editorSheet.shown.mode === 'add' ? editorSheet.shown.category : undefined}
             categories={categories}
