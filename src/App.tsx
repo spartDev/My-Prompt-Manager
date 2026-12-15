@@ -187,6 +187,19 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
   const handleEditPrompt = (prompt: Prompt) => { openEditor({ mode: 'edit', prompt }); };
 
+  // The Prompt the editor edits, as Edit opened it, in the Category the Library holds it in now. A read
+  // that moves it while the editor is open (the Undo of its deleted Category, whose restore lands after
+  // Edit) moves the editor's chip with it unless the user picked one, so Save does not store it back in
+  // the Category the Undo took it out of (My-Prompt-Manager-nvfi). Its title and text stay as Edit opened them
+  const editing = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.prompt : undefined;
+  const storedCategory = editing === undefined ? undefined : prompts.find(stored => stored.id === editing.id)?.category;
+  const editedPrompt = useMemo(
+    () => (editing === undefined || storedCategory === undefined || storedCategory === editing.category
+      ? editing
+      : { ...editing, category: storedCategory }),
+    [editing, storedCategory]
+  );
+
   // The editor on a new Prompt, from What's new or after the Welcome: an editor already open keeps
   // its draft, as a new one would remount it (editorKey)
   const openNewPrompt = () => {
@@ -1044,7 +1057,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         >
           <PromptEditor
             key={editorKey}
-            prompt={editorSheet.shown.mode === 'edit' ? editorSheet.shown.prompt : undefined}
+            prompt={editedPrompt}
             initialTitle={editorSheet.shown.mode === 'add' ? editorSheet.shown.title : undefined}
             initialCategory={editorSheet.shown.mode === 'add' ? editorSheet.shown.category : undefined}
             categories={categories}
