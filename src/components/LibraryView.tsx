@@ -2,6 +2,7 @@ import type { FC } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DEFAULT_SETTINGS } from '../constants';
+import { useKeyboardInViewOnMove } from '../hooks/useKeyboardInViewOnMove';
 import {
   ALL_PROMPTS,
   applyLibraryFilter,
@@ -214,6 +215,16 @@ const LibraryView: FC<LibraryViewProps> = ({
   }
   const riseClass = rise.again ? 'animate-list-rise-again' : 'animate-list-rise';
 
+  // A change that moves a card within the list, as a pin under All, can leave its control with the
+  // keyboard out of view: when that control matches :focus-visible, the list scrolls to the card, with the
+  // list's own spacing around it (its scroll margin), smoothly but at once under reduced motion. Not for a
+  // control a click gave the keyboard to, which does not match it though its ring shows, nor while its ring
+  // stays in view (My-Prompt-Manager-5pz8)
+  const scrollerRef = useRef<HTMLElement>(null);
+  const cardsRef = useRef<HTMLDivElement>(null);
+  const listedIds = useMemo(() => finalFilteredPrompts.map(prompt => prompt.id), [finalFilteredPrompts]);
+  useKeyboardInViewOnMove(cardsRef, scrollerRef, listedIds);
+
   const totalLabel = `${String(prompts.length)} prompt${prompts.length !== 1 ? 's' : ''}`;
   const countLabel = finalFilteredPrompts.length === prompts.length
     ? totalLabel
@@ -267,8 +278,10 @@ const LibraryView: FC<LibraryViewProps> = ({
         )}
       </ViewHeader>
 
-      {/* Content */}
-      <main className="flex-1 overflow-auto custom-scrollbar" data-scroll-container aria-label="My Prompt Manager content">
+      {/* Content. No scroll anchoring: at a change that moves a card, Chrome's anchoring shifted the list
+          to keep a moved card in place, scrolling it after a click or with the Pin in view, before
+          useKeyboardInViewOnMove could tell (My-Prompt-Manager-5pz8) */}
+      <main ref={scrollerRef} className="flex-1 overflow-auto custom-scrollbar [overflow-anchor:none]" data-scroll-container aria-label="My Prompt Manager content">
         {/* The one announcement of a search: the number found. It is in the document before any search,
             empty, since a screen reader says what changes in a status it already knows */}
         {!loadingShown && (
@@ -351,17 +364,19 @@ const LibraryView: FC<LibraryViewProps> = ({
               </div>
             ) : (
               <div
+                ref={cardsRef}
                 id={cardsId}
                 className={cn('grid grid-cols-1 gap-3 px-4 pb-3', !isSearchActive && 'pt-3')}
                 role="list"
                 aria-label={`${String(resultCount)} prompt${resultCount !== 1 ? 's' : ''} found`}
               >
                 {finalFilteredPrompts.map((prompt: Prompt, index) => (
-                  // An item of the list: a screen reader counts the Prompts as it enters it
+                  // An item of the list: a screen reader counts the Prompts as it enters it. Scrolled to
+                  // after a move, it keeps the 12px of the list's gap and padding clear around it
                   <div
                     key={prompt.id}
                     role="listitem"
-                    className={cn('min-w-0', riseClass)}
+                    className={cn('min-w-0 scroll-my-3', riseClass)}
                     style={{ animationDelay: `${String(Math.min(index, MOTION.listStaggerSteps) * MOTION.listStagger)}ms` }}
                   >
                     <PromptCard
