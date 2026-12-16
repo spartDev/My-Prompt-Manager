@@ -1,5 +1,6 @@
 import { type FC, useState } from 'react';
 
+import { CHART_BAR_FORCED_COLORS } from '../../../theme/forcedColors';
 import { MOTION } from '../../../theme/motion';
 import { CHART_HEIGHT } from '../constants';
 
@@ -98,7 +99,7 @@ const PillBarChart: FC<PillBarChartProps> = ({
                 >
                   <div
                     data-testid="chart-pill-fill"
-                    className="h-full rounded-full bg-accent origin-bottom animate-bar-grow"
+                    className={`h-full rounded-full bg-accent origin-bottom animate-bar-grow ${CHART_BAR_FORCED_COLORS}`}
                     style={{ animationDelay: `${String(growDelay(index, bars.length))}ms` }}
                   />
                   {/* Outside the growing fill: Chromium can leave a child of a scaled layer unpainted */}
