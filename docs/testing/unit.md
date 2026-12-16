@@ -2,15 +2,18 @@
 
 ## What `npm run typecheck` checks
 
-`tsc` checks the TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`) of `src/` through `tsconfig.json`, of `tests/e2e/` through `tests/e2e/tsconfig.json`, and of `scripts/__tests__/` and `.github/scripts/__tests__/` through `tsconfig.node.json`, but those below; `tsconfig.node.json` also takes the `.ts` files directly in `scripts/composers/` and `scripts/store-images/`. Vitest and Playwright also run test files that `tsc` does not check:
+`tsc` checks the TypeScript files (`.ts`, `.tsx`, `.mts`, `.cts`), declaration files aside, of `src/` through `tsconfig.json`, of `tests/e2e/` through `tests/e2e/tsconfig.json`, and of `scripts/__tests__/` and `.github/scripts/__tests__/` through `tsconfig.node.json`, but those below; `tsconfig.node.json` also takes the `.ts` files directly in `scripts/composers/` and `scripts/store-images/`. Vitest and Playwright also run test files that `tsc` does not check:
 
 - A test outside those folders, but for a `.ts` one directly in `scripts/composers/` or `scripts/store-images/`: Vitest takes a `*.test.*` or `*.spec.*` file anywhere but `node_modules/`, `.git/`, `tests/e2e/`, `.worktrees/` and `.claude/`, so one at the root, beside a script in `scripts/`, in another folder of `tests/`, or a `.mts` one in `scripts/composers/` runs unchecked. Put a unit test under `src/`, and a script's test in `scripts/__tests__/`.
 - A test in JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`): `allowJs` is off, so `tsc` takes no JavaScript file. Write tests in TypeScript.
 - A file whose name starts with a dot, or any file in a folder whose name does (`.cases/x.test.ts`), at any depth: TypeScript's wildcards skip them. `.github/scripts/__tests__/` is checked only because `tsconfig.node.json` names it. The wildcards skip as well any file in a folder named `bower_components` or `jspm_packages`, as they skip `node_modules/`.
 - A `.tsx` beside a `.ts` of the same name (`x.test.ts` and `x.test.tsx`): `tsc` keeps the `.ts` only.
 - A `.ts` test whose name holds `.d.` (`x.d.test.ts`): TypeScript reads it as a declaration file, and `skipLibCheck` skips those.
+- A test that opens on `// @ts-nocheck`, in the comments above its first line of code: `tsc` reads it without checking its types. Further down, TypeScript does not read the comment.
 
-My-Prompt-Manager-ad98 tracks a guardrail test that would catch all of these.
+`scripts/__tests__/typecheck-roots.test.ts` fails `npm test` on any of these (My-Prompt-Manager-ad98). It asks Vitest (`vitest list --filesOnly`) and Playwright (`playwright test --list`, which runs no global setup and so no build) for the files they collect, and TypeScript for the root files of each `tsc` run of the `typecheck` script of `package.json`, its tsconfig with the run's own options laid over. It fails on a collected file that is not a root of exactly one of them, or that `tsc` reads without checking it: a declaration file under `skipLibCheck`, a file under `// @ts-nocheck` or a project's `noCheck`, JavaScript without `checkJs` or `// @ts-check`. It refuses a `tsc` run it cannot read for sure: `tsc --build`, a run that names files (then `tsc` reads no tsconfig), and a run joined to the rest of the script by anything but `&&` (`tsc --noEmit || true` checks nothing). `node scripts/typecheck-roots.mjs` runs the same check alone and says why each such file is left out. It does not flag a declaration file that is not a test, such as `src/types/file-system-access-api.d.ts`: `tsc` reads its types where they are used, but `skipLibCheck` leaves the file itself unchecked.
+
+`npm test` loads every e2e spec through that listing, so a spec must load without a build, on Node 22 and 24: one that throws as it loads fails `npm test` with Playwright's error.
 
 Vitest does not transform `.cts` (Vite's TypeScript transform takes `.ts`, `.mts` and `.tsx`), so TypeScript syntax in a `.cts` test fails to parse: write a unit test in `.ts`, `.tsx` or `.mts`.
 
