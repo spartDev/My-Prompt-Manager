@@ -61,6 +61,14 @@ export declare class DeletedCategory {
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
   readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
   /**
+   * The Prompts the deletion gave an id of their own, each with the id it shared with a Prompt before it: the
+   * new ids the read could not write, storage being too full, which the deletion wrote with its own change,
+   * as the room it freed could hold them. The Undo gives each back the id it shared when storage cannot hold
+   * the new one beside what it puts back (restoreCategory, My-Prompt-Manager-ejjq). Only in memory, from the
+   * deletion to its Undo: never stored nor exported
+   */
+  readonly renewedIds: ReadonlyArray<{ readonly id: string; readonly sharedId: string }>;
+  /**
    * The other Categories that held its name, ignoring case, when it was deleted, the name the Undo gives
    * back, cleaned, each with its id and the very name it had then. One that holds the name at the Undo under
    * that name is as it was, so the Undo does with the two what the upgrade pass would have done; any other,

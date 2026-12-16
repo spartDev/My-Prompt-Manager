@@ -27,6 +27,7 @@ import { useToast } from './hooks/useToast';
 import { isAddFailure, useWelcomeExit } from './hooks/useWelcomeExit';
 import { ALL_PROMPTS } from './services/libraryFilter';
 import { onLibraryReviewRequested, takePendingLibraryReview } from './services/libraryReview';
+import { PromptChangedError } from './services/storage';
 import { MOTION } from './theme/motion';
 import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt } from './types';
 import { Logger, toError } from './utils';
@@ -282,15 +283,28 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       });
       showToast('Prompt deleted', 'success', { sub: title });
     } catch (err) {
-      Logger.error('Failed to delete prompt', toError(err), {
-        component: 'App',
-        promptId: id,
-        operation: 'deletePrompt'
-      });
+      // Refused, not failed: the id named two Prompts until the deletion's own read gave each its own, so
+      // which one was meant cannot be told, and nothing was deleted (My-Prompt-Manager-ejjq)
+      const changed = err instanceof PromptChangedError;
+      if (changed) {
+        Logger.info('Prompt not deleted: it changed since the list was shown', {
+          component: 'App',
+          promptId: id,
+          operation: 'deletePrompt'
+        });
+      } else {
+        Logger.error('Failed to delete prompt', toError(err), {
+          component: 'App',
+          promptId: id,
+          operation: 'deletePrompt'
+        });
+      }
 
-      // The Library read again, so it shows what the storage holds after the failed write
+      // The Library read again, so it shows what the storage holds after the failed write; false when that
+      // read failed too, and Error Loading Data took the Library's place
+      let readAgain = false;
       try {
-        await refreshPrompts();
+        readAgain = await refreshPrompts();
         Logger.info('Prompts refreshed after delete failure', {
           component: 'App',
           operation: 'deletePrompt-recovery'
@@ -305,7 +319,16 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         });
       }
 
-      showToast("Couldn't delete Prompt", 'error', { sub: title });
+      if (changed) {
+        // The Library read again shows each Prompt under its own id: the user chooses again. Not done, so not
+        // a confirmation's check: a warning, read in its 6s and announced, which says nothing broke. Short
+        // enough for the message and its sub to show whole on one line in the popup
+        // (docs/DESIGN_GUIDELINES.md). Read again in vain, the Library is not updated: Error Loading Data,
+        // with its own Try again, says what to do next, so the Notification says only what happened
+        showToast('Prompt not deleted', 'warning', readAgain ? { sub: 'Library updated, try again' } : {});
+      } else {
+        showToast("Couldn't delete Prompt", 'error', { sub: title });
+      }
     } finally {
       // Once deleted, the Prompt is no longer in `prompts`, which deletePrompt updated before it
       // resolved; refused, it comes back in the render of the Notification, never before it

@@ -150,24 +150,66 @@ describe('restoring an id that holds a lone surrogate, over the copy Chrome stor
     expect((await storedPrompts()).map(prompt => prompt.category)).toEqual(['Work']);
   });
 
-  it.each<{ backup: string; first: string; second: string; stored: string }>([
-    { backup: 'ids equal as given', first: 'twice', second: 'twice', stored: 'twice' },
-    { backup: 'ids that differ only by a lone surrogate', first: 'twice-\uD800', second: 'twice-\uDBFF', stored: 'twice-\uFFFD' }
-  ])('two Prompts of one Backup with $backup: the second replaces the first, under the id Chrome stores', async ({ first, second, stored: id }) => {
-    const restored: { id: string; again: boolean }[] = [];
+  // A Backup taken from a Library before My-Prompt-Manager-3dh7, or while storage was too full for the read's
+  // new ids, can hold two Prompts under one id, and a hand edit too. The second replaced the first, so into
+  // an empty Library the first was lost (My-Prompt-Manager-uclj). It now takes an id of its own, made from
+  // the stored id and its rank, so restoring the Backup again replaces it as it replaces every other Prompt
+  describe('two Prompts of one Backup under one id, as Chrome stores it (My-Prompt-Manager-uclj)', () => {
+    const backupOf = (first: string, second: string): Prompt[] => [
+      buildPrompt({ id: first, title: 'First', content: '  First content, as written \n' }),
+      buildPrompt({ id: second, title: 'Second', content: 'Second content' })
+    ];
+    const restore = async (prompts: Prompt[]): Promise<string[]> => {
+      const reported: string[] = [];
+      await storageManager.importPrompts(prompts, { imported: prompt => { reported.push(prompt.id); }, refused: () => undefined });
+      return reported;
+    };
 
-    await storageManager.importPrompts(
-      [
-        buildPrompt({ id: first, title: 'First', content: 'First content' }),
-        buildPrompt({ id: second, title: 'Second', content: 'Second content' })
-      ],
-      { imported: (prompt, again) => { restored.push({ id: prompt.id, again }); }, refused: () => undefined }
-    );
+    it.each<{ backup: string; first: string; second: string; stored: string }>([
+      { backup: 'ids equal as given', first: 'twice', second: 'twice', stored: 'twice' },
+      { backup: 'ids that differ only by a lone surrogate', first: 'twice-\uD800', second: 'twice-\uDBFF', stored: 'twice-\uFFFD' }
+    ])('$backup, into an empty Library: both stored, Verbatim, the first under the id Chrome stores, the second under one of its own', async ({ first, second, stored: id }) => {
+      const reported = await restore(backupOf(first, second));
 
-    const stored = await storedPrompts();
-    expect(stored.map(prompt => ({ id: prompt.id, title: prompt.title }))).toEqual([{ id, title: 'Second' }]);
-    // The second replaced a Prompt this restore stored: the Library gained one (My-Prompt-Manager-3dh7)
-    expect(restored).toEqual([{ id, again: false }, { id, again: true }]);
+      const stored = await storedPrompts();
+      expect(stored.map(({ title, content }) => ({ title, content }))).toEqual([
+        { title: 'First', content: '  First content, as written \n' },
+        { title: 'Second', content: 'Second content' }
+      ]);
+      expect(stored[0].id).toBe(id);
+      expect(stored[1].id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      // Each reported once, under the id it is stored under
+      expect(reported).toEqual(stored.map(prompt => prompt.id));
+    });
+
+    it('restored twice: each Prompt replaced, none stored twice, the second under the same id of its own', async () => {
+      const backup = [...backupOf('twice', 'twice'), buildPrompt({ id: 'other', title: 'Other', content: 'Other content' })];
+      await restore(backup);
+      const once = await storedPrompts();
+
+      await restore(backup.map(prompt => ({ ...prompt, content: `${prompt.content}, restored again` })));
+
+      const twice = await storedPrompts();
+      expect(twice.map(({ id }) => id)).toEqual(once.map(({ id }) => id));
+      expect(twice.map(({ content }) => content)).toEqual(backup.map(({ content }) => `${content}, restored again`));
+    });
+
+    it('a Backup that holds the id the second would take, and a third under the same id: each stored under an id of its own, none replacing another', async () => {
+      await restore(backupOf('twice', 'twice'));
+      const made = (await storedPrompts())[1].id;
+      await chrome.storage.local.clear();
+
+      await restore([
+        ...backupOf('twice', 'twice'),
+        buildPrompt({ id: made, title: 'Holds it', content: 'Holds it' }),
+        buildPrompt({ id: 'twice', title: 'Third', content: 'Third content' })
+      ]);
+
+      const stored = await storedPrompts();
+      expect(stored.map(({ title }) => title)).toEqual(['First', 'Second', 'Holds it', 'Third']);
+      expect(stored[2].id).toBe(made);
+      expect(new Set(stored.map(({ id }) => id)).size).toBe(4);
+    });
   });
 
   it('importPrompts replaces the Prompt by its id, its fields from the Backup, rather than adding it again', async () => {

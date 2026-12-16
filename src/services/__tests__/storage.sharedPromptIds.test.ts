@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { refuseGrowthOf } from '../../test/helpers/full-storage';
+import { leaveRoom, refuseGrowthOf } from '../../test/helpers/full-storage';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
 import { DEFAULT_CATEGORY, type Prompt } from '../../types';
-import { StorageManager } from '../storage';
+import { PromptChangedError, StorageManager } from '../storage';
 
 /**
  * Two Prompts stored under one id (My-Prompt-Manager-3dh7). Before My-Prompt-Manager-86zn, restoring twice a
@@ -144,12 +144,18 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
   });
 
   describe('a writer that meets them before any read', () => {
-    it('deletePrompt by the shared id deletes the first only', async () => {
+    // The id names two Prompts until the deletion's own read gives the later one an id of its own: which one
+    // was meant cannot be told, so nothing is deleted and the caller reads again (My-Prompt-Manager-ejjq,
+    // CodeRabbit 4948034938). Before, the first was deleted, whichever was meant
+    it('deletePrompt by the shared id is refused: nothing deleted, and the Prompts keep the ids its read gave them', async () => {
       await seed([weekly, standup, review]);
 
-      await storageManager.deletePrompt(SHARED);
+      await expect(storageManager.deletePrompt(SHARED)).rejects.toBeInstanceOf(PromptChangedError);
 
-      expect((await storageManager.getPrompts()).map(prompt => prompt.title)).toEqual(['Standup notes', 'Code review']);
+      const prompts = await storageManager.getPrompts();
+      expect(prompts.map(prompt => prompt.title)).toEqual(['Weekly report', 'Standup notes', 'Code review']);
+      expect(prompts[0].id).toBe(SHARED);
+      expect(new Set(prompts.map(prompt => prompt.id)).size).toBe(3);
     });
 
     it('updatePrompt by the shared id edits the first only, and the second keeps an id of its own', async () => {
@@ -214,6 +220,50 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
         { id: SHARED, title: 'Standup notes' },
         { id: 'review', title: 'Code review' }
       ]);
+    });
+
+    // The list shown was read while the new ids were refused, so it holds the shared id twice. Deleting another
+    // Prompt frees room; the next deletion's own read then gives the later one its id: the id the screen gave
+    // names two Prompts, and either card could be the one meant. Before, the first was deleted, even when the
+    // user had chosen the second, and the second, kept, was hidden until the next read (CodeRabbit 4948034938)
+    it.each([
+      { card: 'the first', title: 'Weekly report', left: 'Standup notes' },
+      { card: 'the second', title: 'Standup notes', left: 'Weekly report' }
+    ])('deleting $card card once another deletion freed room: refused, nothing deleted; read again, each has its own id and the one chosen goes', async ({ title, left }) => {
+      const old = stored('old', 'Old notes', { content: 'O'.repeat(200) });
+      await seed([weekly, standup, old]);
+      await leaveRoom(10);
+      const shown = await storageManager.getPrompts();
+      expect(shown.map(prompt => prompt.id)).toEqual([SHARED, SHARED, 'old']);
+
+      await storageManager.deletePrompt('old');
+      const refused = storageManager.deletePrompt(SHARED);
+
+      await expect(refused).rejects.toBeInstanceOf(PromptChangedError);
+      await expect(refused).rejects.toMatchObject({ type: 'VALIDATION_ERROR' });
+      const read = await storageManager.getPrompts();
+      expect(read.map(prompt => prompt.title)).toEqual(['Weekly report', 'Standup notes']);
+      expect(read[0].id).toBe(SHARED);
+      expect(read[1].id).not.toBe(SHARED);
+      expect((await storedPrompts()).map(prompt => prompt.id)).toEqual(read.map(prompt => prompt.id));
+
+      const chosen = read.find(prompt => prompt.title === title);
+      await storageManager.deletePrompt(chosen?.id ?? '');
+
+      // The other one stays, its text Verbatim
+      const kept = read.find(prompt => prompt.title === left);
+      expect((await storedPrompts()).map(({ id, title: name, content }) => ({ id, title: name, content }))).toEqual([
+        { id: kept?.id, title: left, content: `  ${left}, as written \n` }
+      ]);
+    });
+
+    it('deleting one of the two while their new ids are refused deletes both, as before the repair', async () => {
+      await seed([weekly, standup, review]);
+      refuseGrowthOf('prompts');
+
+      await storageManager.deletePrompt(SHARED);
+
+      expect((await storedPrompts()).map(({ id, title }) => ({ id, title }))).toEqual([{ id: 'review', title: 'Code review' }]);
     });
 
     it('deleting another Prompt frees room: it goes, and the two stay as stored', async () => {
@@ -282,6 +332,56 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
       expect(await storageManager.upgradeStoredData()).toEqual({ promptsChanged: false, categoriesChanged: false });
       expect(chrome.storage.local.set).not.toHaveBeenCalled();
       expect(await storedPrompts()).toEqual(after);
+    });
+
+    it('cleans a Hidden character and gives the later one its id in one write', async () => {
+      await seed([stored(SHARED, 'One\u200B'), standup, review]);
+
+      expect(await storageManager.upgradeStoredData()).toEqual({ promptsChanged: true, categoriesChanged: false });
+
+      const after = await storedPrompts();
+      expect(after).toEqual([stored(SHARED, 'One'), { ...standup, id: expect.any(String) }, review]);
+      expect(after[1].id).not.toBe(SHARED);
+      expect(promptWrites()).toBe(1);
+    });
+
+    // A new id adds bytes: storage within that many bytes of QUOTA_BYTES refused the pass's one write, so the
+    // pass failed at every startup and the Hidden character stayed, where it was cleaned before the new ids
+    // (My-Prompt-Manager-i495)
+    it('when storage refuses the new ids, writes the cleaning without them: the Prompts keep the id they share; with room, the next pass gives it', async () => {
+      await seed([stored(SHARED, 'One\u200B'), standup, review]);
+      const giveRoom = refuseGrowthOf('prompts');
+
+      expect(await storageManager.upgradeStoredData()).toEqual({ promptsChanged: true, categoriesChanged: false });
+
+      expect(await storedPrompts()).toEqual([stored(SHARED, 'One'), standup, review]);
+
+      giveRoom();
+      vi.mocked(chrome.storage.local.set).mockClear();
+      expect(await storageManager.upgradeStoredData()).toEqual({ promptsChanged: true, categoriesChanged: false });
+      const after = await storedPrompts();
+      expect(after).toEqual([stored(SHARED, 'One'), { ...standup, id: expect.any(String) }, review]);
+      expect(after[1].id).not.toBe(SHARED);
+      expect(promptWrites()).toBe(1);
+    });
+
+    it('when storage refuses the new ids and there is nothing else to clean: nothing written, and the pass resolves', async () => {
+      await seed([weekly, standup, review]);
+      refuseGrowthOf('prompts');
+
+      expect(await storageManager.upgradeStoredData()).toEqual({ promptsChanged: false, categoriesChanged: false });
+
+      expect(await storedPrompts()).toEqual([weekly, standup, review]);
+    });
+
+    it('a write that fails for another reason than the quota still fails the pass, and nothing is written', async () => {
+      await seed([stored(SHARED, 'One\u200B'), standup, review]);
+      vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('IO error: 000003.log: No space left on device'));
+
+      await expect(storageManager.upgradeStoredData()).rejects.toThrow('No space left on device');
+
+      expect(await storedPrompts()).toEqual([stored(SHARED, 'One\u200B'), standup, review]);
+      expect(promptWrites()).toBe(1);
     });
 
     it('an ordinary Library: nothing written', async () => {

@@ -16,16 +16,27 @@
  * PROMPT_SHARED_ID_SCREENSHOTS (test-results/prompt-shared-id when unset): <step>-<surface>-<theme>.png, the
  * steps being listed (both cards), edited (Standup notes edited, Weekly report as it was) and deleted
  * (Standup notes left, the Notification of the deletion).
+ *
+ * With storage too full for that write (My-Prompt-Manager-ejjq, CodeRabbit 4948034938 on PR #863), the
+ * cards carry the shared id. Old notes deleted frees room, so the next deletion's own read gives Standup
+ * notes its id: deleting Standup notes from its card's id then deleted Weekly report, and Standup notes,
+ * kept, was hidden until the next read. That deletion is now refused, nothing deleted: App reads again, the
+ * Notification says "Prompt not deleted", "Library updated, try again", both whole on one line in the popup, and
+ * deleting Standup notes again deletes it. Each card keeps a key of its own while the two share an id, so
+ * Old notes, listed first, deleted, leaves one card each (review round 1). Screenshots full-listed (both
+ * cards, storage full), changed (both cards, the Notification) and deleted-again (Weekly report left, the
+ * Notification of the deletion).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Page } from '@playwright/test';
+import type { Page, Worker } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_SHARED_ID_SCREENSHOTS ?? 'test-results/prompt-shared-id';
 
@@ -99,6 +110,88 @@ test.describe('Two Prompts stored under one id (My-Prompt-Manager-3dh7)', () => 
           { id: REVIEW.id, title: REVIEW.title }
         ]);
         await shoot(page, height, `deleted-${surface}-${theme}.png`);
+      });
+    }
+  }
+});
+
+/** Fills Chrome storage, from the service worker, to `room` bytes short of QUOTA_BYTES; resolves to the room left */
+const leaveRoom = (worker: Worker, room: number): Promise<number> =>
+  worker.evaluate(async ({ key, bytes }) => {
+    const local = chrome.storage.local;
+    // The key and the quotes of its JSON count too
+    await local.set({ [key]: 'x'.repeat(local.QUOTA_BYTES - (await local.getBytesInUse(null)) - key.length - 2 - bytes) });
+    return local.QUOTA_BYTES - (await local.getBytesInUse(null));
+  }, { key: FILLER_KEY, bytes: room });
+
+// A Prompt whose deletion frees room for Standup notes' new id, which adds 24 bytes. Edited a minute after the
+// two, so listed before them whatever the milliseconds between the seeds: deleting it is what left a card twice
+// when the cards were keyed by id alone
+const OLD = createPromptSeed({
+  id: 'old-notes',
+  title: 'Old notes',
+  content: 'Notes to drop. '.repeat(30),
+  category: 'Work',
+  updatedAt: Math.max(WEEKLY.updatedAt, STANDUP.updatedAt) + 60_000
+});
+
+/** Delete prompt in the editor of the card titled `title`, then Delete in its confirmation, from the keyboard */
+const deleteFromItsEditor = async (page: Page, title: string): Promise<void> => {
+  await page.getByRole('button', { name: `Edit ${title}`, exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Delete prompt' }).press('Enter');
+  await page.getByRole('button', { name: /^delete$/i }).press('Enter');
+  await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
+};
+
+test.describe('Deleting one of two Prompts stored under one id, the list read while storage was full (My-Prompt-Manager-ejjq)', () => {
+  for (const { surface, page: entry, width, height } of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): refused once room is freed, the list read again; deleted again, the card chosen goes`, async ({ page, storage, extensionId, context }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: [WEEKLY, STANDUP, OLD], settings: { ...DEFAULT_SETTINGS, theme } });
+        expect(await leaveRoom(await backgroundWorker(context), 10)).toBe(10);
+        await page.setViewportSize({ width, height });
+        await page.goto(`chrome-extension://${extensionId}/src/${entry}`);
+        await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+        await expect(page.getByTestId('prompt-card')).toHaveCount(3);
+        // Storage refused the new id: both cards carry the shared one, as stored
+        expect((await storage.getPrompts()).map(({ id }) => id)).toEqual([SHARED_ID, SHARED_ID, OLD.id]);
+        await shoot(page, height, `full-listed-${surface}-${theme}.png`);
+
+        await deleteFromItsEditor(page, 'Old notes');
+        await expect(page.getByTestId('toast')).toContainText('Prompt deleted');
+        await expect(page.getByTestId('prompt-card')).toHaveCount(2);
+
+        // Standup notes, from the id its card was shown under: refused, as the id now names Weekly report alone
+        await deleteFromItsEditor(page, 'Standup notes');
+        const toast = page.getByTestId('toast');
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt not deleted');
+        await expect(toast.getByTestId('toast-sub')).toHaveText('Library updated, try again');
+        await expect(toast).toHaveAttribute('data-type', 'warning');
+        await expect(page.getByRole('alert')).toContainText('Prompt not deleted');
+        // Whole, the message and its sub: neither cut
+        for (const part of ['toast-message', 'toast-sub']) {
+          const { scrollWidth, clientWidth } = await toast.getByTestId(part).evaluate((element) => ({ scrollWidth: element.scrollWidth, clientWidth: element.clientWidth }));
+          expect(scrollWidth, `${part} cut`).toBe(clientWidth);
+        }
+        await expect(page.getByTestId('prompt-card')).toHaveCount(2);
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Standup notes', exact: true })).toBeVisible();
+        // Nothing deleted; read again, each under an id of its own
+        const read = await storage.getPrompts();
+        const standupId = titled(read, 'Standup notes')?.id;
+        expect(standupId).not.toBe(SHARED_ID);
+        expect(read).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
+        await shoot(page, height, `changed-${surface}-${theme}.png`);
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt not deleted');
+
+        await deleteFromItsEditor(page, 'Standup notes');
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt deleted');
+        await expect(toast.getByTestId('toast-sub')).toHaveText('Standup notes');
+        await expect(page.getByTestId('prompt-card')).toHaveCount(1);
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Standup notes', exact: true })).toHaveCount(0);
+        expect(await storage.getPrompts()).toEqual([WEEKLY]);
+        await shoot(page, height, `deleted-again-${surface}-${theme}.png`);
       });
     }
   }

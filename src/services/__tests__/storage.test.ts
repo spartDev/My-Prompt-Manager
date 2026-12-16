@@ -412,7 +412,8 @@ describe('StorageManager', () => {
           category: work,
           index: 1,
           movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-          namesakes: []
+          namesakes: [],
+          renewedIds: []
         });
 
         const restored = await storageManager.restoreCategory(deleted);
@@ -1078,7 +1079,8 @@ describe('StorageManager', () => {
             category: work,
             index: 2,
             movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-            namesakes: []
+            namesakes: [],
+            renewedIds: []
           });
           expect(await storedCategories()).toEqual([uncategorized, malformed]);
           expect(await categoryOf('in-work')).toBe(DEFAULT_CATEGORY);
