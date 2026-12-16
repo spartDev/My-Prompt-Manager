@@ -76,12 +76,21 @@ describe('AnalyticsTab', () => {
     it('offers the full Dashboard and the close button in the side panel only', () => {
       const onExpand = vi.fn();
       const { unmount } = render(<AnalyticsTab context="sidepanel" onExpandDashboard={onExpand} />);
-      fireEvent.click(screen.getByRole('button', { name: 'View full analytics dashboard' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Full Dashboard' }));
       expect(onExpand).toHaveBeenCalled();
       unmount();
 
       render(<AnalyticsTab context="popup" onExpandDashboard={onExpand} />);
-      expect(screen.queryByRole('button', { name: 'View full analytics dashboard' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Full Dashboard' })).not.toBeInTheDocument();
+    });
+
+    // My-Prompt-Manager-tgbm: it was named "View full analytics dashboard", which does not hold the words it
+    // shows as one phrase, so a voice command saying them, "click Full Dashboard", could miss it (WCAG 2.5.3)
+    it('names Full Dashboard by the words it shows', () => {
+      render(<AnalyticsTab context="sidepanel" onExpandDashboard={vi.fn()} />);
+
+      const fullDashboard = within(screen.getByRole('banner')).getByText('Full Dashboard', { selector: 'button' });
+      expect(fullDashboard).toHaveAccessibleName('Full Dashboard');
     });
   });
 
@@ -271,7 +280,7 @@ describe('AnalyticsTab', () => {
 
       expect(screen.queryByRole('heading', { name: 'Most used' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Clear history' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: /full analytics dashboard/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Full Dashboard' })).not.toBeInTheDocument();
       expect(screen.getByTestId('tidy-up')).toBeInTheDocument();
     });
 
@@ -345,7 +354,7 @@ describe('AnalyticsTab', () => {
       const header = screen.getByRole('banner');
       expect(within(header).getByRole('heading', { level: 1, name: 'Analytics' })).toBeInTheDocument();
       // Nothing to expand to with no data
-      expect(screen.queryByRole('button', { name: 'View full analytics dashboard' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Full Dashboard' })).not.toBeInTheDocument();
       await userEvent.click(within(header).getByRole('button', { name: 'Close side panel' }));
       expect(close).toHaveBeenCalledOnce();
       const room = screen.getByTestId('section-notification');

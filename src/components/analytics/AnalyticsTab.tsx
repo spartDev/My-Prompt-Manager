@@ -153,7 +153,8 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       {/* Section header: the period counted is the Eyebrow. In the side panel, Full Dashboard goes under
           the title when the row has no room for both (320px), the close button staying at the top right;
           the Notification takes a room under the header there, as a floating pill would cover Full
-          Dashboard (My-Prompt-Manager-dmoc) */}
+          Dashboard (My-Prompt-Manager-dmoc). Full Dashboard is named by the words it shows, no aria-label,
+          so a voice command saying them reaches it (WCAG 2.5.3, My-Prompt-Manager-tgbm) */}
       <SectionHeader
         title="Analytics"
         eyebrow="Last 30 days"
@@ -161,7 +162,6 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
           <button
             onClick={onExpandDashboard}
             className="h-9 px-4 text-sm font-bold text-on-accent bg-accent hover:bg-accent-hover rounded-full shadow-sm transition-colors focus-primary"
-            aria-label="View full analytics dashboard"
           >
             Full Dashboard
           </button>

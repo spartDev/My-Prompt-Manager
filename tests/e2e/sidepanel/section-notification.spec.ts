@@ -294,7 +294,11 @@ const deleteCategory = async (page: Page, name: string): Promise<Locator> => {
   return notification;
 };
 
-const FULL_DASHBOARD = 'button[aria-label="View full analytics dashboard"]';
+/** Full Dashboard, named by the words it shows (My-Prompt-Manager-tgbm) */
+const fullDashboard = (page: Page): Locator => page.getByRole('button', { name: 'Full Dashboard', exact: true });
+
+/** Full Dashboard in the page's own scripts, which have no role query: the Section header's button that shows those words */
+const FULL_DASHBOARD = { selector: '[data-testid="section"] header button', text: 'Full Dashboard' } as const satisfies Named;
 
 /** The side panel's close button, at the top right of every Section header */
 const CLOSE = '[data-testid="close-modal"][aria-label="Close side panel"]';
@@ -324,7 +328,7 @@ interface HeaderAsDrawn {
 
 /** The Section's header as drawn: its title, its text as painted, its action and its close button */
 const readTheHeader = (page: Page): Promise<HeaderAsDrawn> =>
-  page.evaluate((fullDashboard) => {
+  page.evaluate((named) => {
     const section = document.querySelector('[data-testid="section"]');
     const header = section?.querySelector('header');
     const title = header?.querySelector('h1');
@@ -341,7 +345,7 @@ const readTheHeader = (page: Page): Promise<HeaderAsDrawn> =>
       right: Math.max(...rects.map((rect) => rect.right)),
       bottom: Math.max(...rects.map((rect) => rect.bottom))
     };
-    const action = header.querySelector<HTMLElement>(fullDashboard);
+    const action = Array.from(header.querySelectorAll<HTMLElement>(named.selector)).find((button) => button.textContent?.trim() === named.text);
     const close = header.querySelector('[data-testid="close-modal"]');
     let actionDrawn = null;
     if (action) {
@@ -390,7 +394,7 @@ test.describe('The Section header at 320px: the title and Full Dashboard apart (
       await seedWithUsage(storage, theme);
       await open(page, extensionId, 'sidepanel', 320, HEIGHT, theme);
       await selectSection(page, 'analytics');
-      await expect(page.locator(FULL_DASHBOARD)).toBeVisible();
+      await expect(fullDashboard(page)).toBeVisible();
       await animationsDone(page);
       const drawn = await readTheHeader(page);
       await keepEvidence(page, `analytics-header-sidepanel-320-${theme}`, drawn);
@@ -417,7 +421,7 @@ test.describe('The Section headers as drawn, at every width (My-Prompt-Manager-d
         for (const section of ['analytics', 'settings', 'categories'] as const) {
           await selectSection(page, section);
           if (section === 'analytics' && surface.file === 'sidepanel') {
-            await expect(page.locator(FULL_DASHBOARD)).toBeVisible();
+            await expect(fullDashboard(page)).toBeVisible();
           }
           await expect(page.getByTestId('section').locator('h1')).toBeVisible();
           await animationsDone(page);
@@ -444,10 +448,10 @@ test.describe('A Notification over a Section lies over none of its controls (My-
         await open(page, extensionId, 'sidepanel', width, HEIGHT, theme);
         const notification = await deleteCategory(page, LONG_CATEGORY);
         await selectSection(page, 'analytics');
-        await expect(page.locator(FULL_DASHBOARD)).toBeVisible();
+        await expect(fullDashboard(page)).toBeVisible();
         await expect(notification).toBeVisible();
         const drawn = await readWhileHeld(page, {
-          'Full Dashboard': { selector: FULL_DASHBOARD },
+          'Full Dashboard': FULL_DASHBOARD,
           Undo: { selector: '[data-testid="toast"] button', text: 'Undo' }
         });
         await keepEvidence(page, `analytics-notification-sidepanel-${String(width)}-${theme}`, drawn);
@@ -459,7 +463,7 @@ test.describe('A Notification over a Section lies over none of its controls (My-
         // A press of the pointer at Full Dashboard's centre, the Notification still on screen, opens the
         // full-page Analytics in a tab
         await expect(notification).toBeVisible();
-        const box = await page.locator(FULL_DASHBOARD).boundingBox();
+        const box = await fullDashboard(page).boundingBox();
         if (!box) {
           throw new Error('No Full Dashboard');
         }
@@ -489,7 +493,7 @@ test.describe('A Notification over a Section lies over none of its controls (My-
       await selectSection(page, 'analytics');
       await expect(page.getByRole('alert')).toContainText('Unable to load analytics');
       await expect(page.getByRole('banner').getByRole('heading', { level: 1, name: 'Analytics' })).toBeVisible();
-      await expect(page.locator(FULL_DASHBOARD)).toHaveCount(0);
+      await expect(fullDashboard(page)).toHaveCount(0);
       const drawn = await readWhileHeld(page, { 'the close button': { selector: CLOSE } });
       const close = await page.locator(CLOSE).boundingBox();
       const alert = await page.getByRole('alert').boundingBox();

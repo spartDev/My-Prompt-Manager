@@ -187,8 +187,8 @@ describe('App: the Notification over a Section (My-Prompt-Manager-dmoc)', () => 
       await selectSection(user, 'Analytics');
       const pill = expectInTheSectionsRoom();
       expect(pill).toHaveTextContent('Prompt copied');
-      const fullDashboard = screen.getByRole('button', { name: 'View full analytics dashboard' });
-      expect(within(screen.getByRole('banner')).getByRole('button', { name: 'View full analytics dashboard' })).toBe(fullDashboard);
+      const fullDashboard = screen.getByRole('button', { name: 'Full Dashboard' });
+      expect(within(screen.getByRole('banner')).getByRole('button', { name: 'Full Dashboard' })).toBe(fullDashboard);
       expect(fullDashboard.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
       // Settings' header holds the close button alone, clear of a floating pill
@@ -219,7 +219,7 @@ describe('App: the Notification over a Section (My-Prompt-Manager-dmoc)', () => 
       await selectSection(user, 'Analytics');
       expectFloating();
       expect(screen.queryByTestId('section-notification')).not.toBeInTheDocument();
-      expect(screen.queryByRole('button', { name: 'View full analytics dashboard' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Full Dashboard' })).not.toBeInTheDocument();
     });
   });
 
