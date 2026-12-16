@@ -41,6 +41,8 @@ export interface CategorySheetProps {
    * save or deletion runs, nor while the hold of its failure lasts
    */
   onClose: () => void;
+  /** The id of its dialog: CategoryManager reads through it, while rendering, whether the sheet has the keyboard */
+  id?: string;
 }
 
 /** A refusal, shown under the name until the name changes */
@@ -88,7 +90,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
   onColorChange,
   onSubmit,
   onDelete,
-  onClose
+  onClose,
+  id
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -193,6 +196,7 @@ const CategorySheet: FC<CategorySheetProps> = ({
         // useModalFocus pauses a dialog still in the document (beneath a confirmation). Leaving, the sheet
         // stays in it for its exit, yet is closed: without the ref, the focus goes back to the opener at once
         ref={open ? panelRef : undefined}
+        id={id}
         role="dialog"
         aria-modal="true"
         aria-label={title}

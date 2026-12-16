@@ -579,6 +579,56 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       expect(continueButton).toHaveFocus();
       expectNeverOnTheDocument(keyboard);
     });
+
+    // My-Prompt-Manager-4qxy: the storage warning of a starter refused for a full storage, its way back the
+    // starter; Work, back from the Undo, replaces the empty Categories and the starter with them. The warning
+    // keeps the keyboard while it is open, and "Add category" takes it in the commit that removes the warning,
+    // as the warning finds the starter gone. Whether or not the sheet Work was deleted from has left yet
+    const closeWithContinue = async (user: User, warning: HTMLElement): Promise<void> => {
+      await user.click(within(warning).getByRole('button', { name: 'Continue' }));
+    };
+    const closeWithEscape = async (user: User): Promise<void> => { await user.keyboard('{Escape}'); };
+    it.each([
+      ['Continue', 'has left', closeWithContinue],
+      ['Escape', 'has left', closeWithEscape],
+      ['Continue', 'is still leaving', closeWithContinue]
+    ] as const)('over the storage warning of a starter refused from the empty Categories: Continue keeps the keyboard as Work comes back behind; the warning closed (%s), "Add category" has it (the sheet Work was deleted from %s)', async (_closedBy, sheetLeft, close) => {
+      await seed({ prompts: [], categories: [uncategorized, work] });
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      await renderApp(keyboard);
+      const undo = await deleteWork(user);
+      if (sheetLeft === 'has left') {
+        await waitForSheetToLeave();
+      } else {
+        expect(screen.getByRole('dialog', { name: 'Edit category' })).toBeInTheDocument();
+      }
+      const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
+      vi.mocked(getMockStorageManager().saveCategory).mockRejectedValueOnce(quotaError);
+      const starter = screen.getByRole('button', { name: 'Create category Writing' });
+      act(() => { starter.focus(); });
+      await user.keyboard('{Enter}');
+      const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+      const continueButton = within(warning).getByRole('button', { name: 'Continue' });
+      await waitFor(() => { expect(continueButton).toHaveFocus(); });
+      const restore = nextRestore();
+
+      await clickUndo(user, undo, keyboard);
+      expect(continueButton).toHaveFocus();
+      await restore.release();
+
+      expect(await screen.findByRole('button', { name: 'Edit category Work' })).toBeInTheDocument();
+      expect(starter).not.toBeInTheDocument();
+      // The passive effects of that commit have run
+      await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
+      expect(continueButton).toHaveFocus();
+
+      await close(user, warning);
+
+      await waitFor(() => { expect(warning).not.toBeInTheDocument(); });
+      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+      expectNeverOnTheDocument(keyboard);
+    });
   });
 
   describe('AC2: an Undo whose read of the Prompts fails leaves the keyboard on Try again', () => {

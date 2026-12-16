@@ -50,6 +50,14 @@ export function returnKeyboardToOpenDialog(): boolean {
 }
 
 /**
+ * Whether the keyboard is in a dialog open now: CategoryManager leaves it to the storage warning while it is
+ * open, and gives "Add category" the keyboard as it closes when its way back has gone (My-Prompt-Manager-4qxy)
+ */
+export function keyboardInOpenDialog(): boolean {
+  return openDialogs.some(({ container }) => container.contains(document.activeElement));
+}
+
+/**
  * The keyboard behavior of a modal dialog (role="dialog" aria-modal="true"): focus moves into it
  * on open, Tab and Shift+Tab wrap inside it, Escape calls onClose, and on close the focus returns
  * to the element that had it before the dialog opened. Beneath a confirmation (isOpen false while
