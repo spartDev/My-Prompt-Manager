@@ -60,7 +60,7 @@ const restoreEachWith = (restore: (prompt: Prompt) => Promise<Prompt>) => {
   vi.mocked(getMockStorageManager().importPrompts).mockImplementation(async (prompts: readonly Prompt[], report: ImportPromptsReport) => {
     for (const prompt of prompts) {
       try {
-        report.imported(await restoreOne(prompt));
+        report.imported(await restoreOne(prompt), false);
       } catch (error) {
         if (!(error instanceof AdmissionRefusedError)) {
           throw error;

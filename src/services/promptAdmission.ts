@@ -514,6 +514,43 @@ export function identifyStored(
 }
 
 /**
+ * The read's and the upgrade pass's repair of Prompts stored under one id (My-Prompt-Manager-3dh7): a raw
+ * stored entry that reads as a Prompt (readPrompt) and carries the id of one before it, ids compared as
+ * stored, is given a new id from `newId`, and nothing else about it changes, its place included. The first
+ * keeps the id. Before My-Prompt-Manager-86zn, restoring twice a Backup whose Prompt id holds a lone
+ * surrogate stored the Prompt again under the same stored id (Chrome writes U+FFFD in its place), and a hand
+ * edit can leave the same: deletePrompt, which finds the Prompts by id, deleted both, and updatePrompt
+ * edited the first whichever was meant. An entry that is not a readable Prompt is neither compared nor
+ * changed. Other entries are returned as the same objects; `changed` tells the caller whether a write is
+ * needed, so a Library with no shared id is never written.
+ */
+export function renewSharedIds(
+  entries: readonly unknown[],
+  newId: () => string
+): { entries: unknown[]; changed: boolean } {
+  const ids = new Set<string>();
+  let changed = false;
+
+  const renewed = entries.map((entry: unknown) => {
+    const prompt = isRecord(entry) ? readPrompt(entry) : null;
+    if (!isRecord(entry) || prompt === null) {
+      return entry;
+    }
+    if (!ids.has(prompt.id)) {
+      ids.add(prompt.id);
+      return entry;
+    }
+
+    changed = true;
+    const id = newId();
+    ids.add(id);
+    return { ...entry, id };
+  });
+
+  return { entries: renewed, changed };
+}
+
+/**
  * The upgrade pass for Category names, the counterpart of scrubStored: removes
  * Hidden characters from the `name` of raw stored Categories and trims it, as Admission does,
  * and never refuses or shortens a name or drops a malformed entry. Entries with nothing to

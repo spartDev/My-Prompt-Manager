@@ -132,6 +132,9 @@ describe('App prompt workflows', () => {
   it('deletes a prompt from the edit form after confirming the dialog', async () => {
     const storageMock = getMockStorageManager();
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
+    // StorageManager.deletePrompt reads the Prompts from storage, raw, giving each an id of its own
+    // (My-Prompt-Manager-3dh7)
+    await chrome.storage.local.set({ prompts: [basePrompt] });
 
     await renderApp();
 

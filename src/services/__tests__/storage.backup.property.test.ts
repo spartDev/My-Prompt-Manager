@@ -10,6 +10,7 @@ import {
   refusalOf,
   runs
 } from '../../test/arbitraries';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { findInvalidImportCategory, findInvalidImportPrompt } from '../../utils';
 import { AdmissionRefusedError, PROMPT_LIMITS } from '../promptAdmission';
@@ -26,11 +27,6 @@ import { categoriesToRestore, StorageManager } from '../storage';
  * surrogate are one Category. The storage fake keeps a lone surrogate as given, so these properties
  * compare names as Chrome stores them (asChromeStoresIt).
  */
-
-const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
-
-/** Text as Chrome stores it, the model written apart from asStored: UTF-8 writes a lone surrogate as U+FFFD */
-const asChromeStoresIt = (text: string): string => utf8.decoder.decode(utf8.encoder.encode(text));
 
 /** A Category name as a restore matches it: as Chrome stores it, ignoring case */
 const nameKey = (name: string): string => asChromeStoresIt(name).toLowerCase();

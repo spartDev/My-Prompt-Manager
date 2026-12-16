@@ -354,11 +354,19 @@ export class StorageManager {
     return StorageManager.instance;
   }
 
-  // Reads take no lock; writes run under the mutex (see below)
+  // Writes run under the mutex (see below). A read takes no lock but to repair: getPrompts takes PROMPTS to
+  // give a new id to a Prompt that shares one, getCategories takes CATEGORIES to merge two Categories of the
+  // very same name, to give a new id to one that shares one, or to write the default Category. The locks are
+  // not reentrant: a writer reads through readPromptsWithOwnIds() and readCategoriesWithDefault(), never
+  // through getPrompts() or getCategories() (docs/SERVICES_AND_HOOKS.md, StorageManager: locks)
   async getPrompts(): Promise<StoredPrompt[]> {
-    const raw = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
-    // Reading never writes and never changes text (see Security Architecture)
-    return readPrompts(raw);
+    const prompts = readPrompts(await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS));
+    // Reading never changes text (see Security Architecture), and writes only a new id to a Prompt
+    // that carries the id of one before it, under the lock, read again inside it (My-Prompt-Manager-3dh7)
+    if (new Set(prompts.map(prompt => prompt.id)).size === prompts.length) {
+      return prompts;
+    }
+    return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => readPrompts(await this.readPromptsWithOwnIds()));
   }
 
   // AsyncMutex (src/utils/asyncMutex.ts): navigator.locks.request('StorageManager:' + key, operation),
@@ -1127,7 +1135,7 @@ Stored Verbatim
     ↓
 ┌─────────────────────────────────────┐
 │ Layer 2: Verbatim delivery          │
-│ - Reading never writes              │
+│ - Reading never writes text         │
 │ - No sanitizing, trimming or        │
 │   truncating on read or insertion   │
 └─────────────────────────────────────┘
@@ -1162,12 +1170,12 @@ Prompt selector / chat input (text stays text)
 - Only `readPrompt()` / `readPrompts()` make a `StoredPrompt`, and only `admitNew()`, `admitEdit()` and `admitRestored()` make an `AdmittedPrompt`.
 - `DeletedCategory` (`src/types/index.ts`), which `StorageManager.deleteCategory()` resolves to and `restoreCategory()` takes, is nominal the same way, with a private constructor besides, and only `deleteCategory()` makes one: the Undo of a deletion gives back the name it carries past refusals Admission makes on every other route (My-Prompt-Manager-uqrd).
 - `StorageManager.writePrompts()` is the only way to write the `prompts` key and accepts only those types, so a route that skips Admission does not compile. It writes the stored entries that are not readable Prompts back after them, as they are, so an ordinary write never drops what it could not read (`writeCategoriesAndPrompts()` does the same).
-- The one documented exception is `StorageManager.writeScrubbed()`, used only by `upgradeStoredData()`. The upgrade pass works on raw stored entries and must keep ones that are malformed or already over the limits rather than drop them, so it cannot go through the typed writer. It writes only the keys it is given, in one atomic `set`.
+- The one documented exception is `StorageManager.writeScrubbed()`, used only by `upgradeStoredData()` and by `readPromptsWithOwnIds()`, the read's new id for a Prompt that carries the id of one before it (My-Prompt-Manager-3dh7). Both work on raw stored entries, change no Prompt's text, and must keep ones that are malformed or already over the limits rather than drop them, so they cannot go through the typed writer. It writes only the keys it is given, in one atomic `set`.
 - The guarantee covers the write method, not raw `chrome.storage.local` calls, and `as unknown as` casts still compile. The types do not survive JSON or messaging, so a receiver re-parses with `readPrompts()`.
 
 ### Existing data (upgrade pass)
 
-On extension update (`chrome.runtime.onInstalled`, reason `update`) and at every browser startup (`chrome.runtime.onStartup`), the service worker calls `StorageManager.upgradeStoredData()`, which cleans stored Prompts, Category names and the default Category of Hidden characters, and gives an id to a stored Prompt that has a title and content but none. It works on raw stored values, never refuses, shortens or deletes a Prompt (including one already over the limits), never trims Prompt text (it trims only the labels Admission trims: Category names, a Prompt's category and the default Category), writes nothing when there is nothing to clean, writes every key that changed in one atomic `set`, and is safe to run any number of times. If cleaning makes Category names the same ignoring case, one is kept (names that already had a partner ignoring case are never merged by the pass) and the others are merged into it; their Prompts and the default Category are re-pointed to the kept name in the same write, and a name that cleaning empties goes to the default Category. A run that fails, or a service worker stopped before the write, is retried at the next browser startup; on a clean Library that run only reads. It runs under the same locks as the Prompt and Category writes it competes with, shared across contexts.
+On extension update (`chrome.runtime.onInstalled`, reason `update`) and at every browser startup (`chrome.runtime.onStartup`), the service worker calls `StorageManager.upgradeStoredData()`, which cleans stored Prompts, Category names and the default Category of Hidden characters, gives an id to a stored Prompt that has a title and content but none, and a new one to a stored Prompt that carries the id of one before it (My-Prompt-Manager-3dh7). It works on raw stored values, never refuses, shortens or deletes a Prompt (including one already over the limits), never trims Prompt text (it trims only the labels Admission trims: Category names, a Prompt's category and the default Category), writes nothing when there is nothing to clean, writes every key that changed in one atomic `set`, and is safe to run any number of times. If cleaning makes Category names the same ignoring case, one is kept (names that already had a partner ignoring case are never merged by the pass) and the others are merged into it; their Prompts and the default Category are re-pointed to the kept name in the same write, and a name that cleaning empties goes to the default Category. Two Categories of the very same name, case included, are merged into the first, as the read of the Categories merges them: their Prompts name it already (My-Prompt-Manager-3dh7). The pass merges them before the cleaning, so it keeps the Category a read would have kept, and again after it. A run that fails, or a service worker stopped before the write, is retried at the next browser startup; on a clean Library that run only reads. It runs under the same locks as the Prompt and Category writes it competes with, shared across contexts.
 
 At the same two moments the service worker calls `upgradeStoredSiteSettings()` (`src/services/siteSettings.ts`), under the Site settings lock. Site settings stored by a release that kept the list of the Platforms that were on are written back as the Platform choices that list stands for, and so are Site settings whose list such a release changed after a rollback (it saves the whole object back, so its switches win over the Platform choices it carried), so a Platform added later takes its default (on) for every user. Site settings with a Platform choice or a list entry at a Custom site's host are written back too: 2.0.0 and 2.0.1 stored them, and a release before the Platform choices leaves them when, after a rollback, it adds a Custom site at a hostname of its list that is no Platform's. Every store it writes is written as a change writes it, without a Platform choice for a Custom site's hostname and without that hostname on the list written for a rollback: the Custom site's switch decides at its host, a release before the Platform choices turns on a hostname of its list whatever the Custom site's switch, and such a release removes a Custom site saving the Platform choices back as they were, so a choice written beside the site would turn the host on once updated again. It writes nothing on any other store and is retried at the next startup when it fails; until it runs, every reader already reads the old list as the Platform choices it stands for, and the extension works on the same hosts before and after it.
 
