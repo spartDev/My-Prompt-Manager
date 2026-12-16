@@ -1,4 +1,4 @@
-import { type FC, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type FC, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useDuplicateGroups } from '../../hooks/useDuplicateGroups';
@@ -46,6 +46,12 @@ export interface AnalyticsTabProps {
   /** Take the keyboard (the Prompt opened from Most used has gone), then call onFocusTaken */
   takeFocus?: boolean;
   onFocusTaken?: () => void;
+  /**
+   * The Notification in the room the Section makes for it under its header, or null while it has none:
+   * App gives it in the side panel, where the header holds Full Dashboard beside the close button
+   * (SectionHeader's `notification`, My-Prompt-Manager-dmoc). Left out, it floats
+   */
+  notification?: ReactNode;
 }
 
 const AnalyticsTab: FC<AnalyticsTabProps> = ({
@@ -57,7 +63,8 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   onGoToLibrary,
   onAddNew,
   takeFocus = false,
-  onFocusTaken
+  onFocusTaken,
+  notification
 }) => {
   const { stats, history, prompts: loadedPrompts, loading, error, clearHistory } = useUsageStats();
   // The app's Prompts, with the usage stored since (Insertions on a Platform while it was open)
@@ -113,16 +120,28 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     }
   };
 
+  // The side panel's close button, at the top right of the Section header, as every Section has it
+  const closeButton = context === 'sidepanel' && (
+    <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
+  );
+
   if (error) {
     return (
-      <div className="h-full flex flex-col items-center justify-center p-6" role="alert">
-        <div className="w-16 h-16 bg-danger-subtle text-danger rounded-full flex items-center justify-center mb-4">
-          <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-          </svg>
+      <div className="h-full flex flex-col bg-app">
+        {/* The Section header stays with an error: its close button in the side panel, and the
+            Notification's room under it (My-Prompt-Manager-dmoc). Nothing to expand to, so no Full Dashboard */}
+        <SectionHeader title="Analytics" eyebrow="Last 30 days" notification={notification}>
+          {closeButton}
+        </SectionHeader>
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6" role="alert">
+          <div className="w-16 h-16 bg-danger-subtle text-danger rounded-full flex items-center justify-center mb-4">
+            <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
+          <h3 className="text-lg font-semibold text-primary mb-2">Unable to load analytics</h3>
+          <p className="text-sm text-secondary text-center">{error.message}</p>
         </div>
-        <h3 className="text-lg font-semibold text-primary mb-2">Unable to load analytics</h3>
-        <p className="text-sm text-secondary text-center">{error.message}</p>
       </div>
     );
   }
@@ -131,22 +150,25 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
 
   return (
     <div className="h-full flex flex-col bg-app relative">
-      {/* Section header: the period counted is the Eyebrow */}
-      <SectionHeader title="Analytics" eyebrow="Last 30 days">
-        {context === 'sidepanel' && (
-          <>
-            {hasData && onExpandDashboard && (
-              <button
-                onClick={onExpandDashboard}
-                className="h-9 px-4 text-sm font-bold text-on-accent bg-accent hover:bg-accent-hover rounded-full shadow-sm transition-colors focus-primary"
-                aria-label="View full analytics dashboard"
-              >
-                Full Dashboard
-              </button>
-            )}
-            <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
-          </>
+      {/* Section header: the period counted is the Eyebrow. In the side panel, Full Dashboard goes under
+          the title when the row has no room for both (320px), the close button staying at the top right;
+          the Notification takes a room under the header there, as a floating pill would cover Full
+          Dashboard (My-Prompt-Manager-dmoc) */}
+      <SectionHeader
+        title="Analytics"
+        eyebrow="Last 30 days"
+        action={context === 'sidepanel' && hasData && onExpandDashboard && (
+          <button
+            onClick={onExpandDashboard}
+            className="h-9 px-4 text-sm font-bold text-on-accent bg-accent hover:bg-accent-hover rounded-full shadow-sm transition-colors focus-primary"
+            aria-label="View full analytics dashboard"
+          >
+            Full Dashboard
+          </button>
         )}
+        notification={notification}
+      >
+        {closeButton}
       </SectionHeader>
 
       {/* Content (Atelier 1C): the hero, Top platform and Top category, Most used, Tidy up; with no

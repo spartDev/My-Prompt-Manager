@@ -23,6 +23,12 @@ interface SheetState {
 export interface UseCategorySheetOptions {
   /** Called once the sheet has left the page after closing */
   onClosed?: () => void;
+  /**
+   * Called in the call that opens the sheet (true) or starts its exit (false), so what follows it
+   * outside changes in the same update: App's Notification goes to the Section's room in the commit
+   * that shows "Category saved", never floating first (My-Prompt-Manager-dmoc)
+   */
+  onOpenChange?: (open: boolean) => void;
 }
 
 export interface UseCategorySheetReturn {
@@ -61,15 +67,17 @@ const CLOSED: SheetState = {
  * nothing under prefers-reduced-motion) before taking the sheet off the page; opening again meanwhile
  * cancels that, so only one sheet is ever on the page.
  */
-export function useCategorySheet({ onClosed }: UseCategorySheetOptions = {}): UseCategorySheetReturn {
+export function useCategorySheet({ onClosed, onOpenChange }: UseCategorySheetOptions = {}): UseCategorySheetReturn {
   const [state, setState] = useState<SheetState>(CLOSED);
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The phase as of the last call, so close() acts once, and only on an open sheet
   const phaseRef = useRef<Phase>('closed');
   const onClosedRef = useRef(onClosed);
+  const onOpenChangeRef = useRef(onOpenChange);
   useEffect(() => {
     onClosedRef.current = onClosed;
-  }, [onClosed]);
+    onOpenChangeRef.current = onOpenChange;
+  }, [onClosed, onOpenChange]);
 
   const cancelExit = useCallback(() => {
     if (exitTimerRef.current !== null) {
@@ -85,6 +93,7 @@ export function useCategorySheet({ onClosed }: UseCategorySheetOptions = {}): Us
     cancelExit();
     phaseRef.current = 'open';
     setState(prev => ({ phase: 'open', mode: 'create', category: null, name: '', color, session: prev.session + 1 }));
+    onOpenChangeRef.current?.(true);
   }, [cancelExit]);
 
   const openEdit = useCallback((category: Category) => {
@@ -98,12 +107,14 @@ export function useCategorySheet({ onClosed }: UseCategorySheetOptions = {}): Us
       color: category.color || DEFAULT_CATEGORY_COLOR,
       session: prev.session + 1
     }));
+    onOpenChangeRef.current?.(true);
   }, [cancelExit]);
 
   const close = useCallback(() => {
     if (phaseRef.current !== 'open') {return;}
     phaseRef.current = 'closing';
     setState(prev => ({ ...prev, phase: 'closing' }));
+    onOpenChangeRef.current?.(false);
     exitTimerRef.current = setTimeout(() => {
       exitTimerRef.current = null;
       phaseRef.current = 'closed';

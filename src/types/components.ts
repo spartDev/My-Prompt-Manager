@@ -102,6 +102,12 @@ export interface LibraryViewProps {
   onFirstPromptFocused?: () => void;
   loading?: boolean;
   context?: 'popup' | 'sidepanel';
+  /**
+   * The Notification in the room the Library makes for it under its title, above the search, or null
+   * while it has none: App gives it under 360px, where the pill, laid out whole, grew onto the search
+   * field (ViewHeader's `notification`, My-Prompt-Manager-dmoc). Left out, it floats over the title
+   */
+  notification?: ReactNode;
 }
 
 export interface ModalProps {

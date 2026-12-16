@@ -52,7 +52,8 @@ test.describe('Section headers after Settings', () => {
         // Wait for the Section's arrival slide to end before measuring where the title sits
         await page.getByTestId('section').evaluate(async (element) => { await Promise.all(element.getAnimations().map(async (animation) => animation.finished)); });
 
-        await expect(header).toHaveCSS('background-color', colors.app);
+        // The band drawn behind the header, its parent, which holds the Notification's room too (My-Prompt-Manager-dmoc)
+        await expect(header.locator('..')).toHaveCSS('background-color', colors.app);
         await expect(title).toHaveCSS('font-size', '27px');
         await expect(title).toHaveCSS('font-weight', '800');
         await expect(title).toHaveCSS('color', colors.primary);

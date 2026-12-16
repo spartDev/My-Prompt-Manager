@@ -248,7 +248,9 @@ describe('App tab bar navigation', () => {
     await renderApp();
 
     await user.click(screen.getByRole('tab', { name: 'Settings' }));
-    await screen.findByRole('heading', { name: 'Settings', level: 1 });
+    // Settings' own reads done, so the reads counted after are the refresh's: its header shows from its
+    // first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+    await screen.findByRole('radiogroup', { name: 'Open in' });
     const promptCalls = storageMock.getPrompts.mock.calls.length;
     const categoryCalls = storageMock.getCategories.mock.calls.length;
 

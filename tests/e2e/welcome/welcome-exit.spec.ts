@@ -10,12 +10,13 @@
  *   of its own under the message, neither cut, the pill in its room, over none of the controls, the
  *   side panel's close button included, above the search field, off the first card's Copy, which has
  *   the keyboard; centered in the popup, and in the side panel unless it must give way to the close
- *   button (My-Prompt-Manager-h1dh); "Your library is ready" (a Debug replay over Packs already in) as
+ *   button (My-Prompt-Manager-h1dh), which it never meets under 360px, in the room the Library makes
+ *   for it under its title (My-Prompt-Manager-dmoc); "Your library is ready" (a Debug replay over Packs already in) as
  *   well. Screenshots in WELCOME_EXIT_SCREENSHOTS (test-results/welcome-exit when unset).
  * - The side panel's close button free all along the exit Notification (My-Prompt-Manager-h1dh): at
  *   320 x 600, 360 x 600 and 400 x 600, light and dark, every pixel of the button's box is hit tested on
  *   every frame the Notification is in the document, and none reaches the pill; each reaches the button
- *   whenever it does with no Notification. A one-line Notification shown next keeps clear of it too,
+ *   whenever it does with no Notification. A Notification shown next keeps clear of it too,
  *   centered unless it must give way (My-Prompt-Manager-dclj, proven frame by frame in
  *   tests/e2e/sidepanel/notification-close-button.spec.ts). A click
  *   on each corner, each edge and the centre of the button, while the Notification shows, reaches the
@@ -270,13 +271,19 @@ const exitNotificationLayout = async (page: Page, message: string): Promise<Exit
 };
 
 /**
- * Where the pill's left edge must be: centered on the screen; in the side panel, moved left from there
- * by what keeps it CLOSE_CLEARANCE clear of the close button, never nearer the left edge than
- * NOTIFICATION_EDGE (My-Prompt-Manager-h1dh)
+ * Whether the pill is beside the close button, in its band: from 360px it floats there; under 360px
+ * it is in the room the Library makes under its title, below the button (My-Prompt-Manager-dmoc)
+ */
+const besideTheClose = (pill: Box, close: Box | null): close is Box => close !== null && pill.top < close.bottom;
+
+/**
+ * Where the pill's left edge must be: centered on the screen; in the side panel, beside the close
+ * button, moved left from there by what keeps it CLOSE_CLEARANCE clear of the button, never nearer the
+ * left edge than NOTIFICATION_EDGE (My-Prompt-Manager-h1dh)
  */
 const expectedPillLeft = (pill: Box, width: number, close: Box | null): number => {
   const centered = (width - pill.width) / 2;
-  return close === null ? centered : Math.max(NOTIFICATION_EDGE, Math.min(centered, close.left - CLOSE_CLEARANCE - pill.width));
+  return besideTheClose(pill, close) ? Math.max(NOTIFICATION_EDGE, Math.min(centered, close.left - CLOSE_CLEARANCE - pill.width)) : centered;
 };
 
 /** The screenshot and the measures of a Notification, kept before they are judged, so a failure keeps them too */
@@ -904,7 +911,8 @@ test.describe('Leaving the Welcome in the real extension', () => {
 
         // The Notification of the copy of the first card keeps clear of the button too
         // (My-Prompt-Manager-dclj): centered while it can be, moved left by what it must. From 360px it
-        // is one line; under 360px it is laid out whole, its sub on a line of its own (My-Prompt-Manager-2dqm)
+        // is one line; under 360px it is laid out whole, its sub on a line of its own (My-Prompt-Manager-2dqm),
+        // in the Library's room under its title, below the button (My-Prompt-Manager-dmoc)
         await firstCardCopy(page).click();
         const copied = page.getByTestId('toast');
         await expect(copied.getByText('Prompt copied', { exact: true })).toBeVisible();
@@ -936,7 +944,11 @@ test.describe('Leaving the Welcome in the real extension', () => {
           expect(copiedPill.height, 'one line high').toBe(40);
         }
         expect(copiedPill.left, 'the Notification of the copy, centered unless it gives way to the close button').toBeCloseTo(expectedPillLeft(copiedPill, width, close), 0);
-        expect(close.left - copiedPill.right, 'room between the Notification of the copy and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+        if (width < 360) {
+          expect(copiedPill.top, 'the Notification of the copy, below the close button').toBeGreaterThanOrEqual(close.bottom);
+        } else {
+          expect(close.left - copiedPill.right, 'room between the Notification of the copy and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+        }
       });
     }
 

@@ -1006,8 +1006,9 @@ A choice among two or three options (the theme, popup or side panel): `src/compo
 ### Notification
 
 A Notification (Atelier 1C) is a 40px pill at the top of the popup or side panel, centered (in the
-side panel a wide one moves left, off the close button: below; over the Prompt editor, under its bar:
-it lies over no control, below), on `bg-inverse` in both modes
+side panel a wide one moves left, off the close button: below; over the Prompt editor, under its bar,
+and over a Section whose header has no room for it clear of its controls, under that header: it lies
+over no control, below), on `bg-inverse` in both modes
 (`#1D1530` in light, `#4A3D6B` in dark). Only one shows at a time: a new one replaces it. A
 confirmation (success, info) has a violet check round (`bg-inverse-mark`) and leaves after 2.7s (the
 exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
@@ -1039,19 +1040,45 @@ screen takes a press of the pointer, as with no Notification. Where it sits foll
   the Section's header, over the header's text, none of it a control: in the Library the logo, the
   title "My Prompt Manager" and the Prompt count; in Categories, Settings and Analytics the Eyebrow (the
   number of Categories, the version, the period) and the Section's title, which the selected tab names
-  again. Laid out whole in a side panel under 360px (below), three lines high, it reaches below the
-  header: in Categories the top of the card of the list of Categories (327 of its 4,433 pixels at
-  320px), which takes no press (a landing of the keyboard, `tabIndex={-1}`). It keeps clear of the
-  controls at the header's end, the side panel's close button (below). Known exception: Analytics' Full Dashboard, in the side panel's header, is under a
-  wide pill (1,180 of its 1,224 pixels at 320px), until My-Prompt-Manager-dmoc.
+  again. It keeps clear of the controls at the header's end, the side panel's close button (below).
+  That holds in the popup, and in a side panel 360px wide or more over the Library, Categories and
+  Settings. Where the header's band cannot hold the pill clear of its controls, the Section makes room
+  for it under its header instead, as below (My-Prompt-Manager-dmoc): the Analytics tab in the side
+  panel, whose header holds Full Dashboard beside the close button (a wide floating pill lay over 1,180
+  of its 1,224 pixels at 320px, 1,162 at 360 and 400px), and every Section in a side panel under 360px,
+  where the Notification, laid out whole (below), grows a line at a time past the header's band onto
+  the controls below it: Settings scrolled 120px, its radios of Appearance and Open in (a four-line
+  "Category deleted" over the whole of Popup), scrolled 240px its sort select, and at 340px the Library's
+  search field (a five-line "Prompt copied" over 2,400 of its 6,720 pixels; at 320 and 330px the title
+  wraps and the header is taller).
 - **Over a screen whose header leaves no room clear of its controls**, the screen makes room for it under
   its header, in its own layout (`NotificationSlot`, `src/components/NotificationSlot.tsx`, with
-  `inFlow` of `ToastContainer`), and gives way below it, so it lies over nothing: the Welcome (below) and
-  the Prompt editor, whose bar holds Cancel at the left, its heading in the middle and Save at the right.
-  A floating pill covered the heading there, and Cancel and Save as its text grew: "Category created" with a name
-  of 28 characters covered Cancel's centre at 320 and 360px and in the popup, and Save's in the popup, so a
-  press on Cancel reached the pill.
+  `inFlow` of `ToastContainer`), and gives way below it, so it lies over nothing: the Welcome (below),
+  the Prompt editor, whose bar holds Cancel at the left, its heading in the middle and Save at the right,
+  and the Sections above. A floating pill covered the editor's heading, and Cancel and Save as its text
+  grew: "Category created" with a name of 28 characters covered Cancel's centre at 320 and 360px and in
+  the popup, and Save's in the popup, so a press on Cancel reached the pill.
 - **On a screen with no control in its band** (Error Loading Data) it floats centered (`centered`).
+
+A Section's room (`notification` of `SectionHeader`, and of `ViewHeader` for the Library;
+My-Prompt-Manager-dmoc) is under the Section header: the header's own 8px and 4px more above the pill,
+8px under it, where the line drawn once the content scrolls (`scroll-edge-top`) comes, then the
+content's own room (Analytics' hero 14px below, the Settings and Categories cards 16px); in the
+Library under the title, 12px above and under the pill, above the search field. The pill is centered
+and as wide as its text, 16px or more from each side (`px-4`): 288px at most at 320px, where it is laid
+out whole, so under 360px its text has 52px more than a floating pill's. "Category deleted" with a name
+of 48 characters beside Undo is three lines there, 65px high; "Prompt copied" with a title of 100
+capitals five, 100px high. Empty, the room takes none; once a Notification has shown there, it keeps
+the tallest room one took while the Section stays, as laid out whatever the scale of the screen around
+it, so a Notification that goes moves no control under the pointer, and the Section mounts its room anew as it arrives (a Section change plays the pill's
+entrance again in the new room). While it shows, every control of the Section takes a press: Full
+Dashboard opens the full-page Analytics in a tab at 320, 360 and 400px, and the radios, the sort select
+and the search field take theirs under 360px. The Notification goes back to floating while something it
+shows above is open over the Section: a Category sheet (which puts Categories out of reach), What's new,
+the storage warning. While the editor is open it is in the editor's room; as the editor leaves, it is in
+the Section's room already, seen as the sheet goes down, so the one a save shows as the editor closes
+comes in once. Its place in the reading order follows the room: after the header's controls (the close
+button), before the Section's content.
 
 In the editor the room is under the bar, the bar's own 12px above the pill and 12px under it (`pb-3`),
 the pill 16px or more from each side (`px-4`), centered and as wide as its text, one line high from
@@ -1078,8 +1105,9 @@ In the popup and in a side panel 360px wide or more, the bold message stays whol
 (the object's name, or the reason) is cut with an ellipsis when the pill runs out of room. In a side
 panel under 360px nothing is cut: every Notification is laid out as the one read whole (below), its
 message wrapping and its sub on lines of its own under it, a word longer than the room (a title or a
-name with no space) broken where it must, in the room the pill keeps from the close button
-(My-Prompt-Manager-2dqm). Write the message short (`Prompt saved`, `Couldn't delete Prompt`) and
+name with no space) broken where it must (My-Prompt-Manager-2dqm): over a Section in the room the
+Section makes under its header (above, My-Prompt-Manager-dmoc), and floating, over a Category sheet,
+What's new or the storage warning, in the room the pill keeps from the close button. Write the message short (`Prompt saved`, `Couldn't delete Prompt`) and
 put the name in the sub.
 
 In the side panel the close button is in the pill's band, at the top right of every Section's header:
@@ -1087,11 +1115,13 @@ In the side panel the close button is in the pill's band, at the top right of ev
 floating pill keeps 8px clear of the Library's, the nearer (`src/sidepanel.css`, My-Prompt-Manager-h1dh
 and My-Prompt-Manager-dclj): centered while it can be, moved left by what it must, never nearer the left
 edge than its 16px room (`toast-clear-close`); and the room of a pill whose text gives way ends 8px short
-of the button, the side panel less 84px (`toast-room-clear-close`). A pill as wide as its room stands
-from 16px to 252px at 320px (the button from 260px), where it is laid out whole (below), and, one line
-high, to 292px at 360px and to 332px at 400px; one no wider than the side panel less 136px stays
-centered. No pixel of the button is under a pill in any frame,
-the pill's entrance and a Section's slide included (the button holds still as its Section slides in from
+of the button, the side panel less 84px (`toast-room-clear-close`). A floating pill as wide as its room
+stands from 16px to 252px at 320px (the button from 260px), where it is laid out whole (below), and,
+one line high, to 292px at 360px and to 332px at 400px; one no wider than the side panel less 136px
+stays centered. Under 360px a pill floats over a Section's header only while a Category sheet, What's
+new or the storage warning is open: otherwise it is in the Section's room, under the header and the
+close button (above). No pixel of the button is under a pill in any frame, the pill's entrance and a
+Section's slide included (the button holds still as its Section slides in from
 the left: Section transition, below), so a click anywhere on it closes the side panel and a pointer
 resting there never holds a Notification's time. A pill moves sideways only (`translate`, which adds to
 the entrance's transform). The popup has no close button: there every pill stays centered, 16px from each edge at its
@@ -1108,12 +1138,14 @@ out as the one read whole: `w-max min-h-10 py-1.5 rounded-[20px]`, its sub under
 Category name with no space, breaks where it must (`wrap-anywhere`): unbroken, it sized its line past
 the pill, and the sub ran over the close button (a title of one word of 63 characters over 360 of its
 1,296 pixels, a Category name of one word of 49 beside Undo over 612); broken, each takes three lines,
-82.7px high, and leaves the button free. It keeps the room of a pill whose text gives way
+82.7px high, and leaves the button free. Floating, it keeps the room of a pill whose text gives way
 (`toast-room-clear-close`), so it still stands from 16px to 252px at 320px, 8px short of the Library's
 button, and grows a line at a time: "Prompt copied" with a title of 62 characters, and "Category
 deleted" with a name of 49 beside Undo, are 82.7px high; "Couldn't import configuration" with its
 reason 100.9px (two lines of message, three of reason); "Prompt copied" with a title of 100 characters,
-the most a title may have, 100.2px, ending 11.8px above the search field (124px). Narrower than its
+the most a title may have, 100.2px. So grown, a floating pill reached past a Section's header onto the
+controls below it: over a Section it is now in the Section's room, as wide as the side panel less 32px
+at most, and the Section gives way below it (above, My-Prompt-Manager-dmoc). Narrower than its
 room, the pill is as wide as its lines rounded up to an even number of pixels (`toast-whole-pixels`,
 `src/sidepanel.css`, from Chrome 129), so it stands on whole pixels: to the fraction, its translations
 drew it a fifth of a pixel off its box, its text and Undo's ring in forced colors smudged across two
@@ -1123,8 +1155,8 @@ the side panel, is on a half pixel, and so is the pill. From 360px every message
 (My-Prompt-Manager-2dqm).
 
 On the Welcome (My-Prompt-Manager-ojz.20, My-Prompt-Manager-5lf), the Notification passes two opt-in
-props of `ToastContainer`: `wrap`, which nothing else passes, and `inFlow`, which the editor passes
-too (above). `wrap`: the message wraps onto a second line
+props of `ToastContainer`: `wrap`, which nothing else passes, and `inFlow`, which the editor and the
+Sections' rooms pass too (above). `wrap`: the message wraps onto a second line
 instead of being cut, in a pill as wide as its text, `min-h-10`, `rounded-[20px]`. `inFlow`: the pill
 does not float over the screen but takes its place in the Welcome's layout (`relative`, as wide as its
 text, `w-max`, centered in its parent by `left-1/2` and the same half-width shift as the floating pill,
@@ -1153,14 +1185,16 @@ It is marked on the Notification itself (`whole` of `ToastOptions`), not on the 
 Notification of the Library keeps the one-line pill, from 360px (above). The pill grows as with `wrap` (`w-max min-h-10
 py-1.5 rounded-[20px]`), and the sub takes a line of its own under the message (`flex-col
 items-start`), never cut: 238px wide and 48px high, whole from the 320px side panel to the popup. It
-ends 60px from the top, above the search field (96px in the popup, 124px in a 320px side panel).
+ends 60px from the top, above the search field (96px in the popup and a 360px side panel); in a side
+panel under 360px it is in the Library's room, under the title, and the search field gives way below
+it (at 320 x 500 the pill from 112px to 160px, the search field from 172px).
 
 Two lines high, it comes down to the height of the side panel's close button, and keeps clear of it as
 every floating pill does (above, My-Prompt-Manager-h1dh), at the width of its two lines: the room of a
 pill whose text gives way, 236px at 320px, would break its second line. Centered from about 374px wide;
-narrower, moved left by what it must, its 16px room winning at 320px. At 320px it stands from 16px to
-254px, 6px from the button (260px to 296px); at 360px from 54px to 292px; at 400px centered, as in the
-popup. In the side panel it leaves as the editor opens, New or Edit (App's `openEditor`): the user has
+narrower, moved left by what it must: at 360px from 54px to 292px; at 400px centered, as in the popup.
+Under 360px it is in the Library's room, below the button, centered: at 320px from 41px to 279px
+(My-Prompt-Manager-dmoc; floating, it stood from 16px to 254px, 6px from the button). In the side panel it leaves as the editor opens, New or Edit (App's `openEditor`): the user has
 moved on from the Library it is about, and its 6s, over twice a confirmation's, would keep it in the
 editor long after. It stays over everything else (z-50), What's new of a Debug replay included. Every
 other Notification stays as the editor opens, in the room the editor makes under its bar (above,
@@ -1171,7 +1205,8 @@ and `//` comes last. `useWelcomeExit` passes `duration: 6000`, for "Your library
 replay) too, and no other Notification changes (`src/test/guardrails/notificationDurations.test.ts`).
 Its time runs from the add's end, about 60ms after the click, and stops while it is hovered or
 focused, as any Notification's. All that time it stays off the first card, whose Copy has the
-keyboard: 167px above it in the popup, 195px in a 320 x 600 side panel.
+keyboard: 167px above it in the popup, 145px in a 320 x 600 side panel, where it is in the Library's
+room and the card gives way below it.
 
 ```tsx
 <div role="status" className="
@@ -1259,16 +1294,24 @@ The Eyebrow is the Section's context: the version in Settings, the number of Cat
 The header is seamless: it shares `bg-app` with the page, and its bottom line (`border-strong`) shows only once the content scrolls under it. The tab bar is the exception: it sits on `bg-card` (white in light) with a permanent `border-t border-strong`, which stays once the scroll reaches the end. The header line (`scroll-edge-top`) and the button bar line (`scroll-edge-bottom`) are drawn by CSS in `src/popup.css`, driven by the scroll of the view's `[data-scroll-container]` inside App's `section-scroll-scope`: no scroll state in React. `SectionHeader` and `ViewHeader` already carry `scroll-edge-top`.
 
 ```tsx
-<header className="shrink-0 bg-app flex items-start justify-between gap-3 px-5 pt-4 pb-2 border-b border-transparent scroll-edge-top">
-  <div>
-    <p className="text-[12.5px] font-semibold text-tertiary">Last 30 days</p>
-    <h1 className="text-[27px] font-extrabold leading-[1.05] tracking-[-0.035em] text-primary">Analytics</h1>
-  </div>
-  {/* Actions: the side panel's close button, a primary pill such as Full Dashboard */}
-</header>
+<div className="shrink-0 bg-app border-b border-transparent scroll-edge-top">
+  <header className="flex items-start justify-between gap-2 px-5 pt-4 pb-2">
+    <div className="flex flex-1 flex-wrap items-start justify-between gap-x-3 gap-y-2 min-w-0">
+      <div>
+        <p className="text-[12.5px] font-semibold text-tertiary">Last 30 days</p>
+        <h1 className="text-[27px] font-extrabold leading-[1.05] tracking-[-0.035em] text-primary">Analytics</h1>
+      </div>
+      {/* The primary action, a pill such as Full Dashboard: beside the title, or under it at 320px */}
+    </div>
+    {/* The side panel's close button, at the top right */}
+  </header>
+  {/* The Notification's room, where the Section makes one */}
+</div>
 ```
 
-Write it as `<SectionHeader title="Analytics" eyebrow="Last 30 days">{actions}</SectionHeader>`, never by hand. A primary action in it is a pill: `h-9 px-4 rounded-full bg-accent text-on-accent font-bold`.
+Write it as `<SectionHeader title="Analytics" eyebrow="Last 30 days" action={primaryAction}>{closeButton}</SectionHeader>`, never by hand. A primary action in it is a pill: `h-9 px-4 rounded-full bg-accent text-on-accent font-bold`, passed as `action`, never among the children. The title and the action share a row that wraps (`flex flex-wrap`, the action `shrink-0`): beside the title while the row has room for both, the action goes under it, at the left, 8px below, when it has not, so it never lies over the title, a word that cannot wrap. The children, the side panel's close button, stay outside that row, at the top right whatever the width, where every Section has them. In a side panel 320px wide, "Analytics", Full Dashboard and the close button were 34px wider than the row, and Full Dashboard covered the end of the title (My-Prompt-Manager-dmoc); now Full Dashboard is under the title there, and beside it from 360px. Settings, Categories and the popup's Analytics, which have no action, are unchanged.
+
+A Section whose header's band cannot hold a floating Notification clear of its controls gives it a room under the header (`notification`, a `NotificationSlot`): see Notification, above.
 
 ---
 

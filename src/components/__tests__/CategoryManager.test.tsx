@@ -753,6 +753,21 @@ describe('CategoryManager', () => {
       }
     });
 
+    // App puts its tab bar out of reach while the sheet is open (onSheetOpenChange), and hears it open and
+    // close in the update that does it (My-Prompt-Manager-dmoc). A view that goes away with its sheet still
+    // open tells App on its way out, or the tab bar would stay out of reach
+    it('tells App the sheet is closed as the view goes away with it open', async () => {
+      const onSheetOpenChange = vi.fn();
+      const { user, unmount } = renderManager({ onSheetOpenChange });
+
+      await user.click(screen.getByRole('button', { name: 'Edit category Ideas' }));
+      expect(onSheetOpenChange).toHaveBeenLastCalledWith(true);
+      onSheetOpenChange.mockClear();
+
+      unmount();
+      expect(onSheetOpenChange.mock.calls).toEqual([[false]]);
+    });
+
     it('steps the screen back while the sheet is open, out of reach of assistive technology', async () => {
       const { user, container } = renderManager();
       const screenBehind = container.firstElementChild;

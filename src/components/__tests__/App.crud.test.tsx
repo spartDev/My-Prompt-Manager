@@ -597,7 +597,8 @@ describe('App prompt workflows', () => {
 
     await renderApp();
     await userEvent.click(screen.getByRole('tab', { name: 'Settings' }));
-    await screen.findByRole('heading', { name: 'Settings' });
+    // Read: Settings' header shows from its first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+    await screen.findByRole('radiogroup', { name: 'Open in' });
 
     const backup = JSON.stringify({ prompts: [basePrompt], categories: [] });
     const file = new File([backup], 'backup.json', { type: 'application/json' });

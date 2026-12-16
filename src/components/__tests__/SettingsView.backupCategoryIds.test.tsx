@@ -44,7 +44,8 @@ const openSettings = async (): Promise<(times: number) => Promise<void>> => {
       <SettingsView showToast={showToast} toastSettings={{ enabled: true }} onToastSettingsChange={vi.fn()} onStorageRefused={vi.fn()} />
     </ThemeProvider>
   );
-  await screen.findByRole('heading', { name: /settings/i });
+  // Read: Settings' header shows from its first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+  await screen.findByRole('radiogroup', { name: 'Open in' });
   const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
   expect(fileInput).not.toBeNull();
 

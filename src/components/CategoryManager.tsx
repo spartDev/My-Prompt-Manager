@@ -1,4 +1,4 @@
-import type { AnimationEvent, FC } from 'react';
+import type { AnimationEvent, FC, ReactNode } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -50,6 +50,12 @@ interface CategoryManagerProps {
   focusList?: boolean;
   onListFocused?: () => void;
   context?: 'popup' | 'sidepanel';
+  /**
+   * The Notification in the room the Section makes for it under its header, or null while it has none or
+   * floats over the open sheet: App gives it under 360px (SectionHeader's `notification`,
+   * My-Prompt-Manager-dmoc). Left out, it floats
+   */
+  notification?: ReactNode;
 }
 
 /** The Category a deletion leaves the keyboard to: the next editable one, else the one before */
@@ -96,7 +102,8 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   onRestoreLanded,
   focusList = false,
   onListFocused,
-  context = 'popup'
+  context = 'popup',
+  notification
 }) => {
   const listTitleId = useId();
   const addButtonRef = useRef<HTMLButtonElement>(null);
@@ -112,17 +119,20 @@ const CategoryManager: FC<CategoryManagerProps> = ({
     rowRefs.current.get(id)?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   }, []);
 
+  // Open, the sheet is the one dialog: App's tab bar goes out of reach with this view, until it closes
+  // or this view goes away. App hears it in the update that opens or closes the sheet, so the
+  // Notification a save or a deletion shows as the sheet closes is put in the Section's room from its
+  // first commit, never floating above the sheet first (My-Prompt-Manager-dmoc)
   const sheet = useCategorySheet({
     onClosed: () => {
       setAppearing(prev => (prev?.waiting ? { id: prev.id, waiting: false } : prev));
-    }
+    },
+    onOpenChange: onSheetOpenChange
   });
 
-  // Open, the sheet is the one dialog: App's tab bar goes out of reach with this view, until it closes
-  // or this view goes away
+  // This view going away with its sheet open gives App its tab bar back
   useEffect(() => {
     if (!sheet.isOpen) {return;}
-    onSheetOpenChange?.(true);
     return () => { onSheetOpenChange?.(false); };
   }, [sheet.isOpen, onSheetOpenChange]);
 
@@ -368,6 +378,7 @@ const CategoryManager: FC<CategoryManagerProps> = ({
         title="Categories"
         eyebrow={empty ? 'Organize' : `${String(categories.length)} ${categories.length === 1 ? 'category' : 'categories'}`}
         eyebrowLive
+        notification={notification}
       >
         {context === 'sidepanel' && (
           <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />

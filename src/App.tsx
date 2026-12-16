@@ -20,6 +20,7 @@ import { useCategories } from './hooks/useCategories';
 import { useClipboard } from './hooks/useClipboard';
 import { useLaunchScreen } from './hooks/useLaunchScreen';
 import { returnKeyboardToOpenDialog } from './hooks/useModalFocus';
+import { useNarrowSidePanel } from './hooks/useNarrowSidePanel';
 import { usePrompts } from './hooks/usePrompts';
 import { useSearchWithDebounce } from './hooks/useSearchWithDebounce';
 import { useToast } from './hooks/useToast';
@@ -124,6 +125,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [storageRefusal, setStorageRefusal] = useState<string | null>(null);
   // The Category sheet is open: the tab bar is out of reach behind it
   const [categorySheetOpen, setCategorySheetOpen] = useState(false);
+  // A side panel under 360px, where every Notification is laid out whole: each Section gives it a room
+  // under its header (below)
+  const narrow = useNarrowSidePanel();
   // What had the keyboard when the refused save started (Save, or the field where Enter was
   // pressed): it gets the keyboard back when the warning closes
   const storageRefusalTriggerRef = useRef<HTMLElement | null>(null);
@@ -943,6 +947,20 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const notificationPill = (inFlow: boolean) => (
     <ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} onEscapeWithKeyboard={handleEscapeWithKeyboard} inFlow={inFlow} />
   );
+  // A Section whose header's band cannot hold a floating pill clear of its controls makes room for it
+  // under its header, as the editor does under its bar, and its content gives way (My-Prompt-Manager-dmoc):
+  // the Analytics tab in the side panel, whose header holds Full Dashboard beside the close button, and
+  // every Section under 360px, where the Notification, laid out whole, grows past the header's band onto
+  // the controls below it (the search field, Settings' radios and sort select scrolled under it). Not
+  // while something the Notification shows above is open over the Section: a Category sheet, which puts
+  // Categories out of reach, What's new, the storage warning; there it floats, as over every other
+  // Section. Nor while the editor is open, which has its own room; as it leaves, the Notification is in
+  // the Section's room already (the one a save shows as the editor closes), seen as the sheet goes down,
+  // so it comes in once. Each Section is given `undefined` where it makes no room, and null while its
+  // room waits empty
+  const sectionMakesRoom = narrow || (context === 'sidepanel' && currentView === 'analytics');
+  const notificationInSection = sectionMakesRoom && editor === null && storageRefusal === null && !categorySheetOpen && launch.screen.kind !== 'whats-new';
+  const sectionNotification = sectionMakesRoom ? (notificationInSection ? notificationPill(true) : null) : undefined;
 
   return (
     <ThemeProvider>
@@ -988,6 +1006,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           onFirstPromptFocused={handleFirstPromptFocused}
           loading={loading}
           context={context}
+          notification={sectionNotification}
         />
       )}
 
@@ -1006,6 +1025,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           focusList={escapeLandsOnSection}
           onListFocused={handleEscapeLanded}
           context={context}
+          notification={sectionNotification}
         />
       )}
 
@@ -1018,6 +1038,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           onStorageRefused={handleImportRefused}
           focusImport={focusImport}
           onImportFocused={handleImportFocused}
+          notification={sectionNotification}
         />
       )}
 
@@ -1032,6 +1053,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           onAddNew={handleAddNew}
           takeFocus={focusAnalytics}
           onFocusTaken={handleAnalyticsFocused}
+          notification={sectionNotification}
         />
       )}
       </div>
@@ -1089,7 +1111,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         onOpen={handleWhatsNewOpen}
       />
 
-      {!notificationInEditor && notificationPill(false)}
+      {!notificationInEditor && !notificationInSection && notificationPill(false)}
       </div>
       {loadStatusRegion}
     </ThemeProvider>

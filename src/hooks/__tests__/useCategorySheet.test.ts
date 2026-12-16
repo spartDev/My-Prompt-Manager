@@ -92,6 +92,27 @@ describe('useCategorySheet', () => {
     expect(onClosed).toHaveBeenCalledTimes(1);
   });
 
+  it('says it opens and starts to close in the call that does it, once each, so what follows it outside changes in the same update', () => {
+    const onOpenChange = vi.fn();
+    const { result } = renderHook(() => useCategorySheet({ onOpenChange }));
+
+    act(() => {
+      result.current.openCreate('#2563EB');
+      expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    });
+    act(() => {
+      result.current.close();
+      expect(onOpenChange).toHaveBeenLastCalledWith(false);
+      // Closed once: a second close while it plays its exit says nothing
+      result.current.close();
+    });
+    expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
+
+    act(() => { vi.advanceTimersByTime(SHEET_EXIT_MS); });
+    act(() => { result.current.openEdit({ id: 'work', name: 'Work', color: '#DB2777' }); });
+    expect(onOpenChange.mock.calls).toEqual([[true], [false], [true]]);
+  });
+
   it('does nothing when closed while already closed', () => {
     const onClosed = vi.fn();
     const { result } = renderHook(() => useCategorySheet({ onClosed }));

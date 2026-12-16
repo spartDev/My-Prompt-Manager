@@ -6,8 +6,10 @@
  * message with an ellipsis, and the sub after it, down to a clipped first letter or nothing, a
  * failure's reason included. Under 360px every Notification is now laid out as the Welcome's exit
  * Notification, read whole (`whole` of ToastOptions): the message wraps, the sub takes a line of its
- * own under it and wraps too, and the pill grows a line at a time, in the same room, 8px short of the
- * Library's close button.
+ * own under it and wraps too, and the pill grows a line at a time. Grown so, it reached past the
+ * header onto the controls below it, so every Section now gives it a room under its header, the
+ * Library's under its title, above the search field (My-Prompt-Manager-dmoc): the pill is there, 16px
+ * or more from each side, below the close button.
  *
  * In a side panel 320 x 600, light and dark:
  * - Settings: "Couldn't import configuration" with its reason, "Invalid configuration code. Please
@@ -28,8 +30,8 @@
  * In every case no pixel of the close button hit-tests to the Notification.
  * Each text is read as drawn: every line of it (the client rects of its text) inside its own box and
  * inside the pill, nothing overflowing its box, the sub's first line below the message's last. The
- * pill keeps its room: from 16px of the left edge, no wider than the side panel less 84px, 8px or
- * more from the close button.
+ * pill is in its Section's room: 16px or more from each side, no wider than the side panel less 32px,
+ * below the close button.
  *
  * Screenshots, with the measures beside them, `<case>-sidepanel-320-<theme>.png` and `.json`, in
  * NOTIFICATION_NARROW_SCREENSHOTS (test-results/notification-narrow when unset).
@@ -51,14 +53,11 @@ const SCREENSHOT_DIR = process.env.NOTIFICATION_NARROW_SCREENSHOTS ?? 'test-resu
 const WIDTH = 320;
 const HEIGHT = 600;
 
-/** The room a Notification leaves on the left of the screen (ToastContainer) */
+/** The room a Notification leaves on each side of the screen (the Section's room, px-4) */
 const NOTIFICATION_EDGE = 16;
 
-/** The room of a pill whose text gives way: the side panel less 84px (toast-room-clear-close, src/sidepanel.css) */
-const ROOM = WIDTH - 84;
-
-/** The room a Notification keeps from the side panel's close button (src/sidepanel.css) */
-const CLOSE_CLEARANCE = 8;
+/** The room of the pill in a Section's room under its header: the side panel less 16px a side */
+const ROOM = WIDTH - 2 * NOTIFICATION_EDGE;
 
 /** The side panel's close button, in the header of every Section */
 const CLOSE = '[data-testid="close-modal"][aria-label="Close side panel"]';
@@ -200,12 +199,13 @@ const expectNothingCut = (drawn: PillAsDrawn, close: Box | null, message: string
   const lastOfMessage = drawn.message?.lines.at(-1);
   const firstOfSub = drawn.sub?.lines[0];
   expect(firstOfSub?.top ?? Number.NaN, 'the sub, on a line of its own under the message').toBeGreaterThanOrEqual((lastOfMessage?.bottom ?? Number.NaN) - 0.5);
-  // Its room, as for any floating pill whose text gives way (My-Prompt-Manager-dclj)
+  // Its room, under the Section's header (My-Prompt-Manager-dmoc)
   expect(pill.left, 'the pill, 16px or more from the left edge').toBeGreaterThanOrEqual(NOTIFICATION_EDGE - 0.5);
+  expect(pill.right, 'the pill, 16px or more from the right edge').toBeLessThanOrEqual(WIDTH - NOTIFICATION_EDGE + 0.5);
   expect(pill.width, 'the pill, no wider than its room').toBeLessThanOrEqual(ROOM + 0.5);
   expect(close, 'the close button').not.toBeNull();
   if (close) {
-    expect(close.left - pill.right, 'room between the pill and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+    expect(pill.top, 'the pill, below the close button').toBeGreaterThanOrEqual(close.bottom);
   }
 };
 
@@ -321,7 +321,7 @@ test.describe('A Notification in a side panel under 360px: nothing cut', () => {
       expectCloseButtonFree(closeHits);
       const { pill } = drawn;
       expect(pill.width, 'the pill, narrower than its room').toBeLessThan(ROOM - 1);
-      // Centered, as any pill that keeps clear of the close button where it stands
+      // Centered in its room, which is centered on the side panel
       expect(pill.left + pill.right, 'the pill, centered on the side panel').toBeCloseTo(WIDTH, 5);
       // On whole pixels: its width rounded up to an even number, half of it off the middle a whole number
       expect(Number.isInteger(pill.width) && pill.width % 2 === 0, `the pill's width, an even number of whole pixels: ${String(pill.width)}`).toBe(true);
