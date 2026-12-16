@@ -125,7 +125,7 @@ describe('usePickerWindow: Pick Element while the Element picker starts', () => 
 // though the user had refused something they were never offered
 describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of', () => {
   const outOfReach =
-    'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Open the site you want to add, then try again.';
+    'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
 
   // As Chrome answers this extension: an origin of a web page not granted yet, granted when asked; any
   // other an invalid pattern, which both calls reject

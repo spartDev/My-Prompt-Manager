@@ -51,9 +51,16 @@ const BUILT_IN_ORIGINS = [
   'https://chat.mistral.ai/',
 ];
 
-/** Pick Element's reason on a page `isOpenToExtensions` refuses (My-Prompt-Manager-ovxt) */
+/**
+ * Pick Element's reason on a page `isOpenToExtensions` refuses (My-Prompt-Manager-ovxt). Its step
+ * starts by closing My Prompt Manager, the one step that works in every mode: the side panel stays
+ * open as the tab goes to the site, its form still holding the address it had, so Pick Element
+ * pressed again there picks on the site for that address; the picker window keeps starting on its
+ * original tab; the action popup closes on its own as the user leaves it. Opened again on the site,
+ * each starts afresh there
+ */
 const PICKER_PAGE_OUT_OF_REACH =
-  'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Open the site you want to add, then try again.';
+  'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
 
 /** The hosts of the Chrome Web Store, its former address included (`extension_urls.cc` in Chromium) */
 const WEB_STORE_HOSTS = ['chromewebstore.google.com', 'chrome.google.com'];

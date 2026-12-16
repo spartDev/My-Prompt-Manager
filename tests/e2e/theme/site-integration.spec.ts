@@ -991,7 +991,7 @@ test.describe('Site integration Settings on the tokens', () => {
         await pick.focus();
         await page.keyboard.press('Enter');
 
-        const outOfReach = 'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Open the site you want to add, then try again.';
+        const outOfReach = 'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
         const reason = section.getByRole('alert');
         await expect(reason).toHaveText(outOfReach);
         await expect(reason).not.toContainText('Permission denied');
