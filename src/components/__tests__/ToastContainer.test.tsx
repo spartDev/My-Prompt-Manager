@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { StrictMode, useRef } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { type ReactNode, type RefObject, StrictMode, useEffect, useLayoutEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Toast } from '../../types/hooks';
@@ -27,6 +27,84 @@ const LandingScreen = ({ toast, onDismiss, landing = true, landingDisabled = fal
       <button type="button" ref={primaryRef} disabled={landingDisabled}>Add 9 prompts</button>
     </>
   );
+};
+
+interface MovingProps {
+  toast: Toast | null;
+  inRoom: boolean;
+  onDismiss: (id: string) => void;
+  onPause: (id: string) => void;
+  onResume: (id: string) => void;
+}
+
+/** App's arrangement under a Section: the Notification in the room under its header, or floating at the end (My-Prompt-Manager-og9g) */
+const Moving = ({ toast, inRoom, onDismiss, onPause, onResume }: MovingProps) => (
+  <>
+    {inRoom && (
+      <NotificationSlot testId="room">
+        <ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />
+      </NotificationSlot>
+    )}
+    <button type="button">Edit category Research</button>
+    {!inRoom && <ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} />}
+  </>
+);
+
+/** A Section whose own passive effect gives its search the keyboard as it arrives, as LibraryView's focusSearch after Cmd/Ctrl+K */
+const SearchSection = ({ searchRef, searchOnArrival, children }: { searchRef: RefObject<HTMLInputElement | null>; searchOnArrival: boolean; children?: ReactNode }) => {
+  useEffect(() => {
+    if (searchOnArrival) { searchRef.current?.focus(); }
+  }, [searchOnArrival, searchRef]);
+  return (<div>{children}<input ref={searchRef} aria-label="Search" /></div>);
+};
+
+interface SectionChangeProps extends Omit<MovingProps, 'toast'> {
+  toast: Toast;
+  /** What gives the search the keyboard in the commit that moves the Notification, if anything */
+  searchTakes: 'passive' | 'layout' | null;
+}
+
+/**
+ * App at Cmd/Ctrl+K from Analytics' room, side panel 360px wide or more (review og9g r1): the Section
+ * changes to the Library, which makes no room, so the Notification moves from the room inside the Section
+ * to the floating pill after it, and the search takes the keyboard, either in a passive effect of the
+ * Section, which runs before the floating pill's (tree order), or in a layout effect of the screen's root,
+ * which runs after every layout effect inside it, the new pill's among them
+ */
+const SectionChange = ({ toast, inRoom, searchTakes, onDismiss, onPause, onResume }: SectionChangeProps) => {
+  const searchRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (searchTakes === 'layout') { searchRef.current?.focus(); }
+  }, [searchTakes]);
+  return (
+    <>
+      <SearchSection searchRef={searchRef} searchOnArrival={searchTakes === 'passive'}>
+        {inRoom && (
+          <NotificationSlot testId="room">
+            <ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />
+          </NotificationSlot>
+        )}
+      </SearchSection>
+      {!inRoom && <ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} />}
+    </>
+  );
+};
+
+/** The Notification's time as useToast keeps it: held by onPause, running again from onResume */
+const timeOf = (): { onPause: (id: string) => void; onResume: (id: string) => void; held: () => boolean } => {
+  let held = false;
+  return {
+    onPause: vi.fn(() => { held = true; }),
+    onResume: vi.fn(() => { held = false; }),
+    held: () => held
+  };
+};
+
+/** Where the keyboard is at each commit, read by a layout effect of the screen's root, which runs after every layout effect inside it */
+const keyboardAtCommit: (Element | null)[] = [];
+const Watch = ({ children }: { children: ReactNode }) => {
+  useLayoutEffect(() => { keyboardAtCommit.push(document.activeElement); });
+  return children;
 };
 
 describe('ToastContainer', () => {
@@ -682,6 +760,138 @@ describe('ToastContainer', () => {
       rerender(<LandingScreen onDismiss={onDismiss} toast={{ ...failure, id: 'again' }} />);
 
       expect(primary()).toHaveFocus();
+    });
+  });
+
+  // My-Prompt-Manager-og9g: App moves a Notification between a Section's room and the top of the screen as
+  // the side panel is resized across 360px, a new pill in another place. With the keyboard on its Undo, the
+  // Undo left the document, the keyboard fell on it, and the pill's leaving gave its time back. The old pill
+  // gives its time back as it leaves and the new one, the keyboard on its action, holds it again, in the same
+  // commit: the time stays held, as `timeOf` reads it, and runs on wherever the keyboard goes off it
+  describe('shown anew elsewhere with the keyboard on its action', () => {
+    const undoToast = createToast({ message: 'Category deleted', sub: 'Marketing', duration: 6000, action: { label: 'Undo', onClick: vi.fn() } });
+
+    const undo = (): HTMLElement => screen.getByRole('button', { name: 'Undo' });
+
+    beforeEach(() => {
+      keyboardAtCommit.length = 0;
+    });
+
+    it.each([
+      { from: 'the room', to: 'the top of the screen', inRoom: true },
+      { from: 'the top of the screen', to: 'the room', inRoom: false }
+    ])('from $from to $to: the new Undo takes the keyboard in the commit that moves it, and the time stays held', ({ inRoom }) => {
+      const time = timeOf();
+      const { rerender } = render(<Watch><Moving onDismiss={onDismiss} toast={undoToast} inRoom={inRoom} onPause={time.onPause} onResume={time.onResume} /></Watch>);
+      act(() => { undo().focus(); });
+      expect(time.held()).toBe(true);
+      const before = screen.getByTestId('toast');
+      keyboardAtCommit.length = 0;
+
+      rerender(<Watch><Moving onDismiss={onDismiss} toast={undoToast} inRoom={!inRoom} onPause={time.onPause} onResume={time.onResume} /></Watch>);
+
+      const after = screen.getByTestId('toast');
+      expect(after).not.toBe(before);
+      expect(screen.queryByTestId('room')?.contains(after) ?? false).toBe(!inRoom);
+      expect(undo()).toHaveFocus();
+      // Never on the document, at the commit that moved it
+      expect(keyboardAtCommit).toEqual([undo()]);
+      expect(time.held()).toBe(true);
+
+      // The keyboard off it, its time runs on
+      act(() => { screen.getByRole('button', { name: 'Edit category Research' }).focus(); });
+      expect(time.held()).toBe(false);
+    });
+
+    it('and back again: the keyboard follows each move, and the time stays held', () => {
+      const time = timeOf();
+      const { rerender } = render(<Moving onDismiss={onDismiss} toast={undoToast} inRoom onPause={time.onPause} onResume={time.onResume} />);
+      act(() => { undo().focus(); });
+
+      rerender(<Moving onDismiss={onDismiss} toast={undoToast} inRoom={false} onPause={time.onPause} onResume={time.onResume} />);
+      expect(undo()).toHaveFocus();
+      rerender(<Moving onDismiss={onDismiss} toast={undoToast} inRoom onPause={time.onPause} onResume={time.onResume} />);
+
+      expect(within(screen.getByTestId('room')).getByRole('button', { name: 'Undo' })).toHaveFocus();
+      expect(time.held()).toBe(true);
+    });
+
+    it('in StrictMode too, whose second run of the effects keeps the pill in the document', () => {
+      const time = timeOf();
+      const { rerender } = render(<StrictMode><Moving onDismiss={onDismiss} toast={undoToast} inRoom onPause={time.onPause} onResume={time.onResume} /></StrictMode>);
+      act(() => { undo().focus(); });
+
+      rerender(<StrictMode><Moving onDismiss={onDismiss} toast={undoToast} inRoom={false} onPause={time.onPause} onResume={time.onResume} /></StrictMode>);
+
+      expect(undo()).toHaveFocus();
+      expect(time.held()).toBe(true);
+      act(() => { screen.getByRole('button', { name: 'Edit category Research' }).focus(); });
+      expect(time.held()).toBe(false);
+    });
+
+    // Review og9g r1: Cmd/Ctrl+K from Undo in Analytics' room. The new Undo took the keyboard, then the
+    // search took it from it before its listeners were put on: in round 0 the old pill kept its time held
+    // for the new one, which never heard the keyboard leave, and the Notification stayed for good
+    it.each([
+      { taker: 'a passive effect of the Section, which runs before the new pill listens (LibraryView\'s focusSearch)', searchTakes: 'passive' as const },
+      { taker: 'a layout effect that runs after the new pill\'s own (one of App\'s)', searchTakes: 'layout' as const }
+    ])('the keyboard taken from the new Undo by $taker: the time runs on', ({ searchTakes }) => {
+      const time = timeOf();
+      const { rerender } = render(<SectionChange onDismiss={onDismiss} toast={undoToast} inRoom searchTakes={null} onPause={time.onPause} onResume={time.onResume} />);
+      act(() => { undo().focus(); });
+      expect(time.held()).toBe(true);
+
+      rerender(<SectionChange onDismiss={onDismiss} toast={undoToast} inRoom={false} searchTakes={searchTakes} onPause={time.onPause} onResume={time.onResume} />);
+
+      expect(screen.getByRole('textbox', { name: 'Search' })).toHaveFocus();
+      expect(screen.queryByTestId('room')).not.toBeInTheDocument();
+      expect(time.held()).toBe(false);
+    });
+
+    it('with the keyboard elsewhere, the Notification moves and takes nothing', () => {
+      const onPause = vi.fn();
+      const onResume = vi.fn();
+      const { rerender } = render(<Moving onDismiss={onDismiss} toast={undoToast} inRoom onPause={onPause} onResume={onResume} />);
+      const row = screen.getByRole('button', { name: 'Edit category Research' });
+      act(() => { row.focus(); });
+
+      rerender(<Moving onDismiss={onDismiss} toast={undoToast} inRoom={false} onPause={onPause} onResume={onResume} />);
+
+      expect(row).toHaveFocus();
+      expect(onPause).not.toHaveBeenCalled();
+      expect(onResume).not.toHaveBeenCalled();
+    });
+
+    it('replaced by the next Notification, or gone, the keyboard on its action goes nowhere: only the same Notification takes it back', () => {
+      const onPause = vi.fn();
+      const onResume = vi.fn();
+      const { rerender } = render(<Moving onDismiss={onDismiss} toast={undoToast} inRoom onPause={onPause} onResume={onResume} />);
+      act(() => { undo().focus(); });
+
+      // Another Category deleted from elsewhere: its Notification in the same room
+      rerender(<Moving onDismiss={onDismiss} toast={{ ...undoToast, id: 'toast-2', sub: 'Sales' }} inRoom onPause={onPause} onResume={onResume} />);
+      expect(undo()).not.toHaveFocus();
+      expect(document.activeElement).toBe(document.body);
+
+      // Then moved: still not taken
+      rerender(<Moving onDismiss={onDismiss} toast={{ ...undoToast, id: 'toast-2', sub: 'Sales' }} inRoom={false} onPause={onPause} onResume={onResume} />);
+      expect(undo()).not.toHaveFocus();
+
+      // Gone with the keyboard on its Undo, then shown again: a new Notification, which takes nothing
+      act(() => { undo().focus(); });
+      rerender(<Moving onDismiss={onDismiss} toast={null} inRoom={false} onPause={onPause} onResume={onResume} />);
+      rerender(<Moving onDismiss={onDismiss} toast={{ ...undoToast, id: 'toast-3' }} inRoom onPause={onPause} onResume={onResume} />);
+      expect(undo()).not.toHaveFocus();
+    });
+
+    it('taken out of the document for good with the keyboard on its action, gives its time back', () => {
+      const time = timeOf();
+      const { unmount } = render(<Moving onDismiss={onDismiss} toast={undoToast} inRoom onPause={time.onPause} onResume={time.onResume} />);
+      act(() => { undo().focus(); });
+
+      unmount();
+
+      expect(time.held()).toBe(false);
     });
   });
 });
