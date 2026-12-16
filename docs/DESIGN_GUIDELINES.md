@@ -1015,7 +1015,9 @@ over no control, below), on `bg-inverse` in both modes
 confirmation (success, info) has a violet check round (`bg-inverse-mark`) and leaves after 2.7s (the
 exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
 round (`bg-inverse-alert`), is a `role="alert"`, and leaves after 6s. There is no close button and no
-progress bar: Escape closes it.
+progress bar: Escape closes it, from the commit that shows it (a `useLayoutEffect` of `ToastContainer`),
+so an Escape pressed as it lands, before React runs that commit's passive effects, is not lost
+(My-Prompt-Manager-qu0d).
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
 Category) can be reached and read; it runs out the rest once neither is. Pressed, Undo leaves with its
 Notification at once, and the keyboard it had goes to the landing of the screen on display, in the
@@ -1179,7 +1181,9 @@ keyboard to the primary button, the same add with the same Packs, before its pil
 `NotificationSlot`), so it is never on the document; the repeats of an Enter held on it press nothing
 until it is let go (My-Prompt-Manager-o9ro). A Try again refused again shows the Notification anew with
 its Try again taking the keyboard back from the primary button (`focusAction`, its `focus-visible` ring
-drawn after a key press), unless the user has moved it meanwhile (My-Prompt-Manager-5lf).
+drawn after a key press), unless the user has moved it meanwhile (My-Prompt-Manager-5lf). It takes it in
+the commit that shows the Notification, so an Escape pressed as it lands closes it from Try again, the
+keyboard going to the primary button, never to the document (My-Prompt-Manager-qu0d).
 
 One Notification is read whole wherever it shows: the exit of the Welcome on the Library, "9 prompts
 added" then "Open your AI chat and type //" (My-Prompt-Manager-ojz.19), whose `//` is the next step.
