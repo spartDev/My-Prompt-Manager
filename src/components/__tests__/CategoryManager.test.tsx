@@ -684,6 +684,83 @@ describe('CategoryManager', () => {
     });
   });
 
+  // My-Prompt-Manager-4qxy: the first Category of the user replaces the empty Categories with the list.
+  // "Add category" takes the keyboard from the control that leaves with them, "Create a category" or a
+  // starter, or from the sheet "Create a category" opened, whose way back then finds nothing; from nowhere else
+  describe('the keyboard as the first Category of the user replaces the empty Categories', () => {
+    const onlyDefault = [baseCategories[0]];
+    const withIdeas = [baseCategories[0], baseCategories[1]];
+
+    it('a starter pressed with the keyboard: its Category shown, "Add category" has the keyboard', async () => {
+      const { user, rerender, props } = renderManager({ categories: onlyDefault });
+      act(() => { screen.getByRole('button', { name: 'Create category Work' }).focus(); });
+      await user.keyboard('{Enter}');
+      expect(props.onCreateCategory).toHaveBeenCalledWith({ name: 'Work', color: '#2563EB' }, expect.anything());
+
+      rerender(<CategoryManager {...props} categories={[...onlyDefault, { id: 'work', name: 'Work', color: '#2563EB' }]} />);
+
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus(); });
+    });
+
+    it('"Create a category", then Create in its sheet, the Category shown before the sheet closes: the sheet closed, "Add category" has the keyboard', async () => {
+      let created: (category: Category) => void = () => undefined;
+      const onCreateCategory = vi.fn(() => new Promise<Category>((resolve) => { created = resolve; }));
+      const { user, rerender, props } = renderManager({ categories: onlyDefault, onCreateCategory });
+      await user.click(screen.getByRole('button', { name: 'Create a category' }));
+      const sheet = screen.getByRole('dialog', { name: 'New category' });
+      await user.type(within(sheet).getByRole('textbox', { name: 'Category name' }), 'Ideas');
+      await user.click(within(sheet).getByRole('button', { name: 'Create' }));
+
+      // Stored: the parent shows it while the sheet waits for the creation to resolve, the keyboard in the sheet
+      rerender(<CategoryManager {...props} categories={withIdeas} />);
+      expect(sheet).toContainElement(document.activeElement as HTMLElement);
+      // The exit runs on the test's clock, as in the vreh tests below: on the machine's, a worker held 280 ms
+      // would let the sheet leave before the check that it is still there. setTimeout alone is faked, as the
+      // awaited act settles Create's promise, which a fake queueMicrotask would hold
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await act(async () => { created(baseCategories[1]); });
+        // Closed, the sheet plays its exit: "Add category" has the keyboard already, not the leaving sheet's
+        // Create, inert, which Chrome would leave for the document at its next frame (read through the sheet's id)
+        expect(sheet).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut); });
+        expect(sheet).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    });
+
+    it('the keyboard on a control outside the empty Categories as Categories are read (the Categories tab, after a Backup restored from Settings): it stays there', () => {
+      const tab = document.createElement('button');
+      document.body.append(tab);
+      try {
+        const { rerender, props } = renderManager({ categories: onlyDefault });
+        act(() => { tab.focus(); });
+
+        // The passive effects of that commit run within it
+        rerender(<CategoryManager {...props} categories={withIdeas} />);
+
+        expect(screen.getAllByTestId('category-row')).toHaveLength(2);
+        expect(tab).toHaveFocus();
+      } finally {
+        tab.remove();
+      }
+    });
+
+    it('the keyboard on no element as Categories are read: nothing left with it, so nothing moves', () => {
+      const { rerender, props } = renderManager({ categories: onlyDefault });
+      expect(document.activeElement).toBe(document.body);
+
+      rerender(<CategoryManager {...props} categories={withIdeas} />);
+
+      expect(screen.getAllByTestId('category-row')).toHaveLength(2);
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
   describe('closing', () => {
     it.each([
       ['Escape', async (user: ReturnType<typeof userEvent.setup>) => { await user.keyboard('{Escape}'); }],

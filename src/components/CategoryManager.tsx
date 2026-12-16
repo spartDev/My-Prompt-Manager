@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 
 import { DEFAULT_CATEGORY_COLOR, getColorName, nextCategoryColor } from '../constants/colors';
 import { useCategorySheet } from '../hooks/useCategorySheet';
+import { keyboardInOpenDialog } from '../hooks/useModalFocus';
 import { CATEGORY_COLOR_FORCED_COLORS } from '../theme/forcedColors';
 import { type AppError, type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import { cn, Logger, toError } from '../utils';
@@ -79,6 +80,17 @@ const prefersReducedMotion = (): boolean =>
  * cut the ring and its hover fill meets the card's edge; the card's top corners are its title's, never a row's
  */
 const CATEGORY_ROW_FOCUS_CLASSES = `${ROW_CONTROL_RING_CLASSES} last:rounded-b-[calc(var(--radius-2xl)-1px)]`;
+
+/**
+ * The ring of the row the Category sheet edits, in forced colors (My-Prompt-Manager-p4s1). Outside them it is
+ * an inset box-shadow in the Category's color, which forced colors compute to none, so a user in a contrast
+ * theme could not tell which Category the sheet edits. There it is a 2px outline in CanvasText, a system
+ * color, kept, drawn where the shadow is, along the row's edges inside it, clear of its focus ring, 3px
+ * inside it. Not Highlight, the color of the keyboard's ring: seen through the sheet's backdrop, Canvas at the
+ * alpha of the app's theme (45% in the light theme, 70% in the dark one), it reads less than CanvasText
+ * against the row with either theme in either contrast theme
+ */
+const EDITED_ROW_FORCED_COLORS = 'forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[CanvasText]';
 
 const PlusIcon = (
   <svg className="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden="true">
@@ -252,14 +264,44 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   // With only the Default Category, the Section shows its empty state in place of the list
   const empty = isCategoriesEmpty(categories);
 
-  // The first Category of the user replaces the empty state by the list: what had the keyboard (Create
-  // a category, or a starter) is gone, so it goes to "Add category", once the sheet has closed (the sheet's own way back, to its
-  // opener, finds nothing)
-  const focusAddRef = useRef(false);
+  // The first Category of the user replaces the empty state by the list, and "Add category" takes the
+  // keyboard from what had it there (My-Prompt-Manager-4qxy):
+  // - "Create a category" or a starter, gone with the empty state, or the Category sheet "Create a category"
+  //   opened, whose own way back, to its opener, then finds nothing: once no sheet is open ('noSheet');
+  // - the storage warning a creation refused for a full storage opened, whose way back, to the starter or
+  //   "Create a category" that started it, finds nothing either: as it leaves, in the commit that removes it,
+  //   if it leaves the keyboard on no element ('dialogClosed'); while it is open, it keeps the keyboard.
+  // With the keyboard elsewhere, or on no element, nothing moves: the tab the user pressed keeps it as
+  // Categories show the empty state, then the Categories of a Backup restored from Settings, read as
+  // Settings is left. Where the keyboard is goes read while rendering, before the commit removes anything,
+  // through ids, as a ref is not read while rendering
+  const contentId = useId();
+  const sheetId = useId();
+  const keyboardInContent = document.getElementById(contentId)?.contains(document.activeElement) ?? false;
+  const keyboardInSheet = document.getElementById(sheetId)?.contains(document.activeElement) ?? false;
+  const keyboardInDialog = keyboardInOpenDialog();
+  const shownEmptyRef = useRef(empty);
+  const focusAddRef = useRef<false | 'noSheet' | 'dialogClosed'>(false);
+  useLayoutEffect(() => {
+    if (shownEmptyRef.current && !empty) {
+      if (keyboardInContent || keyboardInSheet) {
+        focusAddRef.current = 'noSheet';
+      } else {
+        focusAddRef.current = keyboardInDialog ? 'dialogClosed' : false;
+      }
+    }
+    shownEmptyRef.current = empty;
+    if (focusAddRef.current === 'dialogClosed' && !keyboardInOpenDialog()) {
+      focusAddRef.current = false;
+      if (!keyboardOnAnElement()) {
+        addButtonRef.current?.focus();
+      }
+    }
+  });
   useEffect(() => {
     if (empty) {
-      focusAddRef.current = true;
-    } else if (!sheet.isOpen && focusAddRef.current) {
+      focusAddRef.current = false;
+    } else if (!sheet.isOpen && focusAddRef.current === 'noSheet') {
       focusAddRef.current = false;
       addButtonRef.current?.focus();
     }
@@ -387,7 +429,7 @@ const CategoryManager: FC<CategoryManagerProps> = ({
       </SectionHeader>
 
       {/* Content: the list card on bg-app, "Add category" below it */}
-      <div className={cn('flex-1 overflow-auto', !empty && 'p-4 space-y-4')} data-scroll-container>
+      <div id={contentId} className={cn('flex-1 overflow-auto', !empty && 'p-4 space-y-4')} data-scroll-container>
         {empty ? (
           <CategoriesEmpty
             onCreate={() => { sheet.openCreate(nextCategoryColor(categories)); }}
@@ -457,8 +499,9 @@ const CategoryManager: FC<CategoryManagerProps> = ({
                     aria-label={`Edit category ${category.name}`}
                     onClick={() => { sheet.openEdit(category); }}
                     {...rowProps}
-                    className={cn(rowProps.className, 'cursor-pointer hover:bg-muted', CATEGORY_ROW_FOCUS_CLASSES)}
-                    // While the sheet edits it, the row keeps a border of its color, seen behind the backdrop
+                    className={cn(rowProps.className, 'cursor-pointer hover:bg-muted', CATEGORY_ROW_FOCUS_CLASSES, editedId === category.id && EDITED_ROW_FORCED_COLORS)}
+                    // While the sheet edits it, the row keeps a border of its color, seen behind the backdrop;
+                    // in forced colors, which drop the shadow, an outline in CanvasText
                     style={editedId === category.id ? { boxShadow: `inset 0 0 0 2px ${swatchColor}` } : undefined}
                   >
                     {content}
@@ -496,6 +539,7 @@ const CategoryManager: FC<CategoryManagerProps> = ({
           onSubmit={handleSubmit}
           onDelete={handleDelete}
           onClose={closeSheet}
+          id={sheetId}
         />
       )}
 
