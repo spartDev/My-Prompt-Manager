@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 
 import { DEFAULT_CATEGORY_COLOR, getColorName, nextCategoryColor } from '../constants/colors';
 import { useCategorySheet } from '../hooks/useCategorySheet';
+import { CATEGORY_COLOR_FORCED_COLORS } from '../theme/forcedColors';
 import { type AppError, type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import { cn, Logger, toError } from '../utils';
 import { isCategoriesEmpty } from '../utils/emptyStates';
@@ -416,7 +417,7 @@ const CategoryManager: FC<CategoryManagerProps> = ({
                 const content = (
                   <span className="flex items-center space-x-4 flex-1">
                     <span
-                      className="w-8 h-8 rounded-lg border border-default shadow-sm"
+                      className={cn('w-8 h-8 rounded-lg border border-default shadow-sm', CATEGORY_COLOR_FORCED_COLORS)}
                       style={{ backgroundColor: swatchColor }}
                       title={getColorName(swatchColor)}
                     />
