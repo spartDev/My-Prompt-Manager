@@ -24,7 +24,7 @@ Read this index, then only the file of your ticket's zone.
 | [guardrails.md](guardrails.md) | change a guardrail test, or a file one reads (the docs' paths, Admission, the launch state, Notification durations, the manifest, Renovate, raw colors, tokens and contrast, the ViewHeader scroll container, modal dialogs, the `typecheck` script, its tsconfigs and the test files the runners collect) |
 | [e2e.md](e2e.md) | write or run any Playwright test: the harness, the extension-errors guard, the Platform stand-in pages of the content tests, hover (`readWhileHovering`), Linux fonts, accessibility, Notifications, layout, the Welcome's motion, visual and measures |
 | [e2e-focus-rings.md](e2e-focus-rings.md) | assert a focus ring as drawn, or emulate forced colors; read it with e2e.md |
-| [e2e-keyboard.md](e2e-keyboard.md) | assert where the keyboard goes after Try again, Undo, Keep both, a closed editor or a moved card, and as a Dropdown menu opens; read it with e2e.md |
+| [e2e-keyboard.md](e2e-keyboard.md) | assert where the keyboard goes after Try again, Undo, Keep both, a closed editor, a moved card, a Notification's room opening or a resize across 360px, and as a Dropdown menu opens; read it with e2e.md |
 | [e2e-locks.md](e2e-locks.md) | hold a write in a Playwright test: busy buttons, Share while busy, a deletion or an Undo while its write runs; read it with e2e.md |
 | [e2e-storage.md](e2e-storage.md) | test stored data end to end: shared ids, Backups, Import, the quota, a read that fails; read it with e2e.md |
 | [live-check.md](live-check.md) | change `src/content`: `npm run live:check` on the live Platforms, and `--cdp` in your own signed-in browser |
