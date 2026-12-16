@@ -41,7 +41,8 @@ const renderSettingsView = (showToastMock = vi.fn(), onStorageRefusedMock = vi.f
 
 const renderSettings = async (showToastMock = vi.fn(), onStorageRefusedMock = vi.fn()) => {
   renderSettingsView(showToastMock, onStorageRefusedMock);
-  await screen.findByRole('heading', { name: /settings/i });
+  // Read: Settings' header shows from its first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+  await screen.findByRole('radiogroup', { name: 'Open in' });
   return { showToastMock, onStorageRefusedMock };
 };
 
@@ -709,7 +710,7 @@ describe('SettingsView', () => {
             <SettingsView showToast={showToastMock} toastSettings={{ enabled: true }} onToastSettingsChange={vi.fn()} onStorageRefused={vi.fn()} />
           </ThemeProvider>
         ));
-        await screen.findByRole('heading', { name: /settings/i });
+        await screen.findByRole('radiogroup', { name: 'Open in' });
         return keyboard;
       };
 
@@ -1361,6 +1362,38 @@ describe('SettingsView', () => {
     expect(screen.getByText(/loading settings/i)).toBeInTheDocument();
   });
 
+  // My-Prompt-Manager-dmoc: the loading state had no Section header, and a room of its own for the
+  // Notification at the top, another element than the one under the header
+  it('keeps the Section header while the settings are read: in the side panel its close button, and the Notification\'s room under it', async () => {
+    const chromeMock = getChromeMockFunctions();
+    (chromeMock.storage.local.get as Mock).mockReturnValue(new Promise(() => undefined));
+    const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+
+    render(
+      <ThemeProvider>
+        <SettingsView
+          context="sidepanel"
+          showToast={vi.fn()}
+          toastSettings={{ enabled: true }}
+          onToastSettingsChange={vi.fn()}
+          onStorageRefused={vi.fn()}
+          notification={<p>Prompt copied</p>}
+        />
+      </ThemeProvider>
+    );
+
+    expect(screen.getByText(/loading settings/i)).toBeInTheDocument();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    await userEvent.click(within(header).getByRole('button', { name: 'Close side panel' }));
+    expect(close).toHaveBeenCalledOnce();
+    const rooms = screen.getAllByTestId('section-notification');
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0]).toHaveTextContent('Prompt copied');
+    expect(rooms[0].previousElementSibling).toBe(header);
+    close.mockRestore();
+  });
+
   it('falls back to default settings when loadSettings throws', async () => {
     const chromeMock = getChromeMockFunctions();
     (chromeMock.storage.local.get as Mock).mockRejectedValue(new Error('Storage access denied'));
@@ -1378,8 +1411,8 @@ describe('SettingsView', () => {
       );
     });
 
-    // After error, loading completes and the settings heading is shown with defaults
-    await screen.findByRole('heading', { name: /settings/i });
+    // After error, loading completes and the settings groups are shown with defaults
+    await screen.findByRole('radiogroup', { name: 'Open in' });
     // The component should have rendered (no crash)
     expect(screen.getByText(/^My Prompt Manager \d/)).toBeInTheDocument();
   });
@@ -1736,7 +1769,7 @@ describe('SettingsView', () => {
     const onToastSettingsChange = vi.fn();
 
     renderSettingsView(showToastMock, vi.fn(), onToastSettingsChange);
-    await screen.findByRole('heading', { name: /settings/i });
+    await screen.findByRole('radiogroup', { name: 'Open in' });
     await waitFor(() => {
       expect(storageMock.getPrompts).toHaveBeenCalled();
     });
@@ -1761,7 +1794,7 @@ describe('SettingsView', () => {
         />
       </ThemeProvider>
     );
-    await screen.findByRole('heading', { name: /settings/i });
+    await screen.findByRole('radiogroup', { name: 'Open in' });
 
     await userEvent.click(screen.getByRole('switch', { name: 'Show notifications' }));
     expect(onToastSettingsChange).toHaveBeenLastCalledWith({ enabled: true });

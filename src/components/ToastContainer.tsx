@@ -1,6 +1,7 @@
 import type { FC } from 'react';
-import { memo, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
+import { memo, useCallback, useContext, useEffect, useRef } from 'react';
 
+import { useNarrowSidePanel } from '../hooks/useNarrowSidePanel';
 import type { Toast } from '../types/hooks';
 import { cn } from '../utils';
 import { ignoreHeldEnter } from '../utils/keyboard';
@@ -20,24 +21,6 @@ const AlertGlyph = (
     <path d="M12 18.5h.01" />
   </svg>
 );
-
-/**
- * Under 360px, which only a side panel is (the popup is 400px wide, src/popup.css), the room a
- * floating pill keeps from the close button leaves its text 170px, 124px beside Undo: a one-line pill
- * would cut a long message and most of its sub there (My-Prompt-Manager-2dqm). Every Notification is
- * then laid out as one read whole, in that same room
- */
-const NARROW = '(width < 360px)';
-
-const subscribeToNarrow = (onChange: () => void): (() => void) => {
-  const query = window.matchMedia(NARROW);
-  query.addEventListener('change', onChange);
-  return () => {
-    query.removeEventListener('change', onChange);
-  };
-};
-
-const isNarrow = (): boolean => window.matchMedia(NARROW).matches;
 
 interface ToastContainerProps {
   /** The one Notification on screen, or none */
@@ -63,7 +46,9 @@ interface ToastContainerProps {
   /**
    * Opt-in, for a screen that makes room for the Notification in its own layout, under a header that
    * has no room for a floating pill clear of its controls (NotificationSlot: the Welcome,
-   * My-Prompt-Manager-5lf; the Prompt editor, under its bar, My-Prompt-Manager-apyz): the pill takes its
+   * My-Prompt-Manager-5lf; the Prompt editor, under its bar, My-Prompt-Manager-apyz; a Section whose
+   * header holds a control in the pill's band or where the pill, laid out whole, grows past it,
+   * My-Prompt-Manager-dmoc): the pill takes its
    * place in the flow of its parent, as wide as its text, centered in it and never wider, instead of
    * floating at the top of the screen, so it covers nothing of the screen. Left out, the pill floats at
    * the top of the screen
@@ -82,7 +67,7 @@ interface ToastContainerProps {
  * but in the side panel moved left by what keeps it off the close button. A new Notification has a new
  * key, so it mounts again and replays its entrance; it leaves at once.
  * `wrap` is an opt-in for one screen (the Welcome), `inFlow` for the screens that make room for the
- * Notification under their header (the Welcome, the Prompt editor), `centered` for one more (Error
+ * Notification under their header (the Welcome, the Prompt editor, a Section), `centered` for one more (Error
  * Loading Data); without them nothing changes.
  * One Notification can ask to be read whole wherever it shows (`Toast.whole`, the exit of the Welcome
  * on the Library): the pill grows as with `wrap`, and the sub takes a line of its own, never cut.
@@ -105,8 +90,12 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
   const actionRef = useRef<HTMLButtonElement>(null);
   const toastId = toast?.id;
   const focusAction = toast?.focusAction === true;
+  // Under 360px, which only a side panel is, the room a floating pill keeps from the close button leaves
+  // its text 170px, 124px beside Undo: a one-line pill would cut a long message and most of its sub there
+  // (My-Prompt-Manager-2dqm). Every Notification is then laid out as one read whole: floating, in that same
+  // room; in a Section's room or the editor's, under the header, as wide as the screen less 16px a side.
   // Read as it renders, and again whenever the side panel is resized across 360px
-  const narrow = useSyncExternalStore(subscribeToNarrow, isNarrow);
+  const narrow = useNarrowSidePanel();
   const landing = useContext(NotificationLanding);
   // The landing a Notification gave the keyboard to as it left, for as long as the landing keeps it: the
   // next Notification's focusAction takes it back from there, not from a control the user moved it to

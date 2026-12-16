@@ -212,7 +212,8 @@ test.describe('App shell and Library on the tokens', () => {
 
       for (const section of ['categories', 'analytics', 'settings'] as const) {
         await page.getByTestId(`tab-${section}`).click();
-        await expect(page.getByRole('banner')).toHaveCSS('background-color', colors.app);
+        // The Section header's band, the banner's parent, which holds the Notification's room too (My-Prompt-Manager-dmoc)
+        await expect(page.getByRole('banner').locator('..')).toHaveCSS('background-color', colors.app);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/header-${section}-${theme}.png` });
       }
       await page.getByTestId('tab-library').click();

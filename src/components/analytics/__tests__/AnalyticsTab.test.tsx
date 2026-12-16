@@ -332,6 +332,34 @@ describe('AnalyticsTab', () => {
 
       expect(screen.getByRole('alert')).toHaveTextContent('Storage failed');
     });
+
+    // My-Prompt-Manager-dmoc: the error state had no Section header, so the side panel lost its close
+    // button there, the one every Section has at the top right
+    it('keeps the Section header with an error: in the side panel its close button closes the side panel, and the Notification\'s room is under it', async () => {
+      const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+      mockUseUsageStats.mockReturnValue(createMockReturn({
+        error: { type: 'STORAGE_UNAVAILABLE', message: 'Storage failed' } as UseUsageStatsReturn['error']
+      }));
+      const { unmount } = render(<AnalyticsTab context="sidepanel" onExpandDashboard={vi.fn()} notification={<p>Prompt copied</p>} />);
+
+      const header = screen.getByRole('banner');
+      expect(within(header).getByRole('heading', { level: 1, name: 'Analytics' })).toBeInTheDocument();
+      // Nothing to expand to with no data
+      expect(screen.queryByRole('button', { name: 'View full analytics dashboard' })).not.toBeInTheDocument();
+      await userEvent.click(within(header).getByRole('button', { name: 'Close side panel' }));
+      expect(close).toHaveBeenCalledOnce();
+      const room = screen.getByTestId('section-notification');
+      expect(room).toHaveTextContent('Prompt copied');
+      expect(header.compareDocumentPosition(room) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(room.compareDocumentPosition(screen.getByRole('alert')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      unmount();
+
+      // The popup has no close button
+      render(<AnalyticsTab context="popup" />);
+      expect(within(screen.getByRole('banner')).getByRole('heading', { level: 1, name: 'Analytics' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Close side panel' })).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent('Storage failed');
+    });
   });
 
   describe('Clear History', () => {

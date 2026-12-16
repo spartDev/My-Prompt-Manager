@@ -47,7 +47,8 @@ const LibraryView: FC<LibraryViewProps> = ({
   focusFirstPrompt,
   onFirstPromptFocused,
   loading,
-  context = 'popup'
+  context = 'popup',
+  notification
 }) => {
   const { query, debouncedQuery, filteredPrompts, isSearching } = searchWithDebounce;
   const [sortOrder, setSortOrder] = useState<SortOrder>(DEFAULT_SETTINGS.sortOrder);
@@ -241,6 +242,7 @@ const LibraryView: FC<LibraryViewProps> = ({
         // While a search runs, the number of results is the one announcement (the status below)
         subtitleLive={!isSearchActive}
         context={context}
+        notification={notification}
       >
         <ViewHeader.Actions>
           {context === 'sidepanel' && (

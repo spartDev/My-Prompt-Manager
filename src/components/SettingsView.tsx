@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import manifest from '../../manifest.json';
@@ -45,9 +45,15 @@ interface SettingsViewProps {
   /** Put the keyboard on Import (the empty Library's "Import a backup" opened Settings), then call onImportFocused */
   focusImport?: boolean;
   onImportFocused?: () => void;
+  /**
+   * The Notification in the room the Section makes for it under its header, or null while it has none:
+   * App gives it under 360px, where the pill, laid out whole, grew onto the controls below the header
+   * (SectionHeader's `notification`, My-Prompt-Manager-dmoc). Left out, it floats
+   */
+  notification?: ReactNode;
 }
 
-const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toastSettings, onToastSettingsChange, onStorageRefused, focusImport = false, onImportFocused }) => {
+const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toastSettings, onToastSettingsChange, onStorageRefused, focusImport = false, onImportFocused, notification }) => {
   // Shown once loaded: the loading state replaces the whole view until then
   const [settings, setSettings] = useState<Settings>(defaultSiteSettings);
 
@@ -483,12 +489,27 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     [onToastSettingsChange, showToast]
   );
 
+  // Section header: the version is the Eyebrow. The side panel keeps its close button. The same header,
+  // first child of the same element, while the settings are read and once they are: React keeps it, and
+  // the Notification's room under it, so a Notification shown as Settings arrives is put in once, where
+  // it stays (My-Prompt-Manager-dmoc)
+  const header = (
+    <SectionHeader title="Settings" eyebrow={`My Prompt Manager ${manifest.version}`} notification={notification}>
+      {context === 'sidepanel' && (
+        <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
+      )}
+    </SectionHeader>
+  );
+
   if (loading) {
     return (
-      <div className="h-full flex items-center justify-center bg-app">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-current text-accent mx-auto mb-4"></div>
-          <p className="text-secondary">Loading settings...</p>
+      <div className="h-full flex flex-col bg-app">
+        {header}
+        <div className="flex-1 min-h-0 flex items-center justify-center">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-current text-accent mx-auto mb-4"></div>
+            <p className="text-secondary">Loading settings...</p>
+          </div>
         </div>
       </div>
     );
@@ -496,12 +517,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
 
   return (
     <div className="h-full flex flex-col bg-app">
-      {/* Section header: the version is the Eyebrow. The side panel keeps its close button */}
-      <SectionHeader title="Settings" eyebrow={`My Prompt Manager ${manifest.version}`}>
-        {context === 'sidepanel' && (
-          <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
-        )}
-      </SectionHeader>
+      {header}
 
       {/* Settings groups */}
       <div className="flex-1 overflow-y-auto" data-scroll-container>
