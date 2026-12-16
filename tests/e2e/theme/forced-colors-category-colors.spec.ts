@@ -49,7 +49,7 @@ import { LibraryPage } from '../pages/LibraryPage';
 import type { Pixels } from '../utils/focusRing';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
-import { systemColors } from '../utils/forcedColors';
+import { emulateForcedColors, holdForcedColors, systemColors } from '../utils/forcedColors';
 import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.FORCED_COLORS_SCREENSHOTS ?? 'test-results/forced-colors';
@@ -96,11 +96,16 @@ const open = async (page: Page, extensionId: string, surface: Surface): Promise<
 };
 
 /**
- * Forced colors on or off, in the palette of `theme`, once the page's colors have settled. Emulated once
- * the extension's page is open: emulated before the navigation, Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
+ * Forced colors on, held (emulateForcedColors), or off, in the palette of `theme`, once the page's colors
+ * have settled. Emulated once the extension's page is open: emulated before the navigation, Chrome forces
+ * none of its colors (docs/testing/e2e-focus-rings.md)
  */
 const forcedColors = async (page: Page, theme: Theme, active: boolean): Promise<void> => {
-  await page.emulateMedia({ forcedColors: active ? 'active' : 'none', colorScheme: theme });
+  if (active) {
+    await emulateForcedColors(page, theme);
+  } else {
+    await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+  }
   await page.mouse.move(1, 1);
   await animationsDone(page);
 };
@@ -283,7 +288,8 @@ const expectColorKept = async (
   pixels?: Pixels
 ): Promise<Computed> => {
   if (!pixels) {
-    // Read once the screen has settled: a Section's entry moves its rows
+    // Read with forced colors held, once the screen has settled: a Section's entry moves its rows
+    await holdForcedColors(page);
     await page.mouse.move(1, 1);
     await animationsDone(page);
   }
@@ -323,6 +329,7 @@ const toMiddle = (element: Locator): Promise<void> =>
  * every other one with its edge and no ring
  */
 const expectSwatches = async (page: Page, sheet: Locator, chosen: string, palette: SystemColors, label: string): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const swatches = PRESET_COLORS.map((preset) => ({ preset, locator: sheet.getByRole('button', { name: preset.name, exact: true }) }));
@@ -397,6 +404,7 @@ test.describe('Forced colors: a Category color is drawn (My-Prompt-Manager-6iww)
         await page.keyboard.press('Tab');
         const oceanBlue = categories.getColorSwatch('Ocean Blue');
         await expect(oceanBlue).toBeFocused();
+        await holdForcedColors(page);
         await page.mouse.move(1, 1);
         await animationsDone(page);
         const ring = await focusRingOf(oceanBlue);

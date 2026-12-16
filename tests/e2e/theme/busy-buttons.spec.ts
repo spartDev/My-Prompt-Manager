@@ -68,6 +68,7 @@ import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { LibraryPage } from '../pages/LibraryPage';
 import { PromptFormPage } from '../pages/PromptFormPage';
 import { animationsDone, type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
+import { emulateForcedColors, systemColors } from '../utils/forcedColors';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -798,15 +799,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
 
         // In forced colors, Cancel and Close draw their label and border in GrayText, as a disabled button
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         for (const [name, dismissal] of [['Cancel', cancel], ['Close', close]] as const) {
           await expect.soft(dismissal, `${name} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
           await expect.soft(dismissal, `${name}'s border in forced colors (${surface.name}, ${theme})`).toHaveCSS('border-top-color', grayText);
@@ -930,15 +924,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         // Category chip its label and its border, the chosen one included, whose border is its Category's
         // color outside forced colors; the keyboard back on Save
         await busy.focus();
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         // The color transitions still run there: read and shot once they have ended (Save's lasts 300 ms)
         await animationsDone(page);
         for (const [name, control] of [['Saving…', busy], ['Cancel', cancel]] as const) {
@@ -1071,15 +1058,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(page.getByRole('dialog', { name: 'Discard changes?' })).toHaveCount(0);
 
         // In forced colors, the row's buttons draw their label and border in GrayText, as a disabled button
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         await animationsDone(page);
         for (const { title, button } of rowButtons) {
           await expect.soft(button, `${title} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
@@ -1176,15 +1156,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(changeColor).toHaveAttribute('aria-label', colorLabel ?? '');
 
         // In forced colors, Add, Cancel and Change color draw their label in GrayText, as a disabled button
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         await animationsDone(page);
         for (const [title, button] of [['Adding…', busy], ['Cancel new category', cancelNew], ['Change color', changeColor]] as const) {
           await expect.soft(button, `${title} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
