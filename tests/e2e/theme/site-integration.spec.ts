@@ -194,15 +194,21 @@ const openTheSiteBeside = async (page: Page) => {
   await site.goto('https://chat.example.com/');
 };
 
-/** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
-const opacityDown = (locator: Locator): Promise<number> =>
-  locator.evaluate((element) => {
+/**
+ * The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed. Read once the
+ * page's finite animations have ended: Settings still sliding in (`animate-section-forward`, which fades
+ * from 0) is not a dimmed control (My-Prompt-Manager-ppxx)
+ */
+const opacityDown = async (locator: Locator): Promise<number> => {
+  await animationsDone(locator.page());
+  return locator.evaluate((element) => {
     let product = 1;
     for (let node: Element | null = element; node !== null; node = node.parentElement) {
       product *= Number(getComputedStyle(node).opacity);
     }
     return product;
   });
+};
 
 /** Whether `locator` is under the pointer, and its fill there once its own transitions have ended */
 const fillUnderThePointer = (locator: Locator) => () =>
