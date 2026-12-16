@@ -187,5 +187,5 @@ Components read the theme through `useThemeContext()` of `src/contexts/ThemeCont
 
 1. Write the Prompts, the Categories and the settings only through `StorageManager`; a new route that brings Prompt text into the Library goes through an Admission route. Another key belongs to the one module that owns it: add it to the table of owners above.
 2. Take locks in the order CATEGORIES → PROMPTS → SETTINGS (then the usage history lock, then the Site settings lock, then the icon placement repairs lock, then the What's new lock, then the Welcome lock, which only `clearAllData()` and the error screen's Reset Data nest), and await nothing from another context under a lock.
-3. Test it in the `__tests__/` folder next to it ([TESTING.md](./TESTING.md)).
+3. Test it in the `__tests__/` folder next to it ([testing/unit.md](./testing/unit.md)).
 4. Add a row to the table of this page: one line on its job, no signature.

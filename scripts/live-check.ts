@@ -17,7 +17,7 @@
  *   npm run live:check -- --only copilot,perplexity        check some
  *   npm run live:check -- --dist /tmp/old/dist             check another build (an older commit's), without building
  *   npm run live:check -- --stand-in --headless            check the e2e stand-in pages instead of the live sites
- *   npm run live:check -- --cdp http://127.0.0.1:9222      check in a browser started with the build and a debug port (docs/TESTING.md)
+ *   npm run live:check -- --cdp http://127.0.0.1:9222      check in a browser started with the build and a debug port (docs/testing/live-check.md)
  *
  * It types only its own text in the field, and empties the field after each case (a line says so when it could not).
  */
@@ -1139,7 +1139,7 @@ const keyBytesOf = (key: unknown, dist: string): Buffer => {
 export function extensionIdOf(dist: string): string {
   const manifestPath = path.join(dist, 'manifest.json');
   if (!existsSync(manifestPath)) {
-    throw new Error(`No build in ${dist}: run npm run build, then start the browser with it (docs/TESTING.md). Nothing checked.`);
+    throw new Error(`No build in ${dist}: run npm run build, then start the browser with it (docs/testing/live-check.md). Nothing checked.`);
   }
   const { key } = JSON.parse(readFileSync(manifestPath, 'utf8')) as { key?: unknown };
   return extensionIdFrom(key === undefined ? Buffer.from(realpathSync.native(dist)) : keyBytesOf(key, dist));
@@ -1180,7 +1180,7 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
     const opened = await page.goto(`chrome-extension://${build.id}/manifest.json`).then(() => true, () => false);
     if (!opened) {
       throw new Error(`The browser at ${build.url} has not loaded the build ${build.dist} (extension ${build.id}): start it with `
-        + `--disable-extensions-except=${build.dist} --load-extension=${build.dist}, as docs/TESTING.md says. Nothing checked.`);
+        + `--disable-extensions-except=${build.dist} --load-extension=${build.dist}, as docs/testing/live-check.md says. Nothing checked.`);
     }
     const worker = (await started) ?? context.serviceWorkers().find(ofBuild);
     if (!worker && tabs.signal.aborted) {

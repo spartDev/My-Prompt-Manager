@@ -24,7 +24,7 @@ const ENV = { CWS_ACCESS_TOKEN: TOKEN, CWS_PUBLISHER_ID: 'publisher-0', CWS_EXTE
 
 /**
  * `zip` and the script's command line run as children, synchronously: a child holds the worker, so Vitest cannot stop
- * it, its own limit does (docs/TESTING.md, Time and load). A child past CHILD_LIMIT_MS is taken for hung. In 102 runs
+ * it, its own limit does (docs/testing/unit.md, Time and load). A child past CHILD_LIMIT_MS is taken for hung. In 102 runs
  * of this file, six at a time, at loads of 33 to 92 on 10 cores, a test that started one `zip` took 36 to 64 ms
  * (median) and 251 ms at most, one that started `node` 151 to 170 ms and 588 ms at most; the whole file took 259 to
  * 664 ms in 76 CI jobs.

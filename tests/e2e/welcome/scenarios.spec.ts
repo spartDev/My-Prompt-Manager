@@ -11,7 +11,7 @@
  * - a restart of Chrome is the browser closed and launched again on the same profile;
  * - an update is a build at a higher version copied over the loaded folder, then the Reload of
  *   chrome://extensions, which fires onInstalled 'update' with the previous version
- *   (fixtures/extension-update.ts). A relaunch fires 'install' again, store kept (docs/TESTING.md);
+ *   (fixtures/extension-update.ts). A relaunch fires 'install' again, store kept (docs/testing/e2e.md);
  *   the tests of updates read which event fired from an observer of onInstalled added to their
  *   copies of the build (fixtures/oninstalled-probe.ts), besides the records the extension writes;
  * - Debug mode is switched on and off through the Settings switch, never seeded;
