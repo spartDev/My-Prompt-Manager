@@ -45,6 +45,9 @@ const selector: fc.Arbitrary<string> = fc.oneof(
       'form textarea[name="q"]',
       '.composer .send',
       'main [data-testid="composer"]',
+      'textarea[data-placeholder="/api/*"]',
+      '#curl\\(1\\)',
+      'div[data-content="composer"]',
       '   '
     )
   },
@@ -233,7 +236,9 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
 
 /**
  * Selectors the encoder takes: no script, no event handler, no control character, no "<" but in a quoted
- * value or escaped, 300 characters at most
+ * value, a comment or a url(), or escaped, 300 characters at most. A comment, a url(), an attribute
+ * whose name holds "on", "on…=" with no "<" before it, an id holding a script word, its punctuation
+ * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb)
  */
 const SAFE_SELECTORS = [
   '#prompt-textarea',
@@ -243,7 +248,15 @@ const SAFE_SELECTORS = [
   '.composer .send',
   'main [data-testid="composer"]',
   '#a\\<b',
-  'textarea[data-placeholder="Ask <anything>"]'
+  'textarea[data-placeholder="Ask <anything>"]',
+  'textarea[data-placeholder="/api/*"]',
+  'textarea[data-placeholder="url(x)"]',
+  '#curl\\(1\\)',
+  'div[data-content="composer"]',
+  'main /* the composer */ textarea',
+  '#javascript\\:void\\(0\\)',
+  'div[data-href="/c?conversation=1"]',
+  'textarea[data-placeholder="Expected behavior: it works"]'
 ];
 
 /** Selectors the encoder refuses as unsafe, a bare "<" included: it refuses them, never rewrites them */
@@ -264,7 +277,16 @@ const UNSAFE_SELECTORS = [
   'p/*"*/<img src=x>/*"*/',
   "p/*'*/<b>/*'*/",
   'p[title="x"]/*"*/<b/*"*/',
-  'p url(a")<img src=x>"'
+  'p url(a")<img src=x>"',
+  // Script where the browser reads it: an event handler however compared, or after a "<" in a value not
+  // quoted or anywhere in the selector as typed; a scheme spelled with an escape, or split by a tab an
+  // escape writes; behavior: outside a quoted value
+  'div[onclick~=run]',
+  'div[title=\\<img\\ src\\=x\\ onerror\\=alert\\(1\\)\\>]',
+  '[title="<details "] /* open ontoggle=alert(1) */ > p',
+  'a[href="java\\73 cript:alert(1)"]',
+  'a[href="java\\9 script:alert(1)"]',
+  'div behavior: url(a.htc)'
 ];
 
 /** Hostnames that are not a public domain */

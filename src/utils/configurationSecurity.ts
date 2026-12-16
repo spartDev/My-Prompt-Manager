@@ -5,81 +5,147 @@ import type {
   SecurityWarning
 } from '../types';
 
+import { type CssToken, tokenizeCss } from './cssTokenizer';
+
 const MAX_OFFSET = 500;
 const MAX_Z_INDEX = 2147483647;
 export const HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
-const UNSAFE_SELECTOR_PATTERNS: RegExp[] = [
-  /javascript\s*:/i,
-  /vbscript\s*:/i,
-  /expression\s*\(/i,
-  /behaviour\s*:/i,
-  /url\s*\(\s*["']?\s*javascript:/i,
-  /[`]/,
-  /on[a-z]+\s*=\s*/i
-];
+const MAX_SELECTOR_LENGTH = 300;
+/** Script in a selector: a javascript: or vbscript: url, the expression() of old Internet Explorer, a backtick */
+const SCRIPT_PATTERNS: readonly RegExp[] = [/javascript\s*:/i, /vbscript\s*:/i, /expression\s*\(/i, /`/];
+/**
+ * The behavior: property of old Internet Explorer (behaviour: too). Chrome never reads it; it is refused
+ * outside a quoted value only, where a placeholder the Element picker writes can hold the word
+ * (`[data-placeholder="Expected behavior: it works"]`)
+ */
+const IE_BEHAVIOR = /behaviou?r\s*:/i;
+/** A tab or a line break, which the browser's URL parser drops wherever they are in a url */
+const URL_DROPPED_CHARACTERS = /[\t\n\r]/g;
+/** An event handler written as markup: a "<", then "on", letters and "=" */
+const EVENT_HANDLER_MARKUP = /<[\s\S]*on[a-z]+\s*=/i;
+/** The name of an event handler attribute: "on" then letters, the whole name */
+const EVENT_HANDLER_NAME = /^on[a-z]+$/i;
+/** What comes before the "=" of an attribute matcher other than "=" itself: ~=, |=, ^=, $= and *= */
+const MATCHER_PREFIXES = new Set(['~', '|', '^', '$', '*']);
 
 const CONTROL_CHARACTER_PATTERN = /[\r\n\t]/;
 const NULL_CHARACTER = String.fromCharCode(0);
-/** The line breaks of CSS, which end a quoted value that has not ended (CSS Syntax, consume a string token) */
-const CSS_NEWLINES = new Set(['\n', '\r', '\f']);
-/** A CSS escape: a backslash and up to six hex digits, with the one space that may end them, or any one character */
-const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|([\s\S]))/gi;
-const MAX_CODE_POINT = 0x10ffff;
-
-/** The selector with its escapes read as the characters they stand for, as the browser reads them */
-const withoutEscapes = (selector: string): string =>
-  selector.replace(CSS_ESCAPE, (_escape, hex: string | undefined, character: string | undefined) => {
-    if (hex === undefined) {
-      return character ?? '';
-    }
-    const codePoint = Number.parseInt(hex, 16);
-    return codePoint > 0 && codePoint <= MAX_CODE_POINT ? String.fromCodePoint(codePoint) : '\uFFFD';
-  });
 
 /**
- * Whether the selector holds "/*" or "url(" anywhere, inside a quoted value too (My-Prompt-Manager-13zv).
- * In a comment or a url() not quoted, a quote opens no quoted value for the browser, while
- * hasMarkupAngleBracket opens one at every quote it meets outside another, so it could take a "<" after
- * that quote for a character of a value: its reading of quotes is the browser's only in a selector that
- * holds neither. The check reads characters, not CSS tokens: "/*" as written, and "url(" in any case once
- * each escape is read as the character it stands for, so `u\rl(` and `\75 rl(` are refused. It refuses
- * more than it must: a quoted value that holds either, or an id that holds "url(", both of which the
- * Element picker can write (`textarea[data-placeholder="/api/*"]`, `#curl\(1\)`), is refused too,
- * though the browser reads no comment and no url() there.
+ * Whether the token holds a "<" that is markup (My-Prompt-Manager-13zv, My-Prompt-Manager-b9sb): a "<"
+ * the browser reads as a token of its own (a delim, or the "<!--" of a CDO), or a "<" that only the
+ * browser's recovery from an error keeps out of markup: inside a quoted value, a url() or a comment that
+ * the end of the selector ends rather than its own closing quote, ")" or "*\/", or inside one the browser
+ * reads as broken (a bad-string, which a line break ends; a bad-url, which a quote, a space, a "(" or a
+ * control character inside spoils). A "<" escaped (`#a\<b`, as the Element picker escapes an id), or
+ * inside a quoted value, a url() or a comment that closes, is a character of it.
  */
-const hasCommentOrUrl = (selector: string): boolean => selector.includes('/*') || /url\(/i.test(withoutEscapes(selector));
-
-/**
- * Whether the selector holds a "<" that is markup, not a character of a value (My-Prompt-Manager-13zv).
- * It reads the selector as the browser's CSS tokenizer does: a backslash escapes the character after it,
- * a quote and a backslash included, inside a quoted value or out; a quoted value ends at its own quote,
- * not escaped, or at a line break. A "<" escaped (`#a\<b`, the Element picker's escape of an id) or in
- * a quoted value (`[data-placeholder="Ask <anything>"]`) is a character the browser matches, kept as
- * typed; anywhere else a selector has none, so it is refused. A quoted value that never closes and
- * holds a "<" is refused too: nothing ends the value but the selector itself. It reads a selector right
- * only when it holds no comment and no url(), where a quote opens nothing: isSelectorSafe refuses those
- * first (hasCommentOrUrl).
- */
-const hasMarkupAngleBracket = (selector: string): boolean => {
-  let quote: string | null = null;
-  let quoteStart = 0;
-  for (let index = 0; index < selector.length; index += 1) {
-    const character = selector[index];
-    if (character === '\\') {
-      // The next character is escaped, whatever it is
-      index += 1;
-    } else if (quote !== null) {
-      if (character === quote || CSS_NEWLINES.has(character)) {
-        quote = null;
-      }
-    } else if (character === '"' || character === "'") {
-      quote = character;
-      quoteStart = index;
-    } else if (character === '<') {
+const holdsMarkup = (token: CssToken): boolean => {
+  switch (token.type) {
+    case 'delim':
+      return token.value === '<';
+    case 'CDO':
       return true;
-    }
+    case 'bad-string':
+    case 'bad-url':
+      return token.source.includes('<');
+    case 'string':
+    case 'url':
+    case 'comment':
+      return token.unclosed && token.source.includes('<');
+    default:
+      return false;
   }
-  return quote !== null && selector.includes('<', quoteStart);
+};
+
+/**
+ * The token as the browser reads it where script could be: its escapes read, a comment as nothing,
+ * whitespace as one space. An id (a hash) is read as typed: it names an element and runs nothing, and the
+ * Element picker escapes the punctuation of one (`#javascript\:void\(0\)`), where reading the escapes
+ * would make a script word of it. A hash is never a value: the browser takes no hash in an attribute
+ * selector
+ */
+const readingOf = (token: CssToken): string => {
+  switch (token.type) {
+    case 'comment':
+      return '';
+    case 'whitespace':
+      return ' ';
+    case 'ident':
+    case 'string':
+    case 'bad-string':
+      return token.value;
+    case 'function':
+      return `${token.value}(`;
+    case 'at-keyword':
+      return `@${token.value}`;
+    case 'url':
+    case 'bad-url':
+      return `url(${token.value})`;
+    case 'dimension':
+      return `${token.value}${token.unit}`;
+    default:
+      return token.source;
+  }
+};
+
+/**
+ * The text a value can hold, escapes read but in a comment, where none is one: a quoted value, a value
+ * not quoted (an ident, `[title=\<b\>]`), a url() or a comment; none for the other tokens. Not an id's:
+ * the Element picker writes `#onclick\=x` for the id onclick=x
+ */
+const textOf = (token: CssToken): string | undefined => {
+  switch (token.type) {
+    case 'ident':
+    case 'string':
+    case 'bad-string':
+    case 'url':
+    case 'bad-url':
+      return token.value;
+    case 'comment':
+      return token.source;
+    default:
+      return undefined;
+  }
+};
+
+/** The name a token gives, its escapes read: an ident's, a hash's or an at-keyword's, or a dimension's unit; none for the others */
+const nameOf = (token: CssToken): string | undefined => {
+  switch (token.type) {
+    case 'ident':
+    case 'hash':
+    case 'at-keyword':
+      return token.value;
+    case 'dimension':
+      return token.unit;
+    default:
+      return undefined;
+  }
+};
+
+const isDelim = (token: CssToken | undefined, value: string): boolean => token?.type === 'delim' && token.value === value;
+
+/** Whether `first` and `second` start an attribute matcher: "=", or "~", "|", "^", "$" or "*" then "=" */
+const startsMatcher = (first: CssToken | undefined, second: CssToken | undefined): boolean =>
+  isDelim(first, '=') || (first?.type === 'delim' && MATCHER_PREFIXES.has(first.value) && isDelim(second, '='));
+
+/**
+ * Whether the selector names an event handler (My-Prompt-Manager-b9sb): an attribute whose whole name, as
+ * the browser reads it, is "on" then letters, compared with a value (`[onclick=run()]`, `[o\6e click^=x]`),
+ * whitespace and comments between them read as nothing; or an event handler written as markup, after a
+ * "<", inside a value or a comment (`[title="<img src=x onerror=alert(1)>"]`). Without a "<" such text is
+ * no markup, and a selector goes to `querySelector` and to React text, never to HTML: the Element picker
+ * writes `[data-href="/c?conversation=1"]`. A name that only holds "on" (`[data-content="composer"]`,
+ * `[aria-controls="chat"]`) names no event handler.
+ */
+const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
+  if (tokens.some((token) => EVENT_HANDLER_MARKUP.test(textOf(token) ?? ''))) {
+    return true;
+  }
+  const significant = tokens.filter((token) => token.type !== 'whitespace' && token.type !== 'comment');
+  return significant.some(
+    (token, index) => EVENT_HANDLER_NAME.test(nameOf(token) ?? '') && startsMatcher(significant[index + 1], significant[index + 2])
+  );
 };
 
 /**
@@ -310,12 +376,42 @@ const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePosi
   return sanitized;
 };
 
+/** A quoted value as nothing but its quotes, for a check that reads only outside quoted values */
+const withoutQuotedValue = (read: (token: CssToken) => string) => (token: CssToken): string =>
+  token.type === 'string' || token.type === 'bad-string' ? '""' : read(token);
+
+/**
+ * Whether a Custom site's selector may be stored and shared: refused, never rewritten. A selector is used
+ * only in `querySelector` and `matches` and shown as React text, so none of these checks guards an HTML
+ * sink. They keep out of a selector what no selector needs: a "<" the browser reads as markup, an event
+ * handler written after a "<", an event handler attribute compared with a value, and script words. A
+ * "<" escaped or inside a quoted value, a url() or a comment that closes stays, as a character the
+ * browser matches, and so does a script word in an id, or behavior: in a quoted value.
+ *
+ * A selector that is empty, over 300 characters, or holds a line break, a tab or a NUL character is
+ * refused. Any other is read as the browser reads it, as CSS tokens (`tokenizeCss`,
+ * My-Prompt-Manager-b9sb), and refused when it holds:
+ *
+ * - a "<" that is markup (`holdsMarkup`);
+ * - "on", letters and "=" after a "<" in its text as typed (`EVENT_HANDLER_MARKUP`), which catches markup
+ *   spread over two values or a value and a comment (`[title="<details "] /* open ontoggle=x *\/`);
+ * - a script pattern (`SCRIPT_PATTERNS`) in its text as typed or as the browser reads it (`readingOf`:
+ *   escapes read, an id as typed, comments left out, and the tabs and line breaks an escape writes left
+ *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`);
+ * - behavior: (`IE_BEHAVIOR`) read the same two ways, outside a quoted value;
+ * - an event handler (`namesEventHandler`).
+ *
+ * A comment or a url() is no fault in itself: the tokens say where each starts and ends, and that a quote
+ * inside either opens no quoted value. So the Element picker's `textarea[data-placeholder="/api/*"]`,
+ * `textarea[data-placeholder="url(x)"]`, `#curl\(1\)` and `#javascript\:void\(0\)` are taken, and a "<"
+ * after a quote inside a comment is refused, bare as the browser reads it.
+ */
 export const isSelectorSafe = (selector: string): boolean => {
   if (!selector || selector.trim().length === 0) {
     return false;
   }
 
-  if (selector.length > 300) {
+  if (selector.length > MAX_SELECTOR_LENGTH) {
     return false;
   }
 
@@ -323,10 +419,17 @@ export const isSelectorSafe = (selector: string): boolean => {
     return false;
   }
 
+  const tokens = tokenizeCss(selector);
+  const reading = tokens.map(readingOf).join('').replace(URL_DROPPED_CHARACTERS, '');
+  const typedOutsideQuotes = tokens.map(withoutQuotedValue((token) => token.source)).join('');
+  const readingOutsideQuotes = tokens.map(withoutQuotedValue(readingOf)).join('').replace(URL_DROPPED_CHARACTERS, '');
   return (
-    !UNSAFE_SELECTOR_PATTERNS.some((pattern) => pattern.test(selector)) &&
-    !hasCommentOrUrl(selector) &&
-    !hasMarkupAngleBracket(selector)
+    !tokens.some(holdsMarkup) &&
+    !EVENT_HANDLER_MARKUP.test(selector) &&
+    !SCRIPT_PATTERNS.some((pattern) => pattern.test(selector) || pattern.test(reading)) &&
+    !IE_BEHAVIOR.test(typedOutsideQuotes) &&
+    !IE_BEHAVIOR.test(readingOutsideQuotes) &&
+    !namesEventHandler(tokens)
   );
 };
 
