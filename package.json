@@ -30,6 +30,7 @@
     "store:images": "tsx scripts/store-images.ts",
     "alan": "tsx scripts/telemetry.ts run -- claude --agent alan",
     "telemetry": "tsx scripts/telemetry.ts",
+    "factory-metrics": "tsx scripts/factory-metrics.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tests/e2e/tsconfig.json && tsc --noEmit -p tsconfig.node.json"
   },
   "devDependencies": {

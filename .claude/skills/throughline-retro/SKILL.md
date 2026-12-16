@@ -71,17 +71,18 @@ Alan runs it before each report:
    - what moved;
    - which signals appeared or cleared;
    - whether each change moved the figure it aimed at.
-3. Prune:
+3. Run `npm run factory-metrics` in the main checkout, with `run_in_background`: it reads one `bd history --events` per ticket changed in the 7 days before today, about 2.5 minutes on a loaded machine (`--list` shows what it counted). Copy its `**Interventions par livraison**` line into the report, even when it says `aucune session lue` (no session of those days in `.telemetry`; the script then exits 1). In its `Labels` line, the largest `missing:` label names the lever for the Rétro line: `context`, the brief or the docs; `verify`, tests and proofs; `permission`, gates, tools and access; `taste`, variants. While `none` is the largest, name no lever.
+4. Prune:
    - drop a lesson whose exit condition is met, or which no longer changes what you do;
    - merge two lessons that say the same thing;
    - add a new lesson only when the figures show a problem no lesson covers. It names the change you make and the figure that will say it worked.
-4. Rewrite the whole memory in place:
+5. Rewrite the whole memory in place:
 
    `bd remember --key alan-retro "<date and the figures; then each lesson: what it saw, the change, the exit condition>"`
 
    Never write a dated copy.
-5. At the same time, prune Alan's other `alan-*` memories:
+6. At the same time, prune Alan's other `alan-*` memories:
    - forget one that is done (`bd forget <key>`): a lesson whose exit condition is met, or a rule now written in `.claude/agents/alan.md`;
    - merge two that overlap into one;
    - never forget nor merge `alan-status`, the handoff to the next session, nor a memory that holds an owner's rule not yet in `.claude/agents/alan.md`.
-6. End the report with `**Rétro** : <what moved, the lesson, the change>` in one line. A change that would alter a rule of `.claude/agents/alan.md` (review rounds, merge conditions, the agent limit) goes to the owner as a question instead.
+7. End the report with `**Rétro** : <what moved, the lesson, the change>` in one line. A change that would alter a rule of `.claude/agents/alan.md` (review rounds, merge conditions, the agent limit) goes to the owner as a question instead.
