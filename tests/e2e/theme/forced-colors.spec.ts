@@ -86,7 +86,7 @@ import { SettingsPage } from '../pages/SettingsPage';
 import type { FocusRing, Pixels, RingReading } from '../utils/focusRing';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringContrast, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
-import { distance, drawnOver, edgeAsDrawn, systemColors } from '../utils/forcedColors';
+import { distance, drawnOver, edgeAsDrawn, emulateForcedColors, holdForcedColors, systemColors } from '../utils/forcedColors';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, fillStorage } from '../utils/storageFiller';
 
@@ -127,12 +127,16 @@ const open = async (page: Page, extensionId: string, surface: Surface): Promise<
 };
 
 /**
- * Forced colors on or off, in the palette of `theme`, once the page's colors have settled: a color
- * transition runs there too. Emulated once the extension's page is open: emulated before the
- * navigation, the media query matches there but Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
+ * Forced colors on, held (emulateForcedColors), or off, in the palette of `theme`, once the page's colors
+ * have settled: a color transition runs there too. Emulated once the extension's page is open: emulated
+ * before the navigation, the media query matches there but Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
  */
 const forcedColors = async (page: Page, theme: Theme, active: boolean): Promise<void> => {
-  await page.emulateMedia({ forcedColors: active ? 'active' : 'none', colorScheme: theme });
+  if (active) {
+    await emulateForcedColors(page, theme);
+  } else {
+    await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+  }
   await page.mouse.move(1, 1);
   await animationsDone(page);
 };
@@ -149,6 +153,7 @@ const shoot = async (page: Page, screen: string, surface: Surface, theme: Theme,
 const expectFieldRing = async (page: Page, box: Locator, palette: SystemColors, label: string): Promise<void> => {
   // On screen whole, as each field read is where its screen opens: no scroll, which would move the page between two shots
   await expect(box).toBeInViewport({ ratio: 1 });
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const computed = await box.evaluate((element) => {
@@ -215,6 +220,7 @@ const markFilledButtons = (page: Page): Promise<string[]> =>
  * says, and its four sides whole in Highlight over Canvas
  */
 const expectHighlightRing = async (page: Page, control: Locator, expected: { width: number; reach: number }, palette: SystemColors, label: string, reading: RingReading = {}): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const ring = await focusRingOf(control);
@@ -233,6 +239,7 @@ const expectHighlightRing = async (page: Page, control: Locator, expected: { wid
  * past it on a dark Canvas. Read as two 1px rings, each whole on its four sides
  */
 const expectOwnRing = async (page: Page, button: Locator, palette: SystemColors, label: string): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const own = await button.evaluate((element) => {
@@ -619,6 +626,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await shoot(page, 'preview-keyboard', surface, theme, true);
 
         await preview.blur();
+        await holdForcedColors(page);
         await animationsDone(page);
         const rest = await preview.evaluate((element) => ({ color: getComputedStyle(element).color }));
         const edge = await edgeAsDrawn(page, preview, { color: rest.color, surface: palette.canvas });
@@ -767,6 +775,7 @@ type SwitchColor = 'ButtonText' | 'GrayText' | 'Highlight' | 'HighlightText' | '
  */
 const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemColors, label: string): Promise<{ knob: string | null; free: string | null }> => {
   await expect(control).toBeInViewport({ ratio: 1 });
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const geometry = await control.evaluate((element) => {
