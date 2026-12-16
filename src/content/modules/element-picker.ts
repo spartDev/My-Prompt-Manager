@@ -3,6 +3,7 @@
  * Provides visual element selection functionality for custom positioning
  */
 
+import { keepsAttribute, keepsIdentifier } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
 
@@ -902,53 +903,71 @@ export class ElementPicker {
   }
 
   /**
-   * Generate a unique selector for an element
+   * Whether this selector matches this element, and no other element of the page. One match is not
+   * enough: a selector that matches only another element names that one (CodeRabbit on PR #639)
+   */
+  private matchesOnlyOne(selector: string, element: Element): boolean {
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === element;
+    } catch {
+      // Invalid selector
+      return false;
+    }
+  }
+
+  /**
+   * The `#id` selector of this element's id, when the fingerprint would keep the id
+   * (src/utils/pickedValues.ts) and no other element of the page has it: a pick keeps no text, so two
+   * elements that share an id often fit its fingerprint as well, and the content script then places
+   * the button by the selector, which must name the element picked (CodeRabbit on PR #639)
+   */
+  private uniqueIdSelector(element: Element): string | null {
+    if (!keepsIdentifier(element.id)) {
+      return null;
+    }
+    const selector = `#${this.escapeCSSIdentifier(element.id)}`;
+    return this.matchesOnlyOne(selector, element) ? selector : null;
+  }
+
+  /**
+   * Generate a unique selector for an element. It names an id or a `data-` attribute only when the
+   * fingerprint would keep it (src/utils/pickedValues.ts), an ancestor's id included: a page's token,
+   * or a draft it copies into `data-draft`, goes into the selector only in a shape those rules keep
+   * (a token such as `deadbeef123`, a draft that is only `true` or `false`). An id is used only when
+   * no other element of the page has it, the element's and an ancestor's alike
    */
   private generateSelector(element: Element): string {
     // Try ID first
-    if (element.id) {
-      // Escape special characters in ID
-      return `#${this.escapeCSSIdentifier(element.id)}`;
+    const idSelector = this.uniqueIdSelector(element);
+    if (idSelector) {
+      return idSelector;
     }
     
-    // Try data attributes as they're often more stable
+    // Try data attributes as they're often more stable: a test id, or a switch
     const dataAttrs = Array.from(element.attributes)
-      .filter(attr => attr.name.startsWith('data-'))
-      .filter(attr => {
-        // Skip data attributes that might contain sensitive information based on name only
-        // This avoids reading potentially sensitive values into memory
-        const sensitiveDataPattern = /token|key|secret|password|credential|private|session|auth|api|csrf|nonce/i;
-        return !sensitiveDataPattern.test(attr.name);
-      })
+      .filter(attr => attr.name.startsWith('data-') && keepsAttribute(attr.name, attr.value))
       .map(attr => `[${attr.name}="${attr.value}"]`);
     
     if (dataAttrs.length > 0) {
       const dataSelector = `${element.tagName.toLowerCase()}${dataAttrs[0]}`;
-      try {
-        const matches = document.querySelectorAll(dataSelector);
-        if (matches.length === 1) {
-          return dataSelector;
-        }
-      } catch {
-        // Invalid selector, continue
+      if (this.matchesOnlyOne(dataSelector, element)) {
+        return dataSelector;
       }
     }
     
-    // Try simple class names (avoid complex ones with special characters)
-    if (element.className && typeof element.className === 'string') {
-      const classes = element.className.trim().split(/\s+/)
-        .filter(c => c && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
-        .slice(0, MAX_CLASS_NAMES); // Limit to first 2 classes to avoid overly complex selectors
+    // Try simple class names (avoid complex ones with special characters). classList reads the class
+    // attribute as CSS does, split on ASCII whitespace only: `foo<U+00A0>bar` is one class, not a
+    // simple one, where split(/\s+/) made `foo` and `bar` of it
+    if (typeof element.className === 'string') {
+      const classes = Array.from(element.classList)
+        .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
+        .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
       if (classes.length > 0) {
         const classSelector = `${element.tagName.toLowerCase()}.${classes.join('.')}`;
-        try {
-          const matches = document.querySelectorAll(classSelector);
-          if (matches.length === 1) {
-            return classSelector;
-          }
-        } catch {
-          // Invalid selector, continue
+        if (this.matchesOnlyOne(classSelector, element)) {
+          return classSelector;
         }
       }
     }
@@ -960,10 +979,10 @@ export class ElementPicker {
     while (current && current !== document.body && path.length < MAX_SELECTOR_PATH_DEPTH) { // Limit depth
       let selector = current.tagName.toLowerCase();
       
-      if (current.id && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(current.id)) {
-        // Only use ID if it's a simple identifier
-        selector = `#${this.escapeCSSIdentifier(current.id)}`;
-        path.unshift(selector);
+      // Only an id the fingerprint would keep, and that no other element has
+      const ancestorIdSelector = this.uniqueIdSelector(current);
+      if (ancestorIdSelector) {
+        path.unshift(ancestorIdSelector);
         break;
       }
       

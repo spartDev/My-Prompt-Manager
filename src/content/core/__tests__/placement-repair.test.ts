@@ -458,4 +458,52 @@ describe('PlacementRepair.findAnchor', () => {
     expect(repair.findAnchor({ bySelectorOnly: true })).toBe(document.getElementById('send'));
     expect(scored).not.toHaveBeenCalled();
   });
+
+  // CodeRabbit on PR #639: a pick keeps no text, so twins that differ only by their text fit its
+  // fingerprint as well; the first must not take the icon, the selector names the one picked
+  it('finds the picked element by its selector when its fingerprint fits another element as well', async () => {
+    document.body.innerHTML = '<div><button type="button" name="action">Summarize</button></div>'
+      + '<div><button type="button" name="action">Translate</button></div>';
+    const [, translate] = Array.from(document.querySelectorAll('button'));
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': {
+          status: 'override',
+          override: { ...PICK, selector: 'div:nth-of-type(2) > button', fingerprint: getElementFingerprintGenerator().generate(translate) }
+        }
+      }
+    });
+    const twins = new PlacementRepair('claude.ai', vi.fn());
+    await twins.load();
+
+    try {
+      expect(twins.findAnchor()).toBe(translate);
+    } finally {
+      twins.dispose();
+    }
+  });
+
+  // CodeRabbit on PR #639, pass 2: picked second of two siblings that differ only by their text and
+  // its class `SendAction`, Send is put first by the page; Attach now stands at the place picked, and
+  // that place alone must not take the icon there
+  it('finds the picked element by its selector when another one now stands at the place it was picked at', async () => {
+    document.body.innerHTML = '<div><button type="button" name="action">Attach</button>'
+      + '<button type="button" name="action" class="SendAction">Send</button></div>';
+    const fingerprint = getElementFingerprintGenerator().generate(document.querySelectorAll('button')[1]);
+    document.body.innerHTML = '<div><button type="button" name="action" class="SendAction">Send</button>'
+      + '<button type="button" name="action">Attach</button></div>';
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': { status: 'override', override: { ...PICK, selector: 'button.SendAction', fingerprint } }
+      }
+    });
+    const swapped = new PlacementRepair('claude.ai', vi.fn());
+    await swapped.load();
+
+    try {
+      expect(swapped.findAnchor()?.textContent).toBe('Send');
+    } finally {
+      swapped.dispose();
+    }
+  });
 });

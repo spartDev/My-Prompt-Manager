@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { anyText, pastedText, runs, SPACES } from '../../test/arbitraries';
 import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
+import { keepsAttribute, keepsIdentifier, keepsLabel, selectorKeepsOnlyKeptValues } from '../../utils/pickedValues';
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../configurationEncoder';
 
 /**
@@ -11,7 +12,9 @@ import { ConfigurationEncoder, ConfigurationEncoderError } from '../configuratio
  * typed, cleaned only as docs/ARCHITECTURE.md (Configuration security) says, checked against a model
  * of its own, never against the encoder's own cleaning; the encoder refuses a site only when it is not
  * valid or not safe; and decoding any other string refuses it with the encoder's own error, never an
- * unexpected one.
+ * unexpected one. What a code keeps of a fingerprint and a selector is what a pick keeps
+ * (My-Prompt-Manager-je37): the model takes those rules from src/utils/pickedValues.ts, whose own
+ * tests check them, and applies them as that doc says.
  */
 
 /**
@@ -52,6 +55,15 @@ const selector: fc.Arbitrary<string> = fc.oneof(
   { weight: 2, arbitrary: siteText(40) }
 );
 
+/**
+ * Attribute names whose value a pick keeps when it has a kept shape (src/utils/pickedValues.ts): test
+ * ids, a `data-` switch, ids of other elements, an ARIA token
+ */
+const KEPT_ATTRIBUTE_NAMES = ['data-testid', 'data-qa', 'data-state', 'aria-describedby', 'aria-expanded'];
+
+/** Values of those shapes, one with spaces around (kept only once trimmed, so left out) and one with a sensitive word */
+const KEPT_ATTRIBUTE_VALUES = ['composer-input', 'chat-hint send-hint', 'true', 'false', ' composer-input ', 'session-hint'];
+
 /** A fingerprint as the Element picker makes it, with its text from `text` */
 const fingerprintOf = (text: (maxLength: number) => fc.Arbitrary<string>): fc.Arbitrary<ElementFingerprint> =>
   fc.record(
@@ -81,7 +93,11 @@ const fingerprintOf = (text: (maxLength: number) => fc.Arbitrary<string>): fc.Ar
         },
         { requiredKeys: [] }
       ),
-      attributes: fc.dictionary(text(20), text(40), { maxKeys: 4 }),
+      attributes: fc.dictionary(
+        fc.oneof(text(20), fc.constantFrom(...KEPT_ATTRIBUTE_NAMES)),
+        fc.oneof(text(40), fc.constantFrom(...KEPT_ATTRIBUTE_VALUES)),
+        { maxKeys: 4 }
+      ),
       classPatterns: fc.array(text(20), { maxLength: 4 }),
       meta: fc.record({
         generatedAt: fc.integer({ min: 0, max: 2_000_000_000_000 }),
@@ -145,12 +161,35 @@ const clamped = (value: number, min: number, max: number): number => (Number.isF
 
 const Z_INDEX_MAX = 2_147_483_647;
 
+/** The identifiers of `source` named in `keys` that a pick keeps, as stored: the others left out */
+const keptIdentifiers = (source: object | undefined, keys: readonly string[]): Record<string, string> =>
+  Object.fromEntries(
+    keys.flatMap((key) => {
+      const value = (source as Record<string, unknown> | undefined)?.[key];
+      return typeof value === 'string' && keepsIdentifier(value) ? [[key, value]] : [];
+    })
+  );
+
+/** Text trimmed and kept whole, left out when longer than `maxLength` or when nothing is left */
+const whole = (text: unknown, maxLength: number): string | undefined => {
+  const kept = cleaned(text);
+  return kept !== undefined && kept.length <= maxLength ? kept : undefined;
+};
+
+/** A label a pick keeps, trimmed and whole */
+const keptLabel = (text: unknown, maxLength: number): string | undefined => {
+  const label = whole(text, maxLength);
+  return label !== undefined && keepsLabel(label) ? label : undefined;
+};
+
 /**
- * The fingerprint as the encoder must clean it: none without a tag name; each text cut to its length
- * (40 characters of a tag name, 160 of an id, 120 of a type, a role or a placeholder, 200 of a text
- * content, 128 of a text hash, 60 of an attribute's name and 160 of its value, 80 of a class), the
- * empty ones left out, an attribute with an empty name or value too, the classes without repeats and in
- * order
+ * The fingerprint as the encoder must clean it: none without a tag name; what a pick keeps
+ * (My-Prompt-Manager-je37): no page address and no text content; an id, a test id, a data id, a name, a
+ * parent id or a parent test id only when it is an identifier a pick keeps, as stored; an aria-label
+ * (160 characters) or a placeholder (120) a pick keeps, an attribute a pick keeps as stored and once
+ * trimmed (60 characters of a name, 160 of a value), each trimmed and whole, left out when longer;
+ * the other texts cut to their length (40 characters of a tag name, 120 of a type or a role, 80 of a
+ * class), the empty ones left out, the classes without repeats and in order
  */
 const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): ElementFingerprint | undefined => {
   const tagName = cleaned(fingerprint?.secondary.tagName, 40);
@@ -167,12 +206,23 @@ const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): Eleme
     )
   ].sort();
 
+  const ariaLabel = keptLabel(fingerprint.primary.ariaLabel, 160);
+  const placeholder = keptLabel(fingerprint.secondary.placeholder, 120);
+
   return {
-    primary: cleanedFields(fingerprint.primary, { id: 160, dataTestId: 160, dataId: 160, name: 160, ariaLabel: 160 }),
-    secondary: { tagName, ...cleanedFields(fingerprint.secondary, { type: 120, role: 120, placeholder: 120 }) },
-    content: cleanedFields(fingerprint.content, { textContent: 200, textHash: 128 }),
+    primary: {
+      ...keptIdentifiers(fingerprint.primary, ['id', 'dataTestId', 'dataId', 'name']),
+      ...(ariaLabel !== undefined && { ariaLabel })
+    },
+    secondary: {
+      tagName,
+      ...cleanedFields(fingerprint.secondary, { type: 120, role: 120 }),
+      ...(placeholder !== undefined && { placeholder })
+    },
+    content: {},
     context: {
-      ...cleanedFields(fingerprint.context, { parentId: 160, parentDataTestId: 160, parentTagName: 40 }),
+      ...keptIdentifiers(fingerprint.context, ['parentId', 'parentDataTestId']),
+      ...cleanedFields(fingerprint.context, { parentTagName: 40 }),
       ...Object.fromEntries(
         (['siblingIndex', 'siblingCount', 'depth'] as const).flatMap((key) => {
           const value = fingerprint.context[key];
@@ -184,26 +234,37 @@ const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): Eleme
       Object.entries(fingerprint.attributes)
         .slice(0, 20)
         .flatMap(([key, value]) => {
-          const name = cleaned(key, 60);
-          const text = cleaned(value, 160);
-          return name === undefined || text === undefined ? [] : [[name, text]];
+          const name = whole(key, 60);
+          const text = whole(value, 160);
+          return name === undefined || text === undefined || !keepsAttribute(key, value) || !keepsAttribute(name, text)
+            ? []
+            : [[name, text]];
         })
     ),
     ...(classPatterns.length > 0 && { classPatterns }),
     meta: {
       generatedAt: fingerprint.meta.generatedAt,
-      url: cleaned(fingerprint.meta.url, 2048) ?? '',
       confidence: fingerprint.meta.confidence
     }
   };
 };
 
 /**
+ * The selector as the encoder must keep it: trimmed; left out when it names an id or an attribute's
+ * value that a pick does not keep (My-Prompt-Manager-je37), but for one over the 300 characters
+ * isSelectorSafe reads, which is kept to be refused
+ */
+const expectedSelector = (selector: unknown): string => {
+  const typed = cleaned(selector) ?? '';
+  return typed.length > 300 || selectorKeepsOnlyKeptValues(typed) ? typed : '';
+};
+
+/**
  * The configuration a code must give back for a Custom site the encoder accepts, from a model of its own
  * (docs/ARCHITECTURE.md, Configuration security), not from the encoder: the hostname trimmed and in
  * lowercase; the display name cut to 80 characters and the description to 160 (none when empty); the
- * selector trimmed; the offset within 500 pixels each way, none when it is 0, 0; the z-index from 0 to
- * its maximum, none when it is 0
+ * selector trimmed, or left out (expectedSelector); the offset within 500 pixels each way, none when it
+ * is 0, 0; the z-index from 0 to its maximum, none when it is 0
  */
 const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
   const expected: CustomSiteConfiguration = {
@@ -220,7 +281,7 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
     expected.positioning = {
       mode: 'custom',
       placement: placed.placement,
-      selector: cleaned(placed.selector) ?? '',
+      selector: expectedSelector(placed.selector),
       ...(offset !== undefined && (offset.x !== 0 || offset.y !== 0) && { offset }),
       ...(zIndex !== 0 && { zIndex }),
       ...(description !== undefined && { description }),
@@ -233,7 +294,8 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
 
 /**
  * Selectors the encoder takes: no script, no event handler, no control character, no "<" but in a quoted
- * value or escaped, 300 characters at most
+ * value or escaped, 300 characters at most. A code leaves out the last two, whose id and data- value a
+ * pick does not keep (expectedSelector)
  */
 const SAFE_SELECTORS = [
   '#prompt-textarea',
@@ -246,7 +308,11 @@ const SAFE_SELECTORS = [
   'textarea[data-placeholder="Ask <anything>"]'
 ];
 
-/** Selectors the encoder refuses as unsafe, a bare "<" included: it refuses them, never rewrites them */
+/**
+ * Selectors the encoder refuses as unsafe, a bare "<" included: it refuses them, never rewrites them. One
+ * that names an id or an attribute's value a pick does not keep is left out before it is checked
+ * (expectedSelector), and refused only when no fingerprint is left to place the button
+ */
 const UNSAFE_SELECTORS = [
   'a[href="javascript:alert(1)"]',
   'a[href="vbscript:run"]',
@@ -264,7 +330,19 @@ const UNSAFE_SELECTORS = [
   'p/*"*/<img src=x>/*"*/',
   "p/*'*/<b>/*'*/",
   'p[title="x"]/*"*/<b/*"*/',
-  'p url(a")<img src=x>"'
+  'p url(a")<img src=x>"',
+  // The faults of the rows above that name an id or an attribute's value a pick does not keep, where
+  // a code keeps the selector (My-Prompt-Manager-je37): in a class, a pseudo-class or a `type`, so
+  // that isSelectorSafe refuses them, not the pick's rules. One row for each of its unsafe patterns
+  'a.javascript:hover',
+  'a.vbscript:hover',
+  'div:not(.expression(1))',
+  'p.behaviour:hover',
+  'p.x url(javascript:y)',
+  'div.onclick=run',
+  'p:not("a<b)',
+  `p[type="a${String.fromCharCode(0)}b"]`,
+  'p[type="x"]/*"*/<b/*"*/'
 ];
 
 /** Hostnames that are not a public domain */
@@ -274,7 +352,7 @@ const SPACE_AROUND = ['', ' ', '  ', '\t'];
 
 const PLACEMENTS = ['before', 'after', 'inside-start', 'inside-end'] as const;
 
-/** A Custom site the encoder must accept, built so: a public domain, a display name, a safe selector or a fingerprint with a tag name */
+/** A Custom site the encoder must accept, built so: a public domain, a display name, a safe selector a code keeps or a fingerprint with a tag name */
 const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
   {
     hostname: fc
@@ -304,7 +382,7 @@ const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
         },
         { requiredKeys: ['mode', 'placement'] }
       )
-      .filter((placed) => cleaned(placed.selector) !== undefined || expectedFingerprint(placed.fingerprint) !== undefined)
+      .filter((placed) => expectedSelector(placed.selector) !== '' || expectedFingerprint(placed.fingerprint) !== undefined)
   },
   { requiredKeys: ['hostname', 'displayName', 'enabled', 'dateAdded'] }
 );
@@ -320,9 +398,13 @@ const refusedSite: fc.Arbitrary<CustomSite> = fc
     fc.oneof(
       fc.constantFrom('', '   ', '\t').map((displayName) => (site: CustomSite): CustomSite => ({ ...site, displayName })),
       fc.constantFrom(...NOT_A_DOMAIN).map((hostname) => (site: CustomSite): CustomSite => ({ ...site, hostname })),
+      // An unsafe selector a code leaves out, with nothing else to place the button by
       fc
         .constantFrom(...UNSAFE_SELECTORS)
-        .map((selector) => (site: CustomSite): CustomSite => ({ ...site, positioning: { ...placedOf(site), selector } })),
+        .map((selector) => (site: CustomSite): CustomSite => ({
+          ...site,
+          positioning: { ...placedOf(site), selector, ...(expectedSelector(selector) === '' && { fingerprint: undefined }) }
+        })),
       // Neither a selector nor a fingerprint to find the field by
       fc.constant(
         (site: CustomSite): CustomSite => ({ ...site, positioning: { ...placedOf(site), selector: '  ', fingerprint: undefined } })
@@ -397,6 +479,38 @@ describe('Configuration codes, for any Custom site and any string', () => {
       runs(200)
     );
   });
+
+  // Each unsafe selector, not left to the draws of the property above: with a fingerprint to place the
+  // button, the encoder refuses it when a code keeps it, and leaves it out, never shared, when it names
+  // a value a pick does not keep (My-Prompt-Manager-je37)
+  it.each(UNSAFE_SELECTORS.map((unsafe) => [JSON.stringify(unsafe), unsafe]))(
+    'refuses the unsafe selector %s when a code keeps it, else leaves it out',
+    async (_name, unsafe) => {
+      const site: CustomSite = {
+        hostname: 'example.com',
+        displayName: 'Example',
+        enabled: true,
+        dateAdded: 0,
+        positioning: {
+          mode: 'custom',
+          placement: 'before',
+          selector: unsafe,
+          fingerprint: { primary: {}, secondary: { tagName: 'textarea' }, content: {}, context: {}, attributes: {}, meta: { generatedAt: 0, confidence: 'high' } }
+        }
+      };
+
+      if (expectedSelector(unsafe) === '') {
+        expect((await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).positioning?.selector).toBe('');
+        return;
+      }
+      const refusal = await ConfigurationEncoder.encode(site).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+      expectEncoderError(refusal);
+      expect(refusal).toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining('Selector contains unsafe characters') as unknown });
+    }
+  );
 
   it('refuses any string that is not a configuration code with its own error, never an unexpected one', async () => {
     // A valid code (made in the property, as encoding is async) with one character changed, removed or
