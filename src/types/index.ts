@@ -61,6 +61,15 @@ export declare class DeletedCategory {
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
   readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
   /**
+   * The ids of the Prompts it moved that a Prompt it did not move bore too, as the deletion read them: two
+   * Prompts can share an id (My-Prompt-Manager-3dh7). Under such an id the Undo never puts back a Prompt last
+   * edited before the move, which may be the one the deletion left where it was; under any other id, every
+   * Prompt that bore it was moved, so the Undo puts back the Prompt it finds under it whatever its last edit,
+   * such as one edited on a clock set back since (restoreCategory, My-Prompt-Manager-37g7). Only in memory,
+   * from the deletion to its Undo: never stored nor exported
+   */
+  readonly sharedWithUnmoved: ReadonlyArray<string>;
+  /**
    * The Prompts the deletion gave an id of their own, each with the id it shared with a Prompt before it: the
    * new ids the read could not write, storage being too full, which the deletion wrote with its own change,
    * as the room it freed could hold them. The Undo gives each back the id it shared when storage cannot hold
