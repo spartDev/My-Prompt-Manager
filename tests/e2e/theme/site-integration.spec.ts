@@ -178,11 +178,21 @@ const allowTheServiceWorkersRequest = (context: BrowserContext, extensionId: str
 const answerPermission = (page: Page, granted: boolean) =>
   page.evaluate((answer) => { (window as unknown as HeldPermissions).__answerPermission(answer); }, granted);
 
-/** Chrome grants this page's own origin to nothing: the Element picker asks Chrome for it */
-const grantNothingYet = (page: Page) =>
-  page.addInitScript(() => {
-    Object.defineProperty(chrome.permissions, 'contains', { configurable: true, value: () => Promise.resolve(false) });
+/**
+ * Opens chat.example.com in a tab of its own, after the extension's page: the active tab of the window,
+ * the page Pick Element starts on, as the page beside the side panel is. The test goes on in the
+ * extension's page behind it, which Playwright drives in the background. Chrome can grant its origin,
+ * and has not yet. The extension's page, the active tab without it, is one Chrome cannot grant, and
+ * Pick Element asks nothing there (My-Prompt-Manager-ovxt)
+ */
+const openTheSiteBeside = async (page: Page) => {
+  const context = page.context();
+  await context.route('https://chat.example.com/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<!DOCTYPE html><html><head><title>Chat Example</title></head><body><textarea></textarea></body></html>' });
   });
+  const site = await context.newPage();
+  await site.goto('https://chat.example.com/');
+};
 
 /** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
 const opacityDown = (locator: Locator): Promise<number> =>
@@ -870,7 +880,7 @@ test.describe('Site integration Settings on the tokens', () => {
       test(`Pick Element pressed with Enter keeps the keyboard while it picks, "Picking..." aria-disabled at full strength; refused, the idle Pick Element keeps it (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to start element picker', "the test answers no to Chrome's permission prompt, so the picker does not start");
         await holdPermissionRequests(page);
-        await grantNothingYet(page);
+        await openTheSiteBeside(page);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -881,8 +891,8 @@ test.describe('Site integration Settings on the tokens', () => {
         await watchTheKeyboard(page);
         await page.keyboard.press('Enter');
 
-        // Chrome's prompt for this page's origin is open: the test holds it
-        await expect.poll(async () => (await permissionRequests(page)).length).toBe(1);
+        // Chrome's prompt for the site's origin is open: the test holds it
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
         await expect(picking).toBeVisible();
         await afterTwoFrames(page);
         await expect(picking).toBeFocused();
@@ -920,7 +930,7 @@ test.describe('Site integration Settings on the tokens', () => {
       test(`the Pick Element error is an alert that describes Pick Element, and a second failure a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to start element picker', "the test answers no to Chrome's permission prompt, twice, so the picker does not start");
         await recordPermissionRequests(page);
-        await grantNothingYet(page);
+        await openTheSiteBeside(page);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -928,8 +938,9 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(pick).not.toHaveAttribute('aria-describedby');
         await expect(section.getByRole('alert')).toHaveCount(0);
 
-        // Chrome refuses this page's origin (the test answers no), so the picker does not start
+        // Chrome refuses the site's origin (the test answers no), so the picker does not start
         await pick.click();
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
         const refused = 'Permission denied. Please grant access to use the element picker on this site.';
         const card = section.getByRole('heading', { name: 'Custom Positioning' }).locator('../..');
         await expect(card).toMatchAriaSnapshot(`
@@ -963,6 +974,46 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(section.getByRole('alert')).toHaveCount(1);
         await expect(section.getByRole('alert')).toHaveText(refused);
         await expect(pick).toHaveAccessibleDescription(refused);
+      });
+
+      // My-Prompt-Manager-ovxt: on a page Chrome lets no extension into, Pick Element asked Chrome for its
+      // origin, which Chrome cannot grant, and said "Permission denied. Please grant access...". It says
+      // why, asking Chrome nothing, in the alert that describes Pick Element, and logs no error
+      test(`on a page Chrome keeps extensions out of, Pick Element says so in its alert and asks Chrome nothing (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await recordPermissionRequests(page);
+        // No other tab: the active tab is this extension page, chrome-extension://, where no extension is let in
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+        expect(await page.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true })).map((tab) => tab.url))).toEqual([page.url()]);
+
+        const pick = section.getByRole('button', { name: 'Pick Element', exact: true });
+        await pick.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await pick.focus();
+        await page.keyboard.press('Enter');
+
+        const outOfReach = 'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
+        const reason = section.getByRole('alert');
+        await expect(reason).toHaveText(outOfReach);
+        await expect(reason).not.toContainText('Permission denied');
+        expect(await permissionRequests(page)).toEqual([]);
+        await expect(pick).toHaveAccessibleDescription(outOfReach);
+        await expect(pick).not.toHaveAttribute('aria-invalid');
+        await expect(pick).not.toHaveAttribute('aria-disabled');
+        await expect(pick).toBeFocused();
+
+        // Pick Element's danger box, on the tokens, inside its card at 320 px too
+        await expect(reason).toHaveCSS('background-color', colors.dangerSubtle);
+        await expect(reason).toHaveCSS('border-top-color', colors.dangerBorder);
+        await expect(reason.locator('p')).toHaveCSS('color', colors.dangerText);
+        const card = section.getByRole('heading', { name: 'Custom Positioning' }).locator('../..');
+        await expectInside(reason, card);
+        const [alert, ...more] = await chromeAccessibilityNodes(page, 'alert');
+        expect(more).toEqual([]);
+        expect(alert.properties).toMatchObject({ live: 'assertive' });
+
+        await card.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/pick-element-out-of-reach-${surface}-${theme}.png` });
       });
 
       test(`a refused configuration code marks the field invalid, described by the error, which is an alert, and a second refusal a new alert (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
