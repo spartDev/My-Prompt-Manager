@@ -17,6 +17,7 @@ import { Logger, toError } from '../utils';
 import { cn } from '../utils/cn';
 import { isLibraryEmpty } from '../utils/emptyStates';
 import { keyboardOnAnElement } from '../utils/keyboard';
+import { listKeys } from '../utils/listKeys';
 
 import LibraryEmpty from './emptyStates/LibraryEmpty';
 import { CheckIcon, StarIcon, UsageIcon } from './icons/UIIcons';
@@ -194,6 +195,22 @@ const LibraryView: FC<LibraryViewProps> = ({
     () => applyLibraryFilter(filteredPrompts, activeFilter, categories, sortOrder, prompts),
     [filteredPrompts, activeFilter, categories, sortOrder, prompts]
   );
+
+  // One key to each card, even where two Prompts share a stored id, as while storage refuses the read's new one,
+  // ranked in the Library's stored order, not the order listed: the twin the read leaves its id to, the first
+  // stored, keeps its key as the other takes a new id, so its card stays the element it was, and the card that had
+  // the keyboard never becomes another Prompt's. The Prompts listed are the Library's own objects; should one not
+  // be, the keys are ranked in the order listed, still one to each card
+  const storedKeys = useMemo(() => {
+    const keys = listKeys(prompts.map(prompt => prompt.id));
+    return new Map(prompts.map((prompt, at) => [prompt, keys[at]]));
+  }, [prompts]);
+  const cardKeys = useMemo(() => {
+    const keys = finalFilteredPrompts.map(prompt => storedKeys.get(prompt));
+    return keys.every((key): key is string => key !== undefined) && new Set(keys).size === keys.length
+      ? keys
+      : listKeys(finalFilteredPrompts.map(prompt => prompt.id));
+  }, [finalFilteredPrompts, storedKeys]);
 
   const activeFilterLabel = activeFilter.kind === 'category'
     ? categories.find(category => category.id === activeFilter.categoryId)?.name ?? ''
@@ -376,7 +393,7 @@ const LibraryView: FC<LibraryViewProps> = ({
                   // An item of the list: a screen reader counts the Prompts as it enters it. Scrolled to
                   // after a move, it keeps the 12px of the list's gap and padding clear around it
                   <div
-                    key={prompt.id}
+                    key={cardKeys[index]}
                     role="listitem"
                     className={cn('min-w-0 scroll-my-3', riseClass)}
                     style={{ animationDelay: `${String(Math.min(index, MOTION.listStaggerSteps) * MOTION.listStagger)}ms` }}

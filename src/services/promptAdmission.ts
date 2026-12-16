@@ -847,6 +847,16 @@ export function repointPrompt(prompt: StoredPrompt, category: string): StoredPro
 }
 
 /**
+ * A non-text change that keeps the result typed: gives the Prompt another id, every other field as it is.
+ * Only the Undo of a Category deletion uses it, to give a Prompt back the id it shared with a Prompt before
+ * it, which the deletion replaced by one of its own, when storage cannot hold the new one
+ * (StorageManager.restoreCategory, My-Prompt-Manager-ejjq).
+ */
+export function withId(prompt: StoredPrompt, id: string): StoredPrompt {
+  return mintStored({ ...prompt, id });
+}
+
+/**
  * A non-text change that keeps the result typed: puts back a Prompt that deleting its Category
  * moved to the default Category, when the deletion is undone. The move was not the user's edit,
  * so the Prompt's last edit goes back to `updatedAt`, the one it had before the move.

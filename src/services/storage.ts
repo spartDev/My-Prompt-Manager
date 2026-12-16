@@ -1,4 +1,4 @@
-import { v4 as uuidv4 } from 'uuid';
+import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 
 import { isValidHexColor } from '../constants/colors';
 import {
@@ -49,7 +49,8 @@ import {
   scrubStored,
   scrubStoredCategories,
   scrubStoredSettings,
-  togglePin
+  togglePin,
+  withId
 } from './promptAdmission';
 import { withSiteSettingsLock } from './siteSettings';
 import { withUsageHistoryLock } from './usageHistoryLock';
@@ -72,6 +73,20 @@ class StorageError extends Error implements AppError {
  * that holds Chrome's words, "quota exceeded" or "storage API" (review round 1 of My-Prompt-Manager-khzm)
  */
 const refusal = (message: string): StorageError => new StorageError({ type: 'VALIDATION_ERROR', message });
+
+/**
+ * A deletion refused because the id it was given named two Prompts or more until its own read gave each later
+ * one an id of its own (deletePrompt, My-Prompt-Manager-ejjq): the list that gave the id was read before, while
+ * storage was too full for the new ids, and which of those Prompts was meant cannot be told. Nothing is
+ * deleted; the caller reads the Prompts again, each now with an id of its own, and the user chooses again.
+ * Typed, so App tells it from a failure: the Prompt was not deleted, and the Library is read again.
+ */
+export class PromptChangedError extends StorageError {
+  constructor(id: string) {
+    super({ type: 'VALIDATION_ERROR', message: `Prompt with id ${id} changed since it was read` });
+    this.name = 'PromptChangedError';
+  }
+}
 
 /** The `chrome.storage.local` keys of the Library and the settings; the Library's Prompts are under PROMPTS */
 export const STORAGE_KEYS = {
@@ -113,13 +128,11 @@ interface PackPlan {
  */
 export interface ImportPromptsReport {
   /**
-   * The Prompt is stored, as Admission let it in, under its id as Chrome stores it. `again` when this
-   * restore had already stored a Prompt under that id, which it replaced: two Prompts of one Backup with
-   * one id, or with ids that differ only by a lone surrogate, are one, the second replacing the first
-   * (My-Prompt-Manager-86zn), so the Library gained or replaced one Prompt, not two
-   * (My-Prompt-Manager-3dh7).
+   * The Prompt is stored, as Admission let it in, under the id the restore gives it (promptIdsToRestore), one
+   * that no other Prompt of the Backup is stored under: the Library gained or replaced one Prompt for each
+   * Prompt reported (My-Prompt-Manager-uclj).
    */
-  readonly imported: (prompt: Prompt, again: boolean) => void;
+  readonly imported: (prompt: Prompt) => void;
   /** Admission refused the Prompt: it is skipped and the restore goes on. */
   readonly refused: (prompt: Prompt, error: AdmissionRefusedError) => void;
 }
@@ -295,24 +308,43 @@ export const categoriesToRestore = (backup: readonly Category[]): Category[] => 
   }));
 };
 
+/** The namespace of the ids a restore makes for the later Prompts of a Backup stored under one id (promptIdsToRestore) */
+const SHARED_ID_NAMESPACE = '6f1c2d9e-3b4a-4e57-9c8d-2a7f5e1b0c43';
+
 /**
- * How many Prompts a restore of a Backup's Prompts can store, and so the total a restore that stops gives
- * (SettingsView, handleImportData): one to each id as Chrome stores it (asStored), as importPrompts stores the
- * second of two Prompts with one such id in the first's place (My-Prompt-Manager-86zn), and one to each entry
- * without a string id. The Prompts imported are counted the same way (ImportPromptsReport, `again`), so the
- * two agree (My-Prompt-Manager-3dh7).
+ * The id each Prompt of a Backup is restored under, in the Backup's order (importPrompts): its id as Chrome
+ * stores it (asStored), so restoring a Backup again finds each Prompt under the id it was stored under and
+ * replaces it (My-Prompt-Manager-86zn). A later Prompt of the Backup with the stored id of one before it,
+ * which a Backup taken from a Library before My-Prompt-Manager-3dh7, or while storage was too full for the
+ * read's new ids, can hold, and a hand edit too, takes an id of its own, as the read gives one: the Library
+ * keeps both, where the second replaced the first (My-Prompt-Manager-uclj). That id is made from the stored
+ * id and the Prompt's rank among those that bear it (a UUID of version 5), so the same Backup restored again
+ * gives the Prompt the same id and replaces it, rather than storing it twice; one that a Prompt of the Backup
+ * bears, or that the restore already gives, is never made, the next rank taken instead. `undefined` for a
+ * Prompt without a string id, which the restore refuses.
  */
-export const promptsInBackup = (prompts: readonly Prompt[]): number => {
-  const ids = new Set<string>();
-  let withoutId = 0;
-  for (const prompt of prompts) {
-    if (typeof prompt.id === 'string') {
-      ids.add(asStored(prompt.id));
-    } else {
-      withoutId += 1;
+const promptIdsToRestore = (prompts: readonly Prompt[]): (string | undefined)[] => {
+  const storedIds = prompts.map(prompt => (typeof prompt.id === 'string' ? asStored(prompt.id) : undefined));
+  const taken = new Set(storedIds.filter(id => id !== undefined));
+  const ranks = new Map<string, number>();
+  return storedIds.map(id => {
+    if (id === undefined) {
+      return undefined;
     }
-  }
-  return ids.size + withoutId;
+    const rank = (ranks.get(id) ?? 0) + 1;
+    ranks.set(id, rank);
+    if (rank === 1) {
+      return id;
+    }
+    let attempt = rank;
+    let own = uuidv5(`${String(attempt)}:${id}`, SHARED_ID_NAMESPACE);
+    while (taken.has(own)) {
+      attempt += 1;
+      own = uuidv5(`${String(attempt)}:${id}`, SHARED_ID_NAMESPACE);
+    }
+    taken.add(own);
+    return own;
+  });
 };
 
 /**
@@ -344,6 +376,59 @@ const categoryStoredAs = (entries: readonly unknown[], name: string, except?: nu
     index !== except && isCategory(entry) && asStored(entry.name).toLowerCase() === key));
 };
 
+type Move = DeletedCategory['movedPrompts'][number];
+
+/**
+ * Which Prompt each move of a Category deletion goes back to, by the Prompt's place in `prompts` (the Prompts at
+ * the Undo, each with the id it had before the Undo's read gave it a new one, its last edit, and whether it is in
+ * the default Category), for restoreCategory. Two Prompts can share an id (My-Prompt-Manager-3dh7), one the
+ * deletion moved and one it did not, such as a twin that was in the default Category already, or both moved, and
+ * since edited. For each id, the moves go to Prompts of the default Category under it, never to one last edited
+ * before the move, which was not moved and stays where it is (My-Prompt-Manager-ejjq): where the first in the
+ * stored order took the move, the moved one was left behind. Each Prompt the deletion stamped (its last edit the
+ * time of the move) takes one, and each move left one edited since the move (a later last edit), the first in the
+ * stored order. When they number as many as the moves, they take the moves in the stored order, each the last
+ * edit the deletion found on the Prompt in its place, so twins that keep their order each get back their own,
+ * an edited one keeping its edit: matched by its stamp first, the stamped twin took the edited one's move, and
+ * with it the other's last edit (review round 2 of My-Prompt-Manager-ejjq). Otherwise (a moved one deleted since,
+ * or more stamped Prompts than moves), the stamped ones take the moves first, then the edited ones, in the stored
+ * order.
+ */
+const matchMoves = (
+  moves: readonly Move[],
+  prompts: readonly { id: string; updatedAt: number; inDefault: boolean }[]
+): Map<number, Move> => {
+  const movesOf = new Map<string, Move[]>();
+  for (const move of moves) {
+    movesOf.set(move.id, [...(movesOf.get(move.id) ?? []), move]);
+  }
+  const matched = new Map<number, Move>();
+  for (const [id, ofId] of movesOf) {
+    // One deletion stamps every Prompt it moves with the same time
+    const movedAt = ofId[0].movedAt;
+    const candidates = prompts.flatMap((prompt, at) => (prompt.inDefault && prompt.id === id && prompt.updatedAt >= movedAt ? [at] : []));
+    const stamped = candidates.filter(at => prompts[at].updatedAt === movedAt);
+    const edited = new Set(candidates.filter(at => prompts[at].updatedAt > movedAt).slice(0, Math.max(0, ofId.length - stamped.length)));
+    const chosen = candidates.filter(at => prompts[at].updatedAt === movedAt || edited.has(at));
+    if (chosen.length === ofId.length) {
+      chosen.forEach((at, rank) => matched.set(at, ofId[rank]));
+      continue;
+    }
+    const left = [...ofId];
+    const take = (fits: (updatedAt: number, move: Move) => boolean): void => {
+      for (const at of chosen) {
+        const index = matched.has(at) ? -1 : left.findIndex(move => fits(prompts[at].updatedAt, move));
+        if (index !== -1) {
+          matched.set(at, left.splice(index, 1)[0]);
+        }
+      }
+    };
+    take((updatedAt, move) => updatedAt === move.movedAt);
+    take((updatedAt, move) => updatedAt > move.movedAt);
+  }
+  return matched;
+};
+
 /**
  * The only place a DeletedCategory is made, and deleteCategory the only caller: restoreCategory gives back
  * the name it carries past refusals Admission makes on every other route, so no other code may make one
@@ -354,6 +439,7 @@ const mintDeleted = (fields: {
   index: number;
   movedPrompts: DeletedCategory['movedPrompts'];
   namesakes: DeletedCategory['namesakes'];
+  renewedIds: DeletedCategory['renewedIds'];
 }): DeletedCategory => fields as unknown as DeletedCategory;
 
 /**
@@ -466,6 +552,27 @@ interface PromptsToWrite {
   readonly readBack: number;
 }
 
+/** No id: a read that split none (PromptsRead) */
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** The stored Prompts as a reader under the PROMPTS lock reads them (readPromptsRepairing) */
+interface PromptsRead {
+  /** The value stored under the prompts key, with the new ids once they are written */
+  readonly entries: unknown;
+  /** The value as the read found it, before any new id: each entry in the same place as in `entries` */
+  readonly stored: unknown;
+  /**
+   * The ids that this read gave Prompts new ids in place of, and wrote: each named two Prompts or more until
+   * this read, so a caller given one, from a list read before, cannot tell which was meant (deletePrompt)
+   */
+  readonly split: ReadonlySet<string>;
+  /**
+   * The entries with the new ids, each in its place, when Chrome refused to write them: `entries` holds them
+   * as stored. A writer that frees room can write them with its own change (deleteCategory)
+   */
+  readonly unwritten?: readonly unknown[];
+}
+
 export class StorageManager {
   private static instance: StorageManager | undefined;
   private readonly STORAGE_KEYS = STORAGE_KEYS;
@@ -544,9 +651,9 @@ export class StorageManager {
    * My-Prompt-Manager-3dh7), under the PROMPTS lock, after reading the Prompts again inside it
    * (readPromptsWithOwnIds), so the write cannot put back Prompts read before another context's write, and
    * two contexts reading at once write once and agree. A Library with no shared id takes no lock and is never
-   * written. When Chrome refuses the write at QUOTA_BYTES, the Prompts read as stored (readPromptsWithOwnIds).
+   * written. When Chrome refuses the write at QUOTA_BYTES, the Prompts read as stored (readPromptsRepairing).
    * Never call it while holding PROMPTS (the locks are not reentrant): a locked writer reads through
-   * readPromptsWithOwnIds().
+   * readPromptsWithOwnIds() or readPromptsRepairing().
    */
   async getPrompts(): Promise<StoredPrompt[]> {
     try {
@@ -599,10 +706,22 @@ export class StorageManager {
     });
   }
 
+  /**
+   * Deletes the Prompt with this id. Refused, nothing deleted, when the id named two Prompts or more until
+   * this call's own read gave each later one an id of its own (PromptChangedError, My-Prompt-Manager-ejjq):
+   * the list that gave the id was read while storage refused the new ids, and either Prompt could be the one
+   * meant. Before, the first was deleted, even when the user had chosen the other, which was then hidden
+   * until the next read (CodeRabbit 4948034938). The caller reads again and the user chooses again. While
+   * storage still refuses the new ids, the id names them all, and all are deleted, as before the repair.
+   */
   deletePrompt(id: string): Promise<void> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
-        const existingPrompts = readPrompts(await this.readPromptsWithOwnIds());
+        const read = await this.readPromptsRepairing();
+        if (read.split.has(id)) {
+          throw new PromptChangedError(id);
+        }
+        const existingPrompts = readPrompts(read.entries);
         const filteredPrompts = existingPrompts.filter(p => p.id !== id);
         
         if (filteredPrompts.length === existingPrompts.length) {
@@ -707,22 +826,19 @@ export class StorageManager {
    * Restores a Backup's Prompts, in its order, under one hold of the CATEGORIES and PROMPTS locks,
    * so the Library is measured once for the cap rather than at every Prompt (My-Prompt-Manager-2vxm).
    * CATEGORIES before PROMPTS (lock order): a Prompt may name a Category that has to be created.
-   * Each Prompt is admitted, checked and written in turn (restorePrompt), and `report` hears of it:
-   * a Prompt Admission refuses is skipped and the restore goes on. Any other error (the Library
-   * cap, the quota, a Prompt with no id, title or content, a failed write) stops it and rejects:
-   * the Prompts restored before it stay stored.
+   * Each Prompt is admitted, checked and written in turn (restorePrompt), under an id no other Prompt
+   * of the Backup takes (promptIdsToRestore), and `report` hears of it: a Prompt Admission refuses is
+   * skipped and the restore goes on. Any other error (the Library cap, the quota, a Prompt with no id,
+   * title or content, a failed write) stops it and rejects: the Prompts restored before it stay stored.
    */
   importPrompts(prompts: readonly Prompt[], report: ImportPromptsReport): Promise<void> {
     return this.mutex.withLock(this.STORAGE_KEYS.CATEGORIES, () => this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const library = await this.readRestoringLibrary();
-        // The ids this restore has stored a Prompt under, as Chrome stores them (report.imported)
-        const restored = new Set<string>();
-        for (const prompt of prompts) {
+        const ids = promptIdsToRestore(prompts);
+        for (const [index, prompt] of prompts.entries()) {
           try {
-            const admitted = await this.restorePrompt(library, prompt);
-            report.imported(admitted, restored.has(admitted.id));
-            restored.add(admitted.id);
+            report.imported(await this.restorePrompt(library, prompt, ids[index]));
           } catch (error) {
             if (!(error instanceof AdmissionRefusedError)) {
               throw error;
@@ -746,14 +862,14 @@ export class StorageManager {
   }
 
   /**
-   * Restores one Prompt of a Backup into `library`, which it updates once the write is done: the
-   * Library's Prompt with the same id, as Chrome stores it (asStored), is replaced, else the Prompt is
-   * added under that id. Caller holds CATEGORIES and PROMPTS. Nothing is written, and `library` is left
-   * as it was, when it throws.
+   * Restores one Prompt of a Backup into `library`, which it updates once the write is done, under `id`,
+   * the one promptIdsToRestore gives it: the Library's Prompt with that id is replaced, else the Prompt is
+   * added under it. Caller holds CATEGORIES and PROMPTS. Nothing is written, and `library` is left as it
+   * was, when it throws.
    */
-  private async restorePrompt(library: RestoringLibrary, prompt: Prompt): Promise<Prompt> {
-    // The Backup's id as Chrome stores it (asStored): the Library's copy of the Prompt is found by it
-    const restoring = typeof prompt.id === 'string' ? { ...prompt, id: asStored(prompt.id) } : prompt;
+  private async restorePrompt(library: RestoringLibrary, prompt: Prompt, id: string | undefined): Promise<Prompt> {
+    // The Library's copy of the Prompt is found by that id
+    const restoring = id === undefined ? prompt : { ...prompt, id };
     const existing = library.prompts.find(p => p.id === restoring.id);
 
     // A Backup saved before usage tracking has no usage fields: the Prompt it replaces keeps its
@@ -1069,6 +1185,14 @@ export class StorageManager {
    * (12 at most over a name of one character), and its updatedAt takes the time of the deletion,
    * which Chrome writes in 18 bytes at most, as many more than the time it replaces as that one is
    * shorter (docs/SERVICES_AND_HOOKS.md, quota).
+   *
+   * When its read could not write the new ids of Prompts that share one, storage being too full
+   * (readPromptsRepairing), the deletion writes them in its own write, which frees room, and records them
+   * (renewedIds), so no read after it takes for them the room the Undo needs, and the Undo finds each Prompt
+   * it moved by the id it moved it under (My-Prompt-Manager-ejjq). Before, the read that followed gave the
+   * later of two Prompts moved under one id its own, and the Undo, which finds them by id, left it in the
+   * default Category. When Chrome refuses that write too, the deletion frees fewer bytes than the new ids
+   * add: it is written without them, as before, and no read after it can write them either.
    */
   deleteCategory(id: string): Promise<DeletedCategory> {
     // Lock CATEGORIES first (always modified), then PROMPTS
@@ -1100,26 +1224,46 @@ export class StorageManager {
           : [];
 
         return await this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
-          const prompts = readPrompts(await this.readPromptsWithOwnIds());
-          const inCategory = prompts.filter(p => p.category === categoryToDelete.name);
+          const read = await this.readPromptsRepairing();
+          const prompts = readPrompts(read.entries);
 
-          if (inCategory.length === 0) {
-            await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, filteredCategories);
-            return mintDeleted({ category: categoryToDelete, index, movedPrompts: [], namesakes });
+          // The deletion from `library`, the Prompts as read, `renewedIds` the new ids among them it writes
+          const deleteFrom = async (
+            library: readonly StoredPrompt[],
+            renewedIds: DeletedCategory['renewedIds']
+          ): Promise<DeletedCategory> => {
+            const updatedPrompts = this.moveCategoryPrompts(library, categoryToDelete.name, DEFAULT_CATEGORY);
+            // Each by its place, its last edit before and after the move: two may share an id
+            const movedPrompts = library.flatMap((prompt, at) => (prompt.category === categoryToDelete.name
+              ? [{ id: prompt.id, updatedAt: prompt.updatedAt, movedAt: updatedPrompts[at].updatedAt }]
+              : []));
+            if (movedPrompts.length === 0 && renewedIds.length === 0) {
+              await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, filteredCategories);
+            } else {
+              // Update both categories and prompts atomically with both locks held
+              await this.writeCategoriesAndPrompts(filteredCategories, updatedPrompts);
+            }
+            return mintDeleted({ category: categoryToDelete, index, movedPrompts, namesakes, renewedIds });
+          };
+
+          if (read.unwritten !== undefined) {
+            // The new ids storage refused the read, each Prompt in its place (renewSharedIds keeps them)
+            const renewed = readPrompts(read.unwritten);
+            const renewedIds = renewed.flatMap((prompt, at) =>
+              (prompt.id === prompts[at].id ? [] : [{ id: prompt.id, sharedId: prompts[at].id }]));
+            try {
+              return await deleteFrom(renewed, renewedIds);
+            } catch (error) {
+              if (!isQuotaRefusal(error)) {
+                throw error;
+              }
+              Logger.warn('Category deleted without the new ids of Prompts that share one: storage refused them', {
+                component: 'StorageManager',
+                reason: toError(error).message
+              });
+            }
           }
-
-          const updatedPrompts = this.moveCategoryPrompts(prompts, categoryToDelete.name, DEFAULT_CATEGORY);
-          const movedAt = new Map(updatedPrompts.map(p => [p.id, p.updatedAt]));
-
-          // Update both categories and prompts atomically with both locks held
-          await this.writeCategoriesAndPrompts(filteredCategories, updatedPrompts);
-
-          return mintDeleted({
-            category: categoryToDelete,
-            index,
-            movedPrompts: inCategory.map(p => ({ id: p.id, updatedAt: p.updatedAt, movedAt: movedAt.get(p.id) ?? p.updatedAt })),
-            namesakes
-          });
+          return await deleteFrom(prompts, []);
         });
       } catch (error) {
         throw this.handleStorageError(error);
@@ -1143,6 +1287,18 @@ export class StorageManager {
    * Category does not come back. A name taken since the deletion, by a Category made or renamed since, the
    * deleted one's own pair included, is refused. Only the Categories in the Library at the Undo count: a
    * namesake deleted since, from another window, does not.
+   *
+   * The Prompts it moved are found by the id it moved them under, each Prompt once (matchMoves): the ones the
+   * deletion stamped and, for the moves left, ones edited since, never one last edited before the move, so two
+   * moved under one id both come back, and a twin that was in the default Category already stays there. The
+   * moves of an id go to those Prompts in the stored order, so twins that keep their order each get back the last
+   * edit the deletion found on them; when the moves and the Prompts do not number the same (a moved one deleted
+   * since), the stamped ones take theirs first. A Prompt to which the Undo's own read just gave an id of its own
+   * is found by the one it had (My-Prompt-Manager-ejjq). The new ids the
+   * deletion wrote (renewedIds), and those the Undo's read just wrote, take bytes the Library did not hold
+   * before the deletion: when Chrome refuses the Undo at QUOTA_BYTES, it is written again with each of those
+   * Prompts under the id it shared, the Library then as it was before the deletion, which storage held. The
+   * read after it returns those ids, as stored, while storage refuses the new ones.
    */
   restoreCategory(deleted: DeletedCategory): Promise<Category> {
     // CATEGORIES before PROMPTS (lock order)
@@ -1168,12 +1324,19 @@ export class StorageManager {
           updatedCategories.splice(Math.min(deleted.index, updatedCategories.length), 0, back);
         }
 
-        const moved = new Map(deleted.movedPrompts.map(m => [m.id, m]));
-        const prompts = readPrompts(await this.readPromptsWithOwnIds());
+        const read = await this.readPromptsRepairing();
+        const prompts = readPrompts(read.entries);
+        // Each Prompt's id as the read found it, before any new id it just gave
+        const foundAs = read.split.size === 0 ? prompts.map(prompt => prompt.id) : readPrompts(read.stored).map(prompt => prompt.id);
+        const moveOf = matchMoves(deleted.movedPrompts, prompts.map((prompt, at) => ({
+          id: foundAs[at],
+          updatedAt: prompt.updatedAt,
+          inDefault: prompt.category === DEFAULT_CATEGORY
+        })));
         let returned = 0;
-        const updatedPrompts = prompts.map(prompt => {
-          const move = moved.get(prompt.id);
-          if (!move || prompt.category !== DEFAULT_CATEGORY) {
+        const updatedPrompts = prompts.map((prompt, at) => {
+          const move = moveOf.get(at);
+          if (move === undefined) {
             return prompt;
           }
           returned += 1;
@@ -1181,6 +1344,11 @@ export class StorageManager {
             ? returnPrompt(prompt, back.name, move.updatedAt)
             : repointPrompt(prompt, back.name);
         });
+        // The id each Prompt given a new one since the deletion's read shared before it
+        const sharedIds = new Map<string, string>([
+          ...deleted.renewedIds.map(({ id, sharedId }): [string, string] => [id, sharedId]),
+          ...prompts.flatMap((prompt, at): [string, string][] => (prompt.id === foundAs[at] ? [] : [[prompt.id, foundAs[at]]]))
+        ]);
 
         // Not checked against the quota: the Undo adds back what the deletion freed moments before (more
         // only if a Prompt it moved was moved elsewhere or deleted, or was edited, meanwhile, from another
@@ -1192,10 +1360,25 @@ export class StorageManager {
         // one's, cleaned, ignoring case: fewer bytes than the deleted name, which cleaning shortened, but
         // where the two differ in case by a letter Chrome writes in more bytes, as the Kelvin sign (3 bytes)
         // for k (docs/SERVICES_AND_HOOKS.md, quota)
-        if (returned === 0) {
-          await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
-        } else {
-          await this.writeCategoriesAndPrompts(updatedCategories, updatedPrompts);
+        try {
+          if (returned === 0) {
+            await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, updatedCategories);
+          } else {
+            await this.writeCategoriesAndPrompts(updatedCategories, updatedPrompts);
+          }
+        } catch (error) {
+          const asBefore = updatedPrompts.map(prompt => {
+            const sharedId = sharedIds.get(prompt.id);
+            return sharedId === undefined ? prompt : withId(prompt, sharedId);
+          });
+          if (!isQuotaRefusal(error) || asBefore.every((prompt, at) => prompt === updatedPrompts[at])) {
+            throw error;
+          }
+          Logger.warn('Category restored with Prompts that share an id: storage refused their new ids', {
+            component: 'StorageManager',
+            reason: toError(error).message
+          });
+          await this.writeCategoriesAndPrompts(updatedCategories, asBefore);
         }
         return back;
       } catch (error) {
@@ -1340,6 +1523,11 @@ export class StorageManager {
    * of one before it a new one (renewSharedIds, My-Prompt-Manager-3dh7). It writes nothing when there is
    * nothing to clean, and every key that changed in one atomic
    * write. Safe to run any number of times.
+   *
+   * The new ids add bytes, which storage close to QUOTA_BYTES refuses: the pass then writes again without
+   * them, as the read does without them, so the cleaning is stored and the pass resolves rather than fail at
+   * every startup (My-Prompt-Manager-i495); the Prompts keep the id they share until a read or a pass with
+   * room gives them theirs. Any other failure fails the pass.
    */
   upgradeStoredData(): Promise<{ promptsChanged: boolean; categoriesChanged: boolean }> {
     // Same lock order as updateCategory, CATEGORIES then PROMPTS, with SETTINGS last
@@ -1374,15 +1562,30 @@ export class StorageManager {
               categories.renames
             );
 
-            if (prompts.changed || categories.changed || settings.changed) {
-              await this.writeScrubbed({
-                prompts: prompts.changed ? prompts.entries : undefined,
-                categories: categories.changed ? categories.entries : undefined,
-                settings: settings.changed ? settings.settings : undefined
-              });
-            }
+            const write = async (written: { entries: unknown[]; changed: boolean }): Promise<boolean> => {
+              if (written.changed || categories.changed || settings.changed) {
+                await this.writeScrubbed({
+                  prompts: written.changed ? written.entries : undefined,
+                  categories: categories.changed ? categories.entries : undefined,
+                  settings: settings.changed ? settings.settings : undefined
+                });
+              }
+              return written.changed;
+            };
 
-            return { promptsChanged: prompts.changed, categoriesChanged: categories.changed };
+            try {
+              return { promptsChanged: await write(prompts), categoriesChanged: categories.changed };
+            } catch (error) {
+              if (!renewed.changed || !isQuotaRefusal(error)) {
+                throw error;
+              }
+              Logger.warn('Upgrade pass written without the new ids of Prompts that share one: storage refused them', {
+                component: 'StorageManager',
+                reason: toError(error).message
+              });
+              const withoutNewIds = { entries: identified.entries, changed: scrubbed.changed || identified.changed };
+              return { promptsChanged: await write(withoutNewIds), categoriesChanged: categories.changed };
+            }
           } catch (error) {
             throw this.handleStorageError(error);
           }
@@ -1559,26 +1762,36 @@ export class StorageManager {
   /**
    * The value stored under the prompts key, raw, every reader under the PROMPTS lock reading the Prompts
    * through it: as stored, but for a new id given to each Prompt that carries the id of one before it, ids
-   * compared as stored, the first keeping it (renewSharedIds, My-Prompt-Manager-3dh7), written at once.
-   * Every writer then finds by an id the Prompt the screen shows under it, and the other keeps every other
-   * field, its text Verbatim, and its place. The write changes nothing else: it puts the entries back as they
-   * are stored, the entries that are not readable Prompts in their places, and gives no Prompt its usage
-   * fields (writeScrubbed). Without a quota check, as a read must not fail (docs/SERVICES_AND_HOOKS.md,
-   * quota). Nothing is written when no two Prompts share an id. Caller holds PROMPTS.
-   *
-   * A new id adds bytes, so Chrome can refuse the write at QUOTA_BYTES: the Prompts are then returned as
-   * stored, their ids shared, as before the repair. The read does not fail, so the Library still opens and a
-   * Prompt can be deleted to free room, and no caller is handed an id that is not stored, which a writer,
-   * reading again, would not find. The next read tries the repair again.
+   * compared as stored, the first keeping it (renewSharedIds, My-Prompt-Manager-3dh7), written at once
+   * (readPromptsRepairing). Caller holds PROMPTS.
    */
   private async readPromptsWithOwnIds(): Promise<unknown> {
+    return (await this.readPromptsRepairing()).entries;
+  }
+
+  /**
+   * The stored Prompts as a reader under the PROMPTS lock reads them (PromptsRead): the value stored under the
+   * prompts key, raw, with a new id given to each Prompt that carries the id of one before it, ids compared as
+   * stored, the first keeping it (renewSharedIds, My-Prompt-Manager-3dh7), written at once. Every writer then
+   * finds by an id the Prompt the screen shows under it, and the other keeps every other field, its text
+   * Verbatim, and its place. The write changes nothing else: it puts the entries back as they are stored, the
+   * entries that are not readable Prompts in their places, and gives no Prompt its usage fields
+   * (writeScrubbed). Without a quota check, as a read must not fail (docs/SERVICES_AND_HOOKS.md, quota).
+   * Nothing is written when no two Prompts share an id. Caller holds PROMPTS.
+   *
+   * A new id adds bytes, so Chrome can refuse the write at QUOTA_BYTES: the Prompts are then returned as
+   * stored, their ids shared, as before the repair, and the new ids as `unwritten`. The read does not fail,
+   * so the Library still opens and a Prompt can be deleted to free room, and no caller is handed an id that
+   * is not stored, which a writer, reading again, would not find. The next read tries the repair again.
+   */
+  private async readPromptsRepairing(): Promise<PromptsRead> {
     const stored = await this.readStored(this.STORAGE_KEYS.PROMPTS);
     if (!Array.isArray(stored)) {
-      return stored;
+      return { entries: stored, stored, split: NO_IDS };
     }
     const renewed = renewSharedIds(stored, uuidv4);
     if (!renewed.changed) {
-      return stored;
+      return { entries: stored, stored, split: NO_IDS };
     }
     try {
       await this.writeScrubbed({ prompts: renewed.entries, categories: undefined, settings: undefined });
@@ -1587,9 +1800,14 @@ export class StorageManager {
         component: 'StorageManager',
         reason: toError(error).message
       });
-      return stored;
+      return { entries: stored, stored, split: NO_IDS, unwritten: renewed.entries };
     }
-    return renewed.entries;
+    // renewSharedIds keeps each entry in its place and returns the same object for one it leaves as it is
+    const split = new Set(stored.flatMap((entry: unknown, index) => {
+      const prompt = renewed.entries[index] === entry ? null : readPrompt(entry);
+      return prompt === null ? [] : [prompt.id];
+    }));
+    return { entries: renewed.entries, stored, split };
   }
 
   /**
@@ -1627,7 +1845,7 @@ export class StorageManager {
 
   /**
    * The single exception to "the prompts key is only written through writePrompts or
-   * writeCategoriesAndPrompts", used only by upgradeStoredData and by readPromptsWithOwnIds, the
+   * writeCategoriesAndPrompts", used only by upgradeStoredData and by readPromptsRepairing, the
    * read's new ids for Prompts that share one. Both work on raw entries, change no Prompt's text, and
    * must keep the ones that are not StoredPrompts (malformed, or already over the limits) rather than
    * drop them, each in its place.
