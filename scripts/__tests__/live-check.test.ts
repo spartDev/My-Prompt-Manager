@@ -1290,7 +1290,7 @@ describe('requireBuild', () => {
 
     await expect(requireBuild(context, BUILD, 10)).rejects.toThrow(
       `The browser at http://127.0.0.1:9222 has not loaded the build /checkout/dist (extension ${ID}): start it with `
-      + '--disable-extensions-except=/checkout/dist --load-extension=/checkout/dist, as docs/TESTING.md says. Nothing checked.'
+      + '--disable-extensions-except=/checkout/dist --load-extension=/checkout/dist, as docs/testing/live-check.md says. Nothing checked.'
     );
     expect(page.close).toHaveBeenCalled();
   });

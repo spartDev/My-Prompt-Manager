@@ -5,7 +5,7 @@
  * generates the inputs from these generators and shrinks a failure to the smallest counterexample. They
  * reach the inputs that matter to Prompt text: emoji, Hidden characters, the invisible characters
  * Admission keeps, line breaks (CRLF), lone surrogates, very long text, and names that differ only by
- * case or spacing. docs/TESTING.md (Property-based tests) says where the properties live, their run
+ * case or spacing. docs/testing/property-tests.md says where the properties live, their run
  * counts, and how to replay a failure from its seed.
  */
 import fc from 'fast-check';

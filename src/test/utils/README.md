@@ -309,5 +309,5 @@ This makes it ideal for unit tests where performance matters.
 
 ## See Also
 
-- [Testing Guide](../../../docs/TESTING.md)
+- [Testing Guide](../../../docs/testing/README.md)
 - [Storage Service](../../services/storage.ts)

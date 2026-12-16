@@ -212,7 +212,7 @@ await navigation.modals.closeModal(page);
 3. **Use Assertions** for verifications
 4. **Seed appropriate test data** for your scenario
 5. **Keep tests focused** on single responsibilities
-6. **Allow, by name, the errors a test provokes**: any uncaught error or `console.error` on the extension's pages or in its service worker fails the test (the `extensionErrors` fixture); a test that refuses a read or an import on purpose declares what it expects with `extensionErrors.allow(message, why)`. `docs/TESTING.md` (Playwright) says what the guard watches
+6. **Allow, by name, the errors a test provokes**: any uncaught error or `console.error` on the extension's pages or in its service worker fails the test (the `extensionErrors` fixture); a test that refuses a read or an import on purpose declares what it expects with `extensionErrors.allow(message, why)`. `docs/testing/e2e.md` says what the guard watches
 
 ### Test Structure Template
 

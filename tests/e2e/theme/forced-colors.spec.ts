@@ -129,7 +129,7 @@ const open = async (page: Page, extensionId: string, surface: Surface): Promise<
 /**
  * Forced colors on or off, in the palette of `theme`, once the page's colors have settled: a color
  * transition runs there too. Emulated once the extension's page is open: emulated before the
- * navigation, the media query matches there but Chrome forces none of its colors (TESTING.md)
+ * navigation, the media query matches there but Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
  */
 const forcedColors = async (page: Page, theme: Theme, active: boolean): Promise<void> => {
   await page.emulateMedia({ forcedColors: active ? 'active' : 'none', colorScheme: theme });

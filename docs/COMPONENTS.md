@@ -142,5 +142,5 @@ A failed read of the Library, its Prompts or its Categories, replaces the Sectio
 1. Put it in the folder of its area (table above), with an explicit Props interface at the top of the file.
 2. Reuse `Dropdown`, `ConfirmDialog`, `Switch`, `SegmentedControl`, `ViewHeader` rather than building another menu, dialog, switch or header.
 3. Style it with the token classes and the patterns of [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md) ("Component Patterns").
-4. Test it in a `__tests__/` folder next to it ([TESTING.md](./TESTING.md)). If it is on the tokens, add it to `MIGRATED` in `src/theme/__tests__/rawColors.test.ts`.
+4. Test it in a `__tests__/` folder next to it ([testing/unit.md](./testing/unit.md)). If it is on the tokens, add it to `MIGRATED` in `src/theme/__tests__/rawColors.test.ts`.
 5. Add a row to the table of this page: one line on its job, no Props.
