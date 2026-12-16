@@ -1,6 +1,6 @@
 import type { FC } from 'react';
 
-import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
+import { CATEGORY_COLOR_FORCED_COLORS, CHART_BAR_FORCED_COLORS, CHART_TRACK_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 /** The columns of a ranked row: the rank round, the label over its bar, the count */
@@ -47,9 +47,9 @@ export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, t
             <span className="hidden sm:block shrink-0 text-xs text-tertiary">{meta}</span>
           </span>
         ) : title}
-        <span aria-hidden="true" className="block h-1.5 rounded-full bg-accent-subtle overflow-hidden">
+        <span aria-hidden="true" className={`block h-1.5 rounded-full bg-accent-subtle overflow-hidden ${CHART_TRACK_FORCED_COLORS}`}>
           <span
-            className="block h-full rounded-full bg-accent origin-left animate-rank-fill"
+            className={`block h-full rounded-full bg-accent origin-left animate-rank-fill ${CHART_BAR_FORCED_COLORS}`}
             style={{
               width: `${String(Math.round((count / Math.max(1, top)) * 100))}%`,
               animationDelay: `${String(MOTION.rankDelay + index * MOTION.rankStagger)}ms`

@@ -22,3 +22,25 @@ export const CHOSEN_FORCED_COLORS_MARK =
  */
 export const CATEGORY_COLOR_FORCED_COLORS =
   'forced-color-adjust-none forced-colors:border forced-colors:border-[CanvasText] forced-colors:shadow-none';
+
+/**
+ * A bar of Analytics in forced colors (My-Prompt-Manager-66e9): Prompts used's weekday bars, the bar of a
+ * ranked row (Most used, the Platforms, the Categories) and the pills of Daily use and Time of day. Drawn
+ * by its fill alone, a token's, which forced colors force to Canvas as any color but a system color, it
+ * drew nothing, and the charts were empty. It is filled with CanvasText, the color of text on Canvas,
+ * which the user's palette keeps apart from it. Every bar alike, the busiest and a hovered one too: the
+ * busiest weekday is named in words, by the hero's subtitle ("Tuesday is your busiest day.") and the
+ * chart's aria-label, as its height alone does not tell it (a tie draws bars of one height, 52 uses
+ * against 51 bars of 72 and 70px), and a hovered bar shows its count
+ */
+export const CHART_BAR_FORCED_COLORS = 'forced-colors:bg-[CanvasText]';
+
+/**
+ * The track of a ranked row's bar in forced colors (My-Prompt-Manager-66e9), whose fill, forced to Canvas
+ * there, shows how far the bar could go: it draws that as a 1px edge in CanvasText, an outline 1px
+ * outside its box past a gap of 1px, which takes no room, so the bar inside keeps its length. Outside the
+ * bar's box, the edge leaves a bar of a hair's width apart: a row with 1% of the first row's uses has a
+ * bar 2px long in a side panel 320px wide, which an edge drawn inside the box covered
+ */
+export const CHART_TRACK_FORCED_COLORS =
+  'forced-colors:outline-solid forced-colors:outline-1 forced-colors:outline-offset-1 forced-colors:outline-[CanvasText]';

@@ -2,6 +2,7 @@ import { type FC, useState } from 'react';
 
 import { useCountUp } from '../../hooks/useCountUp';
 import { busiestWeekday, type WeekdayUsage } from '../../services/usageInsights';
+import { CHART_BAR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 export interface StatsHeroProps {
@@ -73,7 +74,7 @@ const StatsHero: FC<StatsHeroProps> = ({ total, weekdays, wide = false }) => {
             >
               <div className="flex-1 w-full min-h-0 flex items-end justify-center">
                 <div
-                  className={`relative w-full ${wide ? 'max-w-[26px] md:max-w-[34px]' : 'max-w-[26px]'} rounded-full origin-bottom animate-bar-grow transition-colors duration-(--duration-track) ${bar}`}
+                  className={`relative w-full ${wide ? 'max-w-[26px] md:max-w-[34px]' : 'max-w-[26px]'} rounded-full origin-bottom animate-bar-grow transition-colors duration-(--duration-track) ${bar} ${CHART_BAR_FORCED_COLORS}`}
                   style={{
                     height: `max(6px, ${String(Math.round((weekday.count / max) * 100))}%)`,
                     animationDelay: `${String(MOTION.barDelay + index * MOTION.barStagger)}ms`
