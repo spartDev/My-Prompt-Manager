@@ -13,7 +13,7 @@ export const keyboardOnAnElement = (): boolean => {
  * before any listener of the page hears it, and what it would do is prevented. The first key that is
  * not that key's repeat ends it too
  */
-const ignoreHeld = (key: 'Enter' | 'Escape'): void => {
+const ignoreHeld = (key: 'Enter' | ' ' | 'Escape'): void => {
   function stop(): void {
     window.removeEventListener('keydown', ignore, true);
     window.removeEventListener('keyup', letGo, true);
@@ -44,6 +44,19 @@ const ignoreHeld = (key: 'Enter' | 'Escape'): void => {
  */
 export const ignoreHeldEnter = (): void => {
   ignoreHeld('Enter');
+};
+
+/**
+ * Ignores the auto-repeat of a Space held down, from now until it is let go, as `ignoreHeldEnter`
+ * does for Enter. A button presses on Space's keyup when a keydown of it, a repeat too, found the
+ * button and was not prevented: a control pressed with Space that hands the keyboard to another (a
+ * custom site's Remove, in its ⋯ menu, gives it to "Add a custom site" or a Platform's switch as its
+ * row goes) would otherwise have the repeats arm that one, and the key let go would press it: open the
+ * way to add a site, turn a Platform on. A repeat prevented arms nothing, so the key let go presses
+ * nothing. The first key that is not that Space's repeat ends it too
+ */
+export const ignoreHeldSpace = (): void => {
+  ignoreHeld(' ');
 };
 
 /**

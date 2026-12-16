@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
-import { ignoreHeldEnter, ignoreHeldEscape, ignoreRepeatedEnter } from '../keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, ignoreHeldSpace, ignoreRepeatedEnter } from '../keyboard';
 
 /** A key event as the browser sends it, on the target */
 const key = (target: HTMLElement, type: 'keydown' | 'keyup', init: KeyboardEventInit): KeyboardEvent => {
@@ -50,6 +50,64 @@ describe('ignoreHeldEnter', () => {
 
     expect(fresh.defaultPrevented).toBe(false);
     expect(repeat.defaultPrevented).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+});
+
+// My-Prompt-Manager-vx3b: a custom site's Remove, chosen with Space in its menu, hands the keyboard to
+// "Add a custom site" or a Platform's switch as its row goes; the key's repeats would arm that control,
+// and the key let go would press it
+describe('ignoreHeldSpace', () => {
+  let landing: HTMLButtonElement;
+  let heard: Mock<(event: Event) => void>;
+
+  beforeEach(() => {
+    landing = document.createElement('button');
+    document.body.append(landing);
+    heard = vi.fn<(event: Event) => void>();
+    landing.addEventListener('keydown', heard);
+  });
+
+  afterEach(() => {
+    // Ends any guard a test left on
+    key(landing, 'keyup', { key: ' ' });
+    landing.remove();
+  });
+
+  it('stops the repeats of the Space held down, on the control the keyboard lands on, before any listener hears them, and prevents what they would do, until Space is let go', () => {
+    ignoreHeldSpace();
+
+    const repeats = [key(landing, 'keydown', { key: ' ', repeat: true }), key(landing, 'keydown', { key: ' ', repeat: true })];
+    expect(repeats.map(repeat => repeat.defaultPrevented)).toEqual([true, true]);
+    expect(heard).not.toHaveBeenCalled();
+
+    key(landing, 'keyup', { key: ' ' });
+    const fresh = key(landing, 'keydown', { key: ' ' });
+
+    expect(fresh.defaultPrevented).toBe(false);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends at the first other key, so the next Space, held or not, goes through', () => {
+    ignoreHeldSpace();
+
+    const other = key(landing, 'keydown', { key: 'ArrowDown' });
+    const repeat = key(landing, 'keydown', { key: ' ', repeat: true });
+
+    expect([other.defaultPrevented, repeat.defaultPrevented]).toEqual([false, false]);
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a held Enter alone, and ignoreHeldEnter a held Space: each guards its own key', () => {
+    ignoreHeldSpace();
+    const enter = key(landing, 'keydown', { key: 'Enter', repeat: true });
+    key(landing, 'keyup', { key: 'Enter' });
+
+    ignoreHeldEnter();
+    const spaceRepeat = key(landing, 'keydown', { key: ' ', repeat: true });
+    key(landing, 'keyup', { key: ' ' });
+
+    expect([enter.defaultPrevented, spaceRepeat.defaultPrevented]).toEqual([false, false]);
     expect(heard).toHaveBeenCalledTimes(2);
   });
 });

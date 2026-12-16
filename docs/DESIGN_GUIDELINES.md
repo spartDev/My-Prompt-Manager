@@ -1231,61 +1231,44 @@ room and the card gives way below it.
 
 ### Dropdown Menu
 
+A menu of actions is the `Dropdown` of `src/components/Dropdown.tsx`, given its items; a custom site's ⋯ menu in Settings (`SiteRow`) is the one in use:
+
 ```tsx
-<div className="relative">
-  <button onClick={toggleMenu} className="p-1 rounded-md focus-interactive">
-    <svg className="h-4 w-4">{/* Menu icon */}</svg>
-  </button>
+<Dropdown
+  placement="bottom-end"
+  ariaLabel={`${name} actions`}
+  items={[
+    { id: 'export', label: 'Export configuration', onSelect: onExport },
+    // The item's own text-secondary would otherwise win
+    { id: 'remove', label: 'Remove', className: 'text-danger!', onSelect: onRemove }
+  ]}
+  trigger={
+    <button
+      type="button"
+      aria-label={`More actions for ${name}`}
+      className="size-8 rounded-full flex items-center justify-center text-tertiary hover:bg-muted hover:text-primary transition-colors focus-interactive"
+    >
+      <svg aria-hidden="true" className="size-4">{/* ⋯ */}</svg>
+    </button>
+  }
+/>
+```
 
-  {showMenu && (
-    <>
-      {/* Backdrop */}
-      <button
-        className="fixed inset-0 z-10 bg-transparent"
-        onClick={closeMenu}
-      />
+It draws the menu in a portal, placed beside its button, with no backdrop: a click outside it or Escape closes it. The menu and its items, as it renders them:
 
-      {/* Menu */}
-      <div className="
-        absolute right-0 top-full mt-1
-        w-28
-        bg-card
-        rounded-xl
-        shadow-xl
-        border border-default
-        overflow-hidden
-        z-1001
-      ">
-        <button className="
-          block w-full text-left
-          px-4 py-3
-          text-sm
-          text-secondary
-          hover:bg-muted
-          hover:text-primary
-          font-medium
-          transition-colors
-          focus-secondary
-        ">
-          Edit
-        </button>
-        <button className="
-          block w-full text-left
-          px-4 py-3
-          text-sm
-          text-danger
-          hover:bg-danger-subtle
-          font-medium
-          transition-colors
-          focus-danger
-        ">
-          Delete
-        </button>
-      </div>
-    </>
-  )}
+```tsx
+<div role="menu" tabIndex={-1} className="absolute z-50 min-w-32 overflow-hidden rounded-xl border border-default bg-card shadow-lg focus:outline-none animate-in fade-in-0 zoom-in-95">
+  <div className="py-1">
+    <button role="menuitem" tabIndex={-1} className="flex w-full items-center px-3 py-2 text-sm text-secondary hover:bg-muted focus:bg-muted focus:outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+      Export configuration
+    </button>
+    {/* A separator between groups of items */}
+    <div role="separator" className="my-1 h-px bg-(--border-color-divider)" />
+  </div>
 </div>
 ```
+
+An item shows the keyboard with the fill of focus, `focus:bg-muted`, and draws no ring; neither does the menu, which holds the keyboard when a click opened it. In forced colors, where that fill does not show, the item with the keyboard draws a 2px ring in `Highlight` inside its box (`ITEM_FORCED_COLORS_FOCUS`). How the keys move in it: [Keyboard Navigation](#keyboard-navigation).
 
 ### Section Headers
 
@@ -1676,12 +1659,13 @@ animation: promptSelectorFadeIn 0.2s ease-out;
 
 Use the predefined Tailwind plugin classes (`tailwind.config.js`). Buttons get a 2px `outline-accent` separated from them by a transparent gap that shows the surface behind; fields get a 2px `ring-accent` and a `border-focus` border:
 - `.focus-primary` - Primary buttons (2px gap)
-- `.focus-secondary` - Secondary buttons, menu items (1px gap)
+- `.focus-secondary` - Secondary buttons (1px gap)
 - `.focus-danger` - Danger buttons (`outline-danger`)
 - `.focus-input` - Input fields
 - `.focus-interactive` - Icon buttons, interactive elements (1px gap)
 - `ROW_CONTROL_RING_CLASSES` (`src/components/settings/rowStyles.ts`) - A row that is itself the control, its ring 3px inside it on `:focus-visible`, as its card clips what lies past its edges; the row adds the corners it shares with its card, rounded to that card's inner radius ([Settings Group](#settings-group)). A Category row takes it with its last row's bottom corners (`CATEGORY_ROW_FOCUS_CLASSES` in `src/components/CategoryManager.tsx`)
 - `ROW_CONTROL_FOCUS_CLASSES` (same file) - That ring on a Settings row, the first row's top corners and the last row's bottom corners rounded to the Settings group's card
+- A `Dropdown` menu's items take no ring: `focus:bg-muted` fills the item with the keyboard, `focus:outline-none` keeps Chrome's ring off; in forced colors, a 2px ring in `Highlight` inside the item ([Dropdown Menu](#dropdown-menu))
 
 ### Active States
 
@@ -1867,6 +1851,7 @@ A place asked ahead of time (the first card's Copy after the Welcome, a Notifica
 | The new Category row of the Prompt editor, closed by Cancel or Escape while its name or one of its buttons has the keyboard (My-Prompt-Manager-vc2r): Escape closes it from its name and from Change color, Add and Cancel alike (My-Prompt-Manager-oaa2) | "New category", back in its place, in the commit that closes the row (a `useLayoutEffect`); with the keyboard outside the row, it stays where it is. An Escape held does not reach the editor from "New category": from its press until it is let go, its repeats are ignored (`ignoreHeldEscape`, as `ignoreHeldEnter` for an Enter held on Add Site, below), so they neither ask "Discard changes?" nor close the editor; the next Escape does |
 | Keep both, in "This looks familiar" of the Prompt editor, as the callout leaves: pressed with Enter, Space or the pointer, which hides the callout, or with the keyboard on it as a read of the Library takes the Lookalike away: the read of an Undo pressed with the pointer in the editor's room, after its landing gave Keep both the keyboard back, finding the Prompt pointed out deleted, or edited below 60% alike, in another window (My-Prompt-Manager-3keq) | The Content, the field the callout is about, just before it in the Tab order, the caret where the user left it, in the commit that removes the callout (a `useLayoutEffect` of `PromptEditor`, which notes while rendering whether the callout has the keyboard, as `LibraryFilterBar` does for its row); with the keyboard outside the callout, it stays where it is. An Enter held on Keep both adds no line break to the Content: from the press until it is let go, its repeats are ignored (`ignoreHeldEnter`). Cmd+S on Keep both gives the keyboard to Save instead, as the save hides the callout ([Loading State](#loading-state), My-Prompt-Manager-l5g8) |
 | Add a custom site's form, closed by the site it added while one of its controls has the keyboard: Add Site, once Chrome has granted the permission and the site is saved (My-Prompt-Manager-hwzy) | The switch of the site added, in the commit that closes the form (a `useLayoutEffect` in `SiteIntegrationSection`), as the new Category row gives it to the chip chosen once it has created its Category; "Add a custom site" would not do, as it turns off when the site added is the current tab's. With no switch to take it, "Add a custom site"; with the keyboard moved out of the form meanwhile, it stays where it is. An Enter held on Add Site does not reach the switch: from the landing until it is let go, its repeats press nothing (`ignoreHeldEnter`), so they do not save the site off |
+| A custom site's row in Settings, as it goes with the keyboard on its ⋯ button, on its switch or in its open menu: its Remove saved (Remove gives the keyboard back to the ⋯ button as the menu closes, which keeps it while the removal saves, and after a removal that fails), or the site removed from the other surface (My-Prompt-Manager-2pfa) | The row that takes its place, as a deleted Category's row gives it to the next Category's: the ⋯ button of the custom site after it, else of the one before it; with no custom site left, "Add a custom site", or, while that one is off (the current tab's site is a Platform), the switch of the row above, the last Platform's. The current tab's own custom site removed turns "Add a custom site" on in that same commit (`usePickerWindow` reads whether the tab's site is integrated from the sites it renders), so it takes the keyboard. In the commit that removes the row (a `useLayoutEffect` of `SiteIntegrationSection`, which notes while rendering whether the row, or its menu, which a portal puts outside it, has the keyboard, through the rows' ids); with the keyboard outside the row, or on no element, it stays where it is. A key held on Remove presses nothing there: the repeats of an Enter are stopped (`ignoreHeldEnter`), and those of a Space (`ignoreHeldSpace`), which would arm the control so that the key let go presses it; so neither opens the way to add a site nor turns a Platform on |
 | The search, New or the Library filter, gone with the last Prompt when a read finds the Library empty, as Review's read when every Prompt was deleted from another surface meanwhile, its pill having the keyboard (My-Prompt-Manager-xhtx) | "Write your first prompt", the main action of the empty Library, in the commit that shows it |
 | The Welcome's last step | With Packs, the first card's Copy, as the cards show; with Start empty, the title field of the editor on a new Prompt, as it opens 250 ms later, the keyboard on the document until then (see [Welcome exit](#welcome-exit)) |
 | Try again, in the Notification of a refused add of the Packs on the Welcome's last step: pressed, it leaves with its Notification as the add runs again; Escape closes the Notification with it | The primary button, "Add N prompts", the same add with the same Packs (the Packs are locked while it runs, and a Pack toggled hides the Notification), in the handler of the press or of the Escape, before the pill leaves (My-Prompt-Manager-o9ro). A press while the add runs does nothing. Then, pressed: the first card's Copy, as the cards show, or, the add refused again, the new Notification's Try again, which takes it back from the primary button (`focusAction`, in a passive `useEffect`, My-Prompt-Manager-5lf), not from a control the user has moved it to meanwhile; an Enter held on Try again presses nothing with its repeats until it is let go (`ignoreHeldEnter`), neither the primary button nor the new Try again. Escape: the primary button keeps it, where Enter tries again; the Welcome hears no Escape, so the repeats of one held reach nothing |
@@ -1908,7 +1893,7 @@ All interactive elements MUST have appropriate ARIA labels:
 - **Escape:** Close modals and dropdowns
 - **Arrow keys:** Navigate within menus and lists
 
-A `Dropdown` menu (`src/components/Dropdown.tsx`) opened with Enter or Space puts the keyboard on its first enabled item, or on the menu itself when every item is disabled. Opened with a mouse click, it puts the keyboard on the menu itself, so no item shows the fill of focus, and ArrowDown or Home then reaches the first item, ArrowUp or End the last (My-Prompt-Manager-l5eq). The menu draws no ring of its own, Chrome's included (`focus:outline-none`): its items show the keyboard. A click no pointer made (`event.detail` 0, as a screen reader activates a button) opens it as the keyboard does. ArrowDown on its closed button opens nothing.
+A `Dropdown` menu (`src/components/Dropdown.tsx`) opened with Enter or Space puts the keyboard on its first enabled item, or on the menu itself when every item is disabled. Opened with a mouse click, it puts the keyboard on the menu itself, so no item shows the fill of focus, and ArrowDown or Home then reaches the first item, ArrowUp or End the last (My-Prompt-Manager-l5eq). The menu draws no ring of its own, Chrome's included (`focus:outline-none`): its items show the keyboard. A click no pointer made (`event.detail` 0, as a screen reader activates a button) opens it as the keyboard does. ArrowDown on its closed button opens nothing. An item chosen, with Enter, Space or a click, gives the keyboard back to the button as the menu closes, in the press, as Escape does, unless its action has put it elsewhere (My-Prompt-Manager-2pfa); a custom site's Remove then hands it on as its row goes (table above). A key held down presses one thing: an Enter or a Space held on the button opens the menu on its first item, and its repeats press nothing there; from an item pressed with Enter or Space, its repeats press nothing until it is let go (`ignoreHeldEnter`, `ignoreHeldSpace`), neither the button nor the control Remove's row hands the keyboard to: a Space's repeats would arm that control, and the key let go would press it (My-Prompt-Manager-vx3b). The button ignores the repeats of a key held on it, so a Dropdown with content of its own, which leaves the keyboard on the button, opens once. Tab and Shift+Tab close the menu, as a native one does: the button takes the keyboard back and the browser's own Tab, not prevented, moves it on to the control after the button or before it. Its items are out of the Tab order (`tabIndex={-1}`), reached with the arrows.
 
 **What's new** (`src/components/whatsNew/WhatsNewSheet.tsx`) adds keys of its own while it is open:
 
