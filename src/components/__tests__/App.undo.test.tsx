@@ -40,6 +40,7 @@ import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import type { StorageManager } from '../../services/storage';
 import { getMockPromptManager, getMockStorageManager } from '../../test/mocks';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { MOTION } from '../../theme/motion';
 import { type AppError, type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt } from '../../types';
 
 const ERROR_TITLE = 'Error Loading Data';
@@ -158,6 +159,24 @@ const expectNeverOnTheDocument = (keyboard: KeyboardAtCommits): void => {
  */
 const waitForSheetToLeave = (): Promise<void> =>
   waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); }, { timeout: 3000 });
+
+/**
+ * The page's timers on the test's clock, which moves only as the test says: a timer such as the Category
+ * sheet's exit fires when the test lets it, whatever the load. setTimeout alone is faked, as an awaited act
+ * settles the store's promises, which a fake queueMicrotask would hold (CategoryManager.test.tsx). Testing
+ * Library's waits wait on setTimeout too: they find that clock through a `jest` that moves it, which a
+ * wait's final drain moves by 0 and each of its polls by 1 ms instead of its 50, so a wait takes nothing
+ * from a 280 ms exit, and a wait that fails still ends, after 1,000 polls. releaseTheClock, in a finally,
+ * gives the machine's clock back
+ */
+const holdTheClock = (): void => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  Object.assign(globalThis, { jest: { advanceTimersByTime: (ms: number) => { vi.advanceTimersByTime(Math.min(ms, 1)); } } });
+};
+const releaseTheClock = (): void => {
+  delete (globalThis as { jest?: unknown }).jest;
+  vi.useRealTimers();
+};
 
 const renderApp = async (keyboard: KeyboardAtCommits): Promise<void> => {
   render(keyboard.wrap(<App />));
@@ -583,7 +602,10 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
     // My-Prompt-Manager-4qxy: the storage warning of a starter refused for a full storage, its way back the
     // starter; Work, back from the Undo, replaces the empty Categories and the starter with them. The warning
     // keeps the keyboard while it is open, and "Add category" takes it in the commit that removes the warning,
-    // as the warning finds the starter gone. Whether or not the sheet Work was deleted from has left yet
+    // as the warning finds the starter gone. Whether or not the sheet Work was deleted from has left yet.
+    // Still leaving: its exit runs on the test's clock from before the deletion, and the sheet stays in the
+    // document, inert, until the test lets it go, after the warning has closed. On the machine's clock, a
+    // worker held 280 ms would let it leave during the warning, Undo and the restore (My-Prompt-Manager-3ls6)
     const closeWithContinue = async (user: User, warning: HTMLElement): Promise<void> => {
       await user.click(within(warning).getByRole('button', { name: 'Continue' }));
     };
@@ -593,41 +615,63 @@ describe('App: the keyboard after Undo of a deleted Category (My-Prompt-Manager-
       ['Escape', 'has left', closeWithEscape],
       ['Continue', 'is still leaving', closeWithContinue]
     ] as const)('over the storage warning of a starter refused from the empty Categories: Continue keeps the keyboard as Work comes back behind; the warning closed (%s), "Add category" has it (the sheet Work was deleted from %s)', async (_closedBy, sheetLeft, close) => {
+      const holdTheExit = sheetLeft === 'is still leaving';
       await seed({ prompts: [], categories: [uncategorized, work] });
-      const user = userEvent.setup();
+      // user-event's own waits run on the test's clock, which it moves by their delay, 0
+      const user = userEvent.setup(holdTheExit ? { advanceTimers: (ms) => { vi.advanceTimersByTime(ms); } } : {});
       const keyboard = keyboardAtCommits();
       await renderApp(keyboard);
-      const undo = await deleteWork(user);
-      if (sheetLeft === 'has left') {
-        await waitForSheetToLeave();
-      } else {
-        expect(screen.getByRole('dialog', { name: 'Edit category' })).toBeInTheDocument();
+      if (holdTheExit) {
+        holdTheClock();
       }
-      const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
-      vi.mocked(getMockStorageManager().saveCategory).mockRejectedValueOnce(quotaError);
-      const starter = screen.getByRole('button', { name: 'Create category Writing' });
-      act(() => { starter.focus(); });
-      await user.keyboard('{Enter}');
-      const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
-      const continueButton = within(warning).getByRole('button', { name: 'Continue' });
-      await waitFor(() => { expect(continueButton).toHaveFocus(); });
-      const restore = nextRestore();
+      try {
+        const undo = await deleteWork(user);
+        // The sheet Work was deleted from, while it leaves; none once it has left
+        const leavingSheet = holdTheExit ? screen.getByRole('dialog', { name: 'Edit category' }) : null;
+        if (!holdTheExit) {
+          await waitForSheetToLeave();
+        }
+        const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
+        vi.mocked(getMockStorageManager().saveCategory).mockRejectedValueOnce(quotaError);
+        const starter = screen.getByRole('button', { name: 'Create category Writing' });
+        act(() => { starter.focus(); });
+        await user.keyboard('{Enter}');
+        const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+        const continueButton = within(warning).getByRole('button', { name: 'Continue' });
+        await waitFor(() => { expect(continueButton).toHaveFocus(); });
+        const restore = nextRestore();
 
-      await clickUndo(user, undo, keyboard);
-      expect(continueButton).toHaveFocus();
-      await restore.release();
+        await clickUndo(user, undo, keyboard);
+        expect(continueButton).toHaveFocus();
+        await restore.release();
 
-      expect(await screen.findByRole('button', { name: 'Edit category Work' })).toBeInTheDocument();
-      expect(starter).not.toBeInTheDocument();
-      // The passive effects of that commit have run
-      await act(async () => { await new Promise((done) => { setTimeout(done, 50); }); });
-      expect(continueButton).toHaveFocus();
+        expect(await screen.findByRole('button', { name: 'Edit category Work' })).toBeInTheDocument();
+        expect(starter).not.toBeInTheDocument();
+        // The passive effects of that commit have run, 50 ms later
+        await act(async () => {
+          if (holdTheExit) {
+            await vi.advanceTimersByTimeAsync(50);
+          } else {
+            await new Promise((done) => { setTimeout(done, 50); });
+          }
+        });
+        expect(continueButton).toHaveFocus();
 
-      await close(user, warning);
+        await close(user, warning);
 
-      await waitFor(() => { expect(warning).not.toBeInTheDocument(); });
-      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
-      expectNeverOnTheDocument(keyboard);
+        await waitFor(() => { expect(warning).not.toBeInTheDocument(); });
+        expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+        expectNeverOnTheDocument(keyboard);
+        // Still leaving as the warning closed, then gone, the keyboard kept on "Add category"
+        expect(screen.queryByRole('dialog', { name: 'Edit category' })).toBe(leavingSheet);
+        if (holdTheExit) {
+          act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut); });
+        }
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+      } finally {
+        releaseTheClock();
+      }
     });
   });
 
