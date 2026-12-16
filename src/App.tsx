@@ -167,7 +167,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   } = useCategories();
 
   const { copyToClipboard } = useClipboard();
-  const { toast, showToast, hideToast, pauseToast, resumeToast, settings, settingsLoaded, updateSettings } = useToast();
+  const { toast, showToast, hideToast, latestToast, pauseToast, resumeToast, settings, settingsLoaded, updateSettings } = useToast();
 
   // The search looks through the Prompts shown, a deleted one left out while its write runs
   const searchWithDebounce = useSearchWithDebounce(shownPrompts);
@@ -596,7 +596,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [focusFirstPrompt, setFocusFirstPrompt] = useState(false);
   const askFirstPromptFocus = useCallback(() => { setFocusFirstPrompt(true); }, []);
   const handleFirstPromptFocused = useCallback(() => { setFocusFirstPrompt(false); }, []);
-  // The only Notification over the Welcome is a refused add's: it goes as an exit starts, or the step changes
+  // The only Notification over the Welcome is a refused add's: it goes as an exit starts (here), as the
+  // step changes or a Pack is toggled (hideAddFailure)
   const shownToastId = toast?.id;
   const hideShownToast = useCallback(() => {
     if (shownToastId !== undefined) {
@@ -612,14 +613,18 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     showToast,
     hideNotification: hideShownToast
   });
-  // A Pack toggled after a refused add: the failure Notification goes, its Try again being about the
-  // Packs refused; the primary button, which follows the selection, is the way on. Only that
-  // Notification: a toggle hides no other (My-Prompt-Manager-5lf)
+  // The failure Notification of a refused add goes as the step changes, as it belongs to the last step
+  // (My-Prompt-Manager-ojz.20), and as a Pack is toggled, its Try again being about the Packs refused;
+  // the primary button, which follows the selection, is the way on. Only that Notification: a toggle
+  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render: a step
+  // change pressed after the refusal, before React renders its Notification, hides it all the same
+  // (My-Prompt-Manager-f39l)
   const hideAddFailure = useCallback(() => {
-    if (isAddFailure(toast)) {
-      hideToast(toast.id);
+    const shown = latestToast();
+    if (isAddFailure(shown)) {
+      hideToast(shown.id);
     }
-  }, [toast, hideToast]);
+  }, [latestToast, hideToast]);
 
   // A review asked from the full-page Analytics view opens the side panel and waits in session
   // storage: the side panel takes it, on opening or while it is already open
@@ -871,8 +876,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // behind it. Its Notification shows in it: a refused add of the Packs keeps the Welcome on screen.
   // That one is read whole (wrapped where the room is short) and takes room under the header, so it
   // covers neither the brand, the close button nor the step's title, at 320px wide too
-  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it
-  // (My-Prompt-Manager-ojz.20), and so does a Pack toggled
+  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it, even one pressed
+  // before React has rendered it (My-Prompt-Manager-ojz.20, My-Prompt-Manager-f39l), and so does a Pack toggled
   if (launch.screen.kind === 'welcome') {
     return (
       <ThemeProvider>
@@ -882,7 +887,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           saveStep={launch.saveStep}
           finishWelcome={launch.finishWelcome}
           onFinish={leaveWelcome}
-          onStepChange={hideShownToast}
+          onStepChange={hideAddFailure}
           onPacksChange={hideAddFailure}
           packsLocked={addingPacks}
           notification={<ToastContainer toast={toast} onDismiss={hideToast} onPause={pauseToast} onResume={resumeToast} wrap inFlow />}

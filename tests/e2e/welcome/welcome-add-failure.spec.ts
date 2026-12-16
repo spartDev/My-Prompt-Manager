@@ -22,18 +22,31 @@
  *   Pack, and the primary button adds exactly the Packs on screen.
  * - AC2: in AC1's geometry above, the pill stands 8px or more from the step's title and covers no part
  *   of the brand (the logo and the name), at 320 x 500 and 400 x 500 too, light and dark.
+ * - Round 2: a Pack toggled after a refused add moves nothing (the title, the text and every Pack stay
+ *   put), and a double-click on Product's lower half leaves Writing selected, in the popup (400 x 500)
+ *   and a side panel of 320 x 500, light and dark. Four screenshots, toggled-<surface>-<w>x<h>-<theme>.png.
  * - AC3: Enter on Try again, the add refused again: the keyboard is on the Try again of the failure
- *   Notification now on screen, its ring drawn whole, never on the body. A seventh screenshot,
- *   error-try-again-refused-again-focus-popup-400x500-light.png, in WELCOME_FAILURE_SCREENSHOTS.
+ *   Notification now on screen, its ring drawn whole, never on the body. One screenshot,
+ *   error-try-again-refused-again-focus-popup-400x500-light.png.
  *
  * My-Prompt-Manager-o9ro, the keyboard as Try again leaves, in the popup (400 x 500) and a side panel
  * of 320 x 500, light and dark, the probe of tests/e2e/utils/keyboardProbe.ts started before the key:
  * - Enter held on Try again: the primary button has the keyboard while the add runs, then, refused
  *   again, the new Try again, `:focus-visible`; the repeats press nothing, so the add is refused once.
  *   With room, Enter on that Try again: the primary button, then the first card's Copy. Never on the
- *   document. Screenshots o9ro-refused-again-* and o9ro-done-*.
+ *   document. Screenshots o9ro-refused-again-* and o9ro-done-*, four of each.
  * - Escape on Try again: the Notification closes and the primary button has the keyboard, its ring
- *   drawn whole at 3:1 or more, never on the document; Enter there tries again. Screenshots o9ro-escape-*.
+ *   drawn whole at 3:1 or more, never on the document; Enter there tries again. Screenshots
+ *   o9ro-escape-*, four.
+ *
+ * My-Prompt-Manager-f39l, in the popup (400 x 500) and a side panel of 320 x 500, light and dark: Back,
+ * then ArrowLeft, pressed after the add is refused and before React renders its failure Notification
+ * (by the page, as the refusal is logged: pressAsTheRefusalIsLogged), move back a step and leave no
+ * Notification, there nor at the last step again. Four screenshots, f39l-<surface>-<w>x<h>-<theme>.png,
+ * the step after Back.
+ *
+ * 27 screenshots in all, in WELCOME_FAILURE_SCREENSHOTS: 6 error-*, 4 toggled-*, the one of 5lf AC3,
+ * 12 o9ro-* and 4 f39l-*.
  */
 import fs from 'node:fs/promises';
 
@@ -131,6 +144,43 @@ const twoFrames = (page: Page): Promise<void> =>
 
 /** The failure Notifications shown since countTheFailures */
 const failuresShown = (page: Page): Promise<number> => page.evaluate(() => (window as Window & { __failures?: { shown: number } }).__failures?.shown ?? -1);
+
+/**
+ * Arms a press for the next refused add, in the page: as the exit logs the refusal (Logger.error, its
+ * message second, the first thing the exit does with it), a microtask presses Back or ArrowLeft once
+ * the refusal is handled, before React renders its failure Notification in a later task of its
+ * Scheduler (My-Prompt-Manager-f39l). No click or key of Playwright's can be timed into that window.
+ * Notes whether an alert was in the document at the press (pressedWithAlert)
+ */
+const pressAsTheRefusalIsLogged = (page: Page, press: 'Back' | 'ArrowLeft'): Promise<void> =>
+  page.evaluate((key) => {
+    const state: { alertAtPress: boolean | null } = { alertAtPress: null };
+    (window as Window & { __refusalPress?: typeof state }).__refusalPress = state;
+    const log = console.error;
+    console.error = (...args: unknown[]) => {
+      log.apply(console, args);
+      if (args[1] !== 'Could not add the Packs at the end of the Welcome') {
+        return;
+      }
+      console.error = log;
+      queueMicrotask(() => {
+        state.alertAtPress = document.querySelector('[role="alert"]') !== null;
+        if (key === 'ArrowLeft') {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+          return;
+        }
+        const back = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Back');
+        if (!back) {
+          throw new Error('No Back on the step to press');
+        }
+        back.click();
+      });
+    };
+  }, press);
+
+/** Whether an alert was in the document as the press armed by pressAsTheRefusalIsLogged came; null before it came */
+const pressedWithAlert = (page: Page): Promise<boolean | null> =>
+  page.evaluate(() => (window as Window & { __refusalPress?: { alertAtPress: boolean | null } }).__refusalPress?.alertAtPress ?? null);
 
 /** The pixels a pill and the step's title must keep between them (the guidelines' mb-2, "between related elements") */
 const TITLE_GAP_PX = 8;
@@ -390,6 +440,43 @@ test.describe('The failure Notification of a refused add', () => {
         await expect(welcome(page)).toHaveAttribute('data-welcome-step', '2');
         await animationsDone(page);
         expectStill(await stepLayoutOf(page), opening, 'back on the Packs after a step change');
+      });
+    }
+  }
+
+  // My-Prompt-Manager-f39l: a step change pressed after the add is refused, before React renders the
+  // failure Notification, hid nothing, and React then rendered it over the step the Welcome moved to
+  for (const { surface, file, width, height } of SURFACES.filter((candidate) => candidate.height === 500)) {
+    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+      test(`f39l: Back, then ArrowLeft, pressed after the add is refused and before its failure Notification renders, move back a step with no Notification, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
+        await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
+        await atLastStepWithStoreFull(page, extensionId, file, width, height);
+        await fillStorage(await backgroundWorker(context));
+        const combination = `${surface}-${String(width)}x${String(height)}-${theme}`;
+
+        // The store stays full: each press of the primary button is refused
+        for (const press of ['Back', 'ArrowLeft'] as const) {
+          await pressAsTheRefusalIsLogged(page, press);
+          await primary(page).click();
+
+          await expect.poll(() => pressedWithAlert(page), `${press} queued as the exit logs the refusal`).not.toBeNull();
+          expect(await pressedWithAlert(page), `${press} landed after React rendered the failure Notification: this test no longer presses in the window it guards`).toBe(false);
+          await expect(welcome(page)).toHaveAttribute('data-welcome-step', '1');
+          await animationsDone(page);
+          await expect(notification(page)).toHaveCount(0);
+          await expect(page.getByRole('alert')).toHaveCount(0);
+          if (press === 'Back') {
+            await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+            await page.mouse.move(2, height - 2);
+            await page.screenshot({ path: `${SCREENSHOTS_DIR}/f39l-${combination}.png` });
+          }
+
+          // Next: the last step again, with no Notification
+          await primary(page).click();
+          await expect(welcome(page)).toHaveAttribute('data-welcome-step', '2');
+          await expect(notification(page)).toHaveCount(0);
+        }
       });
     }
   }

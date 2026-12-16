@@ -170,6 +170,11 @@ export interface UseToastReturn {
   settingsLoaded: boolean;
   showToast: ShowToast;
   hideToast: (id: string) => void;
+  /**
+   * The Notification showToast last showed, unless hidden since, read at once: until React renders it,
+   * `toast` still holds the one before. For a handler a key can run in between (My-Prompt-Manager-f39l)
+   */
+  latestToast: () => Toast | null;
   /** Stops the time of the Notification on screen while it is hovered or focused */
   pauseToast: (id: string) => void;
   /** Runs out the time it had left */

@@ -265,6 +265,30 @@ describe('useToast', () => {
     expect(result.current.toast).toBeNull();
   });
 
+  // My-Prompt-Manager-f39l: a key pressed after showToast, before React renders, must see the Notification
+  it('gives the Notification showToast showed at once, before React renders it, and none once it is hidden', () => {
+    const { result } = renderHook(() => useToast());
+    expect(result.current.latestToast()).toBeNull();
+
+    let beforeRender: string | undefined;
+    act(() => {
+      result.current.showToast("Couldn't add the prompts", 'error', { duration: 0 });
+      beforeRender = result.current.latestToast()?.message;
+      // `toast` is the render's: still the one before
+      expect(result.current.toast).toBeNull();
+    });
+    expect(beforeRender).toBe("Couldn't add the prompts");
+    expect(result.current.latestToast()).toBe(result.current.toast);
+
+    let afterHide: unknown;
+    act(() => {
+      result.current.hideToast(result.current.latestToast()?.id ?? '');
+      afterHide = result.current.latestToast();
+    });
+    expect(afterHide).toBeNull();
+    expect(result.current.toast).toBeNull();
+  });
+
   it('keeps the action of a Notification', () => {
     const { result } = renderHook(() => useToast());
     const onClick = vi.fn();
