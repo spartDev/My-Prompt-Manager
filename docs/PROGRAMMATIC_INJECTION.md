@@ -99,15 +99,15 @@ error asks for that reload (`tests/e2e/content/picker-stale-build.spec.ts`).
 | `permission` | `No permission to inject into` | logs nothing |
 | `tab_access_denied` | `tab access denied`, after those 10 s | `Logger.warn` |
 | `network` | `interrupted by user` | logs nothing |
-| `tab_closed` | `No tab with id` (the tab closed during the injection) | logs nothing |
+| `page_gone` | Chrome's whole message for a page that went away during the injection (`PAGE_GONE_MESSAGES`): its tab closed or discarded (`No tab with id: <id>`, `Frame with ID <id> was removed.`), or moved to a page the extension cannot script (`Cannot access contents of url "<url>"…`, `Cannot access a chrome:// URL`, `Frame with ID <id> is showing error page`) | logs nothing |
 | `security` | `violates CSP` | `Logger.error` |
 | `unknown` | anything else, `STALE_BUILD_ERROR` included | `Logger.error` |
 
-`forceInjectContentScript` classifies the error again for its `error` text. For `permission`, `orphaned_tab`, `tab_access_denied` and `tab_closed` it returns a message of its own and logs nothing more. For the other types it returns the error's message and logs it with `Logger.error`, so a `network` failure is logged once, and a `security` or `unknown` one twice.
+`forceInjectContentScript` classifies the error again for its `error` text. For `permission`, `orphaned_tab`, `tab_access_denied` and `page_gone` ("Tab is no longer available.") it returns a message of its own and logs nothing more. For the other types it returns the error's message and logs it with `Logger.error`, so a `network` failure is logged once, and a `security` or `unknown` one twice.
 
 ## Tests
 
-- `src/background/__tests__/background.injector.test.ts`: injection with and without the permission, restricted URLs, a Custom site on, off or malformed, `cleanup`, and the error classification.
+- `src/background/__tests__/background.injector.test.ts`: injection with and without the permission, restricted URLs, a Custom site on, off or malformed, `cleanup`, and the error classification: each message Chrome gives for a page gone during the injection logs no error, and any other failure, a message that only holds those words among them, is logged (My-Prompt-Manager-grbe).
 - `src/background/__tests__/background.update.test.ts`: the injection into open tabs at an install and at an update, a Platform the user turned off left out, and a tab that already has the script left as it is.
 - `src/test/guardrails/manifestHosts.test.ts`: the pinned hosts and permissions.
 - `src/components/settings/__tests__/AddCustomSiteForm.test.tsx`: the permission request when a Custom site is added, its scheme and hostname for each kind of address, its scheme read in any case, an address of another scheme refused, an address whose hostname is a scheme's name or holds a character no hostname has refused, the URL error announced as an alert, with the field marked invalid and described by it, the permission's refusal, held 300 ms from the press while Add Site stays busy, `aria-disabled` and never `disabled`, with Cancel and Pick Element waiting and the fields `readOnly`, its reason beside Add Site, a save that fails after the grant named as such, the address not marked, and the Pick Element error as an alert that describes Pick Element, with "Picking..." `aria-disabled` and never `disabled`.
