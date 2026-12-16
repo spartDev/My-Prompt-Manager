@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
+import type { CustomSite } from '../../types';
 import { usePickerWindow } from '../usePickerWindow';
 
 const activeTabAt = (url: string) => {
@@ -38,6 +39,28 @@ describe('usePickerWindow: whether the site of the current tab is integrated', (
       expect(result.current.currentTabState.currentTabUrl).toBe(url);
     });
     expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(false);
+  });
+
+  // My-Prompt-Manager-2pfa: the tab's own custom site removed, "Add a custom site" is on in the commit
+  // that removes its row, which hands it the keyboard the row had
+  it('follows the custom sites of each render: the tab\'s own site removed, it is no longer integrated in that render; added back, it is again', async () => {
+    activeTabAt('https://wiki.example.com/start');
+    const own: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+    const { result, rerender } = renderHook(
+      ({ customSites }: { customSites: CustomSite[] }) => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites }),
+      { initialProps: { customSites: [own] } }
+    );
+    await waitFor(() => {
+      expect(result.current.currentTabState.currentTabUrl).toBe('https://wiki.example.com/start');
+    });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
+
+    rerender({ customSites: [] });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(false);
+
+    rerender({ customSites: [own] });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
   });
 
   describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {

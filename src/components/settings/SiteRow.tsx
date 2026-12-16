@@ -27,6 +27,8 @@ interface SiteRowProps {
   saving?: boolean;
   /** The ref of the switch: a custom site just added takes the keyboard there */
   switchRef?: Ref<HTMLButtonElement>;
+  /** The row's id: a custom site's, so the list knows whether a row it removes has the keyboard */
+  rowId?: string;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
   placement?: {
     status: RepairStatus;
@@ -77,6 +79,7 @@ const SiteRow: FC<SiteRowProps> = ({
   exporting = false,
   saving = false,
   switchRef,
+  rowId,
   placement
 }) => {
   const labelId = useId();
@@ -105,6 +108,7 @@ const SiteRow: FC<SiteRowProps> = ({
   return (
     <SettingsRow
       testId="site-row"
+      id={rowId}
       label={name}
       labelId={labelId}
       detail={detail}

@@ -16,6 +16,8 @@ interface CustomSitesListProps {
   savingSites?: ReadonlySet<string>;
   /** The ref of each site's switch, by hostname: a site just added takes the keyboard there */
   switchRefOf?: (hostname: string) => Ref<HTMLButtonElement>;
+  /** The id of each site's row, by hostname: a site removed with the keyboard in its row hands it on */
+  rowIdOf?: (hostname: string) => string;
 }
 
 const NONE_SAVING: ReadonlySet<string> = new Set();
@@ -29,6 +31,7 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
   exportingHostname,
   savingSites = NONE_SAVING,
   switchRefOf,
+  rowIdOf,
 }) => {
   const { copyStatus } = useClipboard();
 
@@ -53,6 +56,7 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
           exporting={exportingHostname === site.hostname && copyStatus === 'copying'}
           saving={savingSites.has(site.hostname)}
           switchRef={switchRefOf?.(site.hostname)}
+          rowId={rowIdOf?.(site.hostname)}
         />
       ))}
     </>
