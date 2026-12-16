@@ -119,3 +119,100 @@ describe('usePickerWindow: Pick Element while the Element picker starts', () => 
     expect(result.current.pickerState.pickerError).toBeNull();
   });
 });
+
+// My-Prompt-Manager-ovxt: on a page Chrome lets no extension into, Pick Element asked Chrome for that
+// page's origin, which Chrome cannot grant, and said "Permission denied. Please grant access...", as
+// though the user had refused something they were never offered
+describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of', () => {
+  const outOfReach =
+    'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Open the site you want to add, then try again.';
+
+  // As Chrome answers this extension: an origin of a web page not granted yet, granted when asked; any
+  // other an invalid pattern, which both calls reject
+  const asChromeAnswers = (granted: boolean) => ({ origins }: chrome.permissions.Permissions) =>
+    (origins ?? []).every((origin) => /^https?:\/\//.test(origin))
+      ? Promise.resolve(granted)
+      : Promise.reject(new Error(`Invalid value for origin pattern ${String(origins)}`));
+
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    vi.mocked(chrome.permissions.contains).mockImplementation(asChromeAnswers(false) as never);
+    vi.mocked(chrome.permissions.request).mockImplementation(asChromeAnswers(true) as never);
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true } as never);
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  const expectNothingAskedNorStarted = () => {
+    expect(chrome.permissions.contains).not.toHaveBeenCalled();
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  };
+
+  // Chrome grants this extension http and https origins alone (the manifest's optional_host_permissions),
+  // and refuses every extension the Web Store's hosts whatever it holds (extension_urls::IsWebstoreDomain)
+  it.each([
+    ['this extension’s own page, the popup opened in a tab', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/src/popup.html'],
+    ['another extension’s page', 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'],
+    ['Chrome’s Extensions page', 'chrome://extensions/'],
+    ['the New Tab page', 'chrome://newtab/'],
+    ['the Chrome Web Store', 'https://chromewebstore.google.com/detail/my-prompt-manager/abc'],
+    ['the Chrome Web Store’s former address', 'https://chrome.google.com/webstore/category/extensions'],
+    ['the Chrome Web Store, its host written with a trailing dot', 'https://chromewebstore.google.com./'],
+    ['a file on the computer', 'file:///Users/me/notes.html'],
+    ['a blank page', 'about:blank'],
+    ['a page’s source', 'view-source:https://chat.example.com/'],
+    ['a data: page', 'data:text/html,<p>hello</p>']
+  ])('on %s (%s), in the side panel: says Chrome keeps extensions out, not "Permission denied", and asks Chrome nothing', async (_page, url) => {
+    activeTabAt(url);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(result.current.pickerState.pickerError).toBe(outOfReach);
+    expect(result.current.pickerState.pickingElement).toBe(false);
+    expectNothingAskedNorStarted();
+  });
+
+  it('in the action popup: says so, opens no picker window and keeps the popup open', async () => {
+    activeTabAt('chrome://extensions/');
+    const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(result.current.pickerState.pickerError).toBe(outOfReach);
+    expectNothingAskedNorStarted();
+    expect(close).not.toHaveBeenCalled();
+    close.mockRestore();
+  });
+
+  it('in the picker window, whose original tab is one of those pages: says so', async () => {
+    window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=7');
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ id: 7, url: 'https://chromewebstore.google.com/' } as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(result.current.pickerState.pickerError).toBe(outOfReach);
+    expectNothingAskedNorStarted();
+  });
+
+  // Only the Web Store's own hosts: Google's other sites, and plain http, are sites Chrome can grant
+  it.each([
+    ['https://mail.google.com/mail/u/0/', 'https://mail.google.com/*'],
+    ['https://chromewebstore.google.com.example.com/', 'https://chromewebstore.google.com.example.com/*'],
+    ['http://localhost:3000/chat', 'http://localhost/*']
+  ])('on %s, asks Chrome for %s and starts the picker once granted', async (url, origin) => {
+    activeTabAt(url);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
+    expect(result.current.pickerState.pickerError).toBeNull();
+  });
+});

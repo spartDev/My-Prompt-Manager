@@ -8,7 +8,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 
 ## How a pick starts
 
-`startElementPicker` in `src/hooks/usePickerWindow.ts` first asks for the host permission when the tab needs it (see [PROGRAMMATIC_INJECTION.md](./PROGRAMMATIC_INJECTION.md)), then:
+`startElementPicker` in `src/hooks/usePickerWindow.ts` stops on a page Chrome keeps extensions out of (any page but http and https, and the Chrome Web Store), asking Chrome nothing, and says so (My-Prompt-Manager-ovxt). Elsewhere it first asks for the host permission when the tab needs it (see [PROGRAMMATIC_INJECTION.md](./PROGRAMMATIC_INJECTION.md)), then:
 
 - **In the side panel**: sends `START_ELEMENT_PICKER` for the active tab.
 - **In the action popup**: sends `OPEN_PICKER_WINDOW` and closes itself. The service worker opens `src/popup.html` in a window of type `popup` (400 x 600, at 100, 100), with the URL parameters `picker=true`, `originalTabId`, `originalUrl` and `originalHostname`. The window opens on Settings (`src/App.tsx`, which skips the launch screen there). It does not start the picker: the user opens the form again and clicks Pick Element, and the window then sends `START_ELEMENT_PICKER` for `originalTabId`.

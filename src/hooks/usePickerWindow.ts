@@ -51,6 +51,35 @@ const BUILT_IN_ORIGINS = [
   'https://chat.mistral.ai/',
 ];
 
+/** Pick Element's reason on a page `isOpenToExtensions` refuses (My-Prompt-Manager-ovxt) */
+const PICKER_PAGE_OUT_OF_REACH =
+  'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Open the site you want to add, then try again.';
+
+/** The hosts of the Chrome Web Store, its former address included (`extension_urls.cc` in Chromium) */
+const WEB_STORE_HOSTS = ['chromewebstore.google.com', 'chrome.google.com'];
+
+/**
+ * Whether Chrome can grant this extension the page's origin, so the Element picker can run there.
+ * - An http or https page alone: the manifest's optional_host_permissions name no other scheme, so
+ *   Chrome's own pages (chrome://), extension pages (chrome-extension://, this extension's own
+ *   included), files, about:, data: and view-source: pages are origins it cannot ask for. A PDF
+ *   keeps its own address in the tab: an https one is asked for, a file: one refused as a file.
+ *   Chromium refuses chrome:// and other extensions' pages to every extension too
+ *   (`PermissionsData::IsRestrictedUrl`, extensions/common/permissions/permissions_data.cc).
+ * - Not the Chrome Web Store: Chrome grants its origin, as any https one, then refuses every
+ *   extension the page ("The extensions gallery cannot be scripted."): `IsScriptableURL` in
+ *   chrome/common/extensions/chrome_extensions_client.cc refuses each host `IsWebstoreDomain`
+ *   matches, a store host or one of its subdomains, a trailing dot ignored as GURL::DomainIs does.
+ * A host an ExtensionSettings policy blocks is not known here: Chrome refuses it at the injection.
+ */
+const isOpenToExtensions = (url: URL): boolean => {
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return false;
+  }
+  const host = url.hostname.replace(/\.$/, '');
+  return !WEB_STORE_HOSTS.some((store) => host === store || host.endsWith(`.${store}`));
+};
+
 export function usePickerWindow({
   interfaceMode,
   siteConfigs,
@@ -175,7 +204,8 @@ export function usePickerWindow({
   /**
    * Initiates the element picker to select a DOM element for custom positioning.
    * Determines the target tab (original tab in picker window mode, or active tab otherwise),
-   * requests site permission if needed, and sends the appropriate message to start the picker.
+   * refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking Chrome
+   * nothing, requests site permission if needed, and sends the appropriate message to start the picker.
    * In popup mode, opens a dedicated picker window and closes the popup.
    * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
    * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
@@ -213,6 +243,16 @@ export function usePickerWindow({
       // Check if we need permission for this tab's URL
       if (targetTab.url) {
         const url = new URL(targetTab.url);
+
+        // A page Chrome lets no extension into: asking for its origin fails, and saying "Permission
+        // denied" blamed a refusal the user never made. Not the extension's failure, so not logged as one
+        if (!isOpenToExtensions(url)) {
+          Logger.info('Pick Element pressed on a page Chrome keeps extensions out of', { component: 'usePickerWindow', scheme: url.protocol });
+          return () => {
+            setPickerError(PICKER_PAGE_OUT_OF_REACH);
+            setPickingElement(false);
+          };
+        }
         const origin = `${url.protocol}//${url.hostname}/*`;
 
         // Skip permission check for built-in origins declared in manifest
