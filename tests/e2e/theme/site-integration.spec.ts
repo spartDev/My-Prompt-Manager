@@ -5,7 +5,9 @@
  * and dimmed. Custom sites follow the Platforms, with Export and Remove in a ⋯ menu; the last row adds one.
  * The Add a custom site form refuses a scheme typed without its colon, and reads http: and https: with no
  * slash as Chrome does (My-Prompt-Manager-igta). Its error is an alert that describes the field, which it
- * marks invalid (My-Prompt-Manager-v4yo).
+ * marks invalid (My-Prompt-Manager-v4yo). An import that works gives the keyboard to the switch of the site
+ * imported (My-Prompt-Manager-sd84); the import's preview lets the keyboard scroll its content, and scrolls
+ * itself where the view is too short for its header and footer (My-Prompt-Manager-wy8f).
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
@@ -14,7 +16,7 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
-import { animationsDone } from '../utils/focusRing';
+import { animationsDone, focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
@@ -355,6 +357,33 @@ const seenOnScreen = (locator: Locator) =>
       inView: box.top >= 0 && box.left >= 0 && box.bottom <= window.innerHeight && box.right <= window.innerWidth
     };
   });
+
+/** Whether the element of `locator` lies whole inside the box of `scroller`, where that one shows what it scrolls */
+const wholeInViewOf = async (locator: Locator, scroller: Locator): Promise<boolean> => {
+  const [inner, outer] = await Promise.all([locator.boundingBox(), scroller.boundingBox()]);
+  if (!inner || !outer) {return false;}
+  return inner.y >= outer.y && inner.y + inner.height <= outer.y + outer.height;
+};
+
+/**
+ * The scroll of `scroller` once it has stopped moving: a key scrolls smoothly, over several frames. Read
+ * when five frames in a row find it in place
+ */
+const settledScrollTop = (scroller: Locator): Promise<number> =>
+  scroller.evaluate((element) => new Promise<number>((resolve) => {
+    let last = element.scrollTop;
+    let still = 0;
+    const frame = (): void => {
+      still = element.scrollTop === last ? still + 1 : 0;
+      last = element.scrollTop;
+      if (still >= 5) {
+        resolve(last);
+        return;
+      }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }));
 
 /** The color painted behind an element: its own background, else the first opaque one above it */
 const backdropOf = (locator: Locator) =>
@@ -810,6 +839,42 @@ test.describe('Site integration Settings on the tokens', () => {
 
         await expect(added).toHaveAttribute('aria-checked', 'false');
         await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
+      });
+
+      // A button presses on Space's keyup when a keydown of it, a repeat too, was not prevented: a Space
+      // pressed on the busy "Adding Site..." and held as the form went armed the switch of the site added
+      // with its repeats, and the key let go saved the site off (My-Prompt-Manager-sd84, as vx3b for Remove)
+      test(`Space pressed on the busy Adding Site... and held as the form goes: its repeats arm nothing on the switch of the site added, and the key let go leaves the site on (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Chat Example');
+        const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+        await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+        await addSite.focus();
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+        await expect(section.getByRole('button', { name: 'Adding Site...', exact: true })).toBeFocused();
+
+        // Space down on the busy button, held while Chrome grants the site and it is saved
+        await page.keyboard.down(' ');
+        await answerPermission(page, true);
+        const added = section.getByRole('switch', { name: 'Chat Example', exact: true });
+        await expect(added).toBeFocused();
+
+        // The key's auto-repeat, on the switch now, then the key let go
+        await page.keyboard.down(' ');
+        await page.keyboard.down(' ');
+        await page.keyboard.up(' ');
+        // Long enough for a save the key let go would have started to be made
+        await page.waitForTimeout(500);
+
+        await expect(added).toHaveAttribute('aria-checked', 'true');
+        await expect(added).toBeFocused();
+        expect(await storedCustomSites(storage, { enabled: true })).toEqual(['chat.example.com']);
       });
 
       // My-Prompt-Manager-tsut: while Add Site waited for Chrome, 'Add a custom site' took the form away and
@@ -1306,6 +1371,117 @@ test.describe('Site integration Settings on the tokens', () => {
         const { promptLibrarySettings } = await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings');
         expect(promptLibrarySettings?.customSites?.map((site) => [site.displayName, site.positioning?.description])).toEqual([['Tom & Jerry <3', 'Q&A <beta>']]);
       });
+
+      // My-Prompt-Manager-sd84: an import that worked closed the drawer and the preview, and the keyboard
+      // the preview had fell to the document: Preview Configuration, which opened the preview and would
+      // take it back, went with the drawer. It goes to the switch of the site imported, as Add Site gives it
+      // to the switch of the site added (My-Prompt-Manager-hwzy), and the repeats of an Enter held on the
+      // import press nothing there: they would save the site off
+      for (const confirm of ['Replace & Import', 'Import Configuration'] as const) {
+        const { slug, sites, origins } = IMPORTS[confirm];
+        const { name, hostname } = confirm === 'Replace & Import'
+          ? { name: 'Notion', hostname: 'notion.so' }
+          : { name: 'Local chat', hostname: 'custom-site.example' };
+
+        test(`${confirm} pressed with Enter and held: the drawer and the preview close once the site is saved, the switch of the site imported takes the keyboard, never on the document, and the repeats press nothing there (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+          if (confirm === 'Replace & Import') {
+            extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export it imports leaves its code in the field');
+          }
+          await refuseTheClipboard(page);
+          await allowSiteAccessWhenAsked(context, extensionId, [...origins]);
+          const section = await openSiteIntegration(page, storage, extensionId, theme, sites, surface);
+          const { drawer, dialog } = await openThePreview(section, confirm);
+          await dialog.getByRole('button', { name: confirm, exact: true }).focus();
+          await watchTheKeyboard(page);
+
+          await page.keyboard.down('Enter');
+
+          const imported = section.getByRole('switch', { name, exact: true });
+          await expect(imported).toBeFocused();
+          await expect(dialog).toHaveCount(0);
+          await expect(drawer).toHaveCount(0);
+          await expect(imported).toHaveAttribute('aria-checked', 'true');
+          await expectNeverOnTheDocument(page, `the switch of the site imported (${confirm})`);
+          expect(await storedCustomSites(storage, { enabled: true })).toEqual([hostname]);
+
+          // The key's auto-repeat, on the switch now, then the key let go
+          await page.keyboard.down('Enter');
+          await page.keyboard.down('Enter');
+          await page.keyboard.up('Enter');
+          // Long enough for a save the repeats would have started to be made
+          await page.waitForTimeout(500);
+          await expect(imported).toHaveAttribute('aria-checked', 'true');
+          await expect(imported).toBeFocused();
+          expect(await storedCustomSites(storage, { enabled: true })).toEqual([hostname]);
+
+          // Its ring drawn, as for any keyboard focus: in the accent once its fade in has ended
+          expect(await imported.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+          await page.mouse.move(0, 0);
+          await animationsDone(page);
+          await expect(imported).toHaveCSS('outline-style', 'solid');
+          await expect(imported).toHaveCSS('outline-width', '2px');
+          await expect(imported).toHaveCSS('outline-color', colors.accent);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/import-landing-${slug}-${surface}-${theme}.png` });
+
+          // A fresh Enter goes through
+          await page.keyboard.press('Enter');
+          await expect(imported).toHaveAttribute('aria-checked', 'false');
+          await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
+        });
+      }
+
+      // My-Prompt-Manager-wy8f: with the reason of a failed import shown, the preview's content is about
+      // 196 px tall in the popup, and the Existing Configuration warning lies out of view at its bottom.
+      // Tab reached only Close, Cancel and Replace & Import, and ArrowDown, PageDown and End left the
+      // content unscrolled. It takes the keyboard itself, as What's new's body does, and its keys scroll
+      test(`with a reason shown, Tab reaches the preview's content, which draws its ring, and its keys scroll the Existing Configuration warning into view (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export it previews leaves its code in the field');
+        await refuseTheClipboard(page);
+        await recordPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, IMPORTS['Replace & Import'].sites, surface);
+        const { dialog } = await openThePreview(section, 'Replace & Import');
+        const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+        await replace.focus();
+        await page.keyboard.press('Enter');
+        await expect(dialog.getByRole('alert')).toHaveText('Permission denied. Please allow access to the site and try again.');
+        await expect(replace).toBeFocused();
+
+        const content = dialog.getByRole('region', { name: 'Configuration details' });
+        const warning = dialog.getByText('Existing Configuration', { exact: true }).locator('../..');
+        expect(await wholeInViewOf(warning, content), 'the warning, before the keyboard reaches the content').toBe(false);
+
+        await page.keyboard.press('Shift+Tab');
+        await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(content).toBeFocused();
+        expect(await content.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+
+        const scrollTop = () => content.evaluate((element) => element.scrollTop);
+        await page.keyboard.press('ArrowDown');
+        await expect.poll(scrollTop, 'the content scrolled by ArrowDown').toBeGreaterThan(0);
+        const afterArrow = await settledScrollTop(content);
+        await page.keyboard.press('PageDown');
+        await expect.poll(scrollTop, 'the content scrolled on by Page Down').toBeGreaterThan(afterArrow);
+        await page.keyboard.press('End');
+        await expect.poll(() => wholeInViewOf(warning, content), 'the warning, after End').toBe(true);
+        expect(await seenOnScreen(warning), 'the warning').toEqual({ onTop: true, inView: true });
+        await expect(content).toBeFocused();
+
+        // Its ring: 2px solid in the accent, drawn inside it on bg-raised, whole once the scroll has ended
+        await page.mouse.move(0, 0);
+        await animationsDone(page);
+        await expect(content).toHaveCSS('outline-style', 'solid');
+        await expect(content).toHaveCSS('outline-width', '2px');
+        await expect(content).toHaveCSS('outline-offset', '-2px');
+        await expect(content).toHaveCSS('outline-color', colors.accent);
+        const ring = await focusRingOf(content);
+        const sides = await ringSides(page, ring);
+        test.info().annotations.push({ type: 'focus ring', description: JSON.stringify({ ring, sides }) });
+        for (const side of sides) {
+          expect.soft(side.worst, `the content's ring, its ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+        }
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/preview-scrolled-to-warning-${surface}-${theme}.png` });
+      });
     }
 
     test(`the import drawer is a dashed panel with the code field on a card, and a bad code shows a danger box (${theme})`, async ({ page, storage, extensionId }) => {
@@ -1339,6 +1515,48 @@ test.describe('Site integration Settings on the tokens', () => {
 
       await error.evaluate(box => { box.scrollIntoView({ block: 'center' }); });
       await page.screenshot({ path: `${SCREENSHOT_DIR}/import-drawer-${theme}.png` });
+    });
+
+    // My-Prompt-Manager-wy8f: the preview's panel clipped what overflowed it. In a side panel 320 px wide
+    // and 300 px high, with a reason shown, the header and the footer are taller than the view, the content
+    // shrunk to its padding: Cancel lay past the bottom of the view, and nothing scrolled to it. The panel
+    // scrolls itself, as a fallback
+    test(`in a side panel 320 x 300, with a reason shown, the preview scrolls to Cancel, then whole and on top, which a press closes (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export it previews leaves its code in the field');
+      await refuseTheClipboard(page);
+      await recordPermissionRequests(page);
+      const section = await openSiteIntegration(page, storage, extensionId, theme, IMPORTS['Replace & Import'].sites, 'sidepanel');
+      await page.setViewportSize({ width: 320, height: 300 });
+      const { dialog } = await openThePreview(section, 'Replace & Import');
+      const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+      await replace.focus();
+      await page.keyboard.press('Enter');
+      const reason = dialog.getByRole('alert');
+      await expect(reason).toHaveText('Permission denied. Please allow access to the site and try again.');
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+      expect((await seenOnScreen(cancel)).inView, 'Cancel, before any scroll').toBe(false);
+
+      // The wheel over the footer, where the pointer finds the reason
+      const box = await reason.boundingBox();
+      expect(box, 'the reason box').not.toBeNull();
+      if (!box) {return;}
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, 400);
+
+      await expect.poll(() => seenOnScreen(cancel), 'Cancel, after the wheel').toEqual({ onTop: true, inView: true });
+      await page.mouse.move(0, 0);
+      await animationsDone(page);
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/preview-short-cancel-whole-sidepanel-${theme}.png` });
+
+      // Back up, the header is whole again: Close is on top and in view
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, -400);
+      await expect.poll(() => seenOnScreen(dialog.getByRole('button', { name: 'Close preview', exact: true })), 'Close, back up').toEqual({ onTop: true, inView: true });
+
+      await page.mouse.wheel(0, 400);
+      await expect.poll(() => seenOnScreen(cancel), 'Cancel, down again').toEqual({ onTop: true, inView: true });
+      await pressWithThePointer(cancel);
+      await expect(dialog).toHaveCount(0);
     });
   }
 
@@ -1489,11 +1707,13 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(cancel).toHaveCSS('color', colors.secondary);
         await expect(dialog.getByRole('button', { name: 'Replace & Import' })).toHaveCSS('background-color', colors.accent);
 
-        // A modal: the keyboard starts on Close and wraps over Cancel and Replace & Import; Escape gives it
-        // back to Preview Configuration (My-Prompt-Manager-xaz)
+        // A modal: the keyboard starts on Close and wraps over the content, Cancel and Replace & Import;
+        // Escape gives it back to Preview Configuration (My-Prompt-Manager-xaz, My-Prompt-Manager-wy8f)
         const close = dialog.getByRole('button', { name: 'Close preview' });
         const replace = dialog.getByRole('button', { name: 'Replace & Import' });
         await expect(close).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(dialog.getByRole('region', { name: 'Configuration details' })).toBeFocused();
         await page.keyboard.press('Tab');
         await expect(cancel).toBeFocused();
         await page.keyboard.press('Tab');
