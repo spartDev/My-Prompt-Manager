@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { memo, useCallback, useContext, useEffect, useRef } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { useNarrowSidePanel } from '../hooks/useNarrowSidePanel';
 import type { Toast } from '../types/hooks';
@@ -119,8 +119,11 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
 
   // Once, as each Notification shows (a Try again refused twice in a row shows two that ask it): its
   // action takes the keyboard, unless the user has put it on an element: on no element, or still on the
-  // landing the last one gave it to, it takes it
-  useEffect(() => {
+  // landing the last one gave it to, it takes it. In the commit that shows it, as Escape is heard from
+  // there (below): moved by a passive effect, it went to the action after an Escape pressed in between
+  // had closed the Notification, as React runs that effect before it takes the pill away, and left with
+  // it onto the document (My-Prompt-Manager-qu0d)
+  useLayoutEffect(() => {
     if (toastId === undefined || !focusAction) {return;}
     const active = document.activeElement;
     if (active === null || active === document.body || active === handedTo.current) {
@@ -178,7 +181,10 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
     };
   }, [toastId, onPause, onResume]);
 
-  useEffect(() => {
+  // Escape closes the Notification from the commit that shows it. A commit React makes off the Sync lane
+  // (an add refused, a read landing) runs its passive effects in a later task, after the browser has had
+  // its turn: a listener put on there missed an Escape pressed in between (My-Prompt-Manager-qu0d)
+  useLayoutEffect(() => {
     if (!toast) {return;}
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') {return;}

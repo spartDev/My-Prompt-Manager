@@ -115,7 +115,9 @@ const PASSIVE_EFFECTS_FIRST =
  * development build, which the tests run; @types/react does not declare that prop). `press(run)`
  * calls `run` as soon as an element matching `selector` comes into the document: in the microtask
  * after the commit that put it there, once that commit's layout effects have run (happy-dom delivers
- * a MutationObserver's records with `queueMicrotask`).
+ * a MutationObserver's records with `queueMicrotask`). Each element is read apart: one that has gone
+ * since React ran the passive effects of a commit that showed it does not count against the next, so
+ * a test can press as a second Notification shows, a first one gone (My-Prompt-Manager-qu0d).
  *
  * That press comes before the commit's passive effects only when React 19.3.1 made the commit in a
  * task of its Scheduler: off the Sync lane (an update from a promise, such as the add settling, not
@@ -147,15 +149,14 @@ const PASSIVE_EFFECTS_FIRST =
  * IS_REACT_ACT_ENVIRONMENT off again, and React's act warnings stay off for the rest of that test.
  */
 const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => ReactElement; press: (run: () => void) => PromiseLike<void> } => {
-  let passiveEffectsRan = false;
+  // The elements matching `selector` that were in the document once React had run a commit's passive effects
+  const settled = new WeakSet<Element>();
   // A variable, not a literal in the call: ProfilerProps has no onPostCommit
   const profiler = {
     id: 'passive-effects',
     onRender: (): void => undefined,
     onPostCommit: (): void => {
-      if (document.querySelector(selector) !== null) {
-        passiveEffectsRan = true;
-      }
+      document.querySelectorAll(selector).forEach((element) => { settled.add(element); });
     }
   };
   const wrap = (app: ReactElement): ReactElement => createElement(Profiler, profiler, app);
@@ -163,11 +164,12 @@ const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => 
   const pressWhenShown = (run: () => void, ending: (end: () => void) => void): Promise<void> =>
     new Promise((resolve, reject) => {
       const observer = new MutationObserver(() => {
-        if (document.querySelector(selector) === null) {
+        const element = document.querySelector(selector);
+        if (element === null) {
           return;
         }
         stop();
-        if (passiveEffectsRan) {
+        if (settled.has(element)) {
           reject(new Error(PASSIVE_EFFECTS_FIRST));
           return;
         }
@@ -662,7 +664,11 @@ describe('App: leaving the Welcome for a ready Library', () => {
     describe('the keyboard as Try again leaves, pressed or closed by Escape (My-Prompt-Manager-o9ro)', () => {
       const quotaError = (): Error => Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' });
 
-      /** The first add refused from the primary button: the failure Notification, its Try again with the keyboard */
+      /**
+       * The first add refused from the primary button: the failure Notification, its Try again with the
+       * keyboard. The Notification hears Escape from the commit that shows it, so a key pressed as soon as
+       * it is found reaches it (My-Prompt-Manager-qu0d)
+       */
       const tryAgainWithTheKeyboard = async (): Promise<HTMLElement> => {
         refuseOnce();
         fireEvent.click(primary());
@@ -768,6 +774,56 @@ describe('App: leaving the Welcome for a ready Library', () => {
 
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(back).toHaveFocus();
+      });
+
+      // My-Prompt-Manager-qu0d: the Notification heard Escape from a passive effect, which React runs in a
+      // later task than the commit that shows it: an Escape in between closed nothing
+      it("Escape as soon as the failure Notification is in the document, before React runs that commit's passive effects, closes it and leaves the keyboard where it is", async () => {
+        const early = beforePassiveEffects(ALERT);
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2, early.wrap);
+        refuseOnce();
+        act(() => { primary().focus(); });
+        const pressed = early.press(() => { fireEvent.keyDown(primary(), { key: 'Escape' }); });
+
+        fireEvent.click(primary());
+
+        await pressed;
+        // Every render and effect the key brought has run
+        await settle();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
+
+      // My-Prompt-Manager-qu0d: a Try again refused again takes the keyboard in the commit that shows its
+      // Notification, so an Escape before that commit's passive effects closes it from Try again, as any
+      // Escape on it does. Moved by a passive effect, the keyboard went to Try again only after that Escape
+      // had closed the Notification, and left with it onto the document
+      it("Escape as soon as Try again refused again shows its Notification, before React runs that commit's passive effects: the Notification closes and the primary button has the keyboard, never the document at a commit", async () => {
+        const early = beforePassiveEffects(ALERT);
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, (app) => early.wrap(keyboard.wrap(app)));
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+        await user.keyboard('{Enter}');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        const pressed = early.press(() => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); });
+
+        next.refuse();
+
+        await pressed;
+        // Every render and effect the key brought has run
+        await settle();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
       });
 
       // Each repeat would press the control the keyboard went to: the primary button while the add
@@ -1393,6 +1449,7 @@ const ShowsAlert = (): ReactElement => {
   return (
     <>
       <button type="button" onClick={() => { setShown(true); }}>Show</button>
+      <button type="button" onClick={() => { setShown(false); }}>Hide</button>
       {shown && <div role="alert">Shown</div>}
     </>
   );
@@ -1408,6 +1465,21 @@ describe("beforePassiveEffects, which the tests of the window before a commit's 
   it('presses nothing and rejects, naming the cause, when React ran the passive effects of the commit first: a commit from a click, inside act', async () => {
     const early = beforePassiveEffects(ALERT);
     render(early.wrap(<ShowsAlert />));
+    const run = vi.fn();
+    const pressed = early.press(run);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+
+    await expect(pressed).rejects.toThrow(PASSIVE_EFFECTS_FIRST);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-qu0d: each element is read apart, so the guard holds for one that follows another
+  it('presses nothing and rejects when React ran the passive effects of the commit that put a second element in the document, the first one gone', async () => {
+    const early = beforePassiveEffects(ALERT);
+    render(early.wrap(<ShowsAlert />));
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
     const run = vi.fn();
     const pressed = early.press(run);
 
