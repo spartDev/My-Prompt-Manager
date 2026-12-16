@@ -113,8 +113,9 @@ describe('ConfigurationPreview', () => {
       expect(mockOnClose).not.toHaveBeenCalled();
     });
 
-    // A modal: Tab and Shift+Tab stay on its three buttons, and the page behind it is out of reach
-    it('keeps Tab and Shift+Tab on Close, Cancel and Import', async () => {
+    // A modal: Tab and Shift+Tab stay on Close, the content and its two buttons, and the page behind it
+    // is out of reach
+    it('keeps Tab and Shift+Tab on Close, the content, Cancel and Import', async () => {
       const user = userEvent.setup();
       render(
         <>
@@ -123,10 +124,13 @@ describe('ConfigurationPreview', () => {
         </>
       );
       const close = screen.getByRole('button', { name: /close preview/i });
+      const content = screen.getByRole('region', { name: 'Configuration details' });
       const cancel = screen.getByRole('button', { name: /cancel/i });
       const importButton = screen.getByRole('button', { name: /import configuration/i });
       await waitFor(() => { expect(close).toHaveFocus(); });
 
+      await user.tab();
+      expect(content).toHaveFocus();
       await user.tab();
       expect(cancel).toHaveFocus();
       await user.tab();
@@ -135,6 +139,42 @@ describe('ConfigurationPreview', () => {
       expect(close).toHaveFocus();
       await user.tab({ shift: true });
       expect(importButton).toHaveFocus();
+    });
+
+    // My-Prompt-Manager-wy8f: in the popup, with the reason of a failed import shown, the content was
+    // about 196 px tall and the Existing Configuration warning out of view; Tab reached only the buttons,
+    // and no key scrolled it. The content takes the keyboard itself, as What's new's body does
+    it('the content that scrolls takes the keyboard: a region of its own name, in the Tab order', () => {
+      render(<ConfigurationPreview {...defaultProps} duplicate={true} />);
+
+      const content = screen.getByRole('region', { name: 'Configuration details' });
+      expect(content).toHaveAttribute('tabindex', '0');
+      expect(content).toHaveClass('overflow-y-auto');
+      expect(content).toContainElement(screen.getByText('Existing Configuration'));
+      expect(content).toContainElement(screen.getByText('Site Information'));
+      // Its own name, not the dialog's, so the dialog's is not read twice
+      expect(content).not.toHaveAccessibleName('Review Configuration');
+    });
+
+    // The ring of What's new's body: drawn inside the region, on bg-raised, on a keyboard focus alone. No
+    // focus:outline-none, which would turn the outline off for focus-visible too
+    it('draws an inset ring in the accent on a keyboard focus of the content', () => {
+      render(<ConfigurationPreview {...defaultProps} />);
+
+      const content = screen.getByRole('region', { name: 'Configuration details' });
+      expect(content).toHaveClass('focus-visible:outline-2', 'focus-visible:-outline-offset-2', 'focus-visible:outline-accent');
+      expect(content.className).not.toMatch(/(^|\s)focus:outline-none/);
+    });
+
+    // My-Prompt-Manager-wy8f: the panel clipped what overflowed it. In a side panel 320 px wide and 300 px
+    // high, with a reason shown, the footer passed the bottom of the view and Cancel could not be
+    // scrolled to: the panel scrolls, as a fallback, where the content can shrink no further
+    it('scrolls the panel itself when the header and the footer are taller than the view', () => {
+      render(<ConfigurationPreview {...defaultProps} />);
+
+      const panel = screen.getByRole('dialog').lastElementChild;
+      expect(panel).toHaveClass('max-h-full', 'overflow-y-auto', 'overflow-x-hidden');
+      expect(panel).not.toHaveClass('overflow-hidden');
     });
 
     it('gives the keyboard back to Preview Configuration when it closes', async () => {
@@ -328,8 +368,10 @@ describe('ConfigurationPreview', () => {
         expect(waiting).toHaveClass('cursor-wait');
         expect(waiting.className).not.toMatch(/hover:|opacity|disabled:/);
       }
-      // Tab and Shift+Tab still wrap over the three
+      // Tab and Shift+Tab still wrap over the three, and the content between Close and Cancel
       await waitFor(() => { expect(close).toHaveFocus(); });
+      await user.tab();
+      expect(screen.getByRole('region', { name: 'Configuration details' })).toHaveFocus();
       await user.tab();
       expect(cancel).toHaveFocus();
       await user.tab();
