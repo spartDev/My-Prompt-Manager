@@ -567,6 +567,52 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
     });
 
+    // My-Prompt-Manager-f39l: the step change hid the Notification of the render on screen, which had
+    // none yet, and React then rendered the failure Notification over the step the Welcome moved to
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }]
+    ])('%s after the add is refused, before React renders the failure Notification, moves back a step with no Notification, and none comes back at the last step', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      refuseOnce();
+      // A press queued as the exit logs the refusal, as the second press of My-Prompt-Manager-5frc
+      // below is: it lands in the microtask after the refusal is handled, before React renders the
+      // failure Notification, which it does in a later task of its Scheduler (the Default lane, outside act)
+      let pressed = false;
+      let alertAtPress: boolean | null = null;
+      const errors = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        if (pressed || args[1] !== 'Could not add the Packs at the end of the Welcome') {
+          return;
+        }
+        pressed = true;
+        queueMicrotask(() => {
+          alertAtPress = document.querySelector(ALERT) !== null;
+          press();
+        });
+      });
+      onTestFinished(() => { errors.mockRestore(); });
+
+      fireEvent.click(primary());
+
+      await waitFor(() => { expect(alertAtPress, 'the press queued as the exit logs the refusal').not.toBeNull(); });
+      expect(alertAtPress, 'the press landed after React rendered the failure Notification: this test no longer presses in the window it guards').toBe(false);
+      // Every render and effect the refusal and the press brought has run
+      await settle();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
+
+      // Next: the last step again, with no Notification, and its primary button adds the Packs
+      fireEvent.click(primary());
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.click(primary());
+      await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+    });
+
     // My-Prompt-Manager-5lf: its Try again would add the refused selection, no longer the one on screen
     it('a Pack toggled hides the failure Notification, the keyboard stays on that Pack, and the primary button adds exactly the Packs on screen', async () => {
       const packToggle = (id: string): HTMLElement => {
