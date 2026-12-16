@@ -4,6 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { DEFAULT_CATEGORY_COLOR, firstUnusedColorIndex, getSoftBadgeColors, PRESET_COLORS } from '../../constants/colors';
 import { useBusyButton } from '../../hooks/useBusyButton';
 import { useRadioGroup } from '../../hooks/useRadioGroup';
+import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import { cn } from '../../utils/cn';
 import { ignoreHeldEscape } from '../../utils/keyboard';
@@ -248,7 +249,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
                 {checked ? (
                   <CheckIcon />
                 ) : (
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} aria-hidden="true" />
+                  <span className={cn('w-2 h-2 rounded-full shrink-0', CATEGORY_COLOR_FORCED_COLORS)} style={{ backgroundColor: color }} aria-hidden="true" />
                 )}
                 <span className="truncate max-w-[10rem]">{category.name}</span>
               </button>
@@ -290,7 +291,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
                 rowWaits ? 'cursor-wait' : 'hover:bg-muted'
               )}
             >
-              <span className="w-4 h-4 rounded-full" style={{ backgroundColor: newColor.value }} aria-hidden="true" />
+              <span className={cn('w-4 h-4 rounded-full', CATEGORY_COLOR_FORCED_COLORS)} style={{ backgroundColor: newColor.value }} aria-hidden="true" />
             </button>
             <label htmlFor={nameId} className="sr-only">New category name</label>
             <input

@@ -6,6 +6,7 @@ import { findPresetColor, PRESET_COLORS, swatchTextColor } from '../constants/co
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
+import { CATEGORY_COLOR_FORCED_COLORS } from '../theme/forcedColors';
 import { cn, formatCount, toError } from '../utils';
 
 export interface CategorySheetProps {
@@ -208,7 +209,7 @@ const CategorySheet: FC<CategorySheetProps> = ({
           <span
             aria-hidden="true"
             data-testid="category-sheet-preview"
-            className="grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300"
+            className={cn('grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300', CATEGORY_COLOR_FORCED_COLORS)}
             style={{ backgroundColor: color, color: swatchTextColor(color) }}
           >
             {initialOf(name)}
@@ -275,11 +276,17 @@ const CategorySheet: FC<CategorySheetProps> = ({
                       onColorChange(preset.value);
                     }
                   }}
-                  className="swatch-spring size-8 rounded-full cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[5px] focus-visible:outline-accent"
+                  // In forced colors a swatch keeps its color and draws its edge (CATEGORY_COLOR_FORCED_COLORS); its
+                  // focus ring and its chosen ring, which it would keep in the app's colors, take system colors of
+                  // their own: Highlight, and CanvasText past a gap in Canvas (My-Prompt-Manager-6iww)
+                  className={cn(
+                    'swatch-spring size-8 rounded-full cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[5px] focus-visible:outline-accent forced-colors:focus-visible:outline-[Highlight] forced-colors:[--swatch-gap:Canvas] forced-colors:[--swatch-ring:CanvasText]',
+                    CATEGORY_COLOR_FORCED_COLORS
+                  )}
                   style={{
                     backgroundColor: preset.value,
                     transform: selected ? 'scale(1.12)' : 'none',
-                    boxShadow: selected ? `0 0 0 2px var(--background-color-card), 0 0 0 4px ${preset.value}` : 'none'
+                    boxShadow: selected ? `0 0 0 2px var(--swatch-gap, var(--background-color-card)), 0 0 0 4px var(--swatch-ring, ${preset.value})` : 'none'
                   }}
                 />
               );

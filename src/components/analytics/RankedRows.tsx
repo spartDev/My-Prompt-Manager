@@ -1,5 +1,6 @@
 import type { FC } from 'react';
 
+import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 /** The columns of a ranked row: the rank round, the label over its bar, the count */
@@ -26,7 +27,7 @@ export interface RankRowContentProps {
 export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, top, dotColor, meta }) => {
   const title = (
     <span className="min-w-0 flex items-center gap-1.5">
-      {dotColor && <span aria-hidden="true" className="w-2 h-2 shrink-0 rounded-full" style={{ backgroundColor: dotColor }} />}
+      {dotColor && <span aria-hidden="true" className={`w-2 h-2 shrink-0 rounded-full ${CATEGORY_COLOR_FORCED_COLORS}`} style={{ backgroundColor: dotColor }} />}
       <span className="text-[13px] font-semibold text-primary truncate">{label}</span>
     </span>
   );

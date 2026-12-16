@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { DEFAULT_CATEGORY_COLOR } from '../constants/colors';
 import { useRadioGroup } from '../hooks/useRadioGroup';
 import { ALL_PROMPTS } from '../services/libraryFilter';
-import { CHOSEN_FORCED_COLORS_MARK } from '../theme/forcedColors';
+import { CATEGORY_COLOR_FORCED_COLORS, CHOSEN_FORCED_COLORS_MARK } from '../theme/forcedColors';
 import type { Category, LibraryFilter } from '../types';
 import { keyboardOnAnElement } from '../utils/keyboard';
 
@@ -228,7 +228,7 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
               {option.color && (
                 <span
                   data-testid="category-dot"
-                  className="w-2 h-2 rounded-full shrink-0"
+                  className={`w-2 h-2 rounded-full shrink-0 ${CATEGORY_COLOR_FORCED_COLORS}`}
                   style={{ backgroundColor: option.color }}
                   aria-hidden="true"
                 />
