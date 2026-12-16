@@ -1906,6 +1906,8 @@ All interactive elements MUST have appropriate ARIA labels:
 - **Escape:** Close modals and dropdowns
 - **Arrow keys:** Navigate within menus and lists
 
+A `Dropdown` menu (`src/components/Dropdown.tsx`) opened with Enter or Space puts the keyboard on its first enabled item, or on the menu itself when every item is disabled. Opened with a mouse click, it puts the keyboard on the menu itself, so no item shows the fill of focus, and ArrowDown or Home then reaches the first item, ArrowUp or End the last (My-Prompt-Manager-l5eq). The menu draws no ring of its own, Chrome's included (`focus:outline-none`): its items show the keyboard. A click no pointer made (`event.detail` 0, as a screen reader activates a button) opens it as the keyboard does. ArrowDown on its closed button opens nothing.
+
 **What's new** (`src/components/whatsNew/WhatsNewSheet.tsx`) adds keys of its own while it is open:
 
 | Key | Does |
