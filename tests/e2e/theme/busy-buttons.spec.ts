@@ -299,15 +299,21 @@ const editorHeaderOverlaps = (sheet: Locator): Promise<Record<string, number>> =
     };
   });
 
-/** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
-const opacityDown = (locator: Locator): Promise<number> =>
-  locator.evaluate((element) => {
+/**
+ * The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed. Read once the
+ * page's finite animations have ended, as `focusedAsDrawn` reads it: an entrance still running (the new
+ * Category row pops in from opacity 0 in 400 ms) is not a dimmed control (My-Prompt-Manager-ppxx)
+ */
+const opacityDown = async (locator: Locator): Promise<number> => {
+  await animationsDone(locator.page());
+  return locator.evaluate((element) => {
     let product = 1;
     for (let node: Element | null = element; node !== null; node = node.parentElement) {
       product *= Number(getComputedStyle(node).opacity);
     }
     return product;
   });
+};
 
 test.describe('Busy buttons that keep the keyboard', () => {
   test.beforeAll(async () => {
