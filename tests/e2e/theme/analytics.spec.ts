@@ -239,7 +239,7 @@ test.describe('Analytics on the tokens', () => {
     test(`in a 320 px side panel, Full Dashboard is a primary accent button that fits the header (${theme})`, async ({ page, storage, extensionId }) => {
       await openAnalyticsTab(page, storage, extensionId, theme, { surface: 'sidepanel' });
 
-      const fullDashboard = page.getByRole('button', { name: 'View full analytics dashboard' });
+      const fullDashboard = page.getByRole('button', { name: 'Full Dashboard', exact: true });
       await expect(fullDashboard).toHaveCSS('background-color', colors.accent);
       await expect(fullDashboard).toHaveCSS('color', ON_ACCENT);
       await expect(fullDashboard).toHaveCSS('background-image', 'none');

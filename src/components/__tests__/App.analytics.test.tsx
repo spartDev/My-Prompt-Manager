@@ -347,7 +347,7 @@ describe('App analytics integration', () => {
   });
 
   describe('Analytics view with sidepanel context', () => {
-    it('shows View Full Dashboard button in sidepanel context', async () => {
+    it('shows the Full Dashboard button in sidepanel context', async () => {
       const user = userEvent.setup();
       render(<App context="sidepanel" />);
       await screen.findByRole('heading', { name: /my prompt manager/i });
@@ -359,11 +359,11 @@ describe('App analytics integration', () => {
         expect(screen.getByRole('heading', { name: /analytics/i })).toBeInTheDocument();
       });
 
-      // Should show the View Full Dashboard button in sidepanel context
-      expect(screen.getByRole('button', { name: /view full.*dashboard/i })).toBeInTheDocument();
+      // Should show the Full Dashboard button in sidepanel context
+      expect(screen.getByRole('button', { name: 'Full Dashboard' })).toBeInTheDocument();
     });
 
-    it('calls chrome.tabs.create when View Full Dashboard is clicked', async () => {
+    it('calls chrome.tabs.create when Full Dashboard is clicked', async () => {
       const user = userEvent.setup();
       const chromeMock = getChromeMock();
       vi.mocked(chromeMock.tabs.create).mockClear();
@@ -378,8 +378,8 @@ describe('App analytics integration', () => {
         expect(screen.getByRole('heading', { name: /analytics/i })).toBeInTheDocument();
       });
 
-      // Click View Full Dashboard
-      const expandButton = screen.getByRole('button', { name: /view full.*dashboard/i });
+      // Click Full Dashboard
+      const expandButton = screen.getByRole('button', { name: 'Full Dashboard' });
       await user.click(expandButton);
 
       // Should call chrome.tabs.create with analytics.html URL
