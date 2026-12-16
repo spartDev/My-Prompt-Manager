@@ -6,7 +6,7 @@ import { PROPERTY_SEED } from '../arbitraries';
 /**
  * Every property-based test runs from PROPERTY_SEED, the ones that give no seed of their own included:
  * setup.ts makes it fast-check's default, so no run of the suite tries inputs another would not
- * (docs/TESTING.md, Property-based tests).
+ * (docs/testing/property-tests.md).
  */
 describe('fast-check in the unit suite', () => {
   it('runs from PROPERTY_SEED by default', () => {

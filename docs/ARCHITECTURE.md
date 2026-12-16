@@ -327,7 +327,7 @@ describe('ClaudeStrategy', () => {
 **Applied Throughout**:
 - `PlatformStrategy` accepts optional `hostname`
 
-**Not injected**: `StorageManager` and `PromptManager` are singletons whose private constructors take no argument; `StorageManager` reads the global `chrome`, and `PromptManager` gets its `StorageManager` from `StorageManager.getInstance()`. Tests fake them instead of injecting: `src/test/setup.ts` replaces the global `chrome` with a fake whose storage is in memory and emptied before each test, and spies on both `getInstance()` so that each returns, in each test, a fresh instance whose methods are `vi.fn()` calling the real ones. A test runs the real logic on the fake storage and can still mock one method; the `PromptManager` instance reaches the faked `StorageManager` through that spy. `docs/TESTING.md` ("What `src/test/setup.ts` gives every test") has the details.
+**Not injected**: `StorageManager` and `PromptManager` are singletons whose private constructors take no argument; `StorageManager` reads the global `chrome`, and `PromptManager` gets its `StorageManager` from `StorageManager.getInstance()`. Tests fake them instead of injecting: `src/test/setup.ts` replaces the global `chrome` with a fake whose storage is in memory and emptied before each test, and spies on both `getInstance()` so that each returns, in each test, a fresh instance whose methods are `vi.fn()` calling the real ones. A test runs the real logic on the fake storage and can still mock one method; the `PromptManager` instance reaches the faked `StorageManager` through that spy. `docs/testing/unit.md` ("What `src/test/setup.ts` gives every test") has the details.
 
 ---
 
@@ -369,7 +369,7 @@ export class StorageManager {
 **Benefits**:
 - Prevents race conditions on storage operations, within a context and across contexts
 - One write path: Prompt text is admitted (Hidden characters removed, limits enforced) inside the text-writing methods, so no route can skip it
-- Tested without injection: `src/test/setup.ts` replaces the global `chrome` with an in-memory fake and spies on `getInstance()`, so each test gets a fresh instance running the real logic (see Dependency Injection above, and `docs/TESTING.md`)
+- Tested without injection: `src/test/setup.ts` replaces the global `chrome` with an in-memory fake and spies on `getInstance()`, so each test gets a fresh instance running the real logic (see Dependency Injection above, and `docs/testing/unit.md`)
 
 ---
 
@@ -898,7 +898,7 @@ That the text around the caret stays is tested for every Platform at once: add y
 # The gates of AGENTS.md ("Done means green")
 npm test && npm run lint && npm run lint:changed && npm run typecheck
 
-# And, for a change to src/content, on the live Platforms (docs/TESTING.md)
+# And, for a change to src/content, on the live Platforms (docs/testing/live-check.md)
 npm run live:check
 
 # Build extension

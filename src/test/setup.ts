@@ -43,7 +43,7 @@ import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager'
 import { InMemoryStorage } from './utils/InMemoryStorage';
 
 // A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
-// the suite tries inputs another run would not (docs/TESTING.md, Property-based tests)
+// the suite tries inputs another run would not (docs/testing/property-tests.md)
 fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;

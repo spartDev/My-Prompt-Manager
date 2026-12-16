@@ -1,7 +1,7 @@
 /**
  * Forced colors in a spec (My-Prompt-Manager-sm68, My-Prompt-Manager-uqdb): Chrome's palette, read from
  * the page, and what an element draws there, read back from the pixels. How to emulate forced colors:
- * Playwright in docs/TESTING.md.
+ * docs/testing/e2e-focus-rings.md.
  */
 
 import type { Locator, Page } from '@playwright/test';

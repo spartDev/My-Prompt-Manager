@@ -612,7 +612,7 @@ Use this checklist when adding a new platform:
 
 - **Architecture Deep Dive:** `docs/ARCHITECTURE.md`
 - **Platform Integration Guide:** `docs/PLATFORM_INTEGRATION.md` (the strategies step by step, and a table of the real ones to start from)
-- **Testing Guide:** `docs/TESTING.md`
+- **Testing Guide:** `docs/testing/README.md`, the index of `docs/testing/`
 - **Component Catalog:** `docs/COMPONENTS.md`
 
 ## Success Criteria
