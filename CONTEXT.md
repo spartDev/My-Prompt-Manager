@@ -11,7 +11,7 @@ A reusable piece of text the user saves in their Library so they can put it into
 _Avoid_: Template, snippet
 
 **Category**:
-A user-defined label that groups Prompts. Every Prompt is in exactly one Category. Category names are unique ignoring case, and a name is compared only after it has been admitted, so names that differ only by a Hidden character or by surrounding spaces are the same name. (Pairs that already differed only by case in data saved by earlier versions are left as they are by the upgrade pass, and undoing the deletion of one puts it back beside the other, while the other keeps the name it had.)
+A user-defined label that groups Prompts. Every Prompt is in exactly one Category. Category names are unique ignoring case, and a name is compared only after it has been admitted, so names that differ only by a Hidden character or by surrounding spaces are the same name. (Pairs that already differed only by case in data saved by earlier versions are left as they are by the upgrade pass, and undoing the deletion of one puts it back beside the other, while the other keeps the name it had.) Two Categories of the very same name are one: the first is kept, with its color and its place, and the later ones are removed, their Prompts, which name that name, staying in the first. A hand edit leaves such a pair, and so did the restore of 1.8.2 (two Categories named ""), and a Backup whose Category name holds a lone surrogate, restored twice before a restore found names as Chrome stores them.
 _Avoid_: Collection, tag, folder
 
 **Default Category**:

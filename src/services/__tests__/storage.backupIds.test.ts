@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
+import { asChromeStoresIt, valueAsChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { AdmissionRefusedError, asStored } from '../promptAdmission';
 import { categoriesToRestore, StorageManager } from '../storage';
@@ -34,16 +35,7 @@ const LONE_ID = 'restored-\uD800a\uDC00\uD83D\uDE00\uDFFF\uDBFF';
 // The same id as Chrome stores it: each lone half U+FFFD, the pair kept
 const LONE_ID_STORED = 'restored-\uFFFDa\uFFFD\uD83D\uDE00\uFFFD\uFFFD';
 
-const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
-
-/**
- * A value as Chrome stores it, the model written apart from asStored: each string of it through UTF-8,
- * whose encoder writes a lone surrogate as U+FFFD, as Chrome writes it
- */
-const asChromeStoresIt = (value: unknown): unknown =>
-  JSON.parse(JSON.stringify(value), (_key, item: unknown) => (typeof item === 'string' ? utf8.decoder.decode(utf8.encoder.encode(item)) : item));
-
-/** The storage fake stores every write of the test as Chrome does (asChromeStoresIt) */
+/** The storage fake stores every write of the test as Chrome does (valueAsChromeStoresIt) */
 const storeAsChrome = (): void => {
   const set = vi.mocked(chrome.storage.local.set);
   const write = set.getMockImplementation();
@@ -51,7 +43,7 @@ const storeAsChrome = (): void => {
     throw new Error('chrome.storage.local.set has no implementation to wrap');
   }
   set.mockImplementation(((items: Record<string, unknown>, ...rest: unknown[]) =>
-    (write as (...args: unknown[]) => Promise<void>)(asChromeStoresIt(items), ...rest)) as typeof write);
+    (write as (...args: unknown[]) => Promise<void>)(valueAsChromeStoresIt(items), ...rest)) as typeof write);
 };
 
 /** Restores a Backup as Settings' Import does (SettingsView, handleImportData), a refusal of Admission skipped */
@@ -162,19 +154,20 @@ describe('restoring an id that holds a lone surrogate, over the copy Chrome stor
     { backup: 'ids equal as given', first: 'twice', second: 'twice', stored: 'twice' },
     { backup: 'ids that differ only by a lone surrogate', first: 'twice-\uD800', second: 'twice-\uDBFF', stored: 'twice-\uFFFD' }
   ])('two Prompts of one Backup with $backup: the second replaces the first, under the id Chrome stores', async ({ first, second, stored: id }) => {
-    const restored: string[] = [];
+    const restored: { id: string; again: boolean }[] = [];
 
     await storageManager.importPrompts(
       [
         buildPrompt({ id: first, title: 'First', content: 'First content' }),
         buildPrompt({ id: second, title: 'Second', content: 'Second content' })
       ],
-      { imported: prompt => { restored.push(prompt.id); }, refused: () => undefined }
+      { imported: (prompt, again) => { restored.push({ id: prompt.id, again }); }, refused: () => undefined }
     );
 
     const stored = await storedPrompts();
     expect(stored.map(prompt => ({ id: prompt.id, title: prompt.title }))).toEqual([{ id, title: 'Second' }]);
-    expect(restored).toEqual([id, id]);
+    // The second replaced a Prompt this restore stored: the Library gained one (My-Prompt-Manager-3dh7)
+    expect(restored).toEqual([{ id, again: false }, { id, again: true }]);
   });
 
   it('importPrompts replaces the Prompt by its id, its fields from the Backup, rather than adding it again', async () => {
@@ -203,7 +196,8 @@ describe('restoring a Category name that holds a lone surrogate, stored as Chrom
   });
 
   it('asStored writes text as Chrome stores it', () => {
-    for (const text of [LONE_ID, 'Work-\uD800', '\uDC00Work', 'Work \uD83D\uDE00', 'Work', '']) {
+    // A leading U+FEFF is kept, as Chrome keeps it (review round 3 of My-Prompt-Manager-86zn)
+    for (const text of [LONE_ID, 'Work-\uD800', '\uDC00Work', 'Work \uD83D\uDE00', '\uFEFFWork', '\uFEFF\uD800', 'Work', '']) {
       expect(asStored(text)).toBe(asChromeStoresIt(text));
     }
   });

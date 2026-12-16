@@ -15,7 +15,7 @@ import {
   type SiteSettings,
   type SiteSettingsChange
 } from '../services/siteSettings';
-import { categoriesToRestore, StorageManager } from '../services/storage';
+import { categoriesToRestore, promptsInBackup, StorageManager } from '../services/storage';
 import type { AppError, Category, CustomSite, Prompt, SortOrder, Settings as UserSettings } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 import type { ShowToast, ToastSettings } from '../types/hooks';
@@ -387,7 +387,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       // The Prompts in one batch, which checks the Library cap without measuring the whole Library
       // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does
       await storageManager.importPrompts(data.prompts, {
-        imported: () => { imported.prompts += 1; },
+        imported: (_prompt, again) => { if (!again) { imported.prompts += 1; } },
         refused: (prompt, error) => { skipped.push({ key: `prompts:${prompt.id}`, label: prompt.title, reason: error.message }); }
       });
       createdCategories = (await storageManager.getCategories()).filter((category) => !namesBefore.has(category.name)).length;
@@ -397,7 +397,8 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       await loadSettings();
 
       const appError = error as AppError;
-      const total = data.prompts.length;
+      // Counted as the Prompts imported are: one to each id as Chrome stores it (My-Prompt-Manager-3dh7)
+      const total = promptsInBackup(data.prompts);
       const count = `${imported.prompts.toString()} of ${formatCount(total, 'prompt was', 'prompts were')}`;
       // Like a refused save, a refusal for storage opens the storage warning (not the file's fault)
       if (appError.type === 'STORAGE_QUOTA_EXCEEDED') {
