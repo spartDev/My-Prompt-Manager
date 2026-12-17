@@ -4,6 +4,7 @@ import { getPlatformByHostname } from '../../config/platforms';
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
 import { useIconPlacementRepairs } from '../../hooks/useIconPlacementRepairs';
+import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUnderWay } from '../../hooks/usePermissionRequest';
 import { usePickerWindow } from '../../hooks/usePickerWindow';
 import { useSitePermissions } from '../../hooks/useSitePermissions';
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../../services/configurationEncoder';
@@ -187,6 +188,9 @@ const customSiteWithKeyboard = (rowIdPrefix: string): string | null => {
   return null;
 };
 
+/** Where the keyboard lands as the user closes the way to add a site: 'Add a custom site'. No hostname is empty */
+const TO_THE_ADD_ROW = '';
+
 // The message an import shows for an encoder error
 const mapEncoderErrorToMessage = (error: ConfigurationEncoderError): string => {
   switch (error.code) {
@@ -245,16 +249,28 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // a site added before My-Prompt-Manager-v3hk holds https only, even for an http address. Only once
   // the site is saved as on: the tabs injected after the grant start only on a site that is on, and
   // after a save that fails the site stays off, so Chrome's prompt would be for a site left off; a
-  // site another surface removed meanwhile is not configured at all (My-Prompt-Manager-yizu)
+  // site another surface removed meanwhile is not configured at all (My-Prompt-Manager-yizu).
+  // Turned on, from its press until Chrome has answered, it is this page's request for a site's
+  // permission (usePermissionRequest): while another control's is under way it waits, and its press
+  // neither saves nor asks; turned off, it asks nothing and never waits (My-Prompt-Manager-nzbl)
   const handleCustomSiteToggle = useCallback(
     async (hostname: string, enabled: boolean) => {
-      const savedOn = await onCustomSiteToggle(hostname, enabled);
-      if (enabled && savedOn) {
-        await requestOpenTabOrigins(hostname);
+      if (!enabled) {
+        await onCustomSiteToggle(hostname, false);
+        return;
       }
+      if (permissionRequestUnderWay()) {
+        return;
+      }
+      await runPermissionRequest(async () => {
+        if (await onCustomSiteToggle(hostname, true)) {
+          await requestOpenTabOrigins(hostname);
+        }
+      });
     },
     [onCustomSiteToggle, requestOpenTabOrigins]
   );
+  const requestUnderWay = usePermissionRequestUnderWay();
 
   const notify = useCallback(
     (message: string, type: ToastType = 'info', sub?: string) => {
@@ -288,9 +304,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
   // Add Site's busy state, held here so that 'Add a custom site' waits with it while Chrome asks: a
   // press on the row took the form away, and a new form's Add Site asked Chrome a second time while the
-  // first request was open (My-Prompt-Manager-tsut)
+  // first request was open (My-Prompt-Manager-tsut). The row waits too while Pick Element starts, and
+  // while any request for a site's permission is under way in this page, which outlives Settings: left
+  // and opened again while Add Site waits, Settings had forgotten it (My-Prompt-Manager-nzbl)
   const addSite = useBusyButton();
   const addingSite = addSite.busy;
+  const addRowWaits = addingSite || pickerState.startingPicker || requestUnderWay;
 
   // The site Add a custom site's form adds closes it. The keyboard the form had goes to the switch of
   // the site added, in the commit that closes the form, as the new Category row of the Prompt editor
@@ -310,6 +329,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   }, []);
   const addRowRef = useRef<HTMLButtonElement>(null);
   const flowRef = useRef<HTMLDivElement>(null);
+  // The hostname of the switch the keyboard lands on, or TO_THE_ADD_ROW
   const landOn = useRef<string | null>(null);
 
   // The view on screen as an add ends. While Add Site waits, an export the clipboard refuses swaps the
@@ -330,6 +350,49 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     closeAllForms();
   }, [closeAllForms]);
 
+  // The way to add a site closed by the user, with the Cancel of the form, of the method chooser or of
+  // the import drawer, or with the drawer's Clear: the keyboard the control had goes to 'Add a custom
+  // site', which opened the way, in the commit that closes it. It went to the page
+  // (My-Prompt-Manager-nzbl). With that row turned off meanwhile (the current tab's site added from
+  // another surface), the last switch of the card takes it
+  const closeTheWay = useCallback((close: () => void) => {
+    if (flowRef.current?.contains(document.activeElement)) {
+      landOn.current = TO_THE_ADD_ROW;
+    }
+    close();
+  }, []);
+
+  // A tile of the method chooser takes the chooser away with the keyboard on it, which fell to the page
+  // (My-Prompt-Manager-nzbl): it goes on to the first field of what the tile opens, in the commit that
+  // shows it. The form's Website URL; the import drawer's code field, where the code is pasted, though
+  // the drawer's Clear comes before it when the drawer holds a code. With the keyboard outside the
+  // chooser, nothing moves
+  const landInTheWay = useRef(false);
+  const chooseMethod = useCallback((open: () => void) => {
+    if (flowRef.current?.contains(document.activeElement)) {
+      landInTheWay.current = true;
+    }
+    open();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!landInTheWay.current || viewState.mode === 'method-chooser') {
+      return;
+    }
+    landInTheWay.current = false;
+    if (keyboardOnAnElement()) {
+      return;
+    }
+    const field = flowRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
+    if (field) {
+      // The Enter that pressed the tile, still held, types nothing there: in the code field, a textarea,
+      // each repeat was a new line. A Space's, the same
+      ignoreHeldEnter();
+      ignoreHeldSpace();
+      field.focus();
+    }
+  });
+
   useLayoutEffect(() => {
     const hostname = landOn.current;
     if (hostname === null || viewState.mode === 'manual-form') {
@@ -339,8 +402,11 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     if (keyboardOnAnElement()) {
       return;
     }
-    const landing = [customSiteSwitches.current.get(hostname), addRowRef.current]
-      .find((control) => control?.isConnected && !control.disabled);
+    const addRow = addRowRef.current;
+    const landing = (hostname === TO_THE_ADD_ROW
+      ? [addRow, Array.from(addRow?.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="switch"]') ?? []).at(-1)]
+      : [customSiteSwitches.current.get(hostname), addRow]
+    ).find((control) => control?.isConnected && !control.disabled);
     if (landing) {
       // A key held on Add Site or on the import presses nothing where the keyboard lands. An Enter held
       // through a quick save would press the switch with its repeats, saving the site off (PR #815
@@ -543,9 +609,9 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
             <div ref={flowRef} className="flex flex-col gap-3">
               {showAddMethodChooser && (
                 <AddMethodChooser
-                  onManualClick={openManualFlow}
-                  onImportClick={openImportFlow}
-                  onCancel={() => { viewDispatch({ type: 'CLOSE_ALL' }); }}
+                  onManualClick={() => { chooseMethod(openManualFlow); }}
+                  onImportClick={() => { chooseMethod(openImportFlow); }}
+                  onCancel={() => { closeTheWay(() => { viewDispatch({ type: 'CLOSE_ALL' }); }); }}
                 />
               )}
 
@@ -559,8 +625,10 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                     void handlePreviewImport();
                   }}
                   onClear={() => {
-                    handleClearImport();
-                    viewDispatch({ type: 'CLOSE_ALL' });
+                    closeTheWay(() => {
+                      handleClearImport();
+                      viewDispatch({ type: 'CLOSE_ALL' });
+                    });
                   }}
                   loading={importState.isDecoding}
                   error={importState.error}
@@ -575,7 +643,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                   customSites={customSites}
                   onAddCustomSite={onAddCustomSite}
                   onAdded={handleSiteAdded}
-                  onCancel={closeAllForms}
+                  onCancel={() => { closeTheWay(closeAllForms); }}
                   addSite={addSite}
                   pickerState={pickerState}
                   onStartElementPicker={startElementPicker}
@@ -604,27 +672,29 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           onExportCustomSite={handleExportCustomSite}
           exportingHostname={importState.exportingHostname}
           savingSites={savingSites}
+          permissionRequestUnderWay={requestUnderWay}
           switchRefOf={switchRefOf}
           rowIdOf={customRowIdOf}
         />
 
         {/* Opens the way to add a custom site: by hand, or from a configuration code. While Add Site
-            waits for Chrome it waits too, as Cancel and Pick Element do: aria-disabled, never disabled,
-            the keyboard kept at full strength, the busy cursor and no hover change; a press does nothing */}
+            waits for Chrome it waits too, as Cancel and Pick Element do, and while Pick Element starts or
+            another control asks Chrome: aria-disabled, never disabled, the keyboard kept at full
+            strength, the busy cursor and no hover change; a press does nothing */}
         <button
           ref={addRowRef}
           type="button"
           onClick={() => {
-            if (addingSite) {
+            if (addRowWaits || permissionRequestUnderWay()) {
               return;
             }
             openAddMethodSelector();
           }}
           disabled={addActionDisabled}
-          aria-disabled={addingSite ? true : undefined}
+          aria-disabled={addRowWaits ? true : undefined}
           title={addActionReason}
           className={`w-full flex items-center gap-3 py-2.5 pr-2.5 pl-3.5 min-h-[54px] text-left text-sm font-bold text-accent transition-colors ${
-            addingSite ? 'cursor-wait' : 'hover:bg-muted'
+            addRowWaits ? 'cursor-wait' : 'hover:bg-muted'
           } ${ROW_CONTROL_FOCUS_CLASSES} disabled:text-tertiary disabled:hover:bg-transparent disabled:cursor-not-allowed`}
         >
           <span aria-hidden="true" className="size-[30px] rounded-full flex items-center justify-center shrink-0 bg-accent-subtle">
@@ -650,12 +720,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           importDispatch({ type: 'CLOSE_PREVIEW' });
         }}
         onConfirm={() => {
-          if (!addingSite) {
-            void importSite.run(handleConfirmImport);
+          if (!addingSite && !permissionRequestUnderWay()) {
+            void importSite.run(() => runPermissionRequest(handleConfirmImport));
           }
         }}
         isProcessing={importSite.busy}
-        waiting={addingSite}
+        waiting={addingSite || requestUnderWay}
         error={importState.importFailure}
         errorKey={importState.importFailures}
       />

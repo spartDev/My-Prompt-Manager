@@ -10,6 +10,11 @@ interface SwitchProps {
    * disabled, so it keeps the keyboard; a press does nothing
    */
   busy?: boolean;
+  /**
+   * Another control's work stands in its way (My-Prompt-Manager-nzbl): aria-disabled as when busy, never
+   * disabled, but with no spinner, which shows its own change only; a press does nothing
+   */
+  waiting?: boolean;
   /** Id of the visible label that names the switch; prefer it to ariaLabel */
   labelledBy?: string;
   /** Name of the switch when no visible label names it */
@@ -30,6 +35,9 @@ interface SwitchProps {
  * keeps the keyboard, an Enter held down would toggle it again each time a save ends: it ignores the
  * key's repeats (ignoreRepeatedEnter), so a held Enter toggles it once, as a held Space does.
  *
+ * Waiting, while another control asks Chrome for a site's permission (a Custom site's switch that is off,
+ * whose change would ask Chrome too, My-Prompt-Manager-nzbl), it is all that busy is but the spinner.
+ *
  * In forced colors, which force both fills to Canvas, the switch draws its state in system colors, which
  * they keep (My-Prompt-Manager-8r1d): a 1px edge in ButtonText inside the track, a Highlight track when
  * on, the knob ButtonText off and HighlightText on. Busy, GrayText, as Chrome draws a disabled button:
@@ -37,7 +45,7 @@ interface SwitchProps {
  * colors would make one, is not drawn there. With the keyboard, busy or not, the ring of
  * focus-interactive, whose :focus outranks the edge's classes, takes the edge's place.
  */
-const Switch: FC<SwitchProps> = ({ checked, onChange, busy = false, labelledBy, ariaLabel, ref }) => (
+const Switch: FC<SwitchProps> = ({ checked, onChange, busy = false, waiting = false, labelledBy, ariaLabel, ref }) => (
   <button
     ref={ref}
     type="button"
@@ -45,9 +53,9 @@ const Switch: FC<SwitchProps> = ({ checked, onChange, busy = false, labelledBy, 
     aria-checked={checked}
     aria-labelledby={labelledBy}
     aria-label={labelledBy ? undefined : ariaLabel}
-    aria-disabled={busy || undefined}
+    aria-disabled={busy || waiting || undefined}
     onClick={() => {
-      if (!busy) {
+      if (!busy && !waiting) {
         onChange(!checked);
       }
     }}

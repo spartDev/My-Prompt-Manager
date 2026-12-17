@@ -1,0 +1,167 @@
+/**
+ * E2E: a pick cancelled on the page ends "Picking..." in Add a custom site (My-Prompt-Manager-nzbl), on
+ * the built extension.
+ *
+ * Pick Element starts the Element picker on the site's tab. Escape on the page cancels it there: the
+ * content script sends PICKER_CANCELLED, and the service worker, which forgets the pick's session, tells
+ * every extension page that the pick of that tab ended (ELEMENT_PICKER_CANCELLED { tabId }). The form
+ * that started the pick on that tab ends "Picking...": Pick Element free again, its spinner gone, no
+ * error, the address and the name typed kept. Before, nothing told it: it stayed on "Picking..." with a
+ * turning spinner until Cancel, which dropped the fields typed. Pick Element then picks again, and the
+ * element clicked comes back.
+ *
+ * The pick is a real one, as in custom-site-picked-elsewhere.spec.ts: Pick Element asks Chrome for the
+ * site's origin (allowed ahead of time with `allowSiteAccessWhenAsked`), the service worker injects the
+ * content script and starts the picker, Escape is pressed on the site's page.
+ *
+ * In a side panel 320 x 700 and the picker window of the action popup (popup.html?picker=true,
+ * 400 x 500), light and dark. Screenshots in CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS
+ * (test-results/custom-site-pick-cancelled when unset): picking-<surface>-<theme>.png and
+ * cancelled-<surface>-<theme>.png.
+ */
+import type { BrowserContext, Page, Worker } from '@playwright/test';
+
+import { DEFAULT_SETTINGS } from '../../../src/types';
+import { expect, test } from '../fixtures/extension';
+import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { seedLibrary } from '../utils/storage';
+
+const SCREENSHOT_DIR = process.env.CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS ?? 'test-results/custom-site-pick-cancelled';
+
+/** The site Pick Element picks on: no Platform, so "Add a custom site" is open on it */
+const SITE_URL = 'https://chat.example.com/';
+const SITE_ORIGIN = 'https://chat.example.com/*';
+const SITE_HOSTNAME = 'chat.example.com';
+
+/** The name the user types for the site */
+const SITE_NAME = 'Team chat';
+
+/** A side panel at its narrowest, 320 px; the picker window of the action popup, which a pick reaches in popup mode, at the popup's 400 px */
+const SURFACES = {
+  sidepanel: { width: 320, height: 700 },
+  popup: { width: 400, height: 500 }
+} as const;
+
+type Surface = keyof typeof SURFACES;
+type Theme = 'light' | 'dark';
+
+const resolveBackgroundWorker = async (context: BrowserContext): Promise<Worker> => {
+  const [existingWorker] = context.serviceWorkers();
+  if (existingWorker) {
+    return existingWorker;
+  }
+  return context.waitForEvent('serviceworker', {
+    predicate: (candidate) => candidate.url().startsWith('chrome-extension://')
+  });
+};
+
+/**
+ * Opens the site in a tab of its own: a page with a textarea, served by the test. Opened after the
+ * test's page, it is the active tab of the window, the one Pick Element picks on in the side panel
+ */
+const openTheSite = async (context: BrowserContext): Promise<Page> => {
+  await context.route(`${SITE_URL}**`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!DOCTYPE html><html><head><title>Chat Example</title></head><body><main><textarea id="notes" rows="6" cols="40"></textarea></main></body></html>'
+    });
+  });
+  const site = await context.newPage();
+  await site.goto(SITE_URL);
+  return site;
+};
+
+/** The surface on Settings, its theme drawn: the side panel for the active tab, the picker window for the site's tab */
+const openSettings = async (page: Page, background: Worker, extensionId: string, surface: Surface, theme: Theme) => {
+  await page.setViewportSize(SURFACES[surface]);
+  if (surface === 'sidepanel') {
+    await page.goto(`chrome-extension://${extensionId}/src/sidepanel.html`);
+    await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
+    await page.getByTestId('tab-settings').click();
+    return;
+  }
+  // As the service worker opens it (handleOpenPickerWindow): on Settings, for the site's tab
+  const siteTabId = await background.evaluate(async (url) => (await chrome.tabs.query({ url: `${url}*` }))[0]?.id, SITE_URL);
+  expect(siteTabId, 'the tab of the site').toEqual(expect.any(Number));
+  const params = new URLSearchParams({ picker: 'true', originalUrl: SITE_URL, originalHostname: SITE_HOSTNAME, originalTabId: String(siteTabId) });
+  await page.goto(`chrome-extension://${extensionId}/src/popup.html?${params.toString()}`);
+  await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
+};
+
+/** The picker sessions the service worker holds (chrome.storage.session, one key per tab) */
+const pickerSessionKeys = async (background: Worker): Promise<string[]> =>
+  background.evaluate(async () => Object.keys(await chrome.storage.session.get(null)).filter((key) => key.startsWith('pickerSession:')));
+
+test.describe('Add a custom site: a pick cancelled on the page', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of ['sidepanel', 'popup'] as const) {
+      test(`Escape on the page ends Picking..., Pick Element free again with no error, the fields typed kept (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await seedLibrary(storage, {
+          settings: { ...DEFAULT_SETTINGS, theme, interfaceMode: surface === 'sidepanel' ? 'sidepanel' : 'popup' }
+        });
+        // Chrome's prompt for the site, which Playwright cannot answer, allowed ahead of time
+        await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+        const background = await resolveBackgroundWorker(context);
+        const site = await openTheSite(context);
+        await openSettings(page, background, extensionId, surface, theme);
+
+        const section = page.getByRole('region', { name: 'AI sites' });
+        await section.getByRole('button', { name: /Add a custom site/ }).click();
+        await section.getByRole('button', { name: /Manual Configuration/ }).click();
+        const url = section.getByLabel('Website URL *');
+        await expect(url).toHaveValue(SITE_URL);
+        const name = section.getByLabel('Display Name');
+        await name.fill(SITE_NAME);
+
+        await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+        const picking = section.getByRole('button', { name: 'Picking...', exact: true });
+        await expect(picking).toBeVisible();
+        const overlay = site.locator('#mpm-element-picker-overlay');
+        await expect(overlay).toHaveCount(1, { timeout: 15_000 });
+        await expect.poll(() => pickerSessionKeys(background), { message: 'the pick held by the service worker' }).toHaveLength(1);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/picking-${surface}-${theme}.png` });
+
+        // Escape on the site's page: the picker ends there
+        await site.bringToFront();
+        await site.keyboard.press('Escape');
+        await expect(overlay).toHaveCount(0);
+
+        // The form that started the pick is told: Pick Element is free again, with no error
+        await page.bringToFront();
+        await expect(picking).toHaveCount(0);
+        const pickElement = section.getByRole('button', { name: 'Pick Element', exact: true });
+        await expect(pickElement).toBeVisible();
+        await expect(pickElement).not.toHaveAttribute('aria-disabled');
+        await expect(pickElement).not.toHaveCSS('cursor', 'wait');
+        await expect(pickElement.locator('.animate-spin')).toHaveCount(0);
+        await expect(section.getByRole('alert')).toHaveCount(0);
+        await expect(url).toHaveValue(SITE_URL);
+        await expect(name).toHaveValue(SITE_NAME);
+        expect(await pickerSessionKeys(background), 'no pick left in the service worker').toEqual([]);
+        await page.mouse.move(0, 0);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/cancelled-${surface}-${theme}.png` });
+
+        // Pick Element picks again, and the element clicked comes back. The site is the active tab again:
+        // brought to the front, the test's page had taken its place, which a real side panel never does
+        await site.bringToFront();
+        await pickElement.click();
+        await expect(picking).toBeVisible();
+        await expect(overlay).toHaveCount(1, { timeout: 15_000 });
+        await site.bringToFront();
+        const box = await site.locator('#notes').boundingBox();
+        expect(box, 'the textarea').not.toBeNull();
+        if (!box) {
+          return;
+        }
+        await site.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await site.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.bringToFront();
+        await expect(section.getByRole('combobox', { name: 'Placement' })).toBeVisible();
+        await expect(pickElement).toBeVisible();
+        await expect(section.getByRole('alert')).toHaveCount(0);
+      });
+    }
+  }
+});

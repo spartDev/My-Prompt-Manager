@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getPlatformByHostname } from '../config/platforms';
 import type { CustomSite, ElementFingerprint } from '../types';
 import { Logger, toError } from '../utils';
 
 import { type BusyResult, useBusyButton } from './useBusyButton';
+import { permissionRequestUnderWay, runPermissionRequest } from './usePermissionRequest';
 import { useSitePermissions } from './useSitePermissions';
 
 export interface PickerWindowState {
@@ -15,7 +16,16 @@ export interface PickerWindowState {
 }
 
 export interface PickerState {
-  /** From the press of Pick Element until the picker sends the element, or its start fails */
+  /**
+   * From the press of Pick Element until the picker has started, or its start has failed and its
+   * failure's hold has passed (useBusyButton): Chrome may be asked for the page's origin meanwhile, so
+   * Add Site and Cancel wait (My-Prompt-Manager-nzbl). Not while the picker then picks on the page
+   */
+  startingPicker: boolean;
+  /**
+   * From the press of Pick Element until the picker sends the element, its start fails, or the pick is
+   * cancelled on the page
+   */
   pickingElement: boolean;
   pickerError: string | null;
   customSelector: string;
@@ -121,6 +131,9 @@ export function usePickerWindow({
   const [pickedHostname, setPickedHostname] = useState<string | null>(null);
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
+  // The tab the picker was last asked to start on, until it sends the element, its start fails or the
+  // pick is cancelled there: a cancel from another tab's picker is not this pick's
+  const pickTab = useRef<number | null>(null);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -162,12 +175,24 @@ export function usePickerWindow({
           setElementFingerprint(data.fingerprint || null);
           setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
           setPickingElement(false);
+          pickTab.current = null;
 
           Logger.debug('Element picker result received', {
             component: 'usePickerWindow',
             hasFingerprint: !!data.fingerprint,
             selector: data.selector,
           });
+        }
+      }
+
+      // The pick cancelled on the page of its tab (Escape there, or the page left), which the service
+      // worker tells every extension page: Pick Element is free again, with no error, as the user chose
+      // to stop. The element picked before, if any, stays (My-Prompt-Manager-nzbl)
+      if (message.type === 'ELEMENT_PICKER_CANCELLED') {
+        const tabId = (message.data as { tabId?: unknown } | undefined)?.tabId;
+        if (typeof tabId === 'number' && tabId === pickTab.current) {
+          pickTab.current = null;
+          setPickingElement(false);
         }
       }
     };
@@ -213,21 +238,19 @@ export function usePickerWindow({
     setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
+    pickTab.current = null;
   }, []);
 
   /**
-   * Initiates the element picker to select a DOM element for custom positioning.
-   * Determines the target tab (original tab in picker window mode, or active tab otherwise),
-   * refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking Chrome
-   * nothing, requests site permission if needed, and sends the appropriate message to start the picker.
-   * In popup mode, opens a dedicated picker window and closes the popup.
-   * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
-   * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
-   * new alert (My-Prompt-Manager-b5qn).
+   * Starts the element picker. Determines the target tab (original tab in picker window mode, or active
+   * tab otherwise), refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking
+   * Chrome nothing, requests site permission if needed, and sends the appropriate message to start the
+   * picker. In popup mode, opens a dedicated picker window and closes the popup.
    */
-  const startElementPicker = useCallback(() => runPickerStart(async (): Promise<BusyResult> => {
+  const startThePicker = useCallback(async (): Promise<BusyResult> => {
     setPickingElement(true);
     setPickerError(null);
+    pickTab.current = null;
 
     try {
       let targetTabId: number | null = null;
@@ -285,7 +308,11 @@ export function usePickerWindow({
         }
       }
 
-      // Now that permission is handled, start the element picker
+      // Now that permission is handled, start the element picker. Its tab noted first: the picker can be
+      // cancelled on the page before the service worker has answered this start
+      if (isPickerWindow || interfaceMode === 'sidepanel') {
+        pickTab.current = targetTabId;
+      }
       if (isPickerWindow) {
         const response = (await chrome.runtime.sendMessage({
           type: 'START_ELEMENT_PICKER',
@@ -320,6 +347,7 @@ export function usePickerWindow({
       // Started: it picks until the page sends the element (ELEMENT_PICKER_RESULT)
       return undefined;
     } catch (error) {
+      pickTab.current = null;
       Logger.error('Failed to start element picker', toError(error));
       const errorMessage = error instanceof Error ? error.message : 'Failed to start element picker';
       return () => {
@@ -327,11 +355,28 @@ export function usePickerWindow({
         setPickingElement(false);
       };
     }
-  }), [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin, runPickerStart]);
+  }, [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin]);
+
+  /**
+   * Initiates the element picker to select a DOM element for custom positioning (startThePicker).
+   * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
+   * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
+   * new alert (My-Prompt-Manager-b5qn).
+   * The start is this page's request for a site's permission (runPermissionRequest) until it has ended:
+   * it starts nothing while another control asks Chrome, and the others ask nothing while it runs
+   * (My-Prompt-Manager-nzbl).
+   */
+  const startElementPicker = useCallback(async (): Promise<void> => {
+    if (permissionRequestUnderWay()) {
+      return;
+    }
+    await runPickerStart(() => runPermissionRequest(startThePicker));
+  }, [runPickerStart, startThePicker]);
 
   return {
     pickerWindowState,
     pickerState: {
+      startingPicker,
       pickingElement: startingPicker || pickingElement,
       pickerError,
       customSelector,

@@ -284,3 +284,135 @@ describe('usePickerWindow: the element picked', () => {
     expect(result.current.pickerState).toMatchObject({ customSelector: '#prompt', pickedHostname: 'www.example.org' });
   });
 });
+
+// My-Prompt-Manager-nzbl: Add Site and Cancel wait while Pick Element starts, not while it picks on the
+// page, however long that takes: the form tells the start from the pick
+describe('usePickerWindow: the start of the Element picker, told from the pick', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(false as never);
+  });
+
+  it('starting from the press until the picker has started; then picking alone, until the page sends the element', async () => {
+    let answer: (granted: boolean) => void = () => undefined;
+    vi.mocked(chrome.permissions.request).mockImplementation((() => new Promise<boolean>((resolve) => { answer = resolve; })) as never);
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    expect(result.current.pickerState).toMatchObject({ startingPicker: false, pickingElement: false });
+
+    let start: Promise<void> = Promise.resolve();
+    act(() => { start = result.current.startElementPicker(); });
+    expect(result.current.pickerState).toMatchObject({ startingPicker: true, pickingElement: true });
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    expect(result.current.pickerState).toMatchObject({ startingPicker: true, pickingElement: true });
+
+    await act(async () => {
+      answer(true);
+      await start;
+    });
+    expect(result.current.pickerState).toMatchObject({ startingPicker: false, pickingElement: true });
+  });
+});
+
+// My-Prompt-Manager-nzbl, item 5: Escape on the page cancels the pick there, and the service worker
+// answered the page alone: the side panel's Pick Element stayed on "Picking..." with its spinner turning,
+// until Cancel, which took the fields typed with it. The service worker tells every extension page
+// (ELEMENT_PICKER_CANCELLED, with the tab), and the page that started the pick on that tab picks no more
+describe('usePickerWindow: a pick cancelled on the page', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+    vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  /** Sends the hook's listener what the service worker sends every extension page */
+  const fromTheServiceWorker = (message: { type: string; data?: unknown }) => {
+    const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
+      | ((message: { type: string; data?: unknown }) => void)
+      | undefined;
+    expect(listener, 'the hook listens to the service worker').toBeDefined();
+    act(() => { listener?.(message); });
+  };
+
+  /** The hook, its picker started on the tab of id 1 (the side panel's active tab, or the picker window's original tab) */
+  const pickingOnTab1 = async (interfaceMode: 'popup' | 'sidepanel' = 'sidepanel') => {
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
+    const hook = renderHook(() => usePickerWindow({ interfaceMode, siteConfigs: {}, customSites: [] }));
+    await act(async () => { await hook.result.current.startElementPicker(); });
+    expect(hook.result.current.pickerState.pickingElement).toBe(true);
+    return hook;
+  };
+
+  it('on the tab it picks on: it picks no more, Pick Element free again, with no error; the element picked before stays', async () => {
+    const { result } = await pickingOnTab1();
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com' } });
+    await act(async () => { await result.current.startElementPicker(); });
+    expect(result.current.pickerState.pickingElement).toBe(true);
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+
+    expect(result.current.pickerState).toMatchObject({
+      pickingElement: false,
+      startingPicker: false,
+      pickerError: null,
+      customSelector: '#notes',
+      pickedHostname: 'chat.example.com'
+    });
+  });
+
+  it('in the picker window, on its original tab: it picks no more', async () => {
+    window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=1');
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ id: 1, url: 'https://chat.example.com/' } as never);
+    const { result } = await pickingOnTab1('popup');
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+
+    expect(result.current.pickerState.pickingElement).toBe(false);
+  });
+
+  it.each([
+    ['on another tab', { tabId: 2 }],
+    ['naming no tab', undefined],
+    ['naming a tab that is no number', { tabId: '1' }]
+  ])('a cancel %s changes nothing: it goes on picking', async (_case, data) => {
+    const { result } = await pickingOnTab1();
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data });
+
+    expect(result.current.pickerState.pickingElement).toBe(true);
+  });
+
+  it('a cancel with no pick under way changes nothing, and a pick started since is not cancelled by it', async () => {
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+    expect(result.current.pickerState.pickingElement).toBe(false);
+
+    await act(async () => { await result.current.startElementPicker(); });
+    expect(result.current.pickerState.pickingElement).toBe(true);
+  });
+
+  it('a pick cancelled once its picker is active, before the start has its answer: picking no more once it has', async () => {
+    let started: (response: { success: boolean; tabId: number }) => void = () => undefined;
+    vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => new Promise((resolve) => { started = resolve; })) as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    let start: Promise<void> = Promise.resolve();
+    act(() => { start = result.current.startElementPicker(); });
+    await waitFor(() => { expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } }); });
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+    await act(async () => {
+      started({ success: true, tabId: 1 });
+      await start;
+    });
+
+    expect(result.current.pickerState).toMatchObject({ pickingElement: false, startingPicker: false, pickerError: null });
+  });
+});

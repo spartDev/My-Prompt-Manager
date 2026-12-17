@@ -14,7 +14,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 - **In the action popup**: sends `OPEN_PICKER_WINDOW` and closes itself. The service worker opens `src/popup.html` in a window of type `popup` (400 x 600, at 100, 100), with the URL parameters `picker=true`, `originalTabId`, `originalUrl` and `originalHostname`. The window opens on Settings (`src/App.tsx`, which skips the launch screen there). It does not start the picker: the user opens the form again and clicks Pick Element, and the window then sends `START_ELEMENT_PICKER` for `originalTabId`.
 - **From "Place the icon"** (`src/hooks/useIconPlacementRepairs.ts`): sends `START_ELEMENT_PICKER` with the Platform's tab and a `repairHostname`, then closes the action popup.
 
-"Add a custom site", in the "AI sites" group of `src/components/settings/SiteIntegrationSection.tsx`, is disabled on a site already integrated, except in the picker window. There, Manual Configuration opens `src/components/settings/AddCustomSiteForm.tsx` with the original tab's URL and a name filled in. The form's Custom Positioning card holds the Pick Element button, and a site saved with a selector gets the positioning mode `custom`.
+"Add a custom site", in the "AI sites" group of `src/components/settings/SiteIntegrationSection.tsx`, is disabled on a site already integrated, except in the picker window. There, Manual Configuration opens `src/components/settings/AddCustomSiteForm.tsx` with the original tab's URL and a name filled in, once, as the form opens: an address the user empties stays empty (My-Prompt-Manager-nzbl). The form's Custom Positioning card holds the Pick Element button, and a site saved with a selector gets the positioning mode `custom`.
 
 ## Key components
 
@@ -33,7 +33,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 
 ### Settings (`src/hooks/usePickerWindow.ts`)
 
-Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint, with the hostname of the page picked on (`pickedHostname`). The picker runs on the active tab, or the picker window's original tab, while the form's address is a field of its own: Add Site refuses a pick whose page's hostname is not the address's, before Chrome is asked, and saves nothing (My-Prompt-Manager-79c8, Loading State in [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)).
+Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint, with the hostname of the page picked on (`pickedHostname`), and for `ELEMENT_PICKER_CANCELLED`: a pick cancelled on the page of the tab it started on ends "Picking...", Pick Element free again with no error, the element picked before kept; a cancel from another tab changes nothing (My-Prompt-Manager-nzbl). The picker runs on the active tab, or the picker window's original tab, while the form's address is a field of its own: Add Site refuses a pick whose page's hostname is not the address's, before Chrome is asked, and saves nothing (My-Prompt-Manager-79c8, Loading State in [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)).
 
 ## Message flow
 
@@ -49,7 +49,9 @@ Pick Element in the form
 → the form fills in its selector
 ```
 
-Escape and `pagehide` send `PICKER_CANCELLED`; the service worker ends a picker with `DEACTIVATE_ELEMENT_PICKER`.
+Escape and `pagehide` send `PICKER_CANCELLED`; the service worker ends a picker with `DEACTIVATE_ELEMENT_PICKER`. A cancel that ends something in its tab, the tab's picker session or a start still in flight there, is sent on to every extension page as `ELEMENT_PICKER_CANCELLED { tabId }` (`handlePickerCancelled`), for a form's pick and a "Place the icon" repair alike, so a side panel or a picker window still on "Picking..." for that tab stops. It is sent as `ELEMENT_PICKER_RESULT` is (`tellExtensionPages`): not waited for, no error when no extension page is open to receive it, any other failure logged as a warning. The cancel of a stale attempt, which ends nothing, sends nothing (My-Prompt-Manager-nzbl).
+
+A start such a cancel stops answers success, not "The element picker was stopped": the user ended the pick on the page, Escape pressed before the start had its answer or the page left, and `ELEMENT_PICKER_CANCELLED` already tells the page that asked, so the form shows no failure for the user's own stop, and "Place the icon" no "Could not open the element picker". A start stopped as the picker window closes (`STOP_ELEMENT_PICKER`) still answers "The element picker was stopped".
 
 ## Testing by hand
 
@@ -59,4 +61,4 @@ Escape and `pagehide` send `PICKER_CANCELLED`; the service worker ends a picker 
 4. In Custom Positioning, click Pick Element. In the action popup, a window opens and the popup closes: open the form again in that window and click Pick Element there.
 5. Click an element of the page: the selector shows in the form, and the window stays open.
 
-Automated: `src/content/modules/__tests__/element-picker.test.ts`, `src/background/__tests__/background.placement.test.ts`, and `tests/e2e/content/element-picker.spec.ts` on the built extension.
+Automated: `src/content/modules/__tests__/element-picker.test.ts`, `src/background/__tests__/background.placement.test.ts` (the `ELEMENT_PICKER_CANCELLED` a cancel sends, or not, in "a pick cancelled on its page, told to the extension pages"; with no extension page open, neither it nor `ELEMENT_PICKER_RESULT`, in "the element picked, sent to the extension pages", leaves a rejection unhandled), and on the built extension `tests/e2e/content/element-picker.spec.ts` and `tests/e2e/theme/custom-site-pick-cancelled.spec.ts` (Escape on the page ends "Picking..." in a side panel 320 px wide and in the picker window, light and dark, the fields typed kept).

@@ -540,6 +540,10 @@ test.describe('Site integration Settings on the tokens', () => {
       await expect(basics.locator('..')).toHaveCSS('border-top-color', colors.border);
 
       const url = section.getByLabel('Website URL *');
+      // The keyboard the tile had, in the accent (My-Prompt-Manager-nzbl); at rest, the input outline
+      await expect(url).toBeFocused();
+      await expect(url).toHaveCSS('border-top-color', colors.accent);
+      await url.blur();
       await expect(url).toHaveCSS('background-color', colors.subtle);
       await expect(url).toHaveCSS('border-top-color', colors.input);
       await expect(url).toHaveCSS('color', colors.primary);
@@ -600,10 +604,12 @@ test.describe('Site integration Settings on the tokens', () => {
 
         await section.getByRole('button', { name: 'Add Site', exact: true }).click();
 
-        // The field's block: its label, the field and the error under it
-        await expect(url.locator('..')).toMatchAriaSnapshot(`
-          - textbox "Website URL *" [invalid]: https//chat.example.com
-          - alert: Please enter a valid URL
+        // The field marked invalid, and the error beside Add Site, in view with it (My-Prompt-Manager-nzbl)
+        await expect(url).toMatchAriaSnapshot('- textbox "Website URL *" [invalid]: https//chat.example.com');
+        await expect(section.getByRole('button', { name: 'Add Site', exact: true }).locator('..')).toMatchAriaSnapshot(`
+          - alert:
+            - paragraph: Please enter a valid URL
+          - button "Add Site"
         `);
         await expect(url).toHaveAttribute('aria-invalid', 'true');
         await expect(url).toHaveAccessibleDescription('Please enter a valid URL');
@@ -1603,6 +1609,10 @@ test.describe('Site integration Settings on the tokens', () => {
       await expect(codeCard).toHaveCSS('background-color', colors.card);
       await expect(codeCard).toHaveCSS('border-top-color', colors.border);
       const code = drawer.getByLabel('Encoded configuration string');
+      // The keyboard the tile had, in the accent (My-Prompt-Manager-nzbl); at rest, the input outline
+      await expect(code).toBeFocused();
+      await expect(code).toHaveCSS('border-top-color', colors.accent);
+      await code.blur();
       await expect(code).toHaveCSS('background-color', colors.subtle);
       await expect(code).toHaveCSS('border-top-color', colors.input);
       await expect(code).toHaveCSS('color', colors.primary);
