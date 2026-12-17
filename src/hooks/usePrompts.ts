@@ -23,29 +23,28 @@ export const usePrompts = (): UsePromptsReturn => {
   // and resolves to the newer read's outcome (useNewestRead, My-Prompt-Manager-7v5k). Nor does a read that
   // ends after a write shown since it started: it may have read the Prompts before that write, and its Prompts
   // would put back on screen what the write replaced, for the next edit to write back over it. The Prompts are
-  // read again instead, and that read lands (Copilot 4957046348 on PR #887)
-  const refreshPrompts = useCallback(async (): Promise<boolean> => {
+  // read again instead, as part of the same read, and that read lands (Copilot 4957046348 on PR #887): a read
+  // it overtook resolves only once that read again has ended, to its outcome (Copilot 4957573535, CodeRabbit
+  // 4957585971 on PR #887)
+  const refreshPrompts = useCallback((): Promise<boolean> => {
     setLoading(true);
     setError(null);
-    for (;;) {
-      const writesBefore = writesShown.current;
-      const read = { outrunByAWrite: false };
-      const ok = await readNewest(() => StorageManager.getInstance().getPrompts(), (outcome) => {
-        if (outcome.ok && writesShown.current !== writesBefore) {
-          read.outrunByAWrite = true;
-          return;
-        }
+    let writesBefore = writesShown.current;
+    return readNewest(
+      () => {
+        writesBefore = writesShown.current;
+        return StorageManager.getInstance().getPrompts();
+      },
+      (outcome) => {
         if (outcome.ok) {
           setPrompts(outcome.value);
         } else {
           setError(outcome.error as AppError);
         }
         setLoading(false);
-      });
-      if (!read.outrunByAWrite) {
-        return ok;
-      }
-    }
+      },
+      (outcome) => outcome.ok && writesShown.current !== writesBefore
+    );
   }, [readNewest]);
 
   // A failed create, update or delete is not stored as `error`: App treats that as a load

@@ -235,8 +235,11 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
     // The read as the refused editor closes started before a Save of another Prompt, made while it ran, and landed
     // after it: its Prompts, read before that Save, replaced the Library's, so the card showed the title the Save had
-    // replaced, and the next edit, opened from it, wrote that title back over the Save (Copilot 4957046348 on PR #887)
-    it('the read as the refused editor closes, held while another Prompt is edited and saved: released, it puts nothing back over that Save', async () => {
+    // replaced, and the next edit, opened from it, wrote that title back over the Save (Copilot 4957046348 on PR #887).
+    // Long, not stuck: it waits on the editor's own timers, three Saves each showing "Saved" (MOTION.savedPause, 620ms)
+    // before the sheet leaves (MOTION.sheetOut, 340ms), and three more sheets leaving, about 4s of its 4.8s on a quiet
+    // machine; it crossed the 5s default on Node 22 with coverage in CI
+    it('the read as the refused editor closes, held while another Prompt is edited and saved: released, it puts nothing back over that Save', { timeout: 15_000 }, async () => {
       const memo = prompt('memo', 'Meeting memo', 'Take notes.');
       const user = await splitByAnEarlierDeletion([weekly, standup, old, review, memo]);
       await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
@@ -442,6 +445,29 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
         { title: standup.title, content: standup.content, category: 'Work' },
         { title: review.title, content: review.content, category: 'Work' }
       ]);
+    });
+
+    // The second card's editor follows nothing, and storage still refuses Standup notes' new id after the Undo: the id
+    // names Weekly report in every read, and Save wrote the second card's title and text, in the Uncategorized its chip
+    // still showed, over Weekly report, out of the Work the Undo brought back (Copilot 4957573483 on PR #887)
+    it('on the second card, storage still refusing the new id: Save refused, Weekly report Verbatim, in Work', async () => {
+      const { user } = await deleteWorkThenEdit('Standup notes');
+
+      await undoFromTheEditor(user);
+
+      expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'review']);
+      const editor = within(screen.getByTestId('editor-sheet'));
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Standup');
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+      await waitFor(() => { expect(screen.queryByRole('alert') ?? screen.queryByText('Prompt saved')).not.toBeNull(); });
+
+      expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
+        { title: weekly.title, content: weekly.content, category: 'Work' },
+        { title: standup.title, content: standup.content, category: 'Work' },
+        { title: review.title, content: review.content, category: 'Work' }
+      ]);
+      expect(editor.getByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
     });
 
     // What Edit noted of the id is what Save and Delete pass on: a read that lands while the editor is open, here the

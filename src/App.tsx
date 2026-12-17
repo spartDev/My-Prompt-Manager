@@ -435,6 +435,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     try {
       if (editor?.mode === 'edit') {
+        // A Prompt that bore its id after another card's, as Edit opened it: no read names it by that id, which
+        // names the first in every read, so its Save would write over the first, while storage still refuses the
+        // later one an id of its own (Copilot 4957573483 on PR #887, My-Prompt-Manager-idcm), or be refused once a
+        // read gave it one. Refused here either way, as one whose id names another Prompt
+        if (!editor.namedByItsId) {
+          throw new PromptChangedError(editor.prompt.id);
+        }
         await updatePrompt(editor.prompt.id, data, editor.asRead);
         Logger.info('Prompt updated successfully', {
           component: 'App',

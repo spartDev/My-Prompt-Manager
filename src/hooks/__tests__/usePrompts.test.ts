@@ -699,5 +699,43 @@ describe('usePrompts', () => {
       await expect(newerOutcome).resolves.toBe(true);
       await expect(hungOutcome).resolves.toBe(true);
     });
+
+    // The newer read ends after a write shown while it ran (a pin here), so it reads again: the older refresh resolved
+    // to the read the write overtook, true, before that read again ended, here failing, and a refused deletion waiting
+    // on it said the Library was updated (Copilot 4957573535 and CodeRabbit 4957585971 on PR #887)
+    it('overtaken by a newer read that a write shown meanwhile sends to read again: it resolves once that read again has ended, to its outcome', async () => {
+      const { result } = await loaded();
+      const older = holdTheNextRead();
+      let olderOutcome: Promise<boolean> = Promise.resolve(true);
+      act(() => { olderOutcome = result.current.refreshPrompts(); });
+      const newer = holdTheNextRead();
+      let newerOutcome: Promise<boolean> = Promise.resolve(true);
+      act(() => { newerOutcome = result.current.refreshPrompts(); });
+      await act(async () => { await result.current.togglePin('1'); });
+      const readAgain = holdTheNextRead();
+      let olderResolved = false;
+      void olderOutcome.then(() => { olderResolved = true; });
+
+      await act(async () => {
+        older.succeed(readEarlier);
+        newer.succeed(mockPrompts);
+        await new Promise(resolve => { setTimeout(resolve, 0); });
+      });
+
+      // The newer read reads again, and that read has not ended
+      expect(getMockStorageManager().getPrompts).toHaveBeenCalledTimes(4);
+      expect(olderResolved).toBe(false);
+      expect(result.current.loading).toBe(true);
+      await act(async () => {
+        readAgain.fail('Storage unavailable');
+        await newerOutcome;
+      });
+      await expect(newerOutcome).resolves.toBe(false);
+      await expect(olderOutcome).resolves.toBe(false);
+      expect(result.current.error?.message).toBe('Storage unavailable');
+      expect(result.current.loading).toBe(false);
+      // Neither read's Prompts landed: the pin stays shown
+      expect(result.current.prompts.find(prompt => prompt.id === '1')?.pinned).toBe(true);
+    });
   });
 });
