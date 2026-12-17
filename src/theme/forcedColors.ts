@@ -44,3 +44,41 @@ export const CHART_BAR_FORCED_COLORS = 'forced-colors:bg-[CanvasText]';
  */
 export const CHART_TRACK_FORCED_COLORS =
   'forced-colors:outline-solid forced-colors:outline-1 forced-colors:outline-offset-1 forced-colors:outline-[CanvasText]';
+
+/**
+ * The edge of a shape of Analytics drawn by its fill alone, in forced colors (My-Prompt-Manager-ubgi): the
+ * hero, Prompts used, and the empty Analytics' hero (bg-inverse), the chart tooltip (bg-inverse), a ranked
+ * row's rank round past the first (bg-subtle) and the loading placeholder (bg-muted). Forced colors force
+ * its fill to Canvas and drop its shadow, so it drew no shape: the heroes had no edge where every other
+ * card keeps its border, the tooltip lay as bare text over the chart, the placeholder drew nothing while
+ * Analytics loads. It draws a 1px edge in CanvasText inside its box, where a card's border is, which takes
+ * no room, so nothing moves
+ */
+export const FILL_EDGE_FORCED_COLORS =
+  'forced-colors:outline-solid forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[CanvasText]';
+
+/**
+ * The first ranked row's rank round in forced colors (My-Prompt-Manager-ubgi): outside them its fill,
+ * bg-accent-selected, tells it apart from the other rounds' bg-subtle, and forced colors force both to
+ * Canvas. Its edge is 2px wide where theirs is 1px (FILL_EDGE_FORCED_COLORS), inside its box
+ */
+export const TOP_RANK_FORCED_COLORS =
+  'forced-colors:outline-solid forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[CanvasText]';
+
+/**
+ * The band behind a hovered column of Daily use or Time of day in forced colors (My-Prompt-Manager-ubgi),
+ * whose fill, bg-muted, forced to Canvas there, drew nothing: a 1px edge in CanvasText 1px outside its
+ * box, as a ranked row's track draws (CHART_TRACK_FORCED_COLORS). Outside the box, the pill it holds,
+ * whose foot is on the band's bottom and whose sides can reach the band's, stays apart from the edge
+ */
+export const CHART_BAND_FORCED_COLORS = CHART_TRACK_FORCED_COLORS;
+
+/**
+ * The bar of a ghost tile in the empty Analytics, in forced colors (My-Prompt-Manager-ubgi): outside them a
+ * fill, the color of a strong border, which forced colors force to Canvas, so it drew nothing. It is drawn
+ * as every other ghost of the empty Analytics is, the ghost weekday bars and the tiles themselves: a dashed
+ * edge 1.5px wide as theirs, in CanvasText, inside its box (the bar's size is set, so the edge takes no
+ * room). Not a fill: one in CanvasText would read as a bar of data, as the bars of Analytics are drawn there
+ */
+export const GHOST_BAR_FORCED_COLORS =
+  'forced-colors:border-[1.5px] forced-colors:border-dashed forced-colors:border-[CanvasText]';

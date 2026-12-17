@@ -1,6 +1,12 @@
 import type { FC } from 'react';
 
-import { CATEGORY_COLOR_FORCED_COLORS, CHART_BAR_FORCED_COLORS, CHART_TRACK_FORCED_COLORS } from '../../theme/forcedColors';
+import {
+  CATEGORY_COLOR_FORCED_COLORS,
+  CHART_BAR_FORCED_COLORS,
+  CHART_TRACK_FORCED_COLORS,
+  FILL_EDGE_FORCED_COLORS,
+  TOP_RANK_FORCED_COLORS
+} from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 /** The columns of a ranked row: the rank round, the label over its bar, the count */
@@ -22,7 +28,8 @@ export interface RankRowContentProps {
 /**
  * What a ranked row of Analytics shows (Atelier 1C): the rank in a round, the label over a bar that
  * fills from the left with a spring, the count at the right. The round, the bar and the count are
- * hidden from assistive technology: the row that holds them names itself.
+ * hidden from assistive technology: the row that holds them names itself. In forced colors every round
+ * keeps an edge, the first's twice as wide, as its fill tells it apart outside them.
  */
 export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, top, dotColor, meta }) => {
   const title = (
@@ -36,7 +43,8 @@ export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, t
     <>
       <span
         aria-hidden="true"
-        className={`w-7 h-7 grid place-items-center rounded-full text-xs font-extrabold text-accent ${index === 0 ? 'bg-accent-selected' : 'bg-subtle'}`}
+        data-testid="rank-round"
+        className={`w-7 h-7 grid place-items-center rounded-full text-xs font-extrabold text-accent ${index === 0 ? `bg-accent-selected ${TOP_RANK_FORCED_COLORS}` : `bg-subtle ${FILL_EDGE_FORCED_COLORS}`}`}
       >
         {index + 1}
       </span>
