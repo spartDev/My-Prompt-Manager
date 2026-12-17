@@ -20,6 +20,12 @@ export interface PickerState {
   pickerError: string | null;
   customSelector: string;
   elementFingerprint: ElementFingerprint | null;
+  /**
+   * The hostname of the page the element was picked on, as the picker's script there reads it; null
+   * with no pick, or a pick that names no page. Add Site refuses a pick whose page is not the address's
+   * site (My-Prompt-Manager-79c8)
+   */
+  pickedHostname: string | null;
 }
 
 export interface UsePickerWindowOptions {
@@ -112,6 +118,7 @@ export function usePickerWindow({
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [customSelector, setCustomSelector] = useState('');
   const [elementFingerprint, setElementFingerprint] = useState<ElementFingerprint | null>(null);
+  const [pickedHostname, setPickedHostname] = useState<string | null>(null);
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
 
@@ -153,6 +160,7 @@ export function usePickerWindow({
         if (data?.selector) {
           setCustomSelector(data.selector);
           setElementFingerprint(data.fingerprint || null);
+          setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
           setPickingElement(false);
 
           Logger.debug('Element picker result received', {
@@ -202,6 +210,7 @@ export function usePickerWindow({
   const resetPickerState = useCallback(() => {
     setCustomSelector('');
     setElementFingerprint(null);
+    setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
   }, []);
@@ -327,6 +336,7 @@ export function usePickerWindow({
       pickerError,
       customSelector,
       elementFingerprint,
+      pickedHostname,
     },
     currentTabState: {
       currentTabUrl,
