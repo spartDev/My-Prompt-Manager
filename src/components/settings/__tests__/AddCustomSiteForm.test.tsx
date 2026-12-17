@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { useBusyButton } from '../../../hooks/useBusyButton';
+import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
 
 const defaultPickerState = {
+  startingPicker: false,
   pickingElement: false,
   pickerError: null as string | null,
   customSelector: '',
@@ -1076,14 +1078,17 @@ describe('AddCustomSiteForm', () => {
     });
 
     // The address said first: a site already added is refused whatever was picked
-    it('says a site already added first, under the address', () => {
+    it('says a site already added first, beside Add Site, the address marked', () => {
       const existing: CustomSite = { hostname: 'www.example.org', displayName: 'Example', enabled: true, dateAdded: 0 };
       renderForm({ customSites: [existing], pickerState: pickedOn('chat.example.com') });
       fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'http://www.example.org' } });
 
       fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
 
-      expect(screen.getByRole('alert')).toHaveTextContent('This site is already added');
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('This site is already added');
+      expect(alert.nextElementSibling).toBe(screen.getByRole('button', { name: 'Add Site' }));
+      expect(screen.getByLabelText('Website URL *')).toHaveAttribute('aria-invalid', 'true');
     });
 
     it.each([
@@ -1373,18 +1378,39 @@ describe('AddCustomSiteForm', () => {
       scroll.mockRestore();
     });
 
-    it('a refusal before Chrome is asked shows under the address, as before, and scrolls nothing', () => {
+    // My-Prompt-Manager-nzbl: a refusal made before Chrome is asked still showed under the address, so in
+    // the popup it could be out of view as Chrome's was (My-Prompt-Manager-rifi), the keyboard on Add Site
+    // at the bottom of the form. It shows beside Add Site too, at once, and marks the address it refuses
+    it.each([
+      ['no address', '', 'Please enter a URL'],
+      ['an address the form refuses', 'https//chat.example.com', 'Please enter a valid URL'],
+      ['a site already added', 'https://mysite.com', 'This site is already added'],
+    ])('a refusal before Chrome is asked, %s: shown at once beside Add Site, just before it, describing it and the address, which it marks; scrolled into view with Add Site, which keeps the keyboard', (_case, address, message) => {
       const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
-      renderForm();
-      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https//chat.example.com' } });
+      renderForm({ customSites: [{ hostname: 'mysite.com', displayName: 'My Site', enabled: true, dateAdded: 0 }] });
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: address } });
       const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
 
       fireEvent.click(addSite);
 
       const alert = screen.getByRole('alert');
-      expect(alert.previousElementSibling).toBe(screen.getByLabelText('Website URL *'));
-      expect(addSite).not.toHaveAttribute('aria-describedby');
-      expect(scroll).not.toHaveBeenCalled();
+      expect(alert).toHaveTextContent(message);
+      expect(alert).toHaveClass('bg-danger-subtle', 'border-danger');
+      expect(alert.nextElementSibling).toBe(addSite);
+      expect(addSite).toHaveAttribute('aria-describedby', alert.id);
+      expect(addSite).toHaveAccessibleDescription(message);
+      expect(addSite).toHaveFocus();
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).not.toHaveAttribute('aria-disabled');
+      expect(url).toHaveAttribute('aria-invalid', 'true');
+      expect(url).toHaveAttribute('aria-describedby', alert.id);
+      expect(url).toHaveClass('border-error');
+      const scrolled = scroll.mock.contexts.filter((element): element is HTMLElement => element instanceof HTMLElement && element.contains(alert) && element.contains(addSite));
+      expect(scrolled).toHaveLength(1);
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
       scroll.mockRestore();
     });
 
@@ -1438,6 +1464,81 @@ describe('AddCustomSiteForm', () => {
       expect(first).not.toBeInTheDocument();
       expect(screen.getAllByRole('alert')).toHaveLength(1);
       expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
+    });
+  });
+
+  // My-Prompt-Manager-nzbl: while Pick Element's start waited for Chrome, Add Site and Cancel stayed
+  // live, so Add Site could start a second permission request
+  describe('While Pick Element starts', () => {
+    it('Add Site and Cancel wait: aria-disabled and never disabled, the busy cursor, no spinner and no hover change; a press or Enter does nothing', async () => {
+      const user = userEvent.setup();
+      const { props } = renderForm({ pickerState: { ...defaultPickerState, startingPicker: true, pickingElement: true } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+
+      for (const waiting of [addSite, cancel]) {
+        expect(waiting).toHaveAttribute('aria-disabled', 'true');
+        expect(waiting).toBeEnabled();
+        expect(waiting).toHaveClass('cursor-wait');
+        // One class each: not.toHaveClass(a, b) fails only when both are there
+        expect(waiting).not.toHaveClass('hover:bg-accent-hover');
+        expect(waiting).not.toHaveClass('hover:text-primary');
+        expect(waiting.querySelector('.animate-spin')).toBeNull();
+        await user.click(waiting);
+        act(() => { waiting.focus(); });
+        await user.keyboard('{Enter}');
+        expect(waiting).toHaveFocus();
+      }
+
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).toHaveClass('bg-accent');
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(props.onCancel).not.toHaveBeenCalled();
+    });
+
+    // Copilot on PR #892: never disabled, a waiting button keeps the keyboard, so the repeats of an Enter
+    // held through the wait would press it once the wait ends: Cancel would close the form, the fields
+    // typed with it
+    it.each([
+      ['Cancel, while Pick Element starts', 'Cancel', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Add Site, while Pick Element starts', 'Add Site', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Pick Element, while it picks', 'Picking...', { pickingElement: true }, { pickingElement: false }]
+    ] as const)('an Enter held on %s presses nothing once the wait ends; a fresh Enter does', async (_case, name, during, after) => {
+      const user = userEvent.setup();
+      const { props, rerender } = renderForm({ pickerState: { ...defaultPickerState, ...during } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const waiting = screen.getByRole('button', { name });
+      const pressed = () => ({
+        Cancel: props.onCancel,
+        'Add Site': chrome.permissions.request,
+        'Picking...': props.onStartElementPicker
+      })[name];
+      act(() => { waiting.focus(); });
+      await user.keyboard('{Enter>}');
+
+      rerender(<FormWithItsBusyState {...props} pickerState={{ ...defaultPickerState, ...after }} />);
+      expect(waiting).not.toHaveAttribute('aria-disabled');
+      let repeat: KeyboardEvent | undefined;
+      act(() => { repeat = enterRepeatOn(waiting); });
+      await user.keyboard('{/Enter}');
+
+      expect(pressed()).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://newsite.com');
+      expect(repeat?.defaultPrevented).toBe(true);
+
+      await user.keyboard('{Enter}');
+      await waitFor(() => { expect(pressed()).toHaveBeenCalledTimes(1); });
+    });
+
+    it('started, it picks on the page: Add Site and Cancel are free, however long the pick takes', () => {
+      renderForm({ pickerState: { ...defaultPickerState, startingPicker: false, pickingElement: true } });
+
+      for (const name of ['Add Site', 'Cancel']) {
+        expect(screen.getByRole('button', { name })).not.toHaveAttribute('aria-disabled');
+      }
+      expect(screen.getByRole('button', { name: 'Picking...' })).toHaveAttribute('aria-disabled', 'true');
     });
   });
 
@@ -1572,6 +1673,69 @@ describe('AddCustomSiteForm', () => {
 
       expect(url).toHaveValue('chat.example.com');
       expect(screen.getByLabelText('Display Name')).toHaveValue('');
+    });
+
+    // My-Prompt-Manager-nzbl: the auto-fill ran whenever the address was empty, so an address emptied
+    // to type another filled itself again at once with the current tab's, and the name with it
+    it('an address the user empties stays empty, and the name they typed stays theirs: the auto-fill runs only as the form opens', async () => {
+      const user = userEvent.setup();
+      renderForm({ currentTabState: { currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site', isCurrentSiteIntegrated: false } });
+      const url = screen.getByLabelText('Website URL *');
+      const name = screen.getByLabelText('Display Name');
+      expect(url).toHaveValue('https://somesite.com/path');
+      await user.clear(name);
+      await user.type(name, 'Mine');
+
+      await user.clear(url);
+
+      expect(url).toHaveValue('');
+      expect(name).toHaveValue('Mine');
+      await user.type(url, 'other.example.com');
+      expect(url).toHaveValue('other.example.com');
+    });
+
+    it('the current tab read once the user has typed an address: the address and the name stay as typed', () => {
+      const { rerender, props } = renderForm();
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'other.example.com' } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: '' } });
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('');
+    });
+
+    it('the current tab read after the form opened, the address untouched: the form fills it then, once', () => {
+      const { rerender, props } = renderForm();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site', isCurrentSiteIntegrated: false }}
+        />
+      );
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://somesite.com/path');
+
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: '' } });
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+    });
+
+    it('in the picker window, an address the user empties stays empty too', async () => {
+      const user = userEvent.setup();
+      renderForm({ pickerWindowState: { isPickerWindow: true, originalUrl: 'https://example.com/page', originalHostname: 'example.com' } });
+      const url = screen.getByLabelText('Website URL *');
+      expect(url).toHaveValue('https://example.com/page');
+
+      await user.clear(url);
+
+      expect(url).toHaveValue('');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('Example');
     });
   });
 

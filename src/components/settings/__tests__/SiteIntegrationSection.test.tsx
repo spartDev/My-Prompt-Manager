@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import type { Mock } from 'vitest';
@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
+import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import type { CustomSite } from '../../../types';
 import SiteIntegrationSection from '../SiteIntegrationSection';
@@ -702,6 +703,31 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
     expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
     expect(row).not.toHaveAttribute('aria-disabled');
     await user.click(row);
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+
+  // Copilot on PR #892: the repeats of an Enter held on the row through the wait would open the way to
+  // add a site once Chrome answers, the form and its fields gone with it
+  it('an Enter held on the row while it waits presses nothing once Chrome answers; a fresh Enter opens the chooser', async () => {
+    const answer = holdThePermission();
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const row = getAddButton();
+    const { user, addSite } = await addASiteWithEnter('a.example.com');
+    await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+    act(() => { row.focus(); });
+    await user.keyboard('{Enter>}');
+
+    await act(async () => { answer(false); await new Promise((resolve) => { setTimeout(resolve, 350); }); });
+    expect(row).not.toHaveAttribute('aria-disabled');
+    let repeat: KeyboardEvent | undefined;
+    act(() => { repeat = enterRepeatOn(row); });
+    await user.keyboard('{/Enter}');
+
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('a.example.com');
+    expect(repeat?.defaultPrevented).toBe(true);
+
+    await user.keyboard('{Enter}');
     expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
   });
 });
@@ -1475,5 +1501,410 @@ describe('SiteIntegrationSection - the keyboard once a custom site is removed fr
     expect(screen.queryByRole('menu', { name: 'Alpha actions' })).not.toBeInTheDocument();
     expect(moreActionsFor('Bravo')).toHaveFocus();
     expect(keyboard.onDocument()).toEqual([]);
+  });
+});
+
+// My-Prompt-Manager-nzbl: the form's Cancel, the method chooser's and the import drawer's closed the way
+// to add a site, and the keyboard the closing control had fell to the page. 'Add a custom site', which
+// opened it, takes it back, as a closed dialog gives it back to what opened it
+describe('SiteIntegrationSection - the keyboard once the way to add a site is closed by the user', () => {
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  /** Opens the way to add a site with 'Add a custom site', then the method named, if any */
+  const openTheWay = async (method?: 'Manual Configuration' | 'Import Configuration') => {
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    if (method) {
+      await user.click(screen.getByText(method));
+    }
+    return user;
+  };
+
+  it.each([
+    ['the form\'s Cancel', 'Manual Configuration'],
+    ['the method chooser\'s Cancel', undefined],
+    ['the import drawer\'s Cancel', 'Import Configuration']
+  ] as const)('%s pressed with Enter: Add a custom site takes the keyboard in the commit that closes the way, never the document', async (_case, method) => {
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SiteIntegrationSection {...defaultProps} />));
+    const user = await openTheWay(method);
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    act(() => { cancel.focus(); });
+    keyboard.start();
+
+    await user.keyboard('{Enter}');
+
+    expect(cancel).not.toBeInTheDocument();
+    expect(getAddButton()).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('the import drawer\'s Clear, which closes it too: Add a custom site takes the keyboard, never the document', async () => {
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SiteIntegrationSection {...defaultProps} />));
+    const user = await openTheWay('Import Configuration');
+    await user.type(screen.getByLabelText('Encoded configuration string'), 'not-a-code');
+    const clear = screen.getByRole('button', { name: 'Clear' });
+    act(() => { clear.focus(); });
+    keyboard.start();
+
+    await user.keyboard('{Enter}');
+
+    expect(clear).not.toBeInTheDocument();
+    expect(getAddButton()).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('Cancel clicked: Add a custom site takes the keyboard Cancel had', async () => {
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const user = await openTheWay('Manual Configuration');
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    expect(screen.queryByRole('button', { name: 'Add Site' })).not.toBeInTheDocument();
+    expect(getAddButton()).toHaveFocus();
+  });
+
+  // An Enter held on Cancel goes on repeating once Add a custom site has the keyboard: its repeats would
+  // open the way again
+  it('Enter held on Cancel: its repeats press nothing on Add a custom site, which opens nothing; a fresh Enter opens the method chooser', async () => {
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const user = await openTheWay('Manual Configuration');
+    act(() => { screen.getByRole('button', { name: 'Cancel' }).focus(); });
+
+    await user.keyboard('{Enter>}');
+    const row = getAddButton();
+    await waitFor(() => { expect(row).toHaveFocus(); });
+    // happy-dom makes no click of a dispatched keydown: the unit proof is defaultPrevented
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { row.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+});
+
+// My-Prompt-Manager-nzbl: a tile of the method chooser took the chooser away with the keyboard on it,
+// and the keyboard fell to the document. It goes on to the first field of what the tile opens
+describe('SiteIntegrationSection - the keyboard as a method is chosen', () => {
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  /** Opens the method chooser with 'Add a custom site', and gives the keyboard to the tile of `method` */
+  const toTheTile = async (method: 'Manual Configuration' | 'Import Configuration') => {
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    const tile = screen.getByRole('button', { name: new RegExp(method) });
+    act(() => { tile.focus(); });
+    return { user, tile };
+  };
+
+  it.each([
+    ['Manual Configuration', 'Website URL *'],
+    ['Import Configuration', 'Encoded configuration string']
+  ] as const)('%s pressed with Enter: its first field, %s, takes the keyboard in the commit that shows it, never the document', async (method, field) => {
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SiteIntegrationSection {...defaultProps} />));
+    const { user, tile } = await toTheTile(method);
+    keyboard.start();
+
+    await user.keyboard('{Enter}');
+
+    expect(tile).not.toBeInTheDocument();
+    expect(screen.getByLabelText(field)).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it.each([
+    ['Manual Configuration', 'Website URL *'],
+    ['Import Configuration', 'Encoded configuration string']
+  ] as const)('%s pressed with Space, or clicked: %s takes the keyboard', async (method, field) => {
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const { user } = await toTheTile(method);
+
+    await user.keyboard(' ');
+
+    expect(screen.getByLabelText(field)).toHaveFocus();
+
+    // Closed, then chosen again with the pointer, which gives the tile the keyboard first
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await user.click(getAddButton());
+    await user.click(screen.getByRole('button', { name: new RegExp(method) }));
+    expect(screen.getByLabelText(field)).toHaveFocus();
+  });
+
+  // The Enter that pressed the tile goes on repeating once the field has the keyboard: in the code field,
+  // a textarea, each repeat would type a new line
+  it.each([
+    ['Manual Configuration', 'Website URL *'],
+    ['Import Configuration', 'Encoded configuration string']
+  ] as const)('Enter held on %s: its repeats type nothing in %s', async (method, field) => {
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const { user } = await toTheTile(method);
+
+    await user.keyboard('{Enter>}');
+    const landing = screen.getByLabelText(field);
+    await waitFor(() => { expect(landing).toHaveFocus(); });
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { landing.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+  });
+
+  it('a tile pressed while the keyboard is elsewhere moves nothing', async () => {
+    render(<SiteIntegrationSection {...defaultProps} customSites={[{ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 0 }]} />);
+    const { tile } = await toTheTile('Manual Configuration');
+    const elsewhere = screen.getByRole('switch', { name: 'Wiki' });
+    act(() => { elsewhere.focus(); });
+
+    fireEvent.click(tile);
+
+    expect(screen.getByLabelText('Website URL *')).toBeInTheDocument();
+    expect(elsewhere).toHaveFocus();
+  });
+});
+
+/**
+ * Settings whose Custom sites' switches save at once: a site turned on is saved as on, as SettingsView
+ * resolves it, so its switch then asks Chrome for its open tabs' origins
+ */
+const SettingsWithSwitches = ({ initial }: { initial: CustomSite[] }) => {
+  const [sites, setSites] = useState<CustomSite[]>(initial);
+  return (
+    <SiteIntegrationSection
+      {...defaultProps}
+      interfaceMode="sidepanel"
+      customSites={sites}
+      onCustomSiteToggle={async (hostname, enabled) => {
+        await Promise.resolve();
+        setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
+        return enabled;
+      }}
+    />
+  );
+};
+
+// My-Prompt-Manager-nzbl: four controls ask Chrome for a site's permission (Add Site, Pick Element's
+// start, Import Configuration or Replace & Import, a Custom site's switch turned on), and each waited
+// only for its own request or Add Site's, so a second request started while the first was pending:
+// Settings left and opened again, Add Site pressed while Pick Element's start or a switch waited, Pick
+// Element pressed while a switch waited, a switch turned on while Add Site or Pick Element's start waited
+describe('SiteIntegrationSection - one request to Chrome at a time', () => {
+  /** Off, open in a tab over http whose origin Chrome has not granted: turned on, its switch asks Chrome */
+  const ollama: CustomSite = { hostname: 'ollama.lan', displayName: 'Ollama', enabled: false, dateAdded: 1 };
+  /** On: its switch turns it off, which asks Chrome nothing */
+  const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 2 };
+
+  beforeEach(() => {
+    // The active tab, chat.example.com, is the page Pick Element picks on and the address the form fills in
+    (chrome.tabs.query as unknown as Mock).mockImplementation((query: chrome.tabs.QueryInfo) => Promise.resolve(
+      query.active
+        ? [{ id: 1, url: 'https://chat.example.com/', title: 'Chat' }]
+        : query.url === '*://ollama.lan/*' ? [{ id: 10, url: 'http://ollama.lan/chat' }] : []
+    ));
+    (chrome.permissions.contains as unknown as Mock).mockResolvedValue(false);
+    (chrome.runtime.sendMessage as unknown as Mock).mockResolvedValue({ success: true, tabId: 1 });
+  });
+
+  /** Opens the form with 'Add a custom site' and Manual Configuration, the current tab's address filled in */
+  const openTheForm = async () => {
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    await waitFor(() => { expect(screen.getByLabelText('Website URL *')).toHaveValue('https://chat.example.com/'); });
+    return user;
+  };
+
+  /** A control that waits for another's request: aria-disabled and never disabled, the busy cursor, no spinner */
+  const expectWaiting = (control: HTMLElement) => {
+    expect(control).toHaveAttribute('aria-disabled', 'true');
+    expect(control).toBeEnabled();
+    // The busy cursor, set while it waits or by its aria-disabled (the switch's)
+    expect(control.className).toMatch(/(^|\s)(aria-disabled:)?cursor-wait(\s|$)/);
+    expect(control.querySelector('.animate-spin')).toBeNull();
+  };
+
+  /**
+   * Presses `control` with the pointer, then with Enter from the keyboard, then lets what a press starts
+   * run: a switch's save, then its read of the open tabs, before it would ask Chrome
+   */
+  const pressEveryWay = async (user: ReturnType<typeof userEvent.setup>, control: HTMLElement) => {
+    await user.click(control);
+    act(() => { control.focus(); });
+    await user.keyboard('{Enter}');
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+  };
+
+  it('while Pick Element starts, a press on Add Site asks Chrome no second time: Add Site and Cancel wait, Cancel closing nothing', async () => {
+    const answer = holdEachPermission();
+    render(<SiteIntegrationSection {...defaultProps} interfaceMode="sidepanel" />);
+    const user = await openTheForm();
+    await user.click(screen.getByRole('button', { name: 'Pick Element' }));
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['https://chat.example.com/*'] });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+
+    await pressEveryWay(user, addSite);
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(addSite).toHaveFocus();
+    expect(addSite).toHaveAccessibleName('Add Site');
+    await pressEveryWay(user, cancel);
+    expect(cancel).toBeInTheDocument();
+    expect(cancel).toHaveFocus();
+    for (const waiting of [addSite, cancel]) {
+      expectWaiting(waiting);
+      // One class each: not.toHaveClass(a, b) fails only when both are there
+      expect(waiting).not.toHaveClass('hover:bg-accent-hover');
+      expect(waiting).not.toHaveClass('hover:text-primary');
+    }
+
+    // Granted: the picker starts and picks on the page, and Add Site and Cancel are free again
+    act(() => { answer(true); });
+    await waitFor(() => { expect(addSite).not.toHaveAttribute('aria-disabled'); });
+    expect(cancel).not.toHaveAttribute('aria-disabled');
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1, pickId: expect.any(String) } });
+    expect(screen.getByRole('button', { name: 'Picking...' })).toBeInTheDocument();
+  });
+
+  it('while Add Site waits, the switch of a Custom site that is off asks Chrome nothing: it waits, with no spinner; a site that is on stays free, as turning it off asks nothing', async () => {
+    const answer = holdEachPermission();
+    const onCustomSiteToggle = vi.fn((_hostname: string, enabled: boolean) => Promise.resolve(enabled));
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama, wiki]} onCustomSiteToggle={onCustomSiteToggle} />);
+    const { user } = await addASiteWithEnter('chat.example.com');
+    await screen.findByRole('button', { name: 'Adding Site...' });
+    const off = screen.getByRole('switch', { name: 'Ollama' });
+
+    await pressEveryWay(user, off);
+
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(onCustomSiteToggle).not.toHaveBeenCalled();
+    expect(off).toHaveAttribute('aria-checked', 'false');
+    expect(off).toHaveFocus();
+    expectWaiting(off);
+    expect(within(off).queryByTestId('switch-spinner')).toBeNull();
+    expect(screen.getByRole('switch', { name: 'Wiki' })).not.toHaveAttribute('aria-disabled');
+
+    // Chrome refuses Add Site: the switch is free, and turned on asks for its open tab's origin
+    act(() => { answer(false); });
+    await waitFor(() => { expect(off).not.toHaveAttribute('aria-disabled'); });
+    await user.click(off);
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(2); });
+    expect(chrome.permissions.request).toHaveBeenLastCalledWith({ origins: ['http://ollama.lan/*'] });
+    act(() => { answer(false); });
+  });
+
+  it('Settings left and opened again while Add Site waits: Chrome is asked once, Add a custom site waiting and opening no new form; free once Chrome answers', async () => {
+    const answer = holdEachPermission();
+    const { unmount } = render(<SiteIntegrationSection {...defaultProps} />);
+    await addASiteWithEnter('chat.example.com');
+    await screen.findByRole('button', { name: 'Adding Site...' });
+
+    // Another Section, then Settings again: a new SiteIntegrationSection
+    unmount();
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const user = userEvent.setup();
+    const row = getAddButton();
+    await waitFor(() => { expect(row).toBeEnabled(); });
+    await pressEveryWay(user, row);
+    // A new form, had the row opened one: its Add Site, pressed for the same site
+    const chooser = screen.queryByText('Manual Configuration');
+    if (chooser) {
+      await user.click(chooser);
+      await user.click(screen.getByRole('button', { name: 'Add Site' }));
+    }
+
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+    expectWaiting(row);
+    expect(row).not.toHaveClass('hover:bg-muted');
+
+    act(() => { answer(false); });
+    await waitFor(() => { expect(row).not.toHaveAttribute('aria-disabled'); });
+    await user.click(row);
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+
+  it('while a Custom site\'s switch waits for Chrome, Add Site and Pick Element ask Chrome nothing: they wait, free once Chrome answers', async () => {
+    const answer = holdEachPermission();
+    render(<SettingsWithSwitches initial={[ollama]} />);
+    const user = await openTheForm();
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['http://ollama.lan/*'] });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    const pick = screen.getByRole('button', { name: 'Pick Element' });
+
+    await pressEveryWay(user, addSite);
+    await pressEveryWay(user, pick);
+
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'START_ELEMENT_PICKER' }));
+    expect(pick).toHaveFocus();
+    expect(addSite).toHaveAccessibleName('Add Site');
+    expect(pick).toHaveAccessibleName('Pick Element');
+    for (const waiting of [addSite, pick]) {
+      expectWaiting(waiting);
+    }
+
+    act(() => { answer(false); });
+    await waitFor(() => { expect(addSite).not.toHaveAttribute('aria-disabled'); });
+    expect(pick).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('while Pick Element starts, the switch of a Custom site that is off asks Chrome nothing: it waits, free once the picker has started', async () => {
+    const answer = holdEachPermission();
+    render(<SettingsWithSwitches initial={[ollama]} />);
+    const user = await openTheForm();
+    await user.click(screen.getByRole('button', { name: 'Pick Element' }));
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    const off = screen.getByRole('switch', { name: 'Ollama' });
+
+    await pressEveryWay(user, off);
+
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(off).toHaveAttribute('aria-checked', 'false');
+    expectWaiting(off);
+
+    act(() => { answer(true); });
+    await screen.findByRole('button', { name: 'Picking...' });
+    await waitFor(() => { expect(off).not.toHaveAttribute('aria-disabled'); });
+  });
+
+  it('while a Custom site\'s switch waits for Chrome, the import preview\'s Import Configuration asks Chrome nothing: it waits, free once Chrome answers', async () => {
+    const answer = holdEachPermission();
+    render(<SettingsWithSwitches initial={[ollama]} />);
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Import Configuration'));
+    await user.click(screen.getByLabelText('Encoded configuration string'));
+    await user.paste(await ConfigurationEncoder.encode({ hostname: 'notes.example.com', displayName: 'Notes', enabled: true, dateAdded: 3 }));
+    // The switch, above the drawer, turned on before the code is previewed
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+    const preview = await screen.findByRole('dialog', { name: 'Review Configuration' });
+    const importButton = within(preview).getByRole('button', { name: 'Import Configuration' });
+
+    await pressEveryWay(user, importButton);
+
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(importButton).toHaveAttribute('aria-disabled', 'true');
+    expect(importButton.querySelector('.animate-spin')).toBeNull();
+
+    act(() => { answer(false); });
+    await waitFor(() => { expect(importButton).not.toHaveAttribute('aria-disabled'); });
   });
 });

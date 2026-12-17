@@ -44,6 +44,57 @@ function send(listener: MessageListener, message: { type: string; attempt?: stri
   });
 }
 
+/** Chrome's answer to runtime.sendMessage when no extension page is open to receive it */
+const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.';
+
+/** The ELEMENT_PICKER_CANCELLED notices the service worker sent the extension pages, in order */
+const toldCancelled = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+  .map(([message]) => message as { type?: string })
+  .filter((message) => message.type === 'ELEMENT_PICKER_CANCELLED');
+/** The notice that the pick a page named `pickId` ended in the tab (My-Prompt-Manager-nzbl) */
+const pickCancelled = (tabId: number | undefined, pickId: string) => ({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId, pickId } });
+/** The activations sent to the tabs, each answered, or failed, only when the test says */
+const holdPickActivations = () => {
+  const held: Array<{ attempt?: string; answer: () => void; fail: (error: Error) => void }> = [];
+  vi.mocked(chrome.tabs.sendMessage).mockImplementation((_tabId: number, message: unknown) => {
+    const { type, attempt } = message as { type?: string; attempt?: string };
+    return type === 'ACTIVATE_ELEMENT_PICKER'
+      ? new Promise((resolve, reject) => { held.push({ attempt, answer: () => { resolve(undefined); }, fail: reject }); })
+      : Promise.resolve(undefined);
+  });
+  return held;
+};
+/** The answer of a start a stop ended that was not its own */
+const PICKER_STOPPED_ANSWER = { success: false, error: 'The element picker was stopped' };
+
+/**
+ * Runs `act` with chrome.runtime.sendMessage a plain function that answers as `answer` does, then waits
+ * a moment, and returns the messages sent and the rejections left unhandled meanwhile. A vi.fn handles
+ * each promise it returns, so through one a rejection the service worker leaves unhandled passes unseen
+ */
+async function withPlainSendMessage(answer: () => Promise<unknown>, act: () => Promise<void>): Promise<{ sent: unknown[]; unhandled: unknown[] }> {
+  const runtime = getChromeMock().runtime;
+  const spiedSendMessage = runtime.sendMessage;
+  const sent: unknown[] = [];
+  const unhandled: unknown[] = [];
+  const noteUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', noteUnhandled);
+  Object.assign(runtime, {
+    sendMessage: (message: unknown) => {
+      sent.push(message);
+      return answer();
+    }
+  });
+  try {
+    await act();
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+  } finally {
+    Object.assign(runtime, { sendMessage: spiedSendMessage });
+    process.off('unhandledRejection', noteUnhandled);
+  }
+  return { sent, unhandled };
+}
+
 const storedRepairs = async (): Promise<unknown> => withoutWritten((await chrome.storage.local.get(ICON_PLACEMENT_REPAIRS_KEY))[ICON_PLACEMENT_REPAIRS_KEY]);
 
 describe('background: placing the icon of a built-in Platform', () => {
@@ -1072,14 +1123,15 @@ describe('background: a pick cancelled in one tab', () => {
       update: vi.fn().mockResolvedValue(CLAUDE_TAB)
     });
     const listener = await startServiceWorker();
-    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
-    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: OTHER_TAB.id, repairHostname: 'claude.ai' } });
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'claude-pick' } });
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: OTHER_TAB.id, repairHostname: 'claude.ai', pickId: 'other-pick' } });
     vi.mocked(chrome.tabs.sendMessage).mockClear();
 
     // The other tab reloads: its picker sends PICKER_CANCELLED as its page unloads
     expect(await send(listener, { type: 'PICKER_CANCELLED' }, { tab: OTHER_TAB })).toEqual({ success: true });
 
     expect(Object.keys(await chrome.storage.session.get(null))).toEqual([`pickerSession:${CLAUDE_TAB.id}`]);
+    expect(toldCancelled()).toEqual([pickCancelled(OTHER_TAB.id, 'other-pick')]);
     expect(chrome.tabs.sendMessage).not.toHaveBeenCalledWith(CLAUDE_TAB.id, expect.objectContaining({ type: 'DEACTIVATE_ELEMENT_PICKER' }));
     expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: SEND_BUTTON } }, { tab: CLAUDE_TAB })).toEqual({ success: true });
   });
@@ -1090,15 +1142,15 @@ describe('background: a pick cancelled in one tab', () => {
       update: vi.fn().mockResolvedValue(CLAUDE_TAB)
     });
     const listener = await startServiceWorker();
-    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'first' } });
     // A new start in each tab, its activation answered only when the test says
     const answers = new Map<number, () => void>();
     vi.mocked(chrome.tabs.sendMessage).mockImplementation((tabId: number, message: unknown) =>
       (message as { type?: string }).type === 'ACTIVATE_ELEMENT_PICKER'
         ? new Promise((resolve) => { answers.set(tabId, () => { resolve(undefined); }); })
         : Promise.resolve(undefined));
-    const restarted = send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
-    const otherStart = send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: OTHER_TAB.id, repairHostname: 'claude.ai' } });
+    const restarted = send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'restart' } });
+    const otherStart = send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: OTHER_TAB.id, repairHostname: 'claude.ai', pickId: 'other' } });
     await vi.waitFor(() => { expect(answers.size).toBe(2); });
 
     // The user presses Escape on the picker of the first tab before the new start activates there
@@ -1106,7 +1158,8 @@ describe('background: a pick cancelled in one tab', () => {
     answers.get(CLAUDE_TAB.id as number)?.();
     answers.get(OTHER_TAB.id as number)?.();
 
-    expect(await restarted).toEqual({ success: false, error: 'The element picker was stopped' });
+    // Stopped by the user on the page, which the extension pages are told: no failure (My-Prompt-Manager-nzbl)
+    expect(await restarted).toEqual({ success: true, tabId: CLAUDE_TAB.id });
     expect(await otherStart).toEqual({ success: true, tabId: OTHER_TAB.id });
     // It ends its own activation, by its attempt
     const restartActivation = vi.mocked(chrome.tabs.sendMessage).mock.calls
@@ -1115,16 +1168,18 @@ describe('background: a pick cancelled in one tab', () => {
     expect(restartActivation?.attempt).toEqual(expect.any(String));
     expect(chrome.tabs.sendMessage).toHaveBeenLastCalledWith(CLAUDE_TAB.id, { type: 'DEACTIVATE_ELEMENT_PICKER', source: 'background', attempt: restartActivation?.attempt });
     expect(Object.keys(await chrome.storage.session.get(null))).toEqual([`pickerSession:${OTHER_TAB.id}`]);
+    // The start it stopped, then the session it forgot: the other tab's pick goes on
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'restart'), pickCancelled(CLAUDE_TAB.id, 'first')]);
   });
 
   it('keeps the session of a later start when the cancel of an earlier picker comes after it was stored', async () => {
     const listener = await startServiceWorker();
-    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'earlier' } });
     const activations = () => vi.mocked(chrome.tabs.sendMessage).mock.calls
       .map(([, message]) => message as { type?: string; attempt?: string })
       .filter((message) => message.type === 'ACTIVATE_ELEMENT_PICKER');
     const earlier = activations()[0]?.attempt;
-    expect(await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } }))
+    expect(await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'later' } }))
       .toEqual({ success: true, tabId: CLAUDE_TAB.id });
     const later = activations()[1]?.attempt;
     vi.mocked(chrome.tabs.sendMessage).mockClear();
@@ -1136,12 +1191,14 @@ describe('background: a pick cancelled in one tab', () => {
     const key = `pickerSession:${CLAUDE_TAB.id}`;
     expect((await chrome.storage.session.get(key))[key]).toMatchObject({ attempt: later });
     expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+    // The later start's session told the earlier pick it replaced; the cancel ends nothing more
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'earlier')]);
     expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: SEND_BUTTON } }, { tab: CLAUDE_TAB })).toEqual({ success: true });
   });
 
   it('forgets the session of the start whose picker the page cancelled', async () => {
     const listener = await startServiceWorker();
-    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'pick' } });
     const activation = vi.mocked(chrome.tabs.sendMessage).mock.calls
       .map(([, message]) => message as { type?: string; attempt?: string })
       .find((message) => message.type === 'ACTIVATE_ELEMENT_PICKER');
@@ -1149,6 +1206,7 @@ describe('background: a pick cancelled in one tab', () => {
     expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: activation?.attempt }, { tab: CLAUDE_TAB })).toEqual({ success: true });
 
     expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'pick')]);
   });
 
   /** The ACTIVATE messages sent to the tab, each answered only when the test says */
@@ -1162,22 +1220,24 @@ describe('background: a pick cancelled in one tab', () => {
     });
     return held;
   };
-  const startOnTab = (listener: MessageListener) =>
-    send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
+  /** A start on the tab, named `pickId` as Add a custom site names its pick, so the notices say which picks a cancel ends */
+  const startOnTab = (listener: MessageListener, pickId: string) =>
+    send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId } });
 
   it('forgets an earlier session when the page cancels the picker of a start still in flight', async () => {
     const listener = await startServiceWorker();
-    expect(await startOnTab(listener)).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    expect(await startOnTab(listener, 'earlier')).toEqual({ success: true, tabId: CLAUDE_TAB.id });
     const held = holdTabActivations();
-    const later = startOnTab(listener);
+    const later = startOnTab(listener, 'later');
     await vi.waitFor(() => { expect(held).toHaveLength(1); });
 
     // The page received the later activation, then the user pressed Escape: the cancel names the later start
     expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: held[0]?.attempt }, { tab: CLAUDE_TAB })).toEqual({ success: true });
     held[0]?.answer();
 
-    expect(await later).toEqual({ success: false, error: 'The element picker was stopped' });
+    expect(await later).toEqual({ success: true, tabId: CLAUDE_TAB.id });
     expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'later'), pickCancelled(CLAUDE_TAB.id, 'earlier')]);
   });
 
   it('keeps the session of a start activated after the start whose picker the page cancelled', async () => {
@@ -1195,18 +1255,20 @@ describe('background: a pick cancelled in one tab', () => {
         ? new Promise((resolve) => { answerFirst = () => { resolve(undefined); }; })
         : Promise.resolve(undefined);
     });
-    const first = startOnTab(listener);
+    const first = startOnTab(listener, 'first');
     await vi.waitFor(() => { expect(activations).toHaveLength(1); });
     // The page cancelled the first picker (Escape), then received the activation of a later start,
     // which the service worker stored before it handled the cancel
-    expect(await startOnTab(listener)).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    expect(await startOnTab(listener, 'later')).toEqual({ success: true, tabId: CLAUDE_TAB.id });
 
     expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: activations[0] }, { tab: CLAUDE_TAB })).toEqual({ success: true });
     answerFirst();
 
-    expect(await first).toMatchObject({ success: false });
+    expect(await first).toEqual({ success: true, tabId: CLAUDE_TAB.id });
     const key = `pickerSession:${CLAUDE_TAB.id}`;
     expect((await chrome.storage.session.get(key))[key]).toMatchObject({ attempt: activations[1] });
+    // Only the first pick ended: the page that started the later one still picks (My-Prompt-Manager-nzbl)
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'first')]);
   });
 
   it('forgets a session kept between two starts in flight when the cancel stops the later one', async () => {
@@ -1225,10 +1287,10 @@ describe('background: a pick cancelled in one tab', () => {
         ? Promise.resolve(undefined)
         : new Promise((resolve) => { held.set(index, () => { resolve(undefined); }); });
     });
-    const first = startOnTab(listener);
+    const first = startOnTab(listener, 'first');
     await vi.waitFor(() => { expect(activations).toHaveLength(1); });
-    expect(await startOnTab(listener)).toEqual({ success: true, tabId: CLAUDE_TAB.id });
-    const third = startOnTab(listener);
+    expect(await startOnTab(listener, 'second')).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    const third = startOnTab(listener, 'third');
     await vi.waitFor(() => { expect(activations).toHaveLength(3); });
 
     // The page took the first activation, then Escape, then the second and third: it holds the third,
@@ -1237,31 +1299,36 @@ describe('background: a pick cancelled in one tab', () => {
     held.get(1)?.();
     held.get(3)?.();
 
-    expect(await first).toMatchObject({ success: false });
-    expect(await third).toEqual({ success: false, error: 'The element picker was stopped' });
+    expect(await first).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    // The cancel named the first start: the third, which it stops too, answers that the picker was
+    // stopped, which tells its page, and is told of by no notice (Copilot on PR #892)
+    expect(await third).toEqual(PICKER_STOPPED_ANSWER);
     expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'first'), pickCancelled(CLAUDE_TAB.id, 'second')]);
   });
 
   it('forgets a session stored before the service worker restarted when the page cancels a start made after it', async () => {
     // Two starts before the restart: the session's activation is not the first one sent
     const beforeRestart = await startServiceWorker();
-    expect(await startOnTab(beforeRestart)).toEqual({ success: true, tabId: CLAUDE_TAB.id });
-    expect(await startOnTab(beforeRestart)).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    expect(await startOnTab(beforeRestart, 'first')).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    expect(await startOnTab(beforeRestart, 'second')).toEqual({ success: true, tabId: CLAUDE_TAB.id });
 
     const afterRestart = await startServiceWorker();
     const held = holdTabActivations();
-    const later = startOnTab(afterRestart);
+    const later = startOnTab(afterRestart, 'after-restart');
     await vi.waitFor(() => { expect(held).toHaveLength(1); });
     expect(await send(afterRestart, { type: 'PICKER_CANCELLED', attempt: held[0]?.attempt }, { tab: CLAUDE_TAB })).toEqual({ success: true });
     held[0]?.answer();
 
-    expect(await later).toEqual({ success: false, error: 'The element picker was stopped' });
+    expect(await later).toEqual({ success: true, tabId: CLAUDE_TAB.id });
     expect(await chrome.storage.session.get(null)).toEqual({});
+    // The second start's session told the first pick it replaced, before the restart
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'first'), pickCancelled(CLAUDE_TAB.id, 'after-restart'), pickCancelled(CLAUDE_TAB.id, 'second')]);
   });
 
   it('keeps the session of a start already storing it when the cancel of an earlier picker comes', async () => {
     const listener = await startServiceWorker();
-    await startOnTab(listener);
+    await startOnTab(listener, 'earlier');
     const key = `pickerSession:${CLAUDE_TAB.id}`;
     const earlier = ((await chrome.storage.session.get(key))[key] as { attempt?: string }).attempt;
     // The next session write waits until the test says
@@ -1276,7 +1343,7 @@ describe('background: a pick cancelled in one tab', () => {
 
     // The page took the later activation after the Escape on the earlier picker; the later start is
     // storing its session when the cancel comes
-    const later = startOnTab(listener);
+    const later = startOnTab(listener, 'later');
     await vi.waitFor(() => { expect(writing).toBe(true); });
     const cancelled = send(listener, { type: 'PICKER_CANCELLED', attempt: earlier }, { tab: CLAUDE_TAB });
     releaseWrite();
@@ -1284,13 +1351,15 @@ describe('background: a pick cancelled in one tab', () => {
     expect(await later).toEqual({ success: true, tabId: CLAUDE_TAB.id });
     expect(await cancelled).toEqual({ success: true });
     expect(chrome.tabs.sendMessage).not.toHaveBeenCalledWith(CLAUDE_TAB.id, expect.objectContaining({ type: 'DEACTIVATE_ELEMENT_PICKER' }));
+    // The earlier session went with the later start's write, which told its pick; nothing more ends now
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'earlier')]);
     expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: SEND_BUTTON } }, { tab: CLAUDE_TAB })).toEqual({ success: true });
   });
 
   // Guards the cancel's step: its read and its removal are one step, so a start cannot store in between
   it('keeps the session of a start that stores while a cancel reads the session (one step)', async () => {
     const listener = await startServiceWorker();
-    await startOnTab(listener);
+    await startOnTab(listener, 'earlier');
     const key = `pickerSession:${CLAUDE_TAB.id}`;
     const earlier = ((await chrome.storage.session.get(key))[key] as { attempt?: string }).attempt;
     // The cancel's read of the session answers only once a new start asked to store its own
@@ -1315,17 +1384,21 @@ describe('background: a pick cancelled in one tab', () => {
 
     const cancelled = send(listener, { type: 'PICKER_CANCELLED', attempt: earlier }, { tab: CLAUDE_TAB });
     await vi.waitFor(() => { expect(held).toBe(true); });
-    const restarted = startOnTab(listener);
+    const restarted = startOnTab(listener, 'later');
     await vi.waitFor(() => { expect(activations).toBe(1); });
     await new Promise((resolve) => { setTimeout(resolve, 10); });
     releaseRead();
 
     expect(await cancelled).toEqual({ success: true });
     expect(await restarted).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+    // Only the earlier pick ended: the page that started the later one, begun during the cancel's read, still picks
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'earlier')]);
     expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: SEND_BUTTON } }, { tab: CLAUDE_TAB })).toEqual({ success: true });
   });
 
-  it('stops a start that has not activated yet in that tab: it sends no activation', async () => {
+  // A late cancel of an earlier picker, as "Place the icon" starts: it opened no picker, so it answers
+  // that the picker was stopped, and the popup shows it, never success (Copilot on PR #892)
+  it('stops a start that has not activated yet in that tab: it sends no activation, and answers that the picker was stopped', async () => {
     const listener = await startServiceWorker();
     vi.mocked(chrome.tabs.sendMessage).mockResolvedValue(undefined);
     // The content script is being injected when the user presses Escape on the picker of the tab
@@ -1333,13 +1406,467 @@ describe('background: a pick cancelled in one tab', () => {
     vi.mocked(chrome.scripting.executeScript).mockImplementationOnce(() =>
       new Promise((resolve) => { finishInjection = () => { resolve([{ result: true }] as never); }; }));
 
-    const started = startOnTab(listener);
+    const started = startOnTab(listener, 'pick');
     await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
     expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: 'an-earlier-start' }, { tab: CLAUDE_TAB })).toEqual({ success: true });
     finishInjection();
 
-    expect(await started).toEqual({ success: false, error: 'The element picker was stopped' });
+    expect(await started).toEqual(PICKER_STOPPED_ANSWER);
     expect(chrome.tabs.sendMessage).not.toHaveBeenCalledWith(CLAUDE_TAB.id, expect.objectContaining({ type: 'ACTIVATE_ELEMENT_PICKER' }));
     expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([]);
+  });
+});
+
+describe('background: a pick cancelled on its page, told to the extension pages (My-Prompt-Manager-nzbl)', () => {
+  /** A Custom site's page, where Add a custom site picks; Claude's, where Place the icon does */
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+  const TABS = [SITE_TAB, CLAUDE_TAB];
+
+  beforeEach(() => {
+    Object.assign(getChromeMock().tabs, {
+      get: vi.fn(async (tabId: number) => TABS.find((tab) => tab.id === tabId) ?? CLAUDE_TAB),
+      update: vi.fn().mockResolvedValue(SITE_TAB)
+    });
+  });
+
+  /** The attempt the last activation sent to the tab names */
+  const lastAttempt = (tabId: number | undefined) => vi.mocked(chrome.tabs.sendMessage).mock.calls
+    .filter(([sentTo, message]) => sentTo === tabId && (message as { type?: string }).type === 'ACTIVATE_ELEMENT_PICKER')
+    .map(([, message]) => (message as { attempt?: string }).attempt)
+    .at(-1);
+  /** Pick Element in the side panel's form: the site's tab, no Platform to repair, the pick named as the form names it */
+  const startOnSite = (listener: MessageListener, pickId = 'site-pick') =>
+    send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id, pickId } });
+
+  it('tells them which pick the page cancelled, by the name its page gave it, and its tab', async () => {
+    const listener = await startServiceWorker();
+    expect(await startOnSite(listener)).toEqual({ success: true, tabId: SITE_TAB.id });
+
+    // Escape on the page: the cancel names the start whose picker it ends
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: lastAttempt(SITE_TAB.id) }, { tab: SITE_TAB })).toEqual({ success: true });
+
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+    expect(await chrome.storage.session.get(null)).toEqual({});
+  });
+
+  it.each([
+    ['Place the icon, which names no pick: nothing waits on it', { repairHostname: 'claude.ai' }],
+    ['a pick named by no string', { repairHostname: 'claude.ai', pickId: 42 }],
+    ['a pick named by an empty string', { repairHostname: 'claude.ai', pickId: '' }],
+    ['a pick named by a string longer than an id', { repairHostname: 'claude.ai', pickId: 'x'.repeat(101) }]
+  ])('tells them nothing for %s', async (_pick, data) => {
+    const listener = await startServiceWorker();
+    expect(await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, ...data } })).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: lastAttempt(CLAUDE_TAB.id) }, { tab: CLAUDE_TAB })).toEqual({ success: true });
+
+    expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([]);
+  });
+
+  it('names only the pick cancelled: a pick open in another tab goes on', async () => {
+    const listener = await startServiceWorker();
+    await startOnSite(listener);
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai', pickId: 'claude-pick' } });
+
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: lastAttempt(CLAUDE_TAB.id) }, { tab: CLAUDE_TAB })).toEqual({ success: true });
+
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'claude-pick')]);
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes' } }, { tab: SITE_TAB })).toEqual({ success: true });
+  });
+
+  it('tells them nothing more for the cancel of a stale attempt, which ends nothing', async () => {
+    const listener = await startServiceWorker();
+    await startOnSite(listener, 'earlier');
+    const earlier = lastAttempt(SITE_TAB.id);
+    expect(await startOnSite(listener, 'later')).toEqual({ success: true, tabId: SITE_TAB.id });
+    // The later start's session replaced the earlier pick's, and told it
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'earlier')]);
+
+    // The cancel of the earlier picker, handled after the later start stored its session: the page holds the later picker
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: earlier }, { tab: SITE_TAB })).toEqual({ success: true });
+
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'earlier')]);
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes' } }, { tab: SITE_TAB })).toEqual({ success: true });
+  });
+
+  it('tells them nothing more for a cancel that comes once the pick has ended', async () => {
+    const listener = await startServiceWorker();
+    await startOnSite(listener);
+    const attempt = lastAttempt(SITE_TAB.id);
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt }, { tab: SITE_TAB })).toEqual({ success: true });
+
+    // The page then unloads, or a cancel comes again: there is nothing left to end
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt }, { tab: SITE_TAB })).toEqual({ success: true });
+    expect(await send(listener, { type: 'PICKER_CANCELLED' }, { tab: SITE_TAB })).toEqual({ success: true });
+
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+  });
+
+  it('tells them once when the cancel stops a start still in flight in that tab, which answers success: the user stopped it', async () => {
+    const listener = await startServiceWorker();
+    const held = holdPickActivations();
+    const started = startOnSite(listener);
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+
+    // The page took the activation and the user pressed Escape before the service worker had its answer
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: held[0]?.attempt }, { tab: SITE_TAB })).toEqual({ success: true });
+    held[0]?.answer();
+
+    expect(await started).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+    expect(chrome.tabs.sendMessage).toHaveBeenLastCalledWith(SITE_TAB.id, { type: 'DEACTIVATE_ELEMENT_PICKER', source: 'background', attempt: held[0]?.attempt });
+    expect(await chrome.storage.session.get(null)).toEqual({});
+  });
+
+  it('tells them only the pick a start storing its session replaces, when the cancel of that earlier picker comes as it stores: it keeps its picker', async () => {
+    const listener = await startServiceWorker();
+    await startOnSite(listener, 'earlier');
+    const earlier = lastAttempt(SITE_TAB.id);
+    // The next session write waits until the test says
+    let releaseWrite: () => void = () => undefined;
+    let writing = false;
+    const realSet = vi.mocked(chrome.storage.session.set).getMockImplementation() as (items: Record<string, unknown>) => Promise<void>;
+    vi.mocked(chrome.storage.session.set).mockImplementationOnce(((items: Record<string, unknown>) => {
+      writing = true;
+      return new Promise<void>((resolve) => { releaseWrite = () => { void realSet(items).then(resolve); }; });
+    }) as never);
+
+    const later = startOnSite(listener, 'later');
+    await vi.waitFor(() => { expect(writing).toBe(true); });
+    const cancelled = send(listener, { type: 'PICKER_CANCELLED', attempt: earlier }, { tab: SITE_TAB });
+    releaseWrite();
+
+    expect(await later).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(await cancelled).toEqual({ success: true });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'earlier')]);
+  });
+
+  // Copilot on PR #892: the activation fails once the page has cancelled (it unloaded, say)
+  it.each([
+    ['its own cancel, which answers success: the user stopped it, and its pick is told once', 'own', { success: true, tabId: SITE_TAB.id }, ['site-pick']],
+    ['the cancel of another attempt, which answers that the picker was stopped, and is told of by no notice', 'another', PICKER_STOPPED_ANSWER, []]
+  ] as const)('answers a start whose activation fails after %s', async (_case, whose, answer, told) => {
+    const listener = await startServiceWorker();
+    const logger = await import('../../utils/logger');
+    const held = holdPickActivations();
+    const started = startOnSite(listener);
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+
+    const attempt = whose === 'own' ? held[0]?.attempt : 'an-earlier-attempt';
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt }, { tab: SITE_TAB })).toEqual({ success: true });
+    held[0]?.fail(new Error('The message port closed before a response was received.'));
+
+    expect(await started).toEqual(answer);
+    expect(toldCancelled()).toEqual(told.map((pickId) => pickCancelled(SITE_TAB.id, pickId)));
+    expect(logger.error).not.toHaveBeenCalledWith('Failed to activate element picker', expect.anything(), expect.anything());
+    expect(await chrome.storage.session.get(null)).toEqual({});
+  });
+
+  // Copilot on PR #892: one tab holds one picker, so the pick of the start it replaced ended there
+  it('tells the pick a later start on the same tab replaces as it stores its session: the side panel\'s, then a picker window\'s', async () => {
+    const listener = await startServiceWorker();
+    expect(await startOnSite(listener, 'side-panel-pick')).toEqual({ success: true, tabId: SITE_TAB.id });
+
+    expect(await startOnSite(listener, 'picker-window-pick')).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'side-panel-pick')]);
+
+    // Escape on the page then ends the picker window's pick, told once too
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: lastAttempt(SITE_TAB.id) }, { tab: SITE_TAB })).toEqual({ success: true });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'side-panel-pick'), pickCancelled(SITE_TAB.id, 'picker-window-pick')]);
+  });
+
+  it('tells the pick of a form that "Place the icon" replaces on the same tab', async () => {
+    const listener = await startServiceWorker();
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, pickId: 'form-pick' } });
+
+    expect(await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } })).toEqual({ success: true, tabId: CLAUDE_TAB.id });
+
+    expect(toldCancelled()).toEqual([pickCancelled(CLAUDE_TAB.id, 'form-pick')]);
+  });
+
+  it('tells the pick whose session a later start removes when it cannot store its own: the page holds neither picker', async () => {
+    const listener = await startServiceWorker();
+    await startOnSite(listener, 'earlier');
+    vi.mocked(chrome.storage.session.set).mockRejectedValueOnce(new Error('Session storage quota exceeded'));
+
+    expect(await startOnSite(listener, 'later')).toEqual({ success: false, error: 'Session storage quota exceeded' });
+
+    expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'earlier')]);
+  });
+
+  it('tells the pick of a start whose activation a later one followed: the page holds the later picker', async () => {
+    const listener = await startServiceWorker();
+    const held = holdPickActivations();
+    const earlier = startOnSite(listener, 'earlier');
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+    const later = startOnSite(listener, 'later');
+    await vi.waitFor(() => { expect(held).toHaveLength(2); });
+
+    // The later activation's answer comes back first
+    held[1]?.answer();
+    expect(await later).toEqual({ success: true, tabId: SITE_TAB.id });
+    held[0]?.answer();
+
+    expect(await earlier).toEqual({ success: true, tabId: SITE_TAB.id });
+    const key = `pickerSession:${SITE_TAB.id}`;
+    expect((await chrome.storage.session.get(key))[key]).toMatchObject({ attempt: held[1]?.attempt, pickId: 'later' });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'earlier')]);
+  });
+
+  it('tells them nothing for a start stopped as the picker window closes, which still answers that the picker was stopped', async () => {
+    const listener = await startServiceWorker();
+    const held = holdPickActivations();
+    const started = startOnSite(listener);
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+
+    expect(await send(listener, { type: 'STOP_ELEMENT_PICKER' })).toEqual({ success: true });
+    held[0]?.answer();
+
+    expect(await started).toEqual({ success: false, error: 'The element picker was stopped' });
+    expect(toldCancelled()).toEqual([]);
+  });
+
+  it('makes no error of a message no extension page is open to receive', async () => {
+    const listener = await startServiceWorker();
+    // The logger the service worker loaded with, mocked afresh as the modules were reset
+    const logger = await import('../../utils/logger');
+    await startOnSite(listener);
+
+    const { sent, unhandled } = await withPlainSendMessage(() => Promise.reject(new Error(NO_RECEIVER)), async () => {
+      expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: lastAttempt(SITE_TAB.id) }, { tab: SITE_TAB })).toEqual({ success: true });
+    });
+
+    expect(sent).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+    expect(unhandled).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('logs any other failure to send it, as a warning', async () => {
+    const listener = await startServiceWorker();
+    const logger = await import('../../utils/logger');
+    await startOnSite(listener);
+
+    const { unhandled } = await withPlainSendMessage(() => Promise.reject(new Error('Message length exceeded maximum allowed length.')), async () => {
+      expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: lastAttempt(SITE_TAB.id) }, { tab: SITE_TAB })).toEqual({ success: true });
+    });
+
+    expect(unhandled).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith('Could not tell the extension pages a pick was cancelled', expect.objectContaining({
+      tabId: SITE_TAB.id,
+      error: 'Message length exceeded maximum allowed length.'
+    }));
+  });
+});
+
+describe('background: a pick whose tab closes, told to the extension pages (My-Prompt-Manager-nzbl)', () => {
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+
+  beforeEach(() => {
+    Object.assign(getChromeMock().tabs, {
+      get: vi.fn().mockResolvedValue(SITE_TAB),
+      update: vi.fn().mockResolvedValue(SITE_TAB)
+    });
+  });
+
+  /** Chrome tells the service worker the tab closed: every tabs.onRemoved listener it registered */
+  const closeTab = (tabId: number | undefined) => {
+    for (const [listener] of vi.mocked(getChromeMock().tabs.onRemoved.addListener).mock.calls) {
+      (listener as (removedTabId: number, removeInfo: chrome.tabs.OnRemovedInfo) => void)(tabId as number, { windowId: 3, isWindowClosing: false });
+    }
+  };
+  const sessionGone = () => vi.waitFor(async () => { expect(await chrome.storage.session.get(null)).toEqual({}); });
+  const pickOnSite = (listener: MessageListener) =>
+    send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id, pickId: 'site-pick' } });
+  const attemptOnSite = () => vi.mocked(chrome.tabs.sendMessage).mock.calls
+    .map(([, message]) => message as { type?: string; attempt?: string })
+    .filter((message) => message.type === 'ACTIVATE_ELEMENT_PICKER')
+    .at(-1)?.attempt;
+
+  it('tells them once the tab closes with no cancel from its page, which a crashed or discarded page never sends', async () => {
+    const listener = await startServiceWorker();
+    expect(await pickOnSite(listener)).toEqual({ success: true, tabId: SITE_TAB.id });
+
+    closeTab(SITE_TAB.id);
+    await sessionGone();
+
+    await vi.waitFor(() => { expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]); });
+  });
+
+  it('tells them once when the tab closes before its page\'s cancel comes: the cancel, then, ends nothing', async () => {
+    const listener = await startServiceWorker();
+    await pickOnSite(listener);
+    const attempt = attemptOnSite();
+
+    closeTab(SITE_TAB.id);
+    await sessionGone();
+    // The cancel its page sent as it unloaded, handled once the tab's session was forgotten
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt }, { tab: SITE_TAB })).toEqual({ success: true });
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+  });
+
+  it('tells them once when its page\'s cancel comes before the tab closes: the close, then, forgets nothing', async () => {
+    const listener = await startServiceWorker();
+    await pickOnSite(listener);
+
+    expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: attemptOnSite() }, { tab: SITE_TAB })).toEqual({ success: true });
+    closeTab(SITE_TAB.id);
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+  });
+
+  it('tells them once when the tab closes while its page\'s cancel reads the session (one step)', async () => {
+    const listener = await startServiceWorker();
+    await pickOnSite(listener);
+    const key = `pickerSession:${SITE_TAB.id}`;
+    // The cancel's read of the session answers only once the tab has closed
+    let releaseRead: () => void = () => undefined;
+    let held = false;
+    const realGet = vi.mocked(chrome.storage.session.get).getMockImplementation() as (keys?: unknown) => Promise<Record<string, unknown>>;
+    vi.mocked(chrome.storage.session.get).mockImplementation(((keys?: unknown) => {
+      const result = realGet(keys);
+      if (held || keys !== key) {
+        return result;
+      }
+      held = true;
+      return new Promise((resolve) => { releaseRead = () => { resolve(result); }; });
+    }) as never);
+
+    const cancelled = send(listener, { type: 'PICKER_CANCELLED', attempt: attemptOnSite() }, { tab: SITE_TAB });
+    await vi.waitFor(() => { expect(held).toBe(true); });
+    closeTab(SITE_TAB.id);
+    releaseRead();
+
+    expect(await cancelled).toEqual({ success: true });
+    await sessionGone();
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+  });
+
+  // Copilot on PR #892: the activation's answer can come back once the tab's close was handled
+  it('tells them once when the tab closes while a start activates there: the start stores no session for the closed tab and answers success', async () => {
+    const listener = await startServiceWorker();
+    const held = holdPickActivations();
+    const started = pickOnSite(listener);
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+
+    closeTab(SITE_TAB.id);
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+    held[0]?.answer();
+
+    expect(await started).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+  });
+
+  it.each([
+    ['the tab closes, then its page\'s cancel comes', ['close', 'cancel']],
+    ['its page\'s cancel comes, then the tab closes', ['cancel', 'close']]
+  ] as const)('tells them once when, as a start activates there, %s', async (_order, order) => {
+    const listener = await startServiceWorker();
+    const held = holdPickActivations();
+    const started = pickOnSite(listener);
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+
+    for (const step of order) {
+      if (step === 'close') {
+        closeTab(SITE_TAB.id);
+      } else {
+        expect(await send(listener, { type: 'PICKER_CANCELLED', attempt: held[0]?.attempt }, { tab: SITE_TAB })).toEqual({ success: true });
+      }
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+    held[0]?.answer();
+
+    expect(await started).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+  });
+
+  it('tells them nothing when a tab with no pick closes', async () => {
+    await startServiceWorker();
+
+    closeTab(SITE_TAB.id);
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    expect(toldCancelled()).toEqual([]);
+  });
+
+  it('keeps the pick of another tab when one tab closes', async () => {
+    const listener = await startServiceWorker();
+    await pickOnSite(listener);
+
+    closeTab(42);
+    await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+    expect(toldCancelled()).toEqual([]);
+    expect(Object.keys(await chrome.storage.session.get(null))).toEqual([`pickerSession:${SITE_TAB.id}`]);
+  });
+});
+
+describe('background: the element picked, sent to the extension pages', () => {
+  /** A Custom site's page, where Add a custom site picks */
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+
+  beforeEach(() => {
+    Object.assign(getChromeMock().tabs, {
+      get: vi.fn().mockResolvedValue(SITE_TAB),
+      update: vi.fn().mockResolvedValue(SITE_TAB)
+    });
+  });
+
+  /** The pick of the site's textarea, as the content script sends it */
+  const pick = (listener: MessageListener) =>
+    send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes', hostname: 'chat.example.com' } }, { tab: SITE_TAB });
+
+  it('makes no error of a result no extension page is open to receive', async () => {
+    const listener = await startServiceWorker();
+    const logger = await import('../../utils/logger');
+    expect(await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id } })).toEqual({ success: true, tabId: SITE_TAB.id });
+
+    // The side panel that started the pick was closed before the user clicked the element
+    const { sent, unhandled } = await withPlainSendMessage(() => Promise.reject(new Error(NO_RECEIVER)), async () => {
+      expect(await pick(listener)).toEqual({ success: true });
+    });
+
+    expect(sent).toEqual([{ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com' } }]);
+    expect(unhandled).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  // Copilot on PR #892: every extension page hears the result; the pick's name tells the one that asked
+  it('names the pick it is the element of, by the name its page gave it, never one the page sends', async () => {
+    const listener = await startServiceWorker();
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id, pickId: 'site-pick' } });
+
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes', hostname: 'chat.example.com', pickId: 'from-the-page' } }, { tab: SITE_TAB }))
+      .toEqual({ success: true });
+
+    const results = vi.mocked(chrome.runtime.sendMessage).mock.calls.map(([message]) => message as { type?: string })
+      .filter((message) => message.type === 'ELEMENT_PICKER_RESULT');
+    expect(results).toEqual([{ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com', pickId: 'site-pick' } }]);
+  });
+
+  it('logs any other failure to send the result, as a warning', async () => {
+    const listener = await startServiceWorker();
+    const logger = await import('../../utils/logger');
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id } });
+
+    const { unhandled } = await withPlainSendMessage(() => Promise.reject(new Error('Message length exceeded maximum allowed length.')), async () => {
+      expect(await pick(listener)).toEqual({ success: true });
+    });
+
+    expect(unhandled).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith('Could not send the element picked to the extension pages', expect.objectContaining({
+      tabId: SITE_TAB.id,
+      error: 'Message length exceeded maximum allowed length.'
+    }));
   });
 });
