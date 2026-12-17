@@ -30,11 +30,13 @@
  *
  * Escape in a dialog under the Notification (My-Prompt-Manager-lvsq): a Category sheet, busy or not, and
  * the editor's confirmations keep it, and the Notification keeps its Undo; the next Escape closes it.
+ * Held in the editor or in a filled search field, which keep it too, its repeats reach nothing until it is
+ * let go, and the Notification keeps its Undo (My-Prompt-Manager-yvip).
  *
  * StorageManager is the real one over the test storage. Each test reads the keyboard at every commit
  * from the press of Undo (keyboardAtCommits): none ends with it on the document.
  */
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -1561,5 +1563,80 @@ describe('App: Escape in a dialog under the Notification of a deleted Category (
     expect(screen.getByTestId('editor-sheet')).toBeInTheDocument();
     expect(undo).toBeInTheDocument();
     expect(undoInTheEditor()).toBe(undo);
+  });
+});
+
+describe('App: an Escape held in the editor or the search field under the Notification of a deleted Category (My-Prompt-Manager-yvip)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  /** Two auto-repeats of the Escape still down, from where the keyboard is, `check` after each */
+  const autoRepeatEscape = (check: () => void): void => {
+    for (let repeat = 0; repeat < 2; repeat += 1) {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', code: 'Escape', repeat: true });
+      check();
+    }
+  };
+
+  // The editor's own Escape closes it, nothing changed, and the Library gives Summarize's Edit the keyboard:
+  // the repeats went from there to the window, where the Notification closes on Escape
+  it('A3: held in the title of Summarize\'s editor, nothing changed: the editor closes, Summarize\'s Edit has the keyboard, and neither the repeats from there nor the key\'s release close the Notification; the next Escape does', async () => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
+    undoInTheEditor();
+    const title = await screen.findByLabelText('Title');
+    act(() => { title.focus(); });
+
+    await user.keyboard('{Escape>}');
+    await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 3000 });
+    const edit = screen.getByRole('button', { name: 'Edit Summarize' });
+    await waitFor(() => { expect(edit).toHaveFocus(); });
+    expect(screen.getByTestId('toast')).toHaveTextContent('Category deleted');
+    autoRepeatEscape(() => {
+      expect(screen.queryByTestId('toast')).toHaveTextContent('Category deleted');
+      expect(edit).toHaveFocus();
+    });
+    await user.keyboard('{/Escape}');
+
+    expect(within(screen.getByTestId('toast')).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+    expect(edit).toHaveFocus();
+
+    // Let go, the next Escape, the keyboard outside every layer that keeps it, closes the Notification
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
+    expect(edit).toHaveFocus();
+  });
+
+  // The filled field's Escape clears it: the repeats found it empty, where Escape lets go of the keyboard, then
+  // went on from the document to the window, where the Notification closes on Escape
+  it('A5: held in the search field, "Draft" typed: the field clears and keeps the keyboard, and neither the repeats nor the key\'s release close the Notification', async () => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    const search = await screen.findByRole('searchbox', { name: 'Search prompts' });
+    await user.click(search);
+    await user.keyboard('Draft');
+    expect(search).toHaveValue('Draft');
+    expect(screen.getByTestId('toast')).toHaveTextContent('Category deleted');
+
+    await user.keyboard('{Escape>}');
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    autoRepeatEscape(() => {
+      expect(search).toHaveFocus();
+      expect(screen.queryByTestId('toast')).toHaveTextContent('Category deleted');
+    });
+    await user.keyboard('{/Escape}');
+
+    expect(search).toHaveValue('');
+    expect(search).toHaveFocus();
+    expect(within(screen.getByTestId('toast')).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
   });
 });
