@@ -89,27 +89,32 @@ describe('AsyncMutex', () => {
 
     it('allows concurrent operations with different keys', async () => {
       const mutex = new AsyncMutex();
-      const startTimes: Record<string, number> = {};
-      const endTimes: Record<string, number> = {};
+      const events: string[] = [];
+      let releaseKey1 = (): void => undefined;
+      const key1Held = new Promise<void>(resolve => {
+        releaseKey1 = resolve;
+      });
 
       const operation1 = mutex.withLock('key1', async () => {
-        startTimes['key1'] = Date.now();
-        await new Promise(resolve => setTimeout(resolve, 50));
-        endTimes['key1'] = Date.now();
+        events.push('key1 start');
+        await key1Held;
+        events.push('key1 end');
         return 'result1';
       });
 
       const operation2 = mutex.withLock('key2', async () => {
-        startTimes['key2'] = Date.now();
-        await new Promise(resolve => setTimeout(resolve, 50));
-        endTimes['key2'] = Date.now();
+        events.push('key2 start');
         return 'result2';
       });
 
-      await Promise.all([operation1, operation2]);
+      // An order, not two clocks: the in-memory queue waits on promises alone, so by the next turn of the
+      // event loop every operation that waits for no other has started. key1's holds until the test lets it go
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(events).toEqual(['key1 start', 'key2 start']);
 
-      // Both operations should start roughly at the same time (within 20ms)
-      expect(Math.abs(startTimes['key1'] - startTimes['key2'])).toBeLessThan(20);
+      releaseKey1();
+      await expect(Promise.all([operation1, operation2])).resolves.toEqual(['result1', 'result2']);
+      expect(events).toEqual(['key1 start', 'key2 start', 'key1 end']);
     });
 
     it('releases lock for key even when operation throws', async () => {
