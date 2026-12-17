@@ -24,7 +24,7 @@ export interface PickerState {
   startingPicker: boolean;
   /**
    * From the press of Pick Element until the picker sends the element, its start fails, or the pick is
-   * cancelled on the page
+   * cancelled on the page or its tab closes
    */
   pickingElement: boolean;
   pickerError: string | null;
@@ -131,9 +131,10 @@ export function usePickerWindow({
   const [pickedHostname, setPickedHostname] = useState<string | null>(null);
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
-  // The tab the picker was last asked to start on, until it sends the element, its start fails or the
-  // pick is cancelled there: a cancel from another tab's picker is not this pick's
-  const pickTab = useRef<number | null>(null);
+  // The name this page gives the pick it last asked the service worker for (START_ELEMENT_PICKER's
+  // pickId), until the page sends the element, its start fails or the pick ends on its tab: the end of
+  // another pick, on another tab or on this one, is not this pick's (My-Prompt-Manager-nzbl)
+  const pickId = useRef<string | null>(null);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -175,7 +176,7 @@ export function usePickerWindow({
           setElementFingerprint(data.fingerprint || null);
           setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
           setPickingElement(false);
-          pickTab.current = null;
+          pickId.current = null;
 
           Logger.debug('Element picker result received', {
             component: 'usePickerWindow',
@@ -185,13 +186,14 @@ export function usePickerWindow({
         }
       }
 
-      // The pick cancelled on the page of its tab (Escape there, or the page left), which the service
-      // worker tells every extension page: Pick Element is free again, with no error, as the user chose
-      // to stop. The element picked before, if any, stays (My-Prompt-Manager-nzbl)
+      // The pick ended on its tab (Escape on its page, the page left, or the tab closed), which the
+      // service worker tells every extension page by the pick's name: Pick Element is free again, with
+      // no error, as the user chose to stop. The element picked before, if any, stays
+      // (My-Prompt-Manager-nzbl)
       if (message.type === 'ELEMENT_PICKER_CANCELLED') {
-        const tabId = (message.data as { tabId?: unknown } | undefined)?.tabId;
-        if (typeof tabId === 'number' && tabId === pickTab.current) {
-          pickTab.current = null;
+        const ended = (message.data as { pickId?: unknown } | undefined)?.pickId;
+        if (typeof ended === 'string' && ended === pickId.current) {
+          pickId.current = null;
           setPickingElement(false);
         }
       }
@@ -238,7 +240,7 @@ export function usePickerWindow({
     setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
-    pickTab.current = null;
+    pickId.current = null;
   }, []);
 
   /**
@@ -250,7 +252,7 @@ export function usePickerWindow({
   const startThePicker = useCallback(async (): Promise<BusyResult> => {
     setPickingElement(true);
     setPickerError(null);
-    pickTab.current = null;
+    pickId.current = null;
 
     try {
       let targetTabId: number | null = null;
@@ -308,24 +310,23 @@ export function usePickerWindow({
         }
       }
 
-      // Now that permission is handled, start the element picker. Its tab noted first: the picker can be
-      // cancelled on the page before the service worker has answered this start
-      if (isPickerWindow || interfaceMode === 'sidepanel') {
-        pickTab.current = targetTabId;
-      }
+      // Now that permission is handled, start the element picker. Its pick named first, by this page: the
+      // picker can be cancelled on the page before the service worker has answered this start
       if (isPickerWindow) {
+        pickId.current = crypto.randomUUID();
         const response = (await chrome.runtime.sendMessage({
           type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId },
+          data: { tabId: targetTabId, pickId: pickId.current },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
         if (!response?.success) {
           throw new Error(response?.error || 'Failed to start element picker');
         }
       } else if (interfaceMode === 'sidepanel') {
+        pickId.current = crypto.randomUUID();
         const response = (await chrome.runtime.sendMessage({
           type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId },
+          data: { tabId: targetTabId, pickId: pickId.current },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
         if (!response?.success) {
@@ -347,7 +348,7 @@ export function usePickerWindow({
       // Started: it picks until the page sends the element (ELEMENT_PICKER_RESULT)
       return undefined;
     } catch (error) {
-      pickTab.current = null;
+      pickId.current = null;
       Logger.error('Failed to start element picker', toError(error));
       const errorMessage = error instanceof Error ? error.message : 'Failed to start element picker';
       return () => {

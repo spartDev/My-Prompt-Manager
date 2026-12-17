@@ -38,6 +38,21 @@ interface PickerSession {
   attempt?: string;
   /** When its activation was sent, in the order of all activations: a cancel removes it if sent no later than the one cancelled */
   activation?: number;
+  /** The name the extension page that asked gave its pick (pickIdOf), so the end of this pick is told to that page alone */
+  pickId?: string;
+}
+
+/** The longest name an extension page may give its pick: an id, a UUID being 36 characters */
+const PICK_ID_MAX_LENGTH = 100;
+
+/**
+ * The name an extension page gave the pick it asked START_ELEMENT_PICKER for, when it is one: a string
+ * of 1 to PICK_ID_MAX_LENGTH characters. ELEMENT_PICKER_CANCELLED names the picks it ends by it, so a
+ * page still picking on the same tab under another name goes on (My-Prompt-Manager-nzbl). A start
+ * named by nothing else, as "Place the icon"'s, which nothing waits on, is told of by no notice
+ */
+function pickIdOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= PICK_ID_MAX_LENGTH ? value : undefined;
 }
 
 const PICKER_SESSION_KEY_PREFIX = "pickerSession:";
@@ -52,7 +67,8 @@ function isPickerSession(value: unknown): value is PickerSession {
     && typeof session.windowId === "number"
     && (session.repairHostname === undefined || typeof session.repairHostname === "string")
     && (session.attempt === undefined || typeof session.attempt === "string")
-    && (session.activation === undefined || typeof session.activation === "number");
+    && (session.activation === undefined || typeof session.activation === "number")
+    && (session.pickId === undefined || typeof session.pickId === "string");
 }
 
 // The changes of picker sessions run one after the other, so a change that reads then writes is one step
@@ -92,6 +108,8 @@ interface PickerStart {
   cancelledOnPage?: boolean;
   /** Names its activation in the page, and its session */
   attempt: string;
+  /** The name the extension page that asked gave its pick (pickIdOf), kept in its session */
+  pickId?: string;
   /** The tab it activates the picker in, once known: a cancel there stops it too */
   tabId?: number;
   /** When its activation was sent, in the order of all activations; 0 until then */
@@ -176,29 +194,27 @@ const pickerSessions = {
       return session;
     });
   },
-  delete(tabId: number): Promise<void> {
-    return changePickerSessions(() => chrome.storage.session.remove(pickerSessionKey(tabId)));
-  },
   /**
    * Removes the tab's session as its picker is cancelled, read and removed in one step. The session
    * goes if it is the cancelled start's, or of an activation sent no later than `activation`, the
    * latest one among the starts in flight the cancel stopped, which each end their own picker. A
    * session of a later activation is kept: its picker is the one the page holds now. With no start
-   * named, the session goes whichever it is. Resolves to whether it removed one.
+   * named, the session goes whichever it is. Resolves to the session it removed, if any.
    */
-  cancel(tabId: number, attempt: string | undefined, activation: number | undefined): Promise<boolean> {
+  cancel(tabId: number, attempt: string | undefined, activation: number | undefined): Promise<PickerSession | undefined> {
     return changePickerSessions(async () => {
       const session = await pickerSessions.get(tabId);
       if (!session) {
-        return false;
+        return undefined;
       }
       const cancelled = attempt === undefined
         || session.attempt === attempt
         || (activation !== undefined && (session.activation ?? 0) <= activation);
-      if (cancelled) {
-        await chrome.storage.session.remove(pickerSessionKey(tabId));
+      if (!cancelled) {
+        return undefined;
       }
-      return cancelled;
+      await chrome.storage.session.remove(pickerSessionKey(tabId));
+      return session;
     });
   },
   /** The sessions held now, to stop them */
@@ -219,10 +235,19 @@ const pickerSessions = {
   },
 };
 
-/** Forgets a tab's picker session, as its tab closes */
+/**
+ * Forgets a tab's picker session, as its tab closes. The pick under way there ended with it, which the
+ * page that asked for it is told (ELEMENT_PICKER_CANCELLED, My-Prompt-Manager-nzbl): the tab's page may
+ * send no cancel (a crash, a discard), or one the service worker handles once the session is gone. Taken
+ * in one step with the cancels, so whichever comes first tells it, and the other finds nothing to end
+ */
 function forgetPickerSession(tabId: number): void {
   pickerActivationsAnswered.delete(tabId);
-  pickerSessions.delete(tabId).catch((error: unknown) => {
+  pickerSessions.take(tabId).then((session) => {
+    if (session?.pickId !== undefined) {
+      tellPickCancelled(tabId, session.pickId);
+    }
+  }, (error: unknown) => {
     Logger.warn("Could not forget a picker session", {
       component: "Background",
       tabId,
@@ -996,6 +1021,8 @@ interface BackgroundMessage {
     tabId?: number;
     origins?: string[];
     promptId?: string;
+    /** START_ELEMENT_PICKER: the name the extension page gives its pick (pickIdOf) */
+    pickId?: unknown;
   };
 }
 
@@ -1009,6 +1036,7 @@ chrome.runtime.onMessage.addListener(
           sender,
           sendResponse,
           message.data?.repairHostname,
+          pickIdOf(message.data?.pickId),
         );
         break;
 
@@ -1584,10 +1612,11 @@ async function handleStartElementPicker(
     tabId?: number;
   }) => void,
   repairHostname?: string,
+  pickId?: string,
 ) {
   // Names this start's activation in the page, and its session
   const attempt = crypto.randomUUID();
-  const start: PickerStart = { stopped: false, attempt, activation: 0 };
+  const start: PickerStart = { stopped: false, attempt, activation: 0, ...(pickId !== undefined ? { pickId } : {}) };
   pickerStarts.add(start);
   try {
     // Determine which tab to activate picker on
@@ -1751,6 +1780,7 @@ async function handleStartElementPicker(
         tabId: targetTabId,
         windowId: sender.tab?.windowId || 0,
         ...(repairHostname !== undefined ? { repairHostname } : {}),
+        ...(pickId !== undefined ? { pickId } : {}),
         attempt,
         activation: start.activation,
       }, start);
@@ -1846,19 +1876,21 @@ async function handleElementSelected(
 }
 
 /**
- * Tells every extension page that the pick under way in a tab ended on its page, so a side panel or a
- * picker window still on "Picking..." for that tab stops (My-Prompt-Manager-nzbl). Sent as
- * ELEMENT_PICKER_RESULT is (tellExtensionPages)
+ * Tells the extension pages that the pick `pickId` ended in its tab, cancelled on its page or with the
+ * tab closed, so the page that named it, a side panel or a picker window still on "Picking...", stops
+ * (My-Prompt-Manager-nzbl); a page picking under another name, on that tab too, goes on. Sent as
+ * ELEMENT_PICKER_RESULT is (tellExtensionPages). It holds two ids, nothing of the page
  */
-function tellPickCancelled(tabId: number): void {
-  tellExtensionPages({ type: "ELEMENT_PICKER_CANCELLED", data: { tabId } }, "Could not tell the extension pages a pick was cancelled", tabId);
+function tellPickCancelled(tabId: number, pickId: string): void {
+  tellExtensionPages({ type: "ELEMENT_PICKER_CANCELLED", data: { tabId, pickId } }, "Could not tell the extension pages a pick was cancelled", tabId);
 }
 
 /**
  * The picker of one tab was cancelled there (Escape, or its page unloading): its session is
- * forgotten; the picks open in other tabs go on. A cancel that ended something in the tab, its
- * session or a start in flight there, tells the extension pages (ELEMENT_PICKER_CANCELLED); the
- * cancel of a stale attempt, which ends nothing, tells them nothing
+ * forgotten; the picks open in other tabs go on. Each pick it ends in the tab, its session's or a
+ * start's in flight there, is told to the extension pages by its name (ELEMENT_PICKER_CANCELLED); the
+ * cancel of a stale attempt, which ends nothing, tells them nothing, and a pick of the tab it leaves
+ * alone, a later start's, goes on
  */
 async function handlePickerCancelled(
   tabId: number,
@@ -1871,14 +1903,17 @@ async function handlePickerCancelled(
   // The latest activation sent among the starts it stops: each of them ends its own picker, so a
   // session of an activation sent no later has no picker left either
   let latestStopped: number | undefined;
-  // Whether it stopped a start no stop had stopped before: that start answers success (cancelledOnPage)
-  let stoppedAStart = false;
+  // The picks it ends: first those of the starts it stops that no stop had stopped before, each of
+  // which answers success (cancelledOnPage), then its session's
+  const endedPicks: string[] = [];
   for (const start of pickerStarts) {
     if (start.tabId === tabId) {
       // One writing its session keeps its picker if the write succeeds: it is not counted
       if (!start.stopped && !start.storing) {
         start.cancelledOnPage = true;
-        stoppedAStart = true;
+        if (start.pickId !== undefined) {
+          endedPicks.push(start.pickId);
+        }
       }
       start.stopped = true;
       if (start.activation > 0 && !start.storing) {
@@ -1886,11 +1921,13 @@ async function handlePickerCancelled(
       }
     }
   }
-  let removedItsSession = false;
   try {
     // Not the session of a later start: it may have stored its own since, and its picker is the
     // one the page holds
-    removedItsSession = await pickerSessions.cancel(tabId, attempt, latestStopped);
+    const removed = await pickerSessions.cancel(tabId, attempt, latestStopped);
+    if (removed?.pickId !== undefined) {
+      endedPicks.push(removed.pickId);
+    }
     sendResponse({ success: true });
   } catch (error) {
     Logger.error("Error cancelling element picker", toError(error), {
@@ -1899,8 +1936,8 @@ async function handlePickerCancelled(
     });
     sendResponse({ success: false, error: getErrorMessage(error) });
   }
-  if (stoppedAStart || removedItsSession) {
-    tellPickCancelled(tabId);
+  for (const pickId of new Set(endedPicks)) {
+    tellPickCancelled(tabId, pickId);
   }
 }
 

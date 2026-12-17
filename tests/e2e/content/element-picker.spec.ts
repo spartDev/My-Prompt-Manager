@@ -89,7 +89,7 @@ test.describe('Element picker integration', () => {
 
     // Started on the site's tab, granted, in the side panel mode: it picks until the page sends the element
     await expect.poll(() => page.evaluate(() => (window as unknown as { __pickerStarts: unknown[] }).__pickerStarts)).toEqual([
-      { type: 'START_ELEMENT_PICKER', data: { tabId: siteTabId } },
+      { type: 'START_ELEMENT_PICKER', data: { tabId: siteTabId, pickId: expect.any(String) } },
     ]);
     expect(await page.evaluate(async (origin) => chrome.permissions.contains({ origins: [origin] }), SITE_ORIGIN), 'the site granted').toBe(true);
     await expect(page.getByRole('button', { name: 'Picking...' })).toBeVisible();

@@ -1746,7 +1746,7 @@ describe('SiteIntegrationSection - one request to Chrome at a time', () => {
     act(() => { answer(true); });
     await waitFor(() => { expect(addSite).not.toHaveAttribute('aria-disabled'); });
     expect(cancel).not.toHaveAttribute('aria-disabled');
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1, pickId: expect.any(String) } });
     expect(screen.getByRole('button', { name: 'Picking...' })).toBeInTheDocument();
   });
 

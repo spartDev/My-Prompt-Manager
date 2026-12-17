@@ -137,7 +137,7 @@ describe('usePickerWindow: Pick Element while the Element picker starts', () => 
     vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true } as never);
 
     await act(async () => { await result.current.startElementPicker(); });
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1, pickId: expect.any(String) } });
     expect(result.current.pickerState.pickingElement).toBe(true);
     expect(result.current.pickerState.pickerError).toBeNull();
   });
@@ -235,7 +235,7 @@ describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of
     await act(async () => { await result.current.startElementPicker(); });
 
     expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1, pickId: expect.any(String) } });
     expect(result.current.pickerState.pickerError).toBeNull();
   });
 });
@@ -340,6 +340,12 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     act(() => { listener?.(message); });
   };
 
+  /** The name the hook gave the pick it last asked START_ELEMENT_PICKER for */
+  const sentPickId = (): unknown => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => message as { type?: string; data?: { pickId?: unknown } })
+    .filter((message) => message.type === 'START_ELEMENT_PICKER')
+    .at(-1)?.data?.pickId;
+
   /** The hook, its picker started on the tab of id 1 (the side panel's active tab, or the picker window's original tab) */
   const pickingOnTab1 = async (interfaceMode: 'popup' | 'sidepanel' = 'sidepanel') => {
     vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
@@ -355,7 +361,7 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     await act(async () => { await result.current.startElementPicker(); });
     expect(result.current.pickerState.pickingElement).toBe(true);
 
-    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: sentPickId() } });
 
     expect(result.current.pickerState).toMatchObject({
       pickingElement: false,
@@ -370,16 +376,20 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=1');
     vi.mocked(chrome.tabs.get).mockResolvedValue({ id: 1, url: 'https://chat.example.com/' } as never);
     const { result } = await pickingOnTab1('popup');
+    expect(sentPickId()).toEqual(expect.any(String));
 
-    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: sentPickId() } });
 
     expect(result.current.pickerState.pickingElement).toBe(false);
   });
 
+  // The service worker names the picks a cancel ends: one of another page, or an earlier one of this
+  // page, on the tab this page picks on is not this pick (Copilot on PR #892)
   it.each([
-    ['on another tab', { tabId: 2 }],
-    ['naming no tab', undefined],
-    ['naming a tab that is no number', { tabId: '1' }]
+    ['naming another pick on the tab it picks on', { tabId: 1, pickId: 'another-page-pick' }],
+    ['naming the tab it picks on and no pick', { tabId: 1 }],
+    ['naming a pick that is no string', { tabId: 1, pickId: 1 }],
+    ['naming nothing', undefined]
   ])('a cancel %s changes nothing: it goes on picking', async (_case, data) => {
     const { result } = await pickingOnTab1();
 
@@ -388,11 +398,27 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     expect(result.current.pickerState.pickingElement).toBe(true);
   });
 
+  it('names each pick afresh: the end of its earlier pick, told late, leaves the pick under way on the same tab alone', async () => {
+    const { result } = await pickingOnTab1();
+    const earlier = sentPickId();
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com' } });
+    await act(async () => { await result.current.startElementPicker(); });
+    const later = sentPickId();
+    expect(later).toEqual(expect.any(String));
+    expect(later).not.toBe(earlier);
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: earlier } });
+    expect(result.current.pickerState.pickingElement).toBe(true);
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: later } });
+    expect(result.current.pickerState.pickingElement).toBe(false);
+  });
+
   it('a cancel with no pick under way changes nothing, and a pick started since is not cancelled by it', async () => {
     vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
     const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
 
-    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: 'a-pick-of-another-page' } });
     expect(result.current.pickerState.pickingElement).toBe(false);
 
     await act(async () => { await result.current.startElementPicker(); });
@@ -405,9 +431,9 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
     let start: Promise<void> = Promise.resolve();
     act(() => { start = result.current.startElementPicker(); });
-    await waitFor(() => { expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } }); });
+    await waitFor(() => { expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1, pickId: expect.any(String) } }); });
 
-    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1 } });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: sentPickId() } });
     await act(async () => {
       started({ success: true, tabId: 1 });
       await start;

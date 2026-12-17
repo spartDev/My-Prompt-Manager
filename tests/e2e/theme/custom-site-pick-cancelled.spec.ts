@@ -4,11 +4,11 @@
  *
  * Pick Element starts the Element picker on the site's tab. Escape on the page cancels it there: the
  * content script sends PICKER_CANCELLED, and the service worker, which forgets the pick's session, tells
- * every extension page that the pick of that tab ended (ELEMENT_PICKER_CANCELLED { tabId }). The form
- * that started the pick on that tab ends "Picking...": Pick Element free again, its spinner gone, no
- * error, the address and the name typed kept. Before, nothing told it: it stayed on "Picking..." with a
- * turning spinner until Cancel, which dropped the fields typed. Pick Element then picks again, and the
- * element clicked comes back.
+ * every extension page that the pick ended, by the name the form gave it (ELEMENT_PICKER_CANCELLED
+ * { tabId, pickId }). The form that named that pick ends "Picking...": Pick Element free again, its
+ * spinner gone, no error, the address and the name typed kept. Before, nothing told it: it stayed on
+ * "Picking..." with a turning spinner until Cancel, which dropped the fields typed. Pick Element then
+ * picks again, and the element clicked comes back.
  *
  * The pick is a real one, as in custom-site-picked-elsewhere.spec.ts: Pick Element asks Chrome for the
  * site's origin (allowed ahead of time with `allowSiteAccessWhenAsked`), the service worker injects the
