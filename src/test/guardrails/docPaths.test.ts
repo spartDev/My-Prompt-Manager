@@ -847,7 +847,7 @@ describe('Paths cited by the agent docs', () => {
       execFileSync('git', args, { cwd: checkout, stdio: 'ignore' });
     };
     try {
-      git('init', '-q');
+      git('init', '-q', '--template=');
       for (const file of ['tracked.md', 'deleted.md', 'new.md', 'ignored.md']) {
         writeFileSync(path.join(checkout, file), '');
       }
@@ -868,8 +868,8 @@ describe('Paths cited by the agent docs', () => {
     try {
       mkdirSync(worktree);
       mkdirSync(modules, { recursive: true });
-      execFileSync('git', ['init', '-q'], { cwd: worktree, stdio: 'ignore' });
-      // No global ignore file, as on a machine whose own ignores no node_modules
+      // No template, whose info/exclude could name node_modules, and no global ignore file: the repository's .gitignore alone
+      execFileSync('git', ['init', '-q', '--template='], { cwd: worktree, stdio: 'ignore' });
       execFileSync('git', ['config', 'core.excludesFile', devNull], { cwd: worktree, stdio: 'ignore' });
       writeFileSync(path.join(worktree, '.gitignore'), read('.gitignore'));
       symlinkSync(modules, path.join(worktree, 'node_modules'));
