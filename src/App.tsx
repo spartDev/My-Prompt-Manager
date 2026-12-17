@@ -29,15 +29,24 @@ import { ALL_PROMPTS } from './services/libraryFilter';
 import { onLibraryReviewRequested, takePendingLibraryReview } from './services/libraryReview';
 import { PromptChangedError } from './services/storage';
 import { MOTION } from './theme/motion';
-import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt } from './types';
+import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt, PromptIdAsRead } from './types';
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
 import { ignoreHeldEnter, ignoreHeldEscape, ignoreRepeatedEnter, keyboardOnAnElement } from './utils/keyboard';
 import type { WhatsNewDestination } from './whatsNew/types';
 
 /** The editor, open over the Library: writing a new Prompt, or editing one */
-/** A new Prompt can open with a title and a Category: Create it, from a search that found nothing */
-type EditorState = { mode: 'add'; title?: string; category?: string } | { mode: 'edit'; prompt: Prompt };
+/**
+ * A new Prompt can open with a title and a Category: Create it, from a search that found nothing. A Prompt edited
+ * comes with what the Library read that showed its card said of its id (`asRead`), for its Save and its Delete
+ * (My-Prompt-Manager-2jk9)
+ */
+type EditorState = { mode: 'add'; title?: string; category?: string } | { mode: 'edit'; prompt: Prompt; asRead: PromptIdAsRead };
+
+/** What the Library read says of a Prompt's id: whether another Prompt of it bore the id too (My-Prompt-Manager-2jk9) */
+const idAsRead = (prompts: readonly Prompt[], id: string): PromptIdAsRead => ({
+  sharedWhenRead: prompts.filter(prompt => prompt.id === id).length > 1
+});
 
 /** What the Notification says once the editor has closed after a save */
 interface SavedNotice {
@@ -87,6 +96,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const editorTriggerRef = useRef<HTMLElement | null>(null);
   // The Notification of a save, shown when the editor closes, with the sheet
   const savedNoticeRef = useRef<SavedNotice | null>(null);
+  // A save refused as its Prompt's id was given to another since the Library was read: the Library is read again
+  // as the editor closes (handleFormSubmit, My-Prompt-Manager-2jk9)
+  const readAgainOnCloseRef = useRef(false);
   // The Library filter lasts while the popup or side panel stays open, across Sections
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>(ALL_PROMPTS);
   // Ask the Library to focus its active filter pill: after Review, or when the card that opened the
@@ -190,7 +202,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
   const handleCreateFromSearch = (title: string, category?: string) => { openEditor({ mode: 'add', title, category }); };
 
-  const handleEditPrompt = (prompt: Prompt) => { openEditor({ mode: 'edit', prompt }); };
+  // Whether another Prompt of the Library read bore its id too, noted as Edit opens the editor: a read made while
+  // the editor is open can give the later ones ids of their own, and the id then names the first alone
+  // (PromptIdAsRead, My-Prompt-Manager-2jk9)
+  const handleEditPrompt = (prompt: Prompt) => { openEditor({ mode: 'edit', prompt, asRead: idAsRead(prompts, prompt.id) }); };
 
   // The Prompt the editor edits, as Edit opened it, with the Category and the time of its last edit the
   // Library holds now. A read that moves it while the editor is open (the Undo of its deleted Category,
@@ -198,9 +213,11 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // chip with it unless the user picked one, so Save does not store it back in the Category the Undo took
   // it out of (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write
   // (My-Prompt-Manager-s4jk). Its title and text stay as Edit opened them; the time is only shown
-  // ("Edited"), as Save stamps its own
+  // ("Edited"), as Save stamps its own. An id another card bore too when Edit opened it names the first of them
+  // only (My-Prompt-Manager-2jk9): the editor follows no Prompt by it, so it never takes another's Category
   const editing = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.prompt : undefined;
-  const storedPrompt = editing === undefined ? undefined : prompts.find(candidate => candidate.id === editing.id);
+  const followed = editorSheet.shown?.mode === 'edit' && !editorSheet.shown.asRead.sharedWhenRead ? editing : undefined;
+  const storedPrompt = followed === undefined ? undefined : prompts.find(candidate => candidate.id === followed.id);
   const storedCategory = storedPrompt?.category;
   const storedUpdatedAt = storedPrompt?.updatedAt;
   const editedPrompt = useMemo(
@@ -240,6 +257,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // `openerLeaves`: the commit that closes the editor removes what opened it, as Delete prompt's removes
   // the Prompt's card or Most used row
   const closeEditor = (openerLeaves = false): void => {
+    if (readAgainOnCloseRef.current) {
+      readAgainOnCloseRef.current = false;
+      void refreshPrompts();
+    }
     const opener = editorTriggerRef.current;
     editorTriggerRef.current = null;
     setEditor(null);
@@ -269,13 +290,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   }, [editorOpen, askTheSectionForTheKeyboard]);
 
-  const handleDeletePrompt = async (id: string) => {
+  const handleDeletePrompt = async (id: string, asRead: PromptIdAsRead) => {
     const title = prompts.find(p => p.id === id)?.title;
     // Left out of the Prompts shown at once, in the render that closes the editor, until the write ends
     setDeletingIds(ids => new Set(ids).add(id));
 
     try {
-      await deletePrompt(id);
+      await deletePrompt(id, asRead);
       Logger.info('Prompt deleted successfully', {
         component: 'App',
         promptId: id,
@@ -283,8 +304,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       });
       showToast('Prompt deleted', 'success', { sub: title });
     } catch (err) {
-      // Refused, not failed: the id named two Prompts until the deletion's own read gave each its own, so
-      // which one was meant cannot be told, and nothing was deleted (My-Prompt-Manager-ejjq)
+      // Refused, not failed: the id named two Prompts until the deletion's own read, or one before it, gave each
+      // its own, so which one was meant cannot be told, and nothing was deleted (My-Prompt-Manager-ejjq,
+      // My-Prompt-Manager-2jk9)
       const changed = err instanceof PromptChangedError;
       if (changed) {
         Logger.info('Prompt not deleted: it changed since the list was shown', {
@@ -344,8 +366,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // out of the Prompts shown at once (deletingIds), and the Library shows the Prompts left meanwhile, or its
   // loading state when none is left (LibraryView, My-Prompt-Manager-21d9)
   const handleDeleteFromEdit = (id: string) => {
+    const asRead = editor?.mode === 'edit' ? editor.asRead : idAsRead(prompts, id);
     closeEditor(true);
-    void handleDeletePrompt(id);
+    void handleDeletePrompt(id, asRead);
   };
 
   const handleTogglePin = useCallback((id: string) => {
@@ -374,7 +397,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     try {
       if (editor?.mode === 'edit') {
-        await updatePrompt(editor.prompt.id, data);
+        await updatePrompt(editor.prompt.id, data, editor.asRead);
         Logger.info('Prompt updated successfully', {
           component: 'App',
           operation: 'updatePrompt',
@@ -393,6 +416,21 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       }
       // The editor shows "Saved", then closes itself (onClose), and the Notification comes with the close
     } catch (error: unknown) {
+      if (error instanceof PromptChangedError) {
+        // Refused, not failed: the id another card bore too when Edit opened the editor names another Prompt
+        // now, and nothing was written (My-Prompt-Manager-2jk9). The editor keeps what was typed and says why;
+        // its Save stays refused, the id naming the other Prompt still. The Library is read again as it closes,
+        // not now: read under the editor, the Prompt edited came back under an id of its own, which the editor
+        // took for another Prompt of the Library ("This looks familiar", 100% like itself). Its card, read
+        // again, edits the Prompt chosen
+        Logger.info('Prompt not saved: it changed since the list was shown', {
+          component: 'App',
+          promptId: editor?.mode === 'edit' ? editor.prompt.id : undefined,
+          operation: 'updatePrompt'
+        });
+        readAgainOnCloseRef.current = true;
+        throw new Error('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      }
       const appError = error as AppError;
       Logger.error('Failed to save prompt', toError(appError), {
         component: 'App',

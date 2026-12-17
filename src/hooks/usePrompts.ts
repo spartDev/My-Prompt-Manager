@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
-import type { AppError, Prompt } from '../types';
+import type { AppError, Prompt, PromptIdAsRead } from '../types';
 import type { UsePromptsReturn } from '../types/hooks';
 
 import { useNewestRead } from './useNewestRead';
@@ -49,11 +49,13 @@ export const usePrompts = (): UsePromptsReturn => {
     }
   }, []);
 
-  const updatePrompt = useCallback(async (id: string, updates: Partial<Prompt>) => {
+  // `asRead`: what the read the id came from said of it; StorageManager refuses an id given since to another
+  // Prompt than the one chosen (PromptChangedError, My-Prompt-Manager-2jk9)
+  const updatePrompt = useCallback(async (id: string, updates: Partial<Prompt>, asRead?: PromptIdAsRead) => {
     try {
       setLoading(true);
 
-      const updatedPrompt = await PromptManager.getInstance().updatePrompt(id, updates);
+      const updatedPrompt = await PromptManager.getInstance().updatePrompt(id, updates, asRead);
 
       setPrompts(prev =>
         prev.map(prompt => prompt.id === id ? updatedPrompt : prompt)
@@ -63,11 +65,11 @@ export const usePrompts = (): UsePromptsReturn => {
     }
   }, []);
 
-  const deletePrompt = useCallback(async (id: string) => {
+  const deletePrompt = useCallback(async (id: string, asRead?: PromptIdAsRead) => {
     try {
       setLoading(true);
 
-      await StorageManager.getInstance().deletePrompt(id);
+      await StorageManager.getInstance().deletePrompt(id, asRead);
 
       setPrompts(prev => prev.filter(prompt => prompt.id !== id));
     } finally {

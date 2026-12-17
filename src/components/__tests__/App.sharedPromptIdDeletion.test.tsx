@@ -10,7 +10,7 @@
  *
  * StorageManager is the real one over the test storage, full but for a few bytes (leaveRoom).
  */
-import { render, screen, waitForElementToBeRemoved, within } from '@testing-library/react';
+import { render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -124,6 +124,105 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       'Edit Standup notes'
     ]);
     expect(within(screen.getByRole('list', { name: '2 prompts found' })).getAllByRole('listitem')).toHaveLength(2);
+  });
+
+  // The ids given before the action, by the read of an earlier deletion in the same window: Old notes deleted
+  // frees room, Code review deleted then, its read gives Standup notes its id, and the cards still carry the
+  // shared one. Deleting Standup notes' card deleted Weekly report, with no Undo, under "Prompt deleted",
+  // "Weekly report", and editing it wrote its title and text over Weekly report's (review round 1 of
+  // My-Prompt-Manager-ejjq, probes P9 and P10, My-Prompt-Manager-2jk9)
+  describe('the ids given by the read of an earlier deletion (My-Prompt-Manager-2jk9)', () => {
+    const review = prompt('review', 'Code review', 'Review this diff.');
+
+    /** The reviewer's state: the list read at the quota, then Old notes and Code review deleted, the second's read writing the new id */
+    const splitByAnEarlierDeletion = async (prompts: Prompt[]): Promise<ReturnType<typeof userEvent.setup>> => {
+      window.location.search = '';
+      await chrome.storage.local.set({ categories: [...categories, { id: 'docs', name: 'Docs', color: '#0891B2' }], prompts });
+      const giveRoom = refuseGrowthOf('prompts');
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByRole('button', { name: 'Edit Standup notes' });
+      expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'old', 'review']);
+      giveRoom();
+      await leaveRoom(10);
+
+      await deleteFromItsEditor(user, 'Old notes');
+      expect(await notification()).toEqual({ message: 'Prompt deleted', sub: 'Old notes' });
+      await deleteFromItsEditor(user, 'Code review');
+      expect(await notification()).toEqual({ message: 'Prompt deleted', sub: 'Code review' });
+      // Stored under ids of their own, shown under the shared one
+      const ids = (await storedPrompts()).map(({ id }) => id);
+      expect(ids[0]).toBe(SHARED);
+      expect(ids[1]).not.toBe(SHARED);
+      return user;
+    };
+
+    it.each([
+      { card: 'the second', chosen: 'Standup notes', left: weekly },
+      { card: 'the first', chosen: 'Weekly report', left: standup }
+    ])('deleting $card card: refused, nothing deleted, the Library read again; deleted again, the card chosen goes', async ({ chosen, left }) => {
+      const user = await splitByAnEarlierDeletion([weekly, standup, old, review]);
+
+      await deleteFromItsEditor(user, chosen);
+
+      expect(await screen.findByText('Prompt not deleted')).toBeInTheDocument();
+      expect(await notification()).toEqual({ message: 'Prompt not deleted', sub: 'Library updated, try again' });
+      expect(screen.getByTestId('toast')).toHaveAttribute('data-type', 'warning');
+      const stored = await storedPrompts();
+      expect(stored.map(({ title, content }) => ({ title, content }))).toEqual([weekly, standup].map(({ title, content }) => ({ title, content })));
+      expect(screen.getByRole('button', { name: 'Edit Weekly report' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit Standup notes' })).toBeInTheDocument();
+
+      await deleteFromItsEditor(user, chosen);
+
+      expect(await notification()).toEqual({ message: 'Prompt deleted', sub: chosen });
+      expect(screen.queryByRole('button', { name: `Edit ${chosen}` })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: `Edit ${left.title}` })).toBeInTheDocument();
+      expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([{ title: left.title, content: left.content }]);
+    });
+
+    it('editing the second card: refused in the editor, Weekly report Verbatim; edited again from its card, the Prompt chosen takes the edit', async () => {
+      // Standup notes in another Category: the editor keeps it, where it followed the Prompt the shared id names
+      const user = await splitByAnEarlierDeletion([weekly, { ...standup, category: 'Docs' }, old, review]);
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+      const editor = within(await screen.findByTestId('editor-sheet'));
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Standup notes, edited');
+      const reads = vi.mocked(StorageManager.getInstance().getPrompts);
+      const readsBefore = reads.mock.calls.length;
+
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+
+      expect(await editor.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      await waitFor(() => { expect(editor.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
+      // Nothing written: Weekly report keeps its title and its text, Verbatim
+      expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
+        { title: weekly.title, content: weekly.content, category: 'Work' },
+        { title: standup.title, content: standup.content, category: 'Docs' }
+      ]);
+      // The editor still holds what was typed, in the Category of the Prompt opened. The Library is not read under
+      // it: read, Standup notes came back under an id of its own, which the editor took for a Lookalike, 100% like
+      // itself; it is read as the editor closes
+      expect(editor.getByLabelText('Title')).toHaveValue('Standup notes, edited');
+      expect(editor.getByRole('radio', { name: 'Docs' })).toBeChecked();
+      expect(reads.mock.calls.length).toBe(readsBefore);
+
+      await user.click(editor.getByRole('button', { name: 'Cancel' }));
+      await user.click(await screen.findByRole('button', { name: 'Discard' }));
+      await waitForElementToBeRemoved(screen.queryByTestId('editor-sheet'), { timeout: 3000 });
+      expect(reads.mock.calls.length).toBe(readsBefore + 1);
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+      const again = within(await screen.findByTestId('editor-sheet'));
+      await user.clear(again.getByLabelText('Title'));
+      await user.type(again.getByLabelText('Title'), 'Standup notes, edited');
+      await user.click(again.getByRole('button', { name: 'Save' }));
+
+      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
+        { title: weekly.title, content: weekly.content },
+        { title: 'Standup notes, edited', content: standup.content }
+      ]);
+    });
   });
 
   // The sub said "List updated" even when the read after the refusal failed and Error Loading Data took the
