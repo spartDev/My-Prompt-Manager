@@ -8,7 +8,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_CATEGORY_COLOR, getSoftBadgeColors, PRESET_COLORS } from '../../constants/colors';
+import { getSoftBadgeColors, PRESET_COLORS } from '../../constants/colors';
 import type { Category } from '../../types';
 import { CategoryBadge } from '../CategoryBadge';
 
@@ -40,10 +40,18 @@ describe('CategoryBadge', () => {
       });
     });
 
-    it('should use the default color when the Category has none', () => {
-      render(<CategoryBadge category={{ id: '1', name: 'Uncolored' }} />);
+    // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, not Ocean Blue
+    it.each([
+      ['stored without a color', undefined],
+      ['stored with an empty color', '']
+    ])('should be grey when the Category is %s, from the tokens in both modes', (_case, color) => {
+      render(<CategoryBadge category={{ id: '1', name: 'Uncolored', ...(color === undefined ? {} : { color }) }} />);
 
-      expectSoftColors(screen.getByText('Uncolored'), DEFAULT_CATEGORY_COLOR);
+      const badge = screen.getByText('Uncolored');
+      for (const suffix of ['', '-dark']) {
+        expect(badge.style.getPropertyValue(`--badge-bg${suffix}`)).toBe('color-mix(in srgb, var(--text-color-tertiary) 13%, transparent)');
+        expect(badge.style.getPropertyValue(`--badge-fg${suffix}`)).toBe('var(--text-color-secondary)');
+      }
     });
   });
 
