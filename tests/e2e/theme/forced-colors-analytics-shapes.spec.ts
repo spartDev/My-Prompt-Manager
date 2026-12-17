@@ -14,7 +14,12 @@
  *   in Most used, the Platforms and the Categories; the loading placeholder, the reads of the usage
  *   history held (holdTheUsageReads) and its pulse taken off, so it is drawn at full strength
  *   (stopThePulse); and 'Chart unavailable' (My-Prompt-Manager-gksu), in Daily use's card, its render
- *   made to throw (refuseTheDayLabels), in the full-page view at 1280 x 900 and at the popup's 400 x 500.
+ *   made to throw (refuseTheDayLabels), in the full-page view at 1280 x 900 and at the popup's 400 x 500;
+ *   and the Clear history dialog's panel in the Analytics tab (My-Prompt-Manager-bvm1): open, the keyboard
+ *   on Cancel; then with the focus on the panel itself, from a click on its text, where the panel clears
+ *   its outline (focus:outline-none); then while the history is cleared, the write of the usage history
+ *   held (holdTheUsageWrites), Clearing... keeping the keyboard and Cancel waiting with it. Its trash
+ *   glyph, whose round's fill is forced to Canvas, is drawn in CanvasText (expectTrashGlyph).
  *   Its outline computes 1px solid CanvasText offset by -1px, and edgeAsDrawn
  *   (tests/e2e/utils/forcedColors.ts) reads its four sides, EDGE_INK or more at each point, CURVE_EDGE_INK
  *   on a side that is all curve;
@@ -106,6 +111,9 @@ const BLANK = 0.25;
 /** The least runs of ink along the top or the bottom of a ghost tile's bar: a dashed edge, not a solid one */
 const DASHES = 3;
 
+/** The least pixels of the Clear history dialog's trash glyph inked (INKED or more): its strokes, 2px wide in a 20px box; none when it is not drawn */
+const GLYPH_PIXELS = 40;
+
 /** The pill of Daily use hovered, counting from the oldest day: 24 days ago, a day with no use among days with none */
 const HOVERED_DAY = 5;
 
@@ -184,6 +192,18 @@ const holdTheUsageReads = (): void => {
     const names = keys === null || keys === undefined ? [] : Array.isArray(keys) ? keys.map(String) : typeof keys === 'string' ? [keys] : Object.keys(keys as object);
     return names.includes('usageHistory') ? new Promise(() => undefined) : get(keys);
   };
+};
+
+/**
+ * Every write of the usage history waits for good, so Clear History stays on Clearing..., Cancel waiting
+ * with it (an init script: UsageTracker.clearHistory writes it through chrome.storage.local.set). The
+ * other writes go through
+ */
+const holdTheUsageWrites = (): void => {
+  const local = chrome.storage.local;
+  const set = local.set.bind(local) as (items: Record<string, unknown>) => Promise<void>;
+  (local as unknown as { set: (items: Record<string, unknown>) => Promise<void> }).set = (items) =>
+    'usageHistory' in items ? new Promise(() => undefined) : set(items);
 };
 
 /**
@@ -300,13 +320,16 @@ const looksOf = (locator: Locator, token = '--background-color-inverse'): Promis
     token
   );
 
-/** "#1d1530" as Chrome computes it, "rgb(29, 21, 48)" */
+/**
+ * "#1d1530" as Chrome computes it, "rgb(29, 21, 48)"; "#fff" too, as the build shortens a token's value
+ * where it can (the light theme's bg-card, #ffffff)
+ */
 const rgbOfHex = (hex: string): string => {
-  const parts = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex);
+  const parts = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(hex) ?? /^#([\da-f])([\da-f])([\da-f])$/i.exec(hex);
   if (!parts) {
-    throw new Error(`Not a #rrggbb color: ${hex}`);
+    throw new Error(`Not a #rrggbb or #rgb color: ${hex}`);
   }
-  return `rgb(${[parts[1], parts[2], parts[3]].map((channel) => String(parseInt(channel, 16))).join(', ')})`;
+  return `rgb(${[parts[1], parts[2], parts[3]].map((channel) => String(parseInt(channel.length === 1 ? channel.repeat(2) : channel, 16))).join(', ')})`;
 };
 
 /**
@@ -515,6 +538,29 @@ const expectGhostBarsDrawn = async (page: Page, bars: Locator, label: string, pa
   });
 };
 
+/**
+ * The Clear history dialog's trash glyph drawn in forced colors. Its round's fill, bg-danger-subtle, is
+ * forced to Canvas, as the panel's, and left so, as ConfirmDialog's round is: it only sets the glyph off.
+ * The glyph, an <svg> that inherits its round's text-danger, takes that color as forced
+ * (preserve-parent-color): it computes CanvasText, and GLYPH_PIXELS or more of its pixels are inked
+ */
+const expectTrashGlyph = async (page: Page, icon: Locator, label: string, palette: SystemColors): Promise<void> => {
+  await holdForcedColors(page);
+  const glyph = icon.locator('svg');
+  const [{ box }] = await looksOf(glyph);
+  const color = await glyph.evaluate((element) => getComputedStyle(element).color);
+  const ink = inkOf(await pixelsOf(page, around([box], 0)), palette);
+  let inked = 0;
+  for (let y = Math.floor(box.top) + 0.5; y < box.top + box.height; y++) {
+    for (let x = Math.floor(box.left) + 0.5; x < box.left + box.width; x++) {
+      inked += ink(x, y) >= INKED ? 1 : 0;
+    }
+  }
+  test.info().annotations.push({ type: 'trash-glyph', description: JSON.stringify({ label, box, color, inked }) });
+  expect.soft(color, `${label}: the trash glyph in CanvasText`).toBe(palette.canvasText);
+  expect.soft(inked, `${label}: the trash glyph's pixels inked`).toBeGreaterThanOrEqual(GLYPH_PIXELS);
+};
+
 /** How far apart two boxes are: the larger of their gaps across and down, 0 where they meet */
 const gapBetween = (one: Box, other: Box): number =>
   Math.max(
@@ -677,6 +723,50 @@ test.describe('Forced colors: the shapes of Analytics drawn by their fill alone 
         await forcedColors(page, theme, true);
         await expectEdges(page, placeholder, `The loading placeholder (${where})`, palette);
         await shoot(page, 'loading', surface.name, theme, true);
+      });
+
+      test(`the Analytics tab's Clear history dialog: its panel, the keyboard on Cancel, the focus on the panel itself, then while it clears (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        await seed(storage, theme, { used: true });
+        await page.addInitScript(holdTheUsageWrites);
+        await page.setViewportSize({ width: surface.width, height: surface.height });
+        await page.goto(`chrome-extension://${extensionId}/src/${surface.file}.html`);
+        const analytics = new AnalyticsPage(page);
+        await analytics.navigateToAnalyticsTab();
+        await expect(analytics.getWeekdayBars()).toHaveCount(7);
+        await analytics.getClearHistoryButton().click();
+        const panel = analytics.getClearHistoryModal();
+        const cancel = panel.getByRole('button', { name: 'Cancel' });
+        const icon = panel.getByTestId('clear-history-icon');
+        await expect(cancel).toBeFocused();
+        const palette = await paletteOf(page, theme);
+        const where = `${surface.name}, ${theme} palette`;
+
+        /** The panel outside forced colors as before (expectUnforced), then in them with its edge and its trash glyph, shot both ways as `screen` */
+        const readBothWays = async (screen: string, label: string): Promise<void> => {
+          await forcedColors(page, theme, false);
+          await expectUnforced(page, panel, label, '--background-color-card');
+          await shoot(page, screen, surface.name, theme, false);
+          await forcedColors(page, theme, true);
+          await expectEdges(page, panel, label, palette);
+          await expectTrashGlyph(page, icon, label, palette);
+          await shoot(page, screen, surface.name, theme, true);
+        };
+
+        // Open, the keyboard on Cancel
+        await readBothWays('clear-history', `The Clear history panel (${where})`);
+
+        // The panel itself focused by a click on its text, where it clears its outline (focus:outline-none)
+        await panel.getByText(/permanently delete/).click();
+        await expect(panel).toBeFocused();
+        await readBothWays('clear-history-clicked', `The Clear history panel, focused by a click (${where})`);
+
+        // Clearing..., its write held: it keeps the keyboard, Cancel waiting with it (Loading State)
+        await panel.getByRole('button', { name: 'Clear History' }).click();
+        const clearing = panel.getByRole('button', { name: 'Clearing...' });
+        await expect(clearing).toBeFocused();
+        await expect(clearing).toHaveAttribute('aria-disabled', 'true');
+        await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+        await readBothWays('clear-history-clearing', `The Clear history panel, clearing (${where})`);
       });
     }
 
