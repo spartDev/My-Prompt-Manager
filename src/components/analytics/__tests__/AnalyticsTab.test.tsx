@@ -503,23 +503,67 @@ describe('AnalyticsTab', () => {
       expect(confirm).toHaveFocus();
     });
 
-    it('keeps Tab inside the dialog while the clear is pending and both buttons are disabled', async () => {
-      mockUseUsageStats.mockReturnValue(createMockReturn({
-        clearHistory: vi.fn().mockReturnValue(new Promise<void>(() => { /* never settles: the clear stays pending */ }))
-      }));
+    /** The dialog open, Enter on Clear History from the keyboard, the clear left pending */
+    const clearFromTheKeyboard = async () => {
+      const clear = vi.fn().mockReturnValue(new Promise<void>(() => { /* never settles: the clear stays pending */ }));
+      mockUseUsageStats.mockReturnValue(createMockReturn({ clearHistory: clear }));
       const user = userEvent.setup();
-
       render(<AnalyticsTab />);
-
       await user.click(screen.getByRole('button', { name: /clear history/i }));
       const dialog = screen.getByRole('dialog', { name: 'Clear Usage History?' });
-      await user.click(within(dialog).getByRole('button', { name: 'Clear History' }));
-      expect(within(dialog).getByRole('button', { name: 'Clearing...' })).toBeDisabled();
-
       await user.tab();
-      expect(dialog.contains(document.activeElement)).toBe(true);
+      await user.keyboard('{Enter}');
+      return {
+        clear,
+        user,
+        dialog,
+        busy: within(dialog).getByRole('button', { name: 'Clearing...' }),
+        cancel: within(dialog).getByRole('button', { name: 'Cancel' })
+      };
+    };
+
+    it('keeps the keyboard on Clear History while the history is cleared: the spinner and "Clearing...", aria-disabled and never disabled, Cancel waiting with it, Tab and Shift+Tab between them (My-Prompt-Manager-bvm1)', async () => {
+      const { user, busy, cancel } = await clearFromTheKeyboard();
+
+      expect(busy).toHaveFocus();
+      for (const button of [busy, cancel]) {
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        expect(button).not.toBeDisabled();
+        expect(button).toHaveClass('cursor-wait');
+        expect(button.className).not.toMatch(/opacity|hover:/);
+      }
+      expect(busy.querySelector('.animate-spin')).not.toBeNull();
+      expect(cancel.querySelector('.animate-spin')).toBeNull();
+      expect(screen.getByTestId('modal-backdrop')).toHaveClass('cursor-wait');
+
       await user.tab({ shift: true });
-      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(cancel).toHaveFocus();
+      await user.tab();
+      expect(busy).toHaveFocus();
+    });
+
+    it('does nothing on a press of Clearing... or Cancel, Enter on either, or Escape while the history is cleared', async () => {
+      const { clear, user, dialog, busy, cancel } = await clearFromTheKeyboard();
+
+      await user.click(busy);
+      await user.keyboard('{Enter}');
+      await user.click(cancel);
+      await user.keyboard('{Enter}');
+      await user.keyboard('{Escape}');
+
+      expect(clear).toHaveBeenCalledTimes(1);
+      expect(dialog).toBeInTheDocument();
+      expect(cancel).toHaveFocus();
+    });
+
+    it('stays open on a click of its backdrop while the history is cleared, as on Escape (My-Prompt-Manager-bvm1)', async () => {
+      const { clear, dialog, busy } = await clearFromTheKeyboard();
+
+      fireEvent.click(screen.getByTestId('modal-backdrop'));
+
+      expect(dialog).toBeInTheDocument();
+      expect(busy).toHaveFocus();
+      expect(clear).toHaveBeenCalledTimes(1);
     });
 
     it('closes on Escape and returns focus to the Clear history button', async () => {
