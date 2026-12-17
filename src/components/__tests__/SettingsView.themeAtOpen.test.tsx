@@ -206,6 +206,8 @@ describe('Settings opened before the stored theme is read (My-Prompt-Manager-67d
     });
 
     expect(screen.getByRole('radio', { name: 'Dark', checked: true })).toBeInTheDocument();
+    // Nor is the read's older Light the copy the next opening starts from (My-Prompt-Manager-q813)
+    expect(localStorage.getItem(THEME_COPY_KEY)).toBe('dark');
     expect(recording.seen, 'what the Theme control showed').toEqual(['Dark']);
   });
 

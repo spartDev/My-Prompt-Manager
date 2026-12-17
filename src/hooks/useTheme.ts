@@ -134,9 +134,15 @@ export const useTheme = (): UseThemeReturn => {
   // Initialize theme from Chrome storage or migrate from localStorage. What the read brings is set only
   // while no theme is: a theme set since the read was asked (another surface's, or a toggle) is newer.
   // The copy keeps only a theme storage gave: the System a failed read stands in with is none, and
-  // would open the next page in the system's theme over the one stored
+  // would open the next page in the system's theme over the one stored. A read that lands once the page
+  // has gone (an error the ErrorBoundary caught unmounts the provider, and its storage listener with it)
+  // is older than any theme another surface stored since, and changes neither
   useEffect(() => {
+    let active = true;
     const showRead = (read: Theme, stored: boolean) => {
+      if (!active) {
+        return;
+      }
       setThemeState((current) => current ?? read);
       if (stored && !changedSinceRead.current) {
         writeThemeCopy(read);
@@ -168,6 +174,9 @@ export const useTheme = (): UseThemeReturn => {
     };
 
     void initializeTheme();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // The theme follows storage, whoever changes it: Settings here, another surface, Clear All Data
@@ -228,6 +237,9 @@ export const useTheme = (): UseThemeReturn => {
     };
 
     mediaQuery.addEventListener('change', handleChange);
+    // Read again once listening: a change between the first render and now fired at no listener. Only
+    // System draws in it, so an explicit Light or Dark stays as chosen
+    handleChange();
     return () => { mediaQuery.removeEventListener('change', handleChange); };
   }, []);
 
