@@ -108,7 +108,8 @@ describe('AsyncMutex', () => {
       });
 
       // An order, not two clocks: the in-memory queue waits on promises alone, so by the next turn of the
-      // event loop every operation that waits for no other has started. key1's holds until the test lets it go
+      // event loop every operation that waits for no other has started. key1's operation holds until the test
+      // lets it go
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(events).toEqual(['key1 start', 'key2 start']);
 

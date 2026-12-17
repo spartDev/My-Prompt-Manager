@@ -512,12 +512,14 @@ describe('Content Script Performance Tests', () => {
       const pageFields = new Set<unknown>(document.querySelectorAll(fieldSelector));
       expect(pageFields.size).toBe(1000);
       const searches = vi.spyOn(document, 'querySelectorAll');
+      onTestFinished(() => {
+        searches.mockRestore();
+      });
 
       const { lookups, steps } = await countFieldLookups(pageFields, startAndStop);
 
       // The start searched the page for the Platform's field: a count of 0 says nothing if it no longer did
       expect(searches.mock.calls.some(([selector]) => selector.includes(fieldSelector))).toBe(true);
-      searches.mockRestore();
 
       // 0 today. A few per field would still grow with the page alone. The start searches the page with three
       // selectors that each find the 1,000 fields: a search that drops the fields it found already, each looked
