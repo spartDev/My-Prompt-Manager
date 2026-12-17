@@ -120,8 +120,6 @@ const heldCreates = new Set<() => void>();
 afterEach(() => {
   heldCreates.forEach((refuse) => { refuse(); });
   heldCreates.clear();
-  // Ends the guard of an Escape a failed test left held (ignoreHeldEscape)
-  letGo('Escape');
 });
 
 /** The editor over Categories that grow: once mounted, `library.add` adds a Category to those it renders */

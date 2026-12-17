@@ -42,6 +42,7 @@ It runs before each test file and resets before each test:
 - **DOM stubs**, new in each test: `matchMedia`, the clipboard, `localStorage`, `fetch` and the other browser APIs happy-dom lacks.
 - `@testing-library/jest-dom` matchers.
 - **fast-check's default seed**: `PROPERTY_SEED` of `src/test/propertySeed.ts`, so a property-based test that gives no seed of its own still runs from it ([Property-based tests](property-tests.md)).
+- **Enter, Space and Escape let go after each test**: a keyup of each on the window ends any held-key guard of `src/utils/keyboard.ts` a test left on or waiting, and its note of the keys down, so the next test's repeats of the key go through and a guard it asks for with the key up waits for the next keydown rather than turning on (`src/test/__tests__/held-keys-across-tests.test.ts`, My-Prompt-Manager-xjcn).
 
 Two cases where a test's `StorageManager` is not its own (My-Prompt-Manager-km3w). The locks that `StorageManager` takes are still the test's, in its own `navigator.locks`:
 
