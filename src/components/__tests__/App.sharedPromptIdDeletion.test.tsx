@@ -8,16 +8,20 @@
  * was not deleted and that the Library was updated; deleting again deletes the card chosen. When that read
  * fails too, Error Loading Data takes the Library's place, and the Notification claims no update.
  *
+ * The same refusal for ids a read gave before the action (My-Prompt-Manager-2jk9), with the editor open over a
+ * read that lands: the first card's editor follows its Prompt, the second's passes on what Edit noted of the id,
+ * and closed from Analytics after a refused save, the keyboard goes to the Analytics content (Copilot on PR #887).
+ *
  * StorageManager is the real one over the test storage, full but for a few bytes (leaveRoom).
  */
-import { render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
+import { act, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
 import { leaveRoom, refuseGrowthOf } from '../../test/helpers/full-storage';
-import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
+import { type Category, DEFAULT_CATEGORY, type Prompt, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
 
 // As Chrome stored a restore of 'restored-' and a lone high half: U+FFFD in its place
 const SHARED = 'restored-�';
@@ -222,6 +226,182 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
         { title: weekly.title, content: weekly.content },
         { title: 'Standup notes, edited', content: standup.content }
       ]);
+    });
+
+    // Most used keys a row by its Prompt's id, one row to an id, and shows the last Prompt that bears it: Standup
+    // notes, while the cards carry the shared id. The read made as the refused editor closes gives Standup notes its
+    // own id, and the row of the shared id, the same element, then shows Weekly report. The keyboard went back to
+    // that row, so Enter opened Weekly report, a Prompt the user did not choose (Copilot 4956454321 on PR #887)
+    it('editing it from Analytics\' Most used: refused; closed, the keyboard is on the Analytics content, where Enter opens no Prompt', async () => {
+      const use = (): UsageEvent => ({ promptId: SHARED, timestamp: Date.now(), platform: 'claude', categoryId: null });
+      await chrome.storage.local.set({ [USAGE_STORAGE_KEY]: [use(), use()] });
+      const user = await splitByAnEarlierDeletion([weekly, standup, old, review]);
+      await user.click(screen.getByRole('tab', { name: 'Analytics' }));
+      const row = await screen.findByRole('button', { name: 'Standup notes, 2 uses. Open' });
+      act(() => { row.focus(); });
+      await user.keyboard('{Enter}');
+      const editor = within(await screen.findByTestId('editor-sheet'));
+      expect(editor.getByLabelText('Title')).toHaveValue('Standup notes');
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Standup');
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+      expect(await editor.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      await waitFor(() => { expect(editor.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
+
+      act(() => { editor.getByRole('button', { name: 'Cancel' }).focus(); });
+      await user.keyboard('{Enter}');
+      act(() => { screen.getByRole('button', { name: 'Discard' }).focus(); });
+      await user.keyboard('{Enter}');
+      await waitForElementToBeRemoved(screen.queryByTestId('editor-sheet'), { timeout: 3000 });
+      // Read again as the editor closed: the row of the shared id shows Weekly report now
+      await screen.findByRole('button', { name: 'Weekly report, 2 uses. Open' });
+      expect(screen.queryByRole('button', { name: /^Standup notes, / })).not.toBeInTheDocument();
+
+      expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument();
+      // Nothing written
+      expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
+        { title: weekly.title, content: weekly.content },
+        { title: standup.title, content: standup.content }
+      ]);
+    });
+  });
+
+  // Work deleted with storage full: it frees fewer bytes than the read's new id would take, so the cards carry the
+  // shared id through the deletion, and the Undo of it puts the Library back as it was (My-Prompt-Manager-ejjq)
+  describe('the Undo of a deleted Category, landing while the editor is open on one of the two (My-Prompt-Manager-2jk9)', () => {
+    const review = prompt('review', 'Code review', 'Review this diff.');
+
+    /** The chip the editor has chosen, by name */
+    const chosenChip = (): string | null | undefined =>
+      within(within(screen.getByTestId('editor-sheet')).getByRole('radiogroup', { name: 'Category' }))
+        .getAllByRole('radio')
+        .find(radio => radio.getAttribute('aria-checked') === 'true')
+        ?.getAttribute('title');
+
+    /**
+     * The Library read with storage full, its three Prompts in Work, then, storage 10 bytes from the quota, Work
+     * deleted from its Category sheet, which frees 4 bytes, where Standup notes' new id takes 24, and the editor
+     * opened on the card titled `title`, in Uncategorized. Resolves to the user, and what gives the room back
+     */
+    const deleteWorkThenEdit = async (title: string): Promise<{ user: ReturnType<typeof userEvent.setup>; giveRoom: () => void }> => {
+      window.location.search = '';
+      await chrome.storage.local.set({ categories, prompts: [weekly, standup, review] });
+      // The first read: storage refuses the new id, so both cards carry the shared one
+      const fullToTheByte = refuseGrowthOf('prompts');
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByRole('button', { name: 'Edit Standup notes' });
+      fullToTheByte();
+      const giveRoom = await leaveRoom(10);
+
+      await user.click(screen.getByRole('tab', { name: 'Categories' }));
+      await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+      await user.click(within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+      expect(await notification()).toEqual({ message: 'Category deleted', sub: 'Work' });
+      await user.click(screen.getByRole('tab', { name: 'Library' }));
+      await screen.findByRole('button', { name: 'Edit Standup notes' });
+      // The deletion could not write the new id: both cards still carry the shared one, in Uncategorized
+      expect((await storedPrompts()).map(({ id, category }) => ({ id, category }))).toEqual([
+        { id: SHARED, category: DEFAULT_CATEGORY },
+        { id: SHARED, category: DEFAULT_CATEGORY },
+        { id: 'review', category: DEFAULT_CATEGORY }
+      ]);
+
+      await user.click(screen.getByRole('button', { name: `Edit ${title}` }));
+      expect(within(await screen.findByTestId('editor-sheet')).getByLabelText('Title')).toHaveValue(title);
+      expect(chosenChip()).toBe(DEFAULT_CATEGORY);
+      return { user, giveRoom };
+    };
+
+    /** Undo, in the room the editor makes for the Notification under its bar; resolves once its read has landed, every card in Work again */
+    const undoFromTheEditor = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
+      await user.click(within(screen.getByTestId('editor-notification')).getByRole('button', { name: 'Undo' }));
+      await waitFor(() => {
+        const cards = screen.getAllByTestId('prompt-card');
+        expect(cards).toHaveLength(3);
+        for (const card of cards) {
+          expect(card).toHaveTextContent('Work');
+        }
+      });
+    };
+
+    // The editor followed no Prompt by an id another card bore too, so its chip stayed on Uncategorized, and a Save
+    // that fits stored Weekly report back there, the Undo undone without a word (Copilot 4956454300 on PR #887). The
+    // id names the first in every read and every writer writes the first: its editor follows it, as before
+    // My-Prompt-Manager-2jk9
+    it('on the first card, storage still refusing the new id: the chip follows it into Work, and Save keeps it there', async () => {
+      const { user } = await deleteWorkThenEdit('Weekly report');
+
+      await undoFromTheEditor(user);
+
+      // The Undo's read still holds both under the shared id
+      expect((await storedPrompts()).map(({ id, category }) => ({ id, category }))).toEqual([
+        { id: SHARED, category: 'Work' },
+        { id: SHARED, category: 'Work' },
+        { id: 'review', category: 'Work' }
+      ]);
+      expect.soft(chosenChip(), 'the chip once the Undo has landed').toBe('Work');
+      // A shorter title: a write that fits, Uncategorized's 9 more bytes than Work's included
+      const editor = within(screen.getByTestId('editor-sheet'));
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Weekly');
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+
+      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
+        { title: 'Weekly', content: weekly.content, category: 'Work' },
+        { title: standup.title, content: standup.content, category: 'Work' },
+        { title: review.title, content: review.content, category: 'Work' }
+      ]);
+    });
+
+    // What Edit noted of the id is what Save and Delete pass on: a read that lands while the editor is open, here the
+    // Undo's, which room now lets give Standup notes its own id, leaves the shared id naming Weekly report alone.
+    // Noted again from that read, the id would pass for Standup notes' own, and the write would reach Weekly report
+    // (review round 1 of My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm)
+    describe('the second card, a read giving it its own id while the editor is open: what Edit noted is what the write passes on', () => {
+      const undoGivingStandupItsId = async (): Promise<ReturnType<typeof userEvent.setup>> => {
+        const { user, giveRoom } = await deleteWorkThenEdit('Standup notes');
+        giveRoom();
+
+        await undoFromTheEditor(user);
+
+        const stored = await storedPrompts();
+        expect(stored.map(({ title }) => title)).toEqual([weekly.title, standup.title, review.title]);
+        expect(stored[0].id).toBe(SHARED);
+        expect(stored[1].id).not.toBe(SHARED);
+        return user;
+      };
+
+      const unchanged = [
+        { title: weekly.title, content: weekly.content, category: 'Work' },
+        { title: standup.title, content: standup.content, category: 'Work' },
+        { title: review.title, content: review.content, category: 'Work' }
+      ];
+
+      it('Save: refused, Weekly report Verbatim', async () => {
+        const user = await undoGivingStandupItsId();
+        const editor = within(screen.getByTestId('editor-sheet'));
+        await user.clear(editor.getByLabelText('Title'));
+        await user.type(editor.getByLabelText('Title'), 'Standup');
+
+        await user.click(editor.getByRole('button', { name: 'Save' }));
+
+        expect(await editor.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual(unchanged);
+      });
+
+      it('Delete prompt: refused, nothing deleted', async () => {
+        const user = await undoGivingStandupItsId();
+        await user.click(screen.getByRole('button', { name: 'Delete prompt' }));
+
+        await user.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+        expect(await screen.findByText('Prompt not deleted')).toBeInTheDocument();
+        expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual(unchanged);
+      });
     });
   });
 

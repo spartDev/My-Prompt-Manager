@@ -1,7 +1,7 @@
 import type { FC } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import { AnalyticsTab } from './components/analytics';
+import { type AnalyticsLanding, AnalyticsTab } from './components/analytics';
 import CategoryManager from './components/CategoryManager';
 import LibraryView from './components/LibraryView';
 import { NOTIFICATION_SLOT } from './components/NotificationSlot';
@@ -39,14 +39,35 @@ import type { WhatsNewDestination } from './whatsNew/types';
 /**
  * A new Prompt can open with a title and a Category: Create it, from a search that found nothing. A Prompt edited
  * comes with what the Library read that showed its card said of its id (`asRead`), for its Save and its Delete
- * (My-Prompt-Manager-2jk9)
+ * (My-Prompt-Manager-2jk9), and with whether that id names it in every read while the editor is open
+ * (`namedByItsId`, editorOn)
  */
-type EditorState = { mode: 'add'; title?: string; category?: string } | { mode: 'edit'; prompt: Prompt; asRead: PromptIdAsRead };
+type EditorState =
+  | { mode: 'add'; title?: string; category?: string }
+  | { mode: 'edit'; prompt: Prompt; asRead: PromptIdAsRead; namedByItsId: boolean };
 
 /** What the Library read says of a Prompt's id: whether another Prompt of it bore the id too (My-Prompt-Manager-2jk9) */
 const idAsRead = (prompts: readonly Prompt[], id: string): PromptIdAsRead => ({
   sharedWhenRead: prompts.filter(prompt => prompt.id === id).length > 1
 });
+
+/**
+ * The editor on `prompt`, as Edit opens it from the Library read (`prompts`), whose own object it is. Its id names it
+ * in every read while the editor is open when the id was its own in that read, or when it was the first of the
+ * Prompts that bore it: no route reorders the Prompts, a read that gives ids of their own gives them to the later
+ * ones, the first keeping the id (renewSharedIds), and a deletion by the id takes every Prompt under it. The first
+ * Prompt under the id in a later read is then the one opened, and every writer finds that one by it. A later one the
+ * id names in no read: the writers find the first (My-Prompt-Manager-2jk9, Copilot 4956454300 on PR #887)
+ */
+const editorOn = (prompts: readonly Prompt[], prompt: Prompt): EditorState => {
+  const bearers = prompts.filter(candidate => candidate.id === prompt.id);
+  return {
+    mode: 'edit',
+    prompt,
+    asRead: { sharedWhenRead: bearers.length > 1 },
+    namedByItsId: bearers.length < 2 || bearers[0] === prompt
+  };
+};
 
 /** What the Notification says once the editor has closed after a save */
 interface SavedNotice {
@@ -104,9 +125,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // Ask the Library to focus its active filter pill: after Review, or when the card that opened the
   // editor has left the list
   const [focusLibraryFilter, setFocusLibraryFilter] = useState(false);
-  // The same in Analytics, when the Prompt opened from Most used has gone
-  const [focusAnalytics, setFocusAnalytics] = useState(false);
-  const handleAnalyticsFocused = useCallback(() => { setFocusAnalytics(false); }, []);
+  // The same in Analytics: its first Most used row left, when the Prompt opened from Most used has gone; its
+  // content, when the Library read as the editor closes can give that row to another Prompt (closeEditor)
+  const [focusAnalytics, setFocusAnalytics] = useState<AnalyticsLanding | null>(null);
+  const handleAnalyticsFocused = useCallback(() => { setFocusAnalytics(null); }, []);
   // Undo of a deleted Category, pressed: the id of the Category it brings back, until the keyboard Undo
   // had as it left has landed (My-Prompt-Manager-zqfe); once the Undo has merged it into the Category
   // that holds its name, that Category's id (My-Prompt-Manager-yqhd). Over the editor, the editor's
@@ -205,7 +227,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // Whether another Prompt of the Library read bore its id too, noted as Edit opens the editor: a read made while
   // the editor is open can give the later ones ids of their own, and the id then names the first alone
   // (PromptIdAsRead, My-Prompt-Manager-2jk9)
-  const handleEditPrompt = (prompt: Prompt) => { openEditor({ mode: 'edit', prompt, asRead: idAsRead(prompts, prompt.id) }); };
+  const handleEditPrompt = (prompt: Prompt) => { openEditor(editorOn(prompts, prompt)); };
 
   // The Prompt the editor edits, as Edit opened it, with the Category and the time of its last edit the
   // Library holds now. A read that moves it while the editor is open (the Undo of its deleted Category,
@@ -213,10 +235,12 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // chip with it unless the user picked one, so Save does not store it back in the Category the Undo took
   // it out of (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write
   // (My-Prompt-Manager-s4jk). Its title and text stay as Edit opened them; the time is only shown
-  // ("Edited"), as Save stamps its own. An id another card bore too when Edit opened it names the first of them
-  // only (My-Prompt-Manager-2jk9): the editor follows no Prompt by it, so it never takes another's Category
+  // ("Edited"), as Save stamps its own. It is found by its id when that id names it in every read (editorOn): its
+  // own, or one another card bore too after it, while storage refused their new ids or after a read gave the
+  // later ones theirs (Copilot 4956454300 on PR #887). An id it bore after another card names that first Prompt
+  // only: the editor follows nothing by it, so it never takes another's Category (My-Prompt-Manager-2jk9)
   const editing = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.prompt : undefined;
-  const followed = editorSheet.shown?.mode === 'edit' && !editorSheet.shown.asRead.sharedWhenRead ? editing : undefined;
+  const followed = editorSheet.shown?.mode === 'edit' && editorSheet.shown.namedByItsId ? editing : undefined;
   const storedPrompt = followed === undefined ? undefined : prompts.find(candidate => candidate.id === followed.id);
   const storedCategory = storedPrompt?.category;
   const storedUpdatedAt = storedPrompt?.updatedAt;
@@ -251,13 +275,23 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     if (currentView === 'library') {
       setFocusLibraryFilter(true);
     } else if (currentView === 'analytics') {
-      setFocusAnalytics(true);
+      setFocusAnalytics('mostUsed');
     }
   }, [currentView]);
   // `openerLeaves`: the commit that closes the editor removes what opened it, as Delete prompt's removes
   // the Prompt's card or Most used row
   const closeEditor = (openerLeaves = false): void => {
-    if (readAgainOnCloseRef.current) {
+    // A save refused as its Prompt's id names another Prompt since (handleFormSubmit): the Library is read again
+    // as the editor closes. In Analytics, that read can give the Most used row that opened the editor to another
+    // Prompt: a row is keyed by its Prompt's id, one row to an id, which shows the last Prompt that bears it, and
+    // once the read gives the later ones ids of their own, the row of that id, the same element, shows the first.
+    // Given back the keyboard, the row then opened a Prompt the user did not choose at the next Enter (Copilot
+    // 4956454321 on PR #887): the Analytics content takes it, which no read changes. A Library card keeps the
+    // keyboard: keyed by its id and its rank among those that bear it (listKeys), the first stays its own card,
+    // and a later one's card leaves as the read lands, the active Library filter's pill taking the keyboard from
+    // it (My-Prompt-Manager-21d9)
+    const readAgain = readAgainOnCloseRef.current;
+    if (readAgain) {
       readAgainOnCloseRef.current = false;
       void refreshPrompts();
     }
@@ -270,7 +304,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // Cancel, Discard or Delete's confirmation would press it with its repeats, and Edit, New or a Most
     // used row would open the editor again
     ignoreHeldEnter();
-    if (!openerLeaves && opener !== document.body && opener.isConnected) {
+    if (readAgain && currentView === 'analytics') {
+      setFocusAnalytics('content');
+    } else if (!openerLeaves && opener !== document.body && opener.isConnected) {
       editorReturnRef.current = opener;
     } else {
       askTheSectionForTheKeyboard();

@@ -34,6 +34,12 @@
  * written, and from its card, read again as the editor closes, Standup notes takes the edit. Screenshots
  * split-listed (both cards, Standup notes' id written), split-refused, split-deleted-again, split-edit-refused
  * (the editor and its refusal) and split-edited-again (Standup notes edited, Weekly report as it was).
+ *
+ * Opened from Analytics' Most used, whose row of the shared id shows the last Prompt that bears it, the same edit is
+ * refused, and the editor cancelled: the keyboard goes to the Analytics content, its ring drawn whole inside it, not
+ * back to the row, which the read as the editor closes gives to Weekly report, so Enter opened it (Copilot
+ * 4956454321 on PR #887). Screenshot split-analytics-closed (the content with the keyboard, the row now Weekly
+ * report's).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -43,7 +49,8 @@ import type { BrowserContext, Page, Worker } from '@playwright/test';
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
-import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
+import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_SHARED_ID_SCREENSHOTS ?? 'test-results/prompt-shared-id';
@@ -302,6 +309,53 @@ test.describe('Two Prompts stored under one id, given their ids by the read of a
         expect(edited[0]).toEqual(WEEKLY);
         expect(edited[1]).toMatchObject({ id: standupId, title: 'Standup', content: STANDUP.content });
         await shoot(page, height, `split-edited-again-${surface}-${theme}.png`);
+      });
+
+      // Most used keys a row by its Prompt's id and shows the last Prompt that bears it: Standup notes, while the cards
+      // carry the shared id. The read as the refused editor closes gives Standup notes its own id, and the row of the
+      // shared id, the same element, shows Weekly report: given the keyboard back, Enter opened Weekly report, a
+      // Prompt the user did not choose (Copilot 4956454321 on PR #887)
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): editing Standup notes from Analytics' Most used is refused; closed, the keyboard is on the Analytics content, its ring drawn whole, where Enter opens no Prompt`, async ({ page, storage, extensionId, context, extensionErrors }) => {
+        extensionErrors.allow('Failed to submit prompt form', 'the editor form reports every save it does not make, the edit refused here');
+        await seedUsageHistory(storage, [createUsageEventSeed({ promptId: SHARED_ID, platform: 'claude' }), createUsageEventSeed({ promptId: SHARED_ID, platform: 'claude' })]);
+        const standupId = await openSplitByAnEarlierDeletion({ page, storage, extensionId, context }, { entry, width, height, theme });
+        await page.getByRole('tab', { name: 'Analytics' }).press('Enter');
+
+        await page.getByRole('button', { name: 'Standup notes, 2 uses. Open', exact: true }).press('Enter');
+        const title = page.getByLabel('Title', { exact: true });
+        await expect(title).toHaveValue('Standup notes');
+        await title.fill('Standup');
+        await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+        const editor = page.getByTestId('editor-sheet');
+        await expect(editor.getByRole('alert')).toHaveText('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+        await page.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+        await expect(editor).toHaveCount(0);
+        // Read again as the editor closed: the row of the shared id shows Weekly report
+        await expect(page.getByRole('button', { name: 'Weekly report, 2 uses. Open', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Standup notes, / })).toHaveCount(0);
+
+        // The keyboard on the Analytics content, drawn as a keyboard user sees it: its ring inside it, whole
+        const content = page.getByRole('main', { name: 'Analytics' });
+        await expect(content).toBeFocused();
+        expect(await content.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        await animationsDone(page);
+        await page.mouse.move(2, height - 2);
+        const ring = await focusRingOf(content);
+        expect({ style: ring.style, width: ring.width, reach: ring.reach }).toEqual({ style: 'solid', width: 2, reach: 0 });
+        const sides = await ringSides(page, ring);
+        test.info().annotations.push({ type: 'ring', description: JSON.stringify({ surface, theme, color: ring.color, sides }) });
+        for (const side of sides) {
+          expect.soft(side.worst, `the Analytics content's ring, ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+        }
+        await shoot(page, height, `split-analytics-closed-${surface}-${theme}.png`);
+
+        await page.keyboard.press('Enter');
+        await animationsDone(page);
+        expect(await editor.count()).toBe(0);
+        await expect(content).toBeFocused();
+        // Nothing written
+        expect(await storage.getPrompts()).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
       });
     }
   }
