@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -722,8 +722,7 @@ describe('Paths cited by the agent docs', () => {
   });
 
   it('lists every file the repository has at its root', () => {
-    // A worktree's node_modules, a link to the main checkout's folder, is no file
-    const rootFiles = REPOSITORY_FILES.filter((file) => !file.includes('/') && statSync(path.join(ROOT, file)).isFile());
+    const rootFiles = REPOSITORY_FILES.filter((file) => !file.includes('/'));
 
     expect(rootFiles.filter((file) => !ROOT_FILES.includes(file))).toEqual([]);
   });
@@ -859,6 +858,25 @@ describe('Paths cited by the agent docs', () => {
       expect(repositoryFilesOf(checkout)).toEqual(['.gitignore', 'new.md', 'tracked.md']);
     } finally {
       rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it("lists no node_modules in a worktree that links the main checkout's, by the repository's .gitignore alone", () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'docPaths-'));
+    const worktree = path.join(parent, 'worktree');
+    const modules = path.join(parent, 'main', 'node_modules');
+    try {
+      mkdirSync(worktree);
+      mkdirSync(modules, { recursive: true });
+      execFileSync('git', ['init', '-q'], { cwd: worktree, stdio: 'ignore' });
+      // No global ignore file, as on a machine whose own ignores no node_modules
+      execFileSync('git', ['config', 'core.excludesFile', devNull], { cwd: worktree, stdio: 'ignore' });
+      writeFileSync(path.join(worktree, '.gitignore'), read('.gitignore'));
+      symlinkSync(modules, path.join(worktree, 'node_modules'));
+
+      expect(repositoryFilesOf(worktree)).toEqual(['.gitignore']);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 
