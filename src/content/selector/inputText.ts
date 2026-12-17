@@ -4,7 +4,8 @@
  * Plain TypeScript, loaded with the content script (ADR-002): it reads what the field holds
  * (so an Insertion can be undone), tells whether the user just typed `//` where it opens the
  * selector, removes those two characters, remembers where the caret is (so an Insertion goes
- * there once the selector has closed), and puts the caret at the end of the field.
+ * there once the selector has closed), puts the caret at the end of the field, and tells whether
+ * the field takes a Prompt at all.
  *
  * An input field is a <textarea>, an <input>, or a contenteditable element. The text of a
  * contenteditable is read block by block: one line per paragraph, so rich content comes back as
@@ -59,6 +60,49 @@ const BLOCK_TAGS = new Set([
 
 const isTextControl = (element: Element): element is HTMLTextAreaElement | HTMLInputElement =>
   element.tagName === 'TEXTAREA' || element.tagName === 'INPUT';
+
+/**
+ * The types of <input> an Insertion puts a Prompt in (takesPrompt): those the user types text in,
+ * password excepted. Any other type holds a value the user does not type. A button's label
+ * (submit, button, reset, image), a checkbox's or a radio's value and a hidden value read back as
+ * they are set: a Prompt appended to a Send button made it 'SendPROMPT', and the Insertion reported
+ * success and counted a use (My-Prompt-Manager-ikk3). The browser empties or resets a value it
+ * cannot read as a number, a color or a date (number, range, color, the date and time types):
+ * those lost the value they held. A file input takes no value at all.
+ *
+ * A missing or unknown type is text to the browser, and `type` reads 'text' for it.
+ *
+ * password is left out although the user types in it, for three reasons. Its value is masked, so
+ * the user cannot see that the Prompt arrived Verbatim. The page and the browser take it as a
+ * credential: the browser offers to save it in its password manager once the form is sent. And the
+ * Element picker already refuses to pick a password field (docs/ELEMENT_PICKER_SECURITY.md), so a
+ * Custom site reaches one only through a selector typed or imported by hand. The refusal is a
+ * failed Insertion, which is announced and counts no use.
+ */
+const PROMPT_INPUT_TYPES: ReadonlySet<string> = new Set(['text', 'search', 'url', 'tel', 'email']);
+
+/**
+ * Whether the user can type a Prompt in `field`: a <textarea>, or an <input> of PROMPT_INPUT_TYPES,
+ * that is neither disabled (a disabled <fieldset> around it included, which `:disabled` matches)
+ * nor read-only, or an editable element. Any other element takes no Prompt, such as a Send button
+ * a Custom site's selector names. The strategies fail the Insertion there before they change
+ * anything (PlatformStrategy.takesPrompt), and the Prompt selector, once closed, gives the keyboard
+ * to another control, since the next Enter or Space would press that Send button.
+ *
+ * The fields are told apart by instance, as DefaultStrategy does, not by tag name: a page served as
+ * application/xhtml+xml keeps its tag names lowercase ('textarea'), and its <textarea> takes a
+ * Prompt all the same.
+ */
+export function takesPrompt(field: Element): boolean {
+  if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+    if (field.matches(':disabled') || field.readOnly) {
+      return false;
+    }
+    return field instanceof HTMLTextAreaElement || PROMPT_INPUT_TYPES.has(field.type);
+  }
+  // An editable element as DefaultStrategy and the base restore() tell one, plaintext-only included
+  return field instanceof HTMLElement && (field.isContentEditable || field.getAttribute('contenteditable') === 'true');
+}
 
 const isBlock = (node: Node | null): boolean =>
   node !== null && node.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has((node as Element).tagName);

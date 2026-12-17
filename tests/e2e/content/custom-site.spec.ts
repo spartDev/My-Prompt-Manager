@@ -19,7 +19,13 @@
  * On a page whose only element the extension finds is the Send button the user picked, an
  * <input type="submit"> (My-Prompt-Manager-ikk3), a Prompt chosen from the Prompts button is
  * refused: the button keeps its label, the failure is said, and no use is counted (screenshots
- * send-button-refused-light.png and -dark.png).
+ * send-button-refused-light.png and -dark.png). Once the selector has closed, after that refusal
+ * or Escape, the keyboard is on the Prompts button that opened it, not on the Send button, and the
+ * next Enter sends no form (My-Prompt-Manager-zhye; screenshots send-button-keyboard-refused-*.png
+ * and send-button-keyboard-escape-*.png, light and dark).
+ *
+ * On a page served as application/xhtml+xml, whose tag names stay lowercase, the <textarea> takes
+ * the keyboard back after Escape, and a Prompt chosen from the Prompts button arrives Verbatim.
  *
  * Also takes, light and dark, the custom-site screenshots el4.7 never took (test-results/custom-site/):
  * the selector with a keyboard-selected Prompt, the Variable form, the icon at rest, on hover and
@@ -56,7 +62,7 @@ const PILL = {
  * 'plaintext-only', not 'true' (My-Prompt-Manager-etsf), which the [role="textbox"] of the
  * default strategy finds. It keeps its spaces and line breaks as typed, as a textarea does.
  * Or no field at all, only a Send button, #send, which a Custom site's picked selector names
- * (My-Prompt-Manager-ikk3).
+ * (My-Prompt-Manager-ikk3), in a form that counts the times it is sent (formSubmits).
  */
 type FieldKind = 'textarea' | 'plaintext-only' | 'send-button';
 
@@ -64,8 +70,20 @@ const FIELD_MARKUP: Record<FieldKind, string> = {
   textarea: '<label for="notes">Message</label>\n      <textarea id="notes"></textarea>',
   'plaintext-only':
     '<span id="notes-label">Message</span>\n      <div id="notes" class="field" contenteditable="plaintext-only" role="textbox" aria-labelledby="notes-label"></div>',
-  'send-button': '<input id="send" class="send" type="submit" value="Send" />',
+  'send-button': /* html */ `<form id="compose">
+        <input id="send" class="send" type="submit" value="Send" />
+      </form>
+      <script>
+        window.__submits = 0;
+        document.getElementById('compose').addEventListener('submit', (event) => {
+          event.preventDefault();
+          window.__submits += 1;
+        });
+      </script>`,
 };
+
+/** How many times the send-button page's form was sent: Enter or Space on #send sends it. */
+const formSubmits = (page: Page) => page.evaluate(() => (window as unknown as { __submits: number }).__submits);
 
 // The dark screenshots are of a dark page, with the extension's theme set to dark
 const pageBody = (theme: 'light' | 'dark', field: FieldKind = 'textarea') => /* html */ `
@@ -325,6 +343,57 @@ test.describe('Content script on a custom site', () => {
   }
 });
 
+// My-Prompt-Manager-zhye round 1: an XHTML page's <textarea> is an HTMLTextAreaElement whose tag
+// name stays lowercase ('textarea'). Told apart by tag name, it took no Prompt: the Insertion
+// failed, the field stayed empty, and Escape gave the keyboard to the Prompts button
+test.describe('Content script on a custom site served as XHTML', () => {
+  const XHTML_PAGE = /* xml */ `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Team notes</title></head>
+  <body>
+    <main>
+      <h1>Team notes</h1>
+      <textarea id="notes" style="display: block; width: 600px; height: 140px"></textarea>
+    </main>
+  </body>
+</html>`;
+
+  test('its <textarea> takes the keyboard back after Escape, and a Prompt Verbatim', async ({ context, storage }) => {
+    await seedWithCustomSite(storage, 'light');
+    await context.route(`${CUSTOM_SITE_URL}**`, async (route) => {
+      if (route.request().resourceType() === 'document') {
+        await route.fulfill({ status: 200, contentType: 'application/xhtml+xml', body: XHTML_PAGE });
+      } else {
+        await route.abort();
+      }
+    });
+    const target = await context.newPage();
+    await target.setViewportSize({ width: 800, height: 760 });
+    await target.goto(CUSTOM_SITE_URL);
+    const notes = target.locator('#notes');
+    const icon = target.locator(ICON);
+    await expect(icon).toBeVisible();
+    expect(
+      await notes.evaluate((field) => [field.ownerDocument.contentType, field.tagName, field instanceof HTMLTextAreaElement])
+    ).toEqual(['application/xhtml+xml', 'textarea', true]);
+
+    await icon.click();
+    const selector = promptSelector(target);
+    await expect(selector).toBeVisible();
+    await target.keyboard.press('Escape');
+    await expect(selector).toBeHidden();
+    await expect(notes).toBeFocused();
+
+    await icon.click();
+    await expect(selector).toBeVisible();
+    await promptRow(target, verbatim.id).click();
+    await expect(selector).toBeHidden();
+    await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
+    // toHaveValue refuses a <textarea> whose tag name is lowercase: the value is read in the page
+    expect(await notes.evaluate((field) => (field as HTMLTextAreaElement).value)).toBe(verbatim.content);
+  });
+});
+
 // My-Prompt-Manager-etsf: such a field took no text, while the Insertion was confirmed and its use counted
 test.describe('Content script on a custom site whose input field is contenteditable="plaintext-only"', () => {
   const usesOf = (storage: ExtensionStorage, promptId: string) => async () =>
@@ -424,6 +493,75 @@ test.describe('Content script on a custom site whose picked element is a Send bu
       // A failed Insertion counts no use: the report of one has landed well within this wait
       await target.waitForTimeout(400);
       expect(await usageCount()).toBe(0);
+
+      // My-Prompt-Manager-zhye: the click gave the Prompts button the keyboard, and it has it back,
+      // so Enter presses it and opens the selector again; on the Send button, Enter sent the form
+      await expect(icon).toBeFocused();
+      await expect(send).not.toBeFocused();
+      await target.keyboard.press('Enter');
+      expect(await formSubmits(target)).toBe(0);
+      await expect(selector).toBeVisible();
+    });
+  }
+
+  // My-Prompt-Manager-zhye: the selector gave the keyboard back to the field it opened over, even
+  // one that takes no Prompt. On a Send button, the next Enter or Space sent the page's form
+  for (const theme of ['light', 'dark'] as const) {
+    /** Tab to the Prompts button, after the Send button, and Enter on it opens the selector. */
+    const openByKeyboard = async (context: BrowserContext, storage: ExtensionStorage) => {
+      await seedLibrary(storage, { prompts: [summarize], settings: { theme } });
+      await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [sendButtonSite] } });
+      const target = await openCustomSite(context, theme, 'send-button');
+      const send = target.locator('#send');
+      const icon = target.locator(ICON);
+      await expect(icon).toBeVisible();
+
+      await target.keyboard.press('Tab');
+      await expect(send).toBeFocused();
+      await target.keyboard.press('Tab');
+      await expect(icon).toBeFocused();
+      await target.keyboard.press('Enter');
+      const selector = promptSelector(target);
+      await expect(selector).toBeVisible();
+      return { target, send, icon, selector };
+    };
+
+    test(`PROOF: after a refused Insertion the keyboard is on the Prompts button, not the Send button, and Enter sends no form (${theme})`, async ({
+      context,
+      storage,
+    }) => {
+      const { target, send, icon, selector } = await openByKeyboard(context, storage);
+
+      await expect(promptRow(target, summarize.id)).toHaveAttribute('aria-selected', 'true');
+      await target.keyboard.press('Enter');
+      await expect(selector).toBeHidden();
+      await expect(insertionPill(target)).toHaveAttribute('data-kind', 'failed');
+      await expect(send).toHaveValue('Send');
+
+      await expect(icon).toBeFocused();
+      await expect(send).not.toBeFocused();
+      await target.screenshot({ path: `${SCREENSHOT_DIR}/send-button-keyboard-refused-${theme}.png`, animations: 'disabled' });
+      // Enter sends no form: it presses the Prompts button, which opens the selector again
+      await target.keyboard.press('Enter');
+      expect(await formSubmits(target)).toBe(0);
+      await expect(selector).toBeVisible();
+    });
+
+    test(`PROOF: after Escape the keyboard is on the Prompts button, not the Send button, and Enter sends no form (${theme})`, async ({
+      context,
+      storage,
+    }) => {
+      const { target, send, icon, selector } = await openByKeyboard(context, storage);
+
+      await target.keyboard.press('Escape');
+      await expect(selector).toBeHidden();
+
+      await expect(icon).toBeFocused();
+      await expect(send).not.toBeFocused();
+      await target.screenshot({ path: `${SCREENSHOT_DIR}/send-button-keyboard-escape-${theme}.png`, animations: 'disabled' });
+      await target.keyboard.press('Enter');
+      expect(await formSubmits(target)).toBe(0);
+      await expect(selector).toBeVisible();
     });
   }
 });
