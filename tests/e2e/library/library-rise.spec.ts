@@ -1,10 +1,11 @@
 /**
  * E2E: the Library's cards rise when the Library filter or the Prompts listed change, and not when a pin
- * only reorders them (My-Prompt-Manager-gdfa), on the built extension. Chrome restarts a CSS animation on a
- * node moved in the DOM, and React reorders the cards' nodes at a pin under All, the moved card's own or
- * those around it: with the rise's class left on the cards once they had risen, every card React moved faded
- * out and rose again, the one holding the keyboard invisible for its stagger delay. Six Prompts, Alpha the
- * oldest, last unless pinned.
+ * only reorders them once they have risen (My-Prompt-Manager-gdfa), on the built extension. Chrome restarts a
+ * CSS animation on a node moved in the DOM, and React reorders the cards' nodes at a pin under All, the moved
+ * card's own or those around it: with the rise's class left on the cards once they had risen, every card React
+ * moved faded out and rose again, the one holding the keyboard invisible for its stagger delay. Six Prompts,
+ * Alpha the oldest, last unless pinned. A pin while the cards rise: library-rise-pin-mid-rise.spec.ts
+ * (My-Prompt-Manager-fbl4).
  *
  * - A pin under All, from the keyboard (Tab, then Enter; light and dark) and the pointer (a click of the
  *   mouse), in the popup (400 x 500) and a side panel 320 x 600: the top card's Unpin sends Alpha last
@@ -288,7 +289,7 @@ const expectEveryCardRose = (rises: readonly Rise[], where: string, belowFull = 
   }
 };
 
-test.describe('The Library\'s cards rise when the list changes, never when a pin only reorders them (My-Prompt-Manager-gdfa)', () => {
+test.describe('The Library\'s cards rise when the list changes, never when a pin only reorders them once they have risen (My-Prompt-Manager-gdfa)', () => {
   for (const surface of SURFACES) {
     for (const move of MOVES) {
       for (const theme of ['light', 'dark'] as const) {

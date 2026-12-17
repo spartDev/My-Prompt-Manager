@@ -10,7 +10,7 @@ import {
   resolveLibraryFilter
 } from '../services/libraryFilter';
 import { StorageManager } from '../services/storage';
-import { MOTION } from '../theme/motion';
+import { LIST_RISE_KEYFRAMES, MOTION } from '../theme/motion';
 import type { Prompt, Settings, SortOrder } from '../types';
 import type { LibraryViewProps } from '../types/components';
 import { Logger, toError } from '../utils';
@@ -221,26 +221,33 @@ const LibraryView: FC<LibraryViewProps> = ({
   const resultsLabel = resultCount === 0 ? 'No results' : `${String(resultCount)} result${resultCount !== 1 ? 's' : ''}`;
 
   // The cards rise again when the Library filter or the Prompts listed change, not at a keystroke
-  // that lists the same ones, nor when a pin only reorders them. They wear the rise only while they
-  // rise: Chrome starts a CSS animation over on a node moved in the document, and React moves the
-  // cards' nodes at a reorder, so every card a pin moved faded out and rose again, the one with the
-  // keyboard unseen for its stagger delay (My-Prompt-Manager-gdfa)
+  // that lists the same ones, nor when a pin only reorders cards that have risen. Each card wears the rise
+  // only until its own rise ends: Chrome starts a CSS animation over on a node moved in the document, and
+  // React moves the cards' nodes at a reorder, so a card a pin moved faded out and rose again
+  // (My-Prompt-Manager-gdfa). A card React moves while its own rise still runs, up to its delay and
+  // MOTION.listRise after the change, still starts it over (My-Prompt-Manager-fbl4; keeping its clock is
+  // My-Prompt-Manager-pvre). Each card keeps the delay of its place at the change (`order`): a delay changed
+  // under a running rise moves it on or back at once
   const listedKey = [
     activeFilter.kind,
     activeFilter.kind === 'category' ? activeFilter.categoryId : '',
     ...finalFilteredPrompts.map(prompt => prompt.id).sort()
   ].join('|');
-  const [rise, setRise] = useState({ listed: listedKey, again: false, rising: true });
+  const [rise, setRise] = useState(() => ({ listed: listedKey, again: false, order: cardKeys, risen: new Set<string>() }));
   if (rise.listed !== listedKey) {
-    setRise({ listed: listedKey, again: !rise.again, rising: true });
+    setRise({ listed: listedKey, again: !rise.again, order: cardKeys, risen: new Set<string>() });
   }
   const riseClass = rise.again ? 'animate-list-rise-again' : 'animate-list-rise';
-  // The rise ends with the last card's, the latest of the stagger; not with an animation of the
-  // card's content, nor with a rise of an earlier list, whose keyframes were the other twin's
-  const handleRiseEnd = (event: AnimationEvent<HTMLDivElement>) => {
-    if (event.target === event.currentTarget.lastElementChild && event.animationName === (rise.again ? 'card-rise-again' : 'card-rise')) {
-      setRise(current => (current.listed === rise.listed ? { ...current, rising: false } : current));
-    }
+  const riseKeyframes = rise.again ? LIST_RISE_KEYFRAMES.again : LIST_RISE_KEYFRAMES.first;
+  const risePlaces = useMemo(() => new Map(rise.order.map((key, place) => [key, place])), [rise.order]);
+  // A card's rise ends with its own end: not with an animation of its content, nor with a rise of an
+  // earlier list, whose keyframes were the other twin's
+  const handleRiseEnd = (key: string, event: AnimationEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || event.animationName !== riseKeyframes) { return; }
+    const { listed } = rise;
+    setRise(current => (current.listed !== listed || current.risen.has(key)
+      ? current
+      : { ...current, risen: new Set(current.risen).add(key) }));
   };
 
   // A change that moves a card within the list, as a pin under All, can leave its control with the
@@ -398,29 +405,34 @@ const LibraryView: FC<LibraryViewProps> = ({
                 className={cn('grid grid-cols-1 gap-3 px-4 pb-3', !isSearchActive && 'pt-3')}
                 role="list"
                 aria-label={`${String(resultCount)} prompt${resultCount !== 1 ? 's' : ''} found`}
-                onAnimationEnd={handleRiseEnd}
               >
-                {finalFilteredPrompts.map((prompt: Prompt, index) => (
+                {finalFilteredPrompts.map((prompt: Prompt, index) => {
+                  const key = cardKeys[index] ?? '';
+                  // Its place in the list when the list changed: none for a card that came since
+                  const place = risePlaces.get(key);
                   // An item of the list: a screen reader counts the Prompts as it enters it. Scrolled to
                   // after a move, it keeps the 12px of the list's gap and padding clear around it
-                  <div
-                    key={cardKeys[index]}
-                    role="listitem"
-                    className={cn('min-w-0 scroll-my-3', rise.rising && riseClass)}
-                    style={{ animationDelay: `${String(Math.min(index, MOTION.listStaggerSteps) * MOTION.listStagger)}ms` }}
-                  >
-                    <PromptCard
-                      prompt={prompt}
-                      categories={categories}
-                      onEdit={onEditPrompt}
-                      onTogglePin={onTogglePin}
-                      onCopy={onCopyPrompt}
-                      showToast={showToast}
-                      searchQuery={debouncedQuery}
-                      copyButtonRef={index === 0 ? firstCopyRef : undefined}
-                    />
-                  </div>
-                ))}
+                  return (
+                    <div
+                      key={key}
+                      role="listitem"
+                      className={cn('min-w-0 scroll-my-3', place !== undefined && !rise.risen.has(key) && riseClass)}
+                      style={{ animationDelay: `${String(Math.min(place ?? index, MOTION.listStaggerSteps) * MOTION.listStagger)}ms` }}
+                      onAnimationEnd={(event) => { handleRiseEnd(key, event); }}
+                    >
+                      <PromptCard
+                        prompt={prompt}
+                        categories={categories}
+                        onEdit={onEditPrompt}
+                        onTogglePin={onTogglePin}
+                        onCopy={onCopyPrompt}
+                        showToast={showToast}
+                        searchQuery={debouncedQuery}
+                        copyButtonRef={index === 0 ? firstCopyRef : undefined}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             )}
           </>
