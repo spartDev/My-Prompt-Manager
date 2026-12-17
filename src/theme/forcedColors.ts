@@ -48,11 +48,12 @@ export const CHART_TRACK_FORCED_COLORS =
 /**
  * The edge of a shape of Analytics drawn by its fill alone, in forced colors (My-Prompt-Manager-ubgi): the
  * hero, Prompts used, and the empty Analytics' hero (bg-inverse), the chart tooltip (bg-inverse), a ranked
- * row's rank round past the first (bg-subtle) and the loading placeholder (bg-muted). Forced colors force
+ * row's rank round past the first (bg-subtle), the loading placeholder (bg-muted), and 'Chart unavailable',
+ * shown in place of a chart that failed to draw (bg-subtle, My-Prompt-Manager-gksu). Forced colors force
  * its fill to Canvas and drop its shadow, so it drew no shape: the heroes had no edge where every other
  * card keeps its border, the tooltip lay as bare text over the chart, the placeholder drew nothing while
- * Analytics loads. It draws a 1px edge in CanvasText inside its box, where a card's border is, which takes
- * no room, so nothing moves
+ * Analytics loads, and 'Chart unavailable' lay as a bare line in its card. It draws a 1px edge in
+ * CanvasText inside its box, where a card's border is, which takes no room, so nothing moves
  */
 export const FILL_EDGE_FORCED_COLORS =
   'forced-colors:outline-solid forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[CanvasText]';
