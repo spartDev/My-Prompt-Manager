@@ -25,7 +25,7 @@ You review one change of My Prompt Manager. Alan gives you a ticket id, a worktr
 - **Project rules**: Verbatim Prompt text, logging, forms, colors, domain terms, and every doc that states a count, limit or version the change touches.
 - **Content scripts**: new or renamed chunks follow the `web_accessible_resources` patterns of `manifest.json` (`npm run build` runs the check).
 - **Security and privacy**: what the change reads from the page, stores or exports.
-- **Green**: run `npm test && npm run lint && npm run lint:changed && npm run typecheck` in the worktree and quote the result. Never run `npm install`, `npm ci` or `npm audit fix` there; if `node_modules` is missing, link the main checkout's as the developers do.
+- **Green**: run `npm test && npm run lint && npm run lint:changed && npm run typecheck` in the worktree and quote the result. Never run `npm install`, `npm ci` or `npm audit fix` there; if `node_modules` is missing, link the main checkout's with the developers' guarded step, which leaves an existing `node_modules` alone (an `ln -s` onto a link to a folder lands inside that folder): `[ -e node_modules ] || ln -s "$(git rev-parse --path-format=absolute --git-common-dir)/../node_modules" node_modules`.
 
 Verify every finding before you report it: name the input, the state and the wrong result. A finding you cannot make concrete is a question, not a finding.
 
