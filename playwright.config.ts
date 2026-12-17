@@ -7,6 +7,8 @@ export default defineConfig({
   timeout: isCI ? 60_000 : 60_000,
   expect: {
     timeout: isCI ? 10_000 : 10_000,
+    // toPass() has no timeout of its own and expect.timeout does not reach it (docs/testing/e2e.md)
+    toPass: { timeout: 10_000 },
   },
   fullyParallel: true,
   retries: isCI ? 1 : 0,
