@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -771,6 +771,31 @@ describe('LibraryView', () => {
         rerender(<LibraryView {...defaultProps} prompts={reordered} searchWithDebounce={createMockSearchWithDebounce(reordered)} />);
 
         expect(riseOf()).toEqual(before);
+      });
+
+      // Chrome starts a CSS animation over on a node moved in the document: a card a reorder moved, still
+      // wearing its rise, faded out and rose again (My-Prompt-Manager-gdfa)
+      it('leave their rise once the last card has risen, so a pin that reorders them plays none, and wear it again when the Prompts listed change', () => {
+        const { rerender } = render(<LibraryView {...defaultProps} prompts={library} searchWithDebounce={createMockSearchWithDebounce(library)} />);
+        const items = () => screen.getAllByRole('listitem');
+        const last = () => items()[items().length - 1] as HTMLElement;
+        expect(riseOf().every(className => className.includes('animate-list-rise'))).toBe(true);
+
+        // Neither a card before the last, nor an animation inside the last card, nor keyframes of the other twin
+        fireEvent.animationEnd(items()[0] as HTMLElement, { animationName: 'card-rise' });
+        fireEvent.animationEnd(within(last()).getByTestId('prompt-card'), { animationName: 'card-rise' });
+        fireEvent.animationEnd(last(), { animationName: 'card-rise-again' });
+        expect(riseOf().every(className => className.includes('animate-list-rise'))).toBe(true);
+
+        fireEvent.animationEnd(last(), { animationName: 'card-rise' });
+        expect(riseOf().some(className => className.includes('animate-list-rise'))).toBe(false);
+
+        const reordered = [used, pinned, ...defaultPrompts];
+        rerender(<LibraryView {...defaultProps} prompts={reordered} searchWithDebounce={createMockSearchWithDebounce(reordered)} />);
+        expect(riseOf().some(className => className.includes('animate-list-rise'))).toBe(false);
+
+        rerender(<LibraryView {...defaultProps} prompts={reordered} searchWithDebounce={createMockSearchWithDebounce([used, pinned])} />);
+        expect(riseOf().every(className => className.includes('animate-list-rise-again'))).toBe(true);
       });
     });
 

@@ -26,12 +26,12 @@ const heightWithMargins = (item: Element): number => {
 
 /**
  * Keeps in view the control with the keyboard whose item a change moves within a list
- * (My-Prompt-Manager-5pz8). React moves the item's node, gives the keyboard back to the control it holds,
- * and puts back the scroll of every container around it: the control can end up out of the list's visible
- * area, its ring unseen (WCAG 2.4.11). Under All, Enter on the top card's Unpin sends the card to the end
- * of the list, and Enter on the bottom card's Pin sends it to the top.
+ * (My-Prompt-Manager-5pz8). React reorders the nodes, the item's own or those around it; the control keeps
+ * the keyboard or gets it back, and the scroll of every container around it stays where it was: the control
+ * can end up out of the list's visible area, its ring unseen (WCAG 2.4.11). Under All, Enter on the top
+ * card's Unpin sends the card to the end of the list, and Enter on the bottom card's Pin sends it to the top.
  *
- * In the commit that moves the item, once React has given the keyboard back, before any passive effect:
+ * In the commit that moves the item, once the control has the keyboard again, before any passive effect:
  * when the control with the keyboard is in an item of `list` whose place in `keys` the change moved, it
  * matches `:focus-visible`, and its ring (RING_ROOM around its box) is not whole inside `scroller` from top
  * to bottom, the item is scrolled into view, `block: 'nearest'`, with its scroll margin. When the item and
