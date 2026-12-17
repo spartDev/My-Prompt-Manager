@@ -379,30 +379,73 @@ const categoryStoredAs = (entries: readonly unknown[], name: string, except?: nu
 type Move = DeletedCategory['movedPrompts'][number];
 
 /**
+ * Whether a Prompt found where a move left it goes back with that move: its last edit is the time of the move
+ * (the deletion stamped it), a later one (edited since), or one between the last edit the deletion found on it
+ * and the move (edited since on a clock set back, Copilot 4953890748 on PR #871). One last edited at or before
+ * that one may be an older copy restored since under its id, from a Backup, which the restore put where the
+ * Backup had it: taken for one edited on a clock set back, it went into the deleted Category over the Backup's
+ * (Copilot 4954796127 on PR #879). It stays, as one edited on a clock set back that far does.
+ */
+const goesBack = (updatedAt: number, move: Move): boolean => updatedAt >= move.movedAt || updatedAt > move.updatedAt;
+
+/**
+ * The Prompt each move of one id goes to, by its place in `prompts`, from `places`, those of the Prompts under the
+ * id in the stored order, wherever they are now, and `moved`, when a Prompt the deletion did not move bore the id
+ * too, whether it moved each Prompt that bore it at the deletion, in the stored order (matchMoves).
+ */
+const pairMoves = (
+  ofId: readonly Move[],
+  places: readonly number[],
+  prompts: readonly { updatedAt: number }[],
+  moved: ReadonlyArray<boolean> | undefined
+): [number, Move][] => {
+  if (moved !== undefined) {
+    if (places.length === moved.length) {
+      return moved.flatMap((was, rank) => (was ? [rank] : [])).map((rank, move): [number, Move] => [places[rank], ofId[move]]);
+    }
+    return moved[0] && places.length > 0 ? [[places[0], ofId[0]]] : [];
+  }
+  if (places.length === ofId.length) {
+    return places.map((at, rank): [number, Move] => [at, ofId[rank]]);
+  }
+  // One deletion stamps every Prompt it moves with the same time
+  const movedAt = ofId[0].movedAt;
+  const stamped = places.filter(at => prompts[at].updatedAt === movedAt);
+  const edited = places.filter(at => prompts[at].updatedAt > movedAt).slice(0, Math.max(0, ofId.length - stamped.length));
+  const earlier = places.filter(at => prompts[at].updatedAt < movedAt).slice(0, Math.max(0, ofId.length - stamped.length - edited.length));
+  // As many as the moves: in the stored order; else the stamped ones first, then the edited, then the earlier
+  const taking = [...stamped, ...edited, ...earlier];
+  const chosen = taking.length === ofId.length ? taking.sort((a, b) => a - b) : taking.slice(0, ofId.length);
+  return chosen.map((at, rank): [number, Move] => [at, ofId[rank]]);
+};
+
+/**
  * Which Prompt each move of a Category deletion goes back to, by the Prompt's place in `prompts` (the Prompts at
  * the Undo, each with the id it had before the Undo's read gave it a new one, its last edit, and whether it is in
  * the default Category), for restoreCategory: Prompts of the default Category only, each once. Two Prompts can
- * share an id (My-Prompt-Manager-3dh7), one the deletion moved and one it did not, such as a twin that was in the
- * default Category already, or both moved, and since edited or moved elsewhere. `sharedWithUnmoved` holds the
- * ids of those the deletion moved that a Prompt it did not move bore too (DeletedCategory).
+ * share an id (My-Prompt-Manager-3dh7): both moved, or one moved and one the deletion left where it was, in another
+ * Category or in the default Category already. `sharedWithUnmoved` holds, for each id of the second kind, whether
+ * the deletion moved each Prompt that bore it, in the stored order (DeletedCategory).
  *
- * The moves of an id are matched against the Prompts under it, in the stored order, wherever they are now: each
- * Prompt the deletion stamped (its last edit the time of the move) takes one, and each move left one edited since
- * the move (a later last edit), the first in the stored order. Under an id that only Prompts the deletion moved
- * bore, each move still left takes one last edited before the move, the first in the stored order, such as one
- * edited since on a clock set back: every Prompt under that id was moved (Copilot 4953890748 on PR #871). Under
- * one of `sharedWithUnmoved`, never: one last edited before the move may be the Prompt the deletion did not move,
- * which stays where it is; where the first in the stored order took the move, the moved one was left behind
- * (My-Prompt-Manager-ejjq). When the Prompts so taken number as many as the moves, they take the moves in the
- * stored order, each the last edit the deletion found on the Prompt in its place, so twins that keep their order
- * each get back their own, an edited one keeping its edit: matched by its stamp first, the stamped twin took the
- * edited one's move, and with it the other's last edit (review round 2 of My-Prompt-Manager-ejjq). Otherwise (a
- * moved one deleted since, or more stamped Prompts than moves), the stamped ones take the moves first, then the
- * edited ones, then those last edited before, each in the stored order. A Prompt that takes a move outside the
- * default Category, moved elsewhere since from another window, does not go back, and its move goes to no other:
- * matched in the default Category only, the twin left there took the first move, and with it the other's last
- * edit, as an edit by the id they share reaches the first of them (review round 3 of My-Prompt-Manager-ejjq,
- * My-Prompt-Manager-37g7).
+ * The moves of an id meet the Prompts under it in the stored order, wherever they are now. While those number as
+ * at the deletion, each is the one the deletion found in its place: no route reorders the Prompts, and a Prompt
+ * leaves an id only with the others under it, deleted by that id, or the later ones only, given ids of their own
+ * by a read (My-Prompt-Manager-3dh7). Each move then goes to the Prompt in the place of the one it moved, so twins
+ * that keep their order each get back their own last edit, an edited one keeping its edit (review round 2 of
+ * My-Prompt-Manager-ejjq), and none goes to one the deletion left where it was: found by its last edit, such a
+ * twin took the move when that was the time of the move, written in the very millisecond, and the moved one's was
+ * not, or came first (Codex 4954731404 and Copilot 4954796167 on PR #879). When they do not number as at the
+ * deletion, under an id a Prompt it did not move bore too, only the first can still be one it moved, if it was, a
+ * read keeping the id on the first: alone under it, the one left in place, edited since or moved to the default
+ * Category by another deletion, took the move and went into a Category it was never in (My-Prompt-Manager-a5tq).
+ * Under an id only Prompts it moved bore (the later ones given ids of their own by a read, a Prompt added under
+ * the id since by a hand edit or a restore), the Prompts the deletion stamped take the moves first, then those
+ * edited since, then those last edited before the move, each in the stored order, and they take the moves in the
+ * stored order when they number as the moves.
+ *
+ * A Prompt goes back only from the default Category, and only when its last edit can follow the move (goesBack):
+ * one moved elsewhere since, from another window, keeps its move, which goes to no other (review round 3 of
+ * My-Prompt-Manager-ejjq, My-Prompt-Manager-37g7).
  *
  * One pass over `prompts` finds the Prompts under each id moved, and each id's moves meet only those: a pass over
  * the Library for each id made the Undo of a Category of 10,000 Prompts take over a second, synchronously in the
@@ -412,7 +455,7 @@ type Move = DeletedCategory['movedPrompts'][number];
 export const matchMoves = (
   moves: readonly Move[],
   prompts: readonly { id: string; updatedAt: number; inDefault: boolean }[],
-  sharedWithUnmoved: ReadonlySet<string>
+  sharedWithUnmoved: DeletedCategory['sharedWithUnmoved']
 ): Map<number, Move> => {
   const movesOf = new Map<string, Move[]>();
   for (const move of moves) {
@@ -436,24 +479,14 @@ export const matchMoves = (
       places.push(at);
     }
   });
+  const movedOf = new Map(sharedWithUnmoved.map(({ id, moved }) => [id, moved]));
   const matched = new Map<number, Move>();
   for (const [id, ofId] of movesOf) {
-    // One deletion stamps every Prompt it moves with the same time
-    const movedAt = ofId[0].movedAt;
-    const places = placesOf.get(id) ?? [];
-    const stamped = places.filter(at => prompts[at].updatedAt === movedAt);
-    const edited = places.filter(at => prompts[at].updatedAt > movedAt).slice(0, Math.max(0, ofId.length - stamped.length));
-    const earlier = sharedWithUnmoved.has(id)
-      ? []
-      : places.filter(at => prompts[at].updatedAt < movedAt).slice(0, Math.max(0, ofId.length - stamped.length - edited.length));
-    // As many as the moves: in the stored order; else the stamped ones first, then the edited, then the earlier
-    const taking = [...stamped, ...edited, ...earlier];
-    const chosen = taking.length === ofId.length ? taking.sort((a, b) => a - b) : taking.slice(0, ofId.length);
-    chosen.forEach((at, rank) => {
-      if (prompts[at].inDefault) {
-        matched.set(at, ofId[rank]);
+    for (const [at, move] of pairMoves(ofId, placesOf.get(id) ?? [], prompts, movedOf.get(id))) {
+      if (prompts[at].inDefault && goesBack(prompts[at].updatedAt, move)) {
+        matched.set(at, move);
       }
-    });
+    }
   }
   return matched;
 };
@@ -1223,8 +1256,9 @@ export class StorageManager {
    * later of two Prompts moved under one id its own, and the Undo, which finds them by id, left it in the
    * default Category. When Chrome refuses that write too, the deletion frees fewer bytes than the new ids
    * add: it is written without them, as before, and no read after it can write them either. It records
-   * which ids of the Prompts it moved a Prompt it did not move bore too (sharedWithUnmoved), under which the
-   * Undo never puts back a Prompt last edited before the move (matchMoves, My-Prompt-Manager-37g7).
+   * which ids of the Prompts it moved a Prompt it did not move bore too, as it wrote them, each with whether it
+   * moved each Prompt that bore it, in the stored order (sharedWithUnmoved): the Undo gives a move under such an
+   * id only to the Prompt in the place of one it moved (matchMoves, My-Prompt-Manager-37g7).
    */
   deleteCategory(id: string): Promise<DeletedCategory> {
     // Lock CATEGORIES first (always modified), then PROMPTS
@@ -1270,8 +1304,13 @@ export class StorageManager {
               ? [{ id: prompt.id, updatedAt: prompt.updatedAt, movedAt: updatedPrompts[at].updatedAt }]
               : []));
             const movedIds = new Set(movedPrompts.map(({ id }) => id));
-            const sharedWithUnmoved = [...new Set(library.flatMap(prompt =>
-              (prompt.category !== categoryToDelete.name && movedIds.has(prompt.id) ? [prompt.id] : [])))];
+            // For each id of one it moved that one it did not move bore too, whether it moved each that bore it
+            const movedOf = new Map(library.flatMap((prompt): [string, boolean[]][] =>
+              (prompt.category !== categoryToDelete.name && movedIds.has(prompt.id) ? [[prompt.id, []]] : [])));
+            for (const prompt of library) {
+              movedOf.get(prompt.id)?.push(prompt.category === categoryToDelete.name);
+            }
+            const sharedWithUnmoved = [...movedOf].map(([of, moved]) => ({ id: of, moved }));
             if (movedPrompts.length === 0 && renewedIds.length === 0) {
               await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, filteredCategories);
             } else {
@@ -1323,19 +1362,21 @@ export class StorageManager {
    * deleted one's own pair included, is refused. Only the Categories in the Library at the Undo count: a
    * namesake deleted since, from another window, does not.
    *
-   * The Prompts it moved are found by the id it moved them under, each Prompt once (matchMoves): the ones the
-   * deletion stamped and, for the moves left, ones edited since, then, under an id no Prompt it did not move
-   * bore, ones last edited before the move, such as one edited on a clock set back; under an id one it did not
-   * move bore too, never one last edited before the move, so two moved under one id both come back, and a twin
-   * that was in the default Category already stays there. They are found wherever they are now, and only those
-   * in the default Category go back, so a twin moved elsewhere since keeps its move from the other. The moves of
-   * an id go to those Prompts in the stored order, so twins that keep their order each get back the last edit
-   * the deletion found on them; when the moves and the Prompts do not number the same (a moved one deleted
-   * since), the stamped ones take theirs first, then the edited ones, then those last edited before. A Prompt to
-   * which the Undo's own read just gave an id of its own is found by the one it had (My-Prompt-Manager-ejjq); one
-   * to which a read before the Undo gave it, from another window, when the deletion was written with the id it
-   * shared, is not: nothing stored ties its new id, a random one, to that id, so it stays in the default Category
-   * (My-Prompt-Manager-37g7). The new ids the
+   * The Prompts it moved are found by the id it moved them under, each Prompt once (matchMoves), wherever they
+   * are now, in the stored order. While the Prompts under an id number as at the deletion, each move goes to the
+   * Prompt in the place of the one it moved, so twins that keep their order each get back the last edit the
+   * deletion found on them, and a twin the deletion left where it was, in the default Category already or in
+   * another, never takes a move, whatever its last edit (Codex 4954731404 and Copilot 4954796167 on PR #879).
+   * When they do not, under an id a Prompt it did not move bore too, only the first can take one, if the deletion
+   * moved it (My-Prompt-Manager-a5tq); under any other id, the ones it stamped take theirs first, then the ones
+   * edited since, then those last edited before the move, such as one edited on a clock set back. Only those in
+   * the default Category go back, so a twin moved elsewhere since keeps its move from the other, and only those
+   * whose last edit can follow the move: the time of the move, a later one, or one after the last edit the
+   * deletion found on the Prompt, so an older copy restored since under its id, from a Backup, stays where the
+   * restore put it (Copilot 4954796127 on PR #879). A Prompt to which the Undo's own read just gave an id of its
+   * own is found by the one it had (My-Prompt-Manager-ejjq); one to which a read before the Undo gave it, from
+   * another window, when the deletion was written with the id it shared, is not: nothing stored ties its new id,
+   * a random one, to that id, so it stays in the default Category (My-Prompt-Manager-37g7). The new ids the
    * deletion wrote (renewedIds), and those the Undo's read just wrote, take bytes the Library did not hold
    * before the deletion: when Chrome refuses the Undo at QUOTA_BYTES, it is written again with each of those
    * Prompts under the id it shared, the Library then as it was before the deletion, which storage held. The
@@ -1373,7 +1414,7 @@ export class StorageManager {
           id: foundAs[at],
           updatedAt: prompt.updatedAt,
           inDefault: prompt.category === DEFAULT_CATEGORY
-        })), new Set(deleted.sharedWithUnmoved));
+        })), deleted.sharedWithUnmoved);
         let returned = 0;
         const updatedPrompts = prompts.map((prompt, at) => {
           const move = moveOf.get(at);

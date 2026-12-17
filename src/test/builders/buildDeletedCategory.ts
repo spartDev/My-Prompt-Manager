@@ -9,8 +9,9 @@ import type { Category, DeletedCategory } from '../../types';
  *
  * @param category - The Category deleted
  * @param overrides - Its place among the stored entries (1, after the default Category), the Prompts the
- * deletion moved (none), the ids of those a Prompt it did not move bore too (none), the other Categories
- * that held its name (none) and the Prompts it gave an id of their own (none)
+ * deletion moved (none), the ids of those a Prompt it did not move bore too, each with which Prompts under it
+ * it moved (none), the other Categories that held its name (none) and the Prompts it gave an id of their own
+ * (none)
  * @returns A DeletedCategory with those fields
  *
  * @example

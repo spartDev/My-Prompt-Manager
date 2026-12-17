@@ -71,9 +71,9 @@ const otherWindow = (): StorageManager => Reflect.construct(StorageManager, []);
 
 /**
  * Storage refuses any write of the Prompts that brings an id it does not hold, as when the new ids do not fit,
- * and takes every other
+ * and takes every other; returns what frees room, after which it takes every write
  */
-const refuseNewIds = (): void => {
+const refuseNewIds = (): (() => void) => {
   const set = vi.mocked(chrome.storage.local.set);
   const write = set.getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
   set.mockImplementation((async (items: Record<string, unknown>) => {
@@ -85,6 +85,9 @@ const refuseNewIds = (): void => {
     }
     await write(items);
   }) as never);
+  return () => {
+    set.mockImplementation(write as never);
+  };
 };
 
 /** Where each Prompt is, by its title */
@@ -255,7 +258,7 @@ describe('StorageManager: Undo of a Category deletion, two of its Prompts stored
       expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'c', 'd', 'e']);
       expect(deleted.movedPrompts.map(({ id }) => id)).toEqual([SHARED, 'c', 'd', 'e']);
       // Apart, which it did not move, bears the id of one it moved
-      expect(deleted.sharedWithUnmoved).toEqual([SHARED]);
+      expect(deleted.sharedWithUnmoved).toEqual([{ id: SHARED, moved: [false, true] }]);
       await storageManager.getPrompts();
       return { storageManager, deleted };
     };
@@ -443,7 +446,9 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
 
   // A Prompt edited since the deletion on a clock set back has a last edit earlier than the move: the Undo never
   // put back one last edited before the move, which, under an id two Prompts share, may be one the deletion did
-  // not move, so a Prompt no other bore the id of stayed in the default Category (Copilot 4953890748 on PR #871)
+  // not move, so a Prompt no other bore the id of stayed in the default Category (Copilot 4953890748 on PR #871).
+  // It now puts back one last edited after the last edit the deletion found on it, and, under an id a Prompt it
+  // did not move bore too, only one in the place of a Prompt it moved (Codex 4954731404 on PR #879)
   describe('an edit since the deletion on a clock set back, the last edit earlier than the move', () => {
     /** The clock of another window, a minute behind the one that deleted */
     const SET_BACK = NOW - 60_000;
@@ -482,9 +487,26 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       expect(await storedPrompts()).toEqual([{ ...weekly, content: 'Weekly, edited', updatedAt: SET_BACK }, standup]);
     });
 
-    // Its last edit cannot tell it from the one the deletion left in place: it stays, and no Prompt goes into a
-    // Category it was never in
-    it('a Prompt the deletion did not move bore the id too: the moved one, edited, stays in the default Category, and so does the other', async () => {
+    it('a Prompt the deletion did not move bore the id too, after the moved one: the moved one, edited, back in Work with its edit; the other stays', async () => {
+      const moved = prompt(SHARED, 'Moved twin', 'Work', 1_700_000_100_000);
+      const apart = prompt(SHARED, 'Apart', DEFAULT_CATEGORY, 1_700_000_050_000);
+      await chrome.storage.local.set({ categories: [uncategorized, work], prompts: [moved, apart] });
+      refuseNewIds();
+      const storageManager = StorageManager.getInstance();
+      await storageManager.getPrompts();
+      const deleted = await storageManager.deleteCategory('work');
+      await storageManager.getPrompts();
+      vi.setSystemTime(SET_BACK);
+      await otherWindow().updatePrompt(SHARED, { content: 'Moved, edited' });
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([{ ...moved, content: 'Moved, edited', updatedAt: SET_BACK }, apart]);
+    });
+
+    // Its last edit cannot tell it from an older copy restored since under its id (Copilot 4954796127 on PR #879,
+    // below): it stays, Verbatim, and no Prompt goes into a Category it was never in
+    it('set back past the last edit the deletion found on the moved one: it stays in the default Category, and so does the other', async () => {
       const moved = prompt(SHARED, 'Moved twin', 'Work', 1_700_000_150_000);
       const apart = prompt(SHARED, 'Apart', DEFAULT_CATEGORY, 1_700_000_050_000);
       await chrome.storage.local.set({ categories: [uncategorized, work], prompts: [moved, apart] });
@@ -492,7 +514,6 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       const storageManager = StorageManager.getInstance();
       await storageManager.getPrompts();
       const deleted = await storageManager.deleteCategory('work');
-      expect(deleted.sharedWithUnmoved).toEqual([SHARED]);
       await storageManager.getPrompts();
       vi.setSystemTime(SET_BACK);
       await otherWindow().updatePrompt(SHARED, { content: 'Moved, edited' });
@@ -502,6 +523,145 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       expect(await storedPrompts()).toEqual([
         { ...moved, category: DEFAULT_CATEGORY, content: 'Moved, edited', updatedAt: SET_BACK },
         apart
+      ]);
+      expect(await storedCategories()).toEqual([uncategorized, work]);
+    });
+  });
+
+  // A Backup restored from another window between the deletion and its Undo: a Prompt of it that replaces the
+  // moved one takes the time of the restore as its last edit, as an edit would, and goes back, as before #871; one
+  // restored under the id of a moved one deleted since keeps the last edit it had in the Backup, earlier than the
+  // move, and no later than the one the deletion found on the Prompt. Taken for one edited since on a clock set
+  // back, it went into Work, over the Category the Backup gave it (Copilot 4954796127 on PR #879)
+  describe('a Backup restored since the deletion, from another window', () => {
+    const draft = prompt('draft', 'Draft email', 'Work', 1_700_000_100_000);
+    const notes = prompt('notes', 'Meeting notes', 'Work', 1_700_000_120_000);
+    const backedUp = prompt('draft', 'Draft email', DEFAULT_CATEGORY, 1_700_000_050_000, 'An older draft');
+
+    /** The deletion of Work, then, at NOW + 2s, another window's `change` */
+    const deleteThen = async (change: (other: StorageManager) => Promise<void>) => {
+      await chrome.storage.local.set({ categories: [uncategorized, work], prompts: [draft, notes] });
+      const storageManager = StorageManager.getInstance();
+      const deleted = await storageManager.deleteCategory('work');
+      vi.setSystemTime(NOW + 2_000);
+      await change(otherWindow());
+      vi.setSystemTime(NOW + 5_000);
+      return { storageManager, deleted };
+    };
+    const restore = (other: StorageManager): Promise<void> =>
+      other.importPrompts([backedUp], { imported: () => undefined, refused: () => undefined });
+
+    it('the moved one deleted, then an older copy of it restored under its id into Uncategorized: it stays there, as restored', async () => {
+      const { storageManager, deleted } = await deleteThen(async other => {
+        await other.deletePrompt('draft');
+        await restore(other);
+      });
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([notes, backedUp]);
+    });
+
+    it('an older copy restored over the moved one: stamped with the time of the restore, it goes back into Work', async () => {
+      const { storageManager, deleted } = await deleteThen(restore);
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([{ ...backedUp, category: 'Work', updatedAt: NOW + 2_000 }, notes]);
+    });
+  });
+
+  // Two Prompts under one id, storage too full for the new one: the deletion moves one and leaves the other, in
+  // another Category or in the default Category already. Found among the Prompts under the id wherever they are,
+  // the other took the move when its last edit was the time of the move, written in the very millisecond, and,
+  // outside the default Category, did not go back, the moved one left behind (Codex 4954731404 and Copilot
+  // 4954796167 on PR #879); alone under the id once another window's read gave the moved one an id of its own,
+  // it took the move when edited since, and went into Work, where it never was (My-Prompt-Manager-a5tq)
+  describe('a twin the deletion did not move, under the id of the one it moved', () => {
+    it('in Docs, first, edited from another window in the very millisecond of the deletion: the moved one back in Work, the other stays in Docs (Codex 4954731404)', async () => {
+      const weekly = prompt(SHARED, 'Weekly report', 'Docs', 1_700_000_100_000);
+      const standup = prompt(SHARED, 'Standup notes', 'Work', 1_700_000_150_000);
+      await chrome.storage.local.set({ categories: [uncategorized, work, docs], prompts: [weekly, standup] });
+      refuseNewIds();
+      const storageManager = StorageManager.getInstance();
+      await storageManager.getPrompts();
+      // An edit by the id the two share reaches the first of them
+      await otherWindow().updatePrompt(SHARED, { content: 'Weekly, edited' });
+      const deleted = await storageManager.deleteCategory('work');
+      await storageManager.getPrompts();
+      vi.setSystemTime(NOW + 5_000);
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([{ ...weekly, content: 'Weekly, edited', updatedAt: NOW }, standup]);
+    });
+
+    it('in Docs, second, stored in the very millisecond of the deletion, the moved one first and edited since: it comes back with its edit, the other stays in Docs (Copilot 4954796167)', async () => {
+      const standup = prompt(SHARED, 'Standup notes', 'Work', 1_700_000_150_000);
+      const weekly = prompt(SHARED, 'Weekly report', 'Docs', NOW);
+      await chrome.storage.local.set({ categories: [uncategorized, work, docs], prompts: [standup, weekly] });
+      refuseNewIds();
+      const storageManager = StorageManager.getInstance();
+      await storageManager.getPrompts();
+      const deleted = await storageManager.deleteCategory('work');
+      await storageManager.getPrompts();
+      vi.setSystemTime(NOW + 5_000);
+      await otherWindow().updatePrompt(SHARED, { content: 'Standup, edited' });
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([{ ...standup, content: 'Standup, edited', updatedAt: NOW + 5_000 }, weekly]);
+    });
+
+    it('in Uncategorized, first, alone under the id once another window\'s read gave the moved one its own, then edited: both stay in Uncategorized (My-Prompt-Manager-a5tq, case A)', async () => {
+      const apart = prompt(SHARED, 'Apart', DEFAULT_CATEGORY, 1_700_000_050_000);
+      const moved = prompt(SHARED, 'Moved twin', 'Work', 1_700_000_150_000);
+      await chrome.storage.local.set({ categories: [uncategorized, work], prompts: [apart, moved] });
+      const freeRoom = refuseNewIds();
+      const storageManager = StorageManager.getInstance();
+      await storageManager.getPrompts();
+      const deleted = await storageManager.deleteCategory('work');
+      await storageManager.getPrompts();
+      freeRoom();
+      const other = otherWindow();
+      const split = (await other.getPrompts()).map(({ id }) => id);
+      expect(split[0]).toBe(SHARED);
+      expect(split[1]).not.toBe(SHARED);
+      vi.setSystemTime(NOW + 3_000);
+      await other.updatePrompt(SHARED, { content: 'Apart, edited' });
+      vi.setSystemTime(NOW + 5_000);
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([
+        { ...apart, content: 'Apart, edited', updatedAt: NOW + 3_000 },
+        { ...moved, id: split[1], category: DEFAULT_CATEGORY, updatedAt: NOW }
+      ]);
+      expect(await storedCategories()).toEqual([uncategorized, work]);
+    });
+
+    it('in Docs, first, alone under the id once another window\'s read gave the moved one its own, then Docs deleted: both stay in Uncategorized (My-Prompt-Manager-a5tq, case B)', async () => {
+      const weekly = prompt(SHARED, 'Weekly report', 'Docs', 1_700_000_100_000);
+      const standup = prompt(SHARED, 'Standup notes', 'Work', 1_700_000_150_000);
+      await chrome.storage.local.set({ categories: [uncategorized, work, docs], prompts: [weekly, standup] });
+      const freeRoom = refuseNewIds();
+      const storageManager = StorageManager.getInstance();
+      await storageManager.getPrompts();
+      const deleted = await storageManager.deleteCategory('work');
+      await storageManager.getPrompts();
+      freeRoom();
+      const other = otherWindow();
+      const split = (await other.getPrompts()).map(({ id }) => id);
+      expect(split[1]).not.toBe(SHARED);
+      vi.setSystemTime(NOW + 3_000);
+      await other.deleteCategory('docs');
+      vi.setSystemTime(NOW + 5_000);
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([
+        { ...weekly, category: DEFAULT_CATEGORY, updatedAt: NOW + 3_000 },
+        { ...standup, id: split[1], category: DEFAULT_CATEGORY, updatedAt: NOW }
       ]);
       expect(await storedCategories()).toEqual([uncategorized, work]);
     });
@@ -765,7 +925,7 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
     vi.useRealTimers();
     const moves = Array.from({ length: 10_000 }, (_, at) => ({ id: `p-${String(at)}`, updatedAt: 1_700_000_000_000 + at, movedAt: NOW }));
     const prompts = moves.map(({ id }) => ({ id, updatedAt: NOW, inDefault: true }));
-    const none: ReadonlySet<string> = new Set();
+    const none: Parameters<typeof matchMoves>[2] = [];
     const matched = matchMoves(moves, prompts, none);
     expect([...matched].every(([at, move]) => move === moves[at])).toBe(true);
     expect(matched.size).toBe(10_000);
