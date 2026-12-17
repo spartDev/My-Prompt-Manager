@@ -637,33 +637,34 @@ describe('PromptManager - findDuplicatePrompts safeguards', () => {
       expect(Array.isArray(result)).toBe(true);
     });
 
-    it('should only compare each pair once (no double comparisons)', async () => {
-      // Create 5 prompts all in the same length bucket (all ~50 chars)
-      // to ensure they're all candidates for each other
+    it('compares each pair of Prompts once', async () => {
+      // 5 Prompts of 50 characters, one length bucket: each is a candidate of every other, and none is a Duplicate
       const prompts: Prompt[] = Array.from({ length: 5 }, (_, i) => ({
         id: String(i),
         title: `Unique Title ${i}`,
         content: `Unique content number ${i} padding`.padEnd(50, `${i}`),
         category: 'Test',
-        createdAt: Date.now() + i,
-        updatedAt: Date.now() + i
+        createdAt: i,
+        updatedAt: i
       }));
 
       storageManagerMock.getPrompts.mockResolvedValue(prompts);
-
-      const progressCallback = vi.fn();
-      await promptManager.findDuplicatePrompts({
-        onProgress: progressCallback
+      // findDuplicatePrompts applies its rule to a pair through this private method: its calls are the
+      // comparisons it makes. onProgress cannot count them: its total is n × (n - 1) / 2, worked out from n
+      const compare = vi.spyOn(
+        promptManager as unknown as { areSimilarPrompts: (prompt1: Prompt, prompt2: Prompt) => boolean },
+        'areSimilarPrompts'
+      );
+      onTestFinished(() => {
+        compare.mockRestore();
       });
 
-      // With 5 prompts, forward-only comparison gives: 4+3+2+1+0 = 10 comparisons
-      // Double comparison would give: 4+4+4+4+4 = 20 comparisons
-      // The final onProgress call reports totalComparisons = n*(n-1)/2 = 10
-      const lastCall = progressCallback.mock.calls[progressCallback.mock.calls.length - 1];
-      const totalComparisons = lastCall[2] as number;
+      await expect(promptManager.findDuplicatePrompts()).resolves.toEqual([]);
 
-      // n*(n-1)/2 = 5*4/2 = 10
-      expect(totalComparisons).toBe(10);
+      // Each of the 10 pairs once. Compared both ways, each pair comes twice: 20
+      const pairs = compare.mock.calls.map(([a, b]) => (a.id < b.id ? `${a.id}-${b.id}` : `${b.id}-${a.id}`));
+      expect(pairs).toHaveLength(10);
+      expect(new Set(pairs).size).toBe(10);
     });
   });
 });
