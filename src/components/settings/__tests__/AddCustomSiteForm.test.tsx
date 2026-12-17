@@ -1480,7 +1480,9 @@ describe('AddCustomSiteForm', () => {
         expect(waiting).toHaveAttribute('aria-disabled', 'true');
         expect(waiting).toBeEnabled();
         expect(waiting).toHaveClass('cursor-wait');
-        expect(waiting).not.toHaveClass('hover:bg-accent-hover', 'hover:text-primary');
+        // One class each: not.toHaveClass(a, b) fails only when both are there
+        expect(waiting).not.toHaveClass('hover:bg-accent-hover');
+        expect(waiting).not.toHaveClass('hover:text-primary');
         expect(waiting.querySelector('.animate-spin')).toBeNull();
         await user.click(waiting);
         act(() => { waiting.focus(); });

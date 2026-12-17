@@ -1739,7 +1739,9 @@ describe('SiteIntegrationSection - one request to Chrome at a time', () => {
     expect(cancel).toHaveFocus();
     for (const waiting of [addSite, cancel]) {
       expectWaiting(waiting);
-      expect(waiting).not.toHaveClass('hover:bg-accent-hover', 'hover:text-primary');
+      // One class each: not.toHaveClass(a, b) fails only when both are there
+      expect(waiting).not.toHaveClass('hover:bg-accent-hover');
+      expect(waiting).not.toHaveClass('hover:text-primary');
     }
 
     // Granted: the picker starts and picks on the page, and Add Site and Cancel are free again
