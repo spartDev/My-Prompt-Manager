@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ALL_PROMPTS } from '../../services/libraryFilter';
 import { buildCategory } from '../../test/builders/buildCategory';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { LibraryFilter } from '../../types';
 import LibraryFilterBar from '../LibraryFilterBar';
 
@@ -93,6 +94,21 @@ describe('LibraryFilterBar', () => {
     const pill = screen.getByRole('radio', { name: 'Work' });
     expect(pill).toHaveAttribute('title', 'Work');
     expect(within(pill).getByTestId('category-dot')).toHaveStyle({ backgroundColor: '#3B82F6' });
+  });
+
+  // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, not Ocean Blue
+  it('shows a Category with no color with a grey dot, the tertiary text token', () => {
+    const plain = buildCategory({ id: 'cat-plain', name: 'Plain' });
+    render(<LibraryFilterBar categories={[work, plain]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+
+    const dot = within(screen.getByRole('radio', { name: 'Plain' })).getByTestId('category-dot');
+    expect(dot.style.backgroundColor).toBe('var(--text-color-tertiary)');
+    const workDot = within(screen.getByRole('radio', { name: 'Work' })).getByTestId('category-dot');
+    expect(workDot).toHaveStyle({ backgroundColor: '#3B82F6' });
+    // In forced colors the grey, a token, is forced to an empty ring; a Category's own color is kept
+    expect(dot).not.toHaveClass('forced-color-adjust-none');
+    expect(dot).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+    expect(workDot).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
   });
 
   it('scrolls the row sideways with a vertical mouse wheel when it overflows', () => {
