@@ -832,6 +832,70 @@ describe('LibraryView', () => {
         expect(cardTitles()).toEqual(['Charlie', 'Bravo']);
         expect(delays()).toEqual({ Charlie: '0ms', Bravo: '50ms' });
       });
+
+      // Two Prompts share an id while storage refuses the read's new one (My-Prompt-Manager-3dh7): the second
+      // one's card is keyed `twin#2`. Once the first is deleted, the second takes the key `twin`, a card new to
+      // React, while the Prompts listed stay the same: no list change, so no rise, though the card is mounted anew
+      it('do not rise in a card keyed anew while the Prompts listed stay the same', () => {
+        const first: Prompt = { ...defaultPrompts[0], id: 'twin', title: 'Alpha' };
+        const second: Prompt = { ...defaultPrompts[0], id: 'twin', title: 'Bravo', pinned: true };
+        const pinnedOf = (prompts: Prompt[]) => (
+          <LibraryView {...defaultProps} prompts={prompts} searchWithDebounce={createMockSearchWithDebounce(prompts)} libraryFilter={{ kind: 'pinned' }} />
+        );
+        const { rerender } = render(pinnedOf([first, second]));
+        const before = screen.getByRole('listitem');
+        expect(cardTitles()).toEqual(['Bravo']);
+        expect(before.className).toMatch(/animate-list-rise/);
+        fireEvent.animationEnd(before, { animationName: 'card-rise' });
+        expect(before.className).not.toMatch(/animate-list-rise/);
+
+        rerender(pinnedOf([second]));
+
+        const after = screen.getByRole('listitem');
+        expect(cardTitles()).toEqual(['Bravo']);
+        expect(after).not.toBe(before);
+        expect(after.className).not.toMatch(/animate-list-rise/);
+      });
+
+      // Each card's end copied the cards that had risen before it: a list's rise cost work quadratic in its
+      // cards, most of them ending in one batch (every card from the ninth ends at once), 133 ms of copies at the
+      // 5,000 Prompts a Library holds (Copilot on PR #886, My-Prompt-Manager-fbl4). Counted as the cards' keys put
+      // into a Set while one batch of 200 ends runs: 20,300 with a copy at each end (20,100 the copies and the adds,
+      // 200 React's own check of the cards' keys as it renders them, in a development build), 400 now (the Set of
+      // the cards risen, built once at the batch's render, and React's check). The bound leaves room for a second
+      // render
+      it('take the ends of one batch of cards in work linear in the cards, not in their square', () => {
+        const count = 200;
+        const many = Array.from({ length: count }, (_, index) => ({ ...defaultPrompts[0], id: `p-${String(index)}`, title: `Prompt ${String(index)}` }));
+        // The sort read stays unanswered: the batch's render is the only one after the first
+        getSettings.mockReturnValue(new Promise(() => undefined));
+        render(<LibraryView {...defaultProps} prompts={many} searchWithDebounce={createMockSearchWithDebounce(many)} />);
+        const items = screen.getAllByRole('listitem');
+        expect(riseOf().every(className => className.includes('animate-list-rise'))).toBe(true);
+
+        const cardKey = /^p-\d+$/;
+        const realAdd = Set.prototype.add;
+        let keysPut = 0;
+        const add = vi.spyOn(Set.prototype, 'add').mockImplementation(function (this: Set<unknown>, value: unknown) {
+          if (typeof value === 'string' && cardKey.test(value)) { keysPut += 1; }
+          return realAdd.call(this, value);
+        });
+        try {
+          // The count sees a Set's copy as well as its add
+          new Set(['p-0']).add('p-1');
+          expect(keysPut).toBe(2);
+          keysPut = 0;
+          // One batch: React renders once, after every end
+          act(() => {
+            for (const item of items) { fireEvent.animationEnd(item, { animationName: 'card-rise' }); }
+          });
+        } finally {
+          add.mockRestore();
+        }
+
+        expect(riseOf().some(className => className.includes('animate-list-rise'))).toBe(false);
+        expect(keysPut).toBeLessThanOrEqual(4 * count);
+      });
     });
 
     it('explains an empty Pinned filter', () => {

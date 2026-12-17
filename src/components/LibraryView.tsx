@@ -28,6 +28,9 @@ import SearchBar from './SearchBar';
 import SearchEmptyState from './SearchEmptyState';
 import ViewHeader from './ViewHeader';
 
+/** The ends of the cards' rise since the list changed, the latest first: each card's key, and the ends before it */
+type RiseEnds = { readonly key: string; readonly earlier: RiseEnds } | null;
+
 const LibraryView: FC<LibraryViewProps> = ({
   prompts,
   categories,
@@ -233,21 +236,28 @@ const LibraryView: FC<LibraryViewProps> = ({
     activeFilter.kind === 'category' ? activeFilter.categoryId : '',
     ...finalFilteredPrompts.map(prompt => prompt.id).sort()
   ].join('|');
-  const [rise, setRise] = useState(() => ({ listed: listedKey, again: false, order: cardKeys, risen: new Set<string>() }));
+  const [rise, setRise] = useState(() => ({ listed: listedKey, again: false, order: cardKeys, ends: null as RiseEnds }));
   if (rise.listed !== listedKey) {
-    setRise({ listed: listedKey, again: !rise.again, order: cardKeys, risen: new Set<string>() });
+    setRise({ listed: listedKey, again: !rise.again, order: cardKeys, ends: null });
   }
   const riseClass = rise.again ? 'animate-list-rise-again' : 'animate-list-rise';
   const riseKeyframes = rise.again ? LIST_RISE_KEYFRAMES.again : LIST_RISE_KEYFRAMES.first;
   const risePlaces = useMemo(() => new Map(rise.order.map((key, place) => [key, place])), [rise.order]);
+  // The cards whose rise has ended, built at a render that brings new ends: once for a whole batch of them
+  const risen = useMemo(() => {
+    const keys = new Set<string>();
+    for (let end = rise.ends; end !== null; end = end.earlier) { keys.add(end.key); }
+    return keys;
+  }, [rise.ends]);
   // A card's rise ends with its own end: not with an animation of its content, nor with a rise of an
-  // earlier list, whose keyframes were the other twin's
+  // earlier list, whose keyframes were the other twin's. An end puts the card's key before the ends so far
+  // and copies none of them: a copy of the cards risen at each end cost work quadratic in the cards, most of
+  // them ending in one batch, every card from the ninth at once (133 ms at the 5,000 Prompts a Library holds;
+  // Copilot on PR #886)
   const handleRiseEnd = (key: string, event: AnimationEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.animationName !== riseKeyframes) { return; }
     const { listed } = rise;
-    setRise(current => (current.listed !== listed || current.risen.has(key)
-      ? current
-      : { ...current, risen: new Set(current.risen).add(key) }));
+    setRise(current => (current.listed !== listed ? current : { ...current, ends: { key, earlier: current.ends } }));
   };
 
   // A change that moves a card within the list, as a pin under All, can leave its control with the
@@ -408,7 +418,8 @@ const LibraryView: FC<LibraryViewProps> = ({
               >
                 {finalFilteredPrompts.map((prompt: Prompt, index) => {
                   const key = cardKeys[index] ?? '';
-                  // Its place in the list when the list changed: none for a card that came since
+                  // Its place in the list when the list changed. None for a card keyed anew since, the same Prompts
+                  // listed, as a Prompt whose twin by id is deleted takes the twin's key: it shows with no rise
                   const place = risePlaces.get(key);
                   // An item of the list: a screen reader counts the Prompts as it enters it. Scrolled to
                   // after a move, it keeps the 12px of the list's gap and padding clear around it
@@ -416,7 +427,7 @@ const LibraryView: FC<LibraryViewProps> = ({
                     <div
                       key={key}
                       role="listitem"
-                      className={cn('min-w-0 scroll-my-3', place !== undefined && !rise.risen.has(key) && riseClass)}
+                      className={cn('min-w-0 scroll-my-3', place !== undefined && !risen.has(key) && riseClass)}
                       style={{ animationDelay: `${String(Math.min(place ?? index, MOTION.listStaggerSteps) * MOTION.listStagger)}ms` }}
                       onAnimationEnd={(event) => { handleRiseEnd(key, event); }}
                     >
