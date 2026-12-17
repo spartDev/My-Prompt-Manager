@@ -7,11 +7,17 @@ import { Logger, toError } from '../utils';
 
 export type Theme = 'light' | 'dark' | 'system';
 
-const isTheme = (value: string): value is Theme =>
-  ['light', 'dark', 'system'].includes(value);
+const isTheme = (value: unknown): value is Theme =>
+  typeof value === 'string' && ['light', 'dark', 'system'].includes(value);
 
 interface UseThemeReturn {
-  theme: Theme;
+  /**
+   * The theme stored, the one the user chose; null until it is read, which lands after the first
+   * render. A control that shows it waits for it, so it never shows a theme the user did not choose
+   * (My-Prompt-Manager-67dy). A read that fails, or a stored value that is no theme, gives System
+   */
+  theme: Theme | null;
+  /** The theme the page is drawn in: the system's until the stored theme is read */
   resolvedTheme: 'light' | 'dark';
   setTheme: (theme: Theme) => Promise<void>;
   toggleTheme: () => Promise<void>;
@@ -50,31 +56,37 @@ async function notifyContentScriptsOfThemeChange(newTheme: Theme): Promise<void>
 }
 
 export const useTheme = (): UseThemeReturn => {
-  const [theme, setThemeState] = useState<Theme>('system');
+  const [theme, setThemeState] = useState<Theme | null>(null);
 
-  // Initialize theme from Chrome storage or migrate from localStorage
+  // Initialize theme from Chrome storage or migrate from localStorage. What the read brings is set only
+  // while no theme is: a theme set since the read was asked (another surface's, or a toggle) is newer
   useEffect(() => {
+    const showRead = (read: Theme) => {
+      setThemeState((current) => current ?? read);
+    };
     const initializeTheme = async () => {
       try {
         const storageManager = StorageManager.getInstance();
         const settings = await storageManager.getSettings();
-        
+        // A stored value that is no theme (null, or another word, from a hand edit) is System: null is
+        // the theme not read yet, which Settings would wait for for good (My-Prompt-Manager-67dy)
+        const stored: Theme = isTheme(settings.theme) ? settings.theme : 'system';
+
         // Check if we need to migrate from localStorage
-        if (settings.theme === 'system') {
+        if (stored === 'system') {
           const localStorageTheme = localStorage.getItem(THEME_STORAGE_KEY);
           if (localStorageTheme && isTheme(localStorageTheme)) {
             await storageManager.updateSettings({ theme: localStorageTheme });
             localStorage.removeItem(THEME_STORAGE_KEY); // Clean up old storage
-            setThemeState(localStorageTheme);
+            showRead(localStorageTheme);
             return;
           }
         }
 
-
-        setThemeState(settings.theme);
+        showRead(stored);
       } catch (error) {
         Logger.error('Failed to initialize theme', toError(error));
-        setThemeState('system');
+        showRead('system');
       }
     };
 
@@ -112,7 +124,7 @@ export const useTheme = (): UseThemeReturn => {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }, []);
 
-  const resolvedTheme = theme === 'system' ? getSystemTheme() : theme;
+  const resolvedTheme = theme === null || theme === 'system' ? getSystemTheme() : theme;
 
   const setTheme = useCallback(async (newTheme: Theme) => {
     try {
@@ -127,13 +139,10 @@ export const useTheme = (): UseThemeReturn => {
     }
   }, []);
 
+  // To the theme opposite to the one the page is drawn in: the system's under System, and before the read
   const toggleTheme = useCallback(async () => {
-    if (theme === 'system') {
-      await setTheme(getSystemTheme() === 'light' ? 'dark' : 'light');
-    } else {
-      await setTheme(theme === 'light' ? 'dark' : 'light');
-    }
-  }, [theme, getSystemTheme, setTheme]);
+    await setTheme(resolvedTheme === 'light' ? 'dark' : 'light');
+  }, [resolvedTheme, setTheme]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
