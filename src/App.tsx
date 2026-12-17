@@ -1010,7 +1010,12 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         ref={sectionContentRef}
         key={currentView}
         data-testid="section"
-        className={cn('flex-1 min-h-0', sectionMotion && `animate-section-${sectionMotion}`)}
+        className={cn(
+          'flex-1 min-h-0',
+          // Each name written whole: Tailwind writes a class's rule only when it finds its name in src/ (src/popup.css)
+          sectionMotion === 'forward' && 'animate-section-forward',
+          sectionMotion === 'back' && 'animate-section-back'
+        )}
       >
       {currentView === 'library' && (
         <LibraryView
