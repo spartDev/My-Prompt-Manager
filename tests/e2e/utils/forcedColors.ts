@@ -7,7 +7,7 @@
 import type { Locator, Page } from '@playwright/test';
 
 import { test } from '../fixtures/extension';
-import { pixelsOf } from './focusRing';
+import { pixelsOf, RING_TOLERANCE } from './focusRing';
 
 /** A color no palette holds: forced colors compute it to CanvasText, outside them it computes as set */
 const UNFORCED = 'rgb(1, 2, 3)';
@@ -201,4 +201,24 @@ export const edgeAsDrawn = async (page: Page, locator: Locator, { color, surface
     side('bottom', across.x, (x) => inkAcross(bottom, -1, (y) => pixels.distance(x, y, color))),
     side('left', across.y, (y) => inkAcross(left, 1, (x) => pixels.distance(x, y, color)))
   ];
+};
+
+/** The longest run of pixels in Highlight over Canvas along any row of `locator`'s box, and that row, from the box's top */
+export const longestHighlightRun = async (page: Page, locator: Locator, palette: SystemColors): Promise<{ run: number; row: number }> => {
+  const box = await locator.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  });
+  const pixels = await pixelsOf(page, box);
+  let longest = { run: 0, row: 0 };
+  for (let y = Math.floor(box.y) + 0.5; y < box.y + box.height; y++) {
+    let run = 0;
+    for (let x = Math.floor(box.x) + 0.5; x < box.x + box.width; x++) {
+      run = pixels.distance(x, y, palette.highlightOnCanvas) <= RING_TOLERANCE ? run + 1 : 0;
+      if (run > longest.run) {
+        longest = { run, row: y - box.y };
+      }
+    }
+  }
+  return longest;
 };
