@@ -10,7 +10,7 @@ import { type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import type { PromptEditorProps } from '../types/components';
 import { type FieldErrors, Logger, toError, validatePromptFields } from '../utils';
 import { cn } from '../utils/cn';
-import { ignoreHeldEnter, keyboardOnAnElement } from '../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from '../utils/keyboard';
 import { extractVariables } from '../utils/promptVariables';
 
 import ConfirmDialog from './ConfirmDialog';
@@ -301,6 +301,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
       // The key stops here: React renders "Discard changes?" before the event goes on, and the
       // dialog's own Escape listener on the document would close it at once
       event.stopPropagation();
+      // Held, its repeats reach nothing until it is let go (My-Prompt-Manager-yvip): from Keep editing they
+      // would close "Discard changes?", the keyboard back in the field; from the control that opened the
+      // editor, which takes the keyboard back as it closes, they would close the Notification, its Undo with it
+      ignoreHeldEscape();
       requestClose();
     }
   };
