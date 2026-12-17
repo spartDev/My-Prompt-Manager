@@ -10,19 +10,24 @@
  *
  * - a 1px edge in CanvasText inside its box (FILL_EDGE_FORCED_COLORS of src/theme/forcedColors.ts): the
  *   hero, Prompts used, in the tab and the full-page view; the empty Analytics' hero; the chart tooltip,
- *   over a pill of Daily use hovered; each ranked row's rank round past the first, in Most used, the
- *   Platforms and the Categories; and the loading placeholder, the reads of the usage history held
- *   (holdTheUsageReads) and its pulse taken off, so it is drawn at full strength (stopThePulse). Its outline
- *   computes 1px solid CanvasText offset by -1px, and edgeAsDrawn (tests/e2e/utils/forcedColors.ts) reads
- *   its four sides, EDGE_INK or more at each point, CURVE_EDGE_INK on a side that is all curve;
+ *   over a pill of Daily use and one of Time of day hovered; each ranked row's rank round past the first,
+ *   in Most used, the Platforms and the Categories; the loading placeholder, the reads of the usage
+ *   history held (holdTheUsageReads) and its pulse taken off, so it is drawn at full strength
+ *   (stopThePulse); and 'Chart unavailable' (My-Prompt-Manager-gksu), in Daily use's card, its render
+ *   made to throw (refuseTheDayLabels), in the full-page view at 1280 x 900 and at the popup's 400 x 500.
+ *   Its outline computes 1px solid CanvasText offset by -1px, and edgeAsDrawn
+ *   (tests/e2e/utils/forcedColors.ts) reads its four sides, EDGE_INK or more at each point, CURVE_EDGE_INK
+ *   on a side that is all curve;
  * - the first rank round's edge, 2px wide (TOP_RANK_FORCED_COLORS): its outline computes 2px solid
  *   CanvasText offset by -2px, each side TOP_EDGE_INK or more, where every other round reads ONE_EDGE_INK
  *   at most, so it is told apart from them, as its fill tells it outside forced colors;
- * - the band behind a hovered pill of Daily use (CHART_BAND_FORCED_COLORS): its outline computes 1px solid
- *   CanvasText offset by 1px, and its edge, read on the box 2px past the band's (bandEdgeOf), is EDGE_INK
- *   or more at each point of its four sides (CURVE_EDGE_INK on its top and bottom, all curve), but where
- *   the tooltip lies over it. The pill hovered is a day
- *   with no use among days with none, so nothing but the band lies within a pixel of the tooltip;
+ * - the band behind a hovered pill of Daily use and of Time of day (CHART_BAND_FORCED_COLORS): its outline
+ *   computes 1px solid CanvasText offset by 1px, and its edge, read on the box 2px past the band's
+ *   (bandEdgeOf), is EDGE_INK or more at each point of its four sides (CURVE_EDGE_INK on a side all curve,
+ *   Daily use's top and bottom), but where the tooltip lies over it (expectHoveredColumn). Every pill of
+ *   the chart lies CLEAR_OF_TOOLTIP px or more from the tooltip, so nothing but the band lies within a
+ *   pixel of it: Daily use's pill hovered is a day with no use among days with none, Time of day's is
+ *   Evening, whose tooltip is centred over it;
  * - the bar of each of the empty Analytics' two ghost tiles (GHOST_BAR_FORCED_COLORS): a dashed border in
  *   CanvasText, read along its top and its bottom as DASHES or more runs of ink, each after a blank pixel
  *   (dashesOf: none with no edge, one with a solid edge or a fill), and the middle of the bar blank: an
@@ -104,6 +109,25 @@ const DASHES = 3;
 /** The pill of Daily use hovered, counting from the oldest day: 24 days ago, a day with no use among days with none */
 const HOVERED_DAY = 5;
 
+/**
+ * The pill of Time of day hovered: Evening, the third of four, whose tooltip, centred over it, stays clear
+ * of the pills beside it. Night's, the last, with no use, opens to its left, beside Evening's pill: 6px
+ * from it at 1280 px, which a wider font, as Linux CI's, could close
+ */
+const HOVERED_TIME = 2;
+
+/** How near a pill of the chart may come to the hovered pill's tooltip: 2px, past what an edge's read reaches outside it */
+const CLEAR_OF_TOOLTIP = 2;
+
+/** The full-page view's sizes where 'Chart unavailable' is read: Daily use beside Time of day, and under it at the popup's width */
+const FALLBACK_SIZES = [
+  { name: 'analytics', ...PAGE_SIZE },
+  { name: 'analytics-400', width: 400, height: 500 }
+] as const;
+
+/** The message of the error Daily use's render throws, its day labels refused (refuseTheDayLabels) */
+const DAY_LABELS_REFUSED = 'Daily use day labels refused by the test';
+
 const CATEGORIES: Category[] = [
   { id: 'writing', name: 'Writing', color: '#2563EB' },
   { id: 'research', name: 'Research', color: '#475569' },
@@ -159,6 +183,22 @@ const holdTheUsageReads = (): void => {
   (local as unknown as { get: (keys?: unknown) => Promise<Record<string, unknown>> }).get = (keys) => {
     const names = keys === null || keys === undefined ? [] : Array.isArray(keys) ? keys.map(String) : typeof keys === 'string' ? [keys] : Object.keys(keys as object);
     return names.includes('usageHistory') ? new Promise(() => undefined) : get(keys);
+  };
+};
+
+/**
+ * Daily use's render throws `message` (an init script): a date formatted with a short month, as its day
+ * labels and its summary are (formatDay of src/components/analytics/charts/DailyUseChart.tsx, the only
+ * such call of the full-page view), throws. Its card's ErrorBoundary shows 'Chart unavailable' in its
+ * place, and Time of day, which formats no date, still draws
+ */
+const refuseTheDayLabels = (message: string): void => {
+  const format = Date.prototype.toLocaleDateString;
+  Date.prototype.toLocaleDateString = function toLocaleDateString(this: Date, locales?: Intl.LocalesArgument, options?: Intl.DateTimeFormatOptions): string {
+    if (options?.month === 'short') {
+      throw new Error(message);
+    }
+    return format.call(this, locales, options);
   };
 };
 
@@ -475,6 +515,78 @@ const expectGhostBarsDrawn = async (page: Page, bars: Locator, label: string, pa
   });
 };
 
+/** How far apart two boxes are: the larger of their gaps across and down, 0 where they meet */
+const gapBetween = (one: Box, other: Box): number =>
+  Math.max(
+    0,
+    one.left - (other.left + other.width),
+    other.left - (one.left + one.width),
+    one.top - (other.top + other.height),
+    other.top - (one.top + one.height)
+  );
+
+/**
+ * The pill `index` of a chart card's PillBarChart hovered (readWhileHovering), its band and its tooltip,
+ * the card scrolled to the middle of the page. Outside forced colors each computes no outline, no border
+ * and its token's fill. In them the band computes a 1px solid outline in CanvasText offset by 1px, its
+ * edge read on the box 2px past its own (bandEdgeOf) but where the tooltip lies over it, and the tooltip
+ * one offset by -1px, read by edgeAsDrawn; and every pill of the chart lies CLEAR_OF_TOOLTIP px or more
+ * from the tooltip, so no ink but the band's lies where the tooltip's edge is read. Shot both ways, as
+ * `screen`
+ */
+const expectHoveredColumn = async (
+  page: Page,
+  card: Locator,
+  index: number,
+  { label, screen, theme, palette }: { label: string; screen: string; theme: Theme; palette: SystemColors }
+): Promise<void> => {
+  await toMiddle(card);
+  const column = card.getByTestId('chart-bar').nth(index);
+  const band = column.getByTestId('chart-band');
+  const tooltip = column.getByTestId('chart-tooltip');
+  const pills = card.getByTestId('chart-pill-fill');
+  await forcedColors(page, theme, false);
+  await readWhileHovering(column, async () => {
+    await animationsDone(page);
+    const [[bandLook], [tooltipLook]] = await Promise.all([looksOf(band, '--background-color-muted'), looksOf(tooltip)]);
+    test.info().annotations.push({ type: 'hovered-unforced', description: JSON.stringify({ label, band: bandLook, tooltip: tooltipLook }) });
+    return {
+      band: { outline: bandLook.outlineStyle, border: bandLook.borderWidth, fill: bandLook.background === rgbOfHex(bandLook.token) },
+      tooltip: { outline: tooltipLook.outlineStyle, border: tooltipLook.borderWidth, fill: tooltipLook.background === rgbOfHex(tooltipLook.token) }
+    };
+  }).toEqual({
+    band: { outline: 'none', border: 0, fill: true },
+    tooltip: { outline: 'none', border: 0, fill: true }
+  });
+  await shoot(page, screen, 'analytics', theme, false);
+  await forcedColors(page, theme, true);
+  await readWhileHovering(column, async () => {
+    await holdForcedColors(page);
+    await animationsDone(page);
+    const [[bandLook], [tooltipLook], pillLooks] = await Promise.all([looksOf(band), looksOf(tooltip), looksOf(pills)]);
+    const ink = inkOf(await pixelsOf(page, around([bandLook.box, tooltipLook.box], 6)), palette);
+    const bandSides = bandEdgeOf(ink, bandLook.box, tooltipLook.box);
+    const tooltipSides = await edgeAsDrawn(page, tooltip, { color: palette.canvasText, surface: palette.canvas });
+    const nearestPill = Math.min(...pillLooks.map(({ box }) => gapBetween(box, tooltipLook.box)));
+    test.info().annotations.push({ type: 'hovered', description: JSON.stringify({ label, band: { ...bandLook, sides: bandSides }, tooltip: { ...tooltipLook, sides: tooltipSides }, nearestPill }) });
+    return {
+      band: bandLook.outline,
+      bandDrawn: bandSides.every((side) => side.samples > 0 && side.least >= leastInk(side)),
+      tooltip: tooltipLook.outline,
+      tooltipDrawn: tooltipSides.every((side) => side.least >= leastInk(side)),
+      pillsClearOfTooltip: pillLooks.length > 0 && nearestPill >= CLEAR_OF_TOOLTIP
+    };
+  }).toEqual({
+    band: `1px solid ${palette.canvasText} 1px`,
+    bandDrawn: true,
+    tooltip: `1px solid ${palette.canvasText} -1px`,
+    tooltipDrawn: true,
+    pillsClearOfTooltip: true
+  });
+  await holdForcedColors(page);
+  await shoot(page, screen, 'analytics', theme, true);
+};
+
 test.describe('Forced colors: the shapes of Analytics drawn by their fill alone keep an edge (My-Prompt-Manager-ubgi)', () => {
   test.beforeAll(async () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
@@ -568,7 +680,7 @@ test.describe('Forced colors: the shapes of Analytics drawn by their fill alone 
       });
     }
 
-    test(`the full-page view: the hero, the rank rounds, and a pill of Daily use hovered, its band and its tooltip (analytics, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+    test(`the full-page view: the hero, the rank rounds, and a pill of Daily use and one of Time of day hovered, their band and their tooltip (analytics, ${theme} palette)`, async ({ page, storage, extensionId }) => {
       await seed(storage, theme, { used: true });
       await page.setViewportSize(PAGE_SIZE);
       await page.goto(`chrome-extension://${extensionId}/src/analytics.html`);
@@ -578,7 +690,9 @@ test.describe('Forced colors: the shapes of Analytics drawn by their fill alone 
       const platforms = analytics.getRankedCard('Platforms');
       const categories = analytics.getRankedCard('Categories');
       const dailyUse = analytics.getChartCard('Daily use');
+      const timeOfDay = analytics.getChartCard('Time of day');
       await expect(dailyUse.getByTestId('chart-bar')).toHaveCount(30);
+      await expect(timeOfDay.getByTestId('chart-bar')).toHaveCount(4);
       await expect(mostUsed.getByTestId('rank-round')).toHaveCount(3);
       await expect(platforms.getByTestId('rank-round')).toHaveCount(3);
       await expect(categories.getByTestId('rank-round')).toHaveCount(3);
@@ -608,47 +722,10 @@ test.describe('Forced colors: the shapes of Analytics drawn by their fill alone 
       await shoot(page, 'ranked', 'analytics', theme, true);
 
       // A pill of Daily use hovered: 24 days ago, among days with no use, its band and its tooltip
-      await toMiddle(dailyUse);
-      const column = dailyUse.getByTestId('chart-bar').nth(HOVERED_DAY);
-      const band = column.getByTestId('chart-band');
-      const tooltip = column.getByTestId('chart-tooltip');
-      await forcedColors(page, theme, false);
-      await readWhileHovering(column, async () => {
-        await animationsDone(page);
-        const [[bandLook], [tooltipLook]] = await Promise.all([looksOf(band, '--background-color-muted'), looksOf(tooltip)]);
-        test.info().annotations.push({ type: 'hovered-unforced', description: JSON.stringify({ band: bandLook, tooltip: tooltipLook }) });
-        return {
-          band: { outline: bandLook.outlineStyle, border: bandLook.borderWidth, fill: bandLook.background === rgbOfHex(bandLook.token) },
-          tooltip: { outline: tooltipLook.outlineStyle, border: tooltipLook.borderWidth, fill: tooltipLook.background === rgbOfHex(tooltipLook.token) }
-        };
-      }).toEqual({
-        band: { outline: 'none', border: 0, fill: true },
-        tooltip: { outline: 'none', border: 0, fill: true }
-      });
-      await shoot(page, 'daily-use-hovered', 'analytics', theme, false);
-      await forcedColors(page, theme, true);
-      await readWhileHovering(column, async () => {
-        await holdForcedColors(page);
-        await animationsDone(page);
-        const [[bandLook], [tooltipLook]] = await Promise.all([looksOf(band), looksOf(tooltip)]);
-        const ink = inkOf(await pixelsOf(page, around([bandLook.box, tooltipLook.box], 6)), palette);
-        const bandSides = bandEdgeOf(ink, bandLook.box, tooltipLook.box);
-        const tooltipSides = await edgeAsDrawn(page, tooltip, { color: palette.canvasText, surface: palette.canvas });
-        test.info().annotations.push({ type: 'hovered', description: JSON.stringify({ band: { ...bandLook, sides: bandSides }, tooltip: { ...tooltipLook, sides: tooltipSides } }) });
-        return {
-          band: bandLook.outline,
-          bandDrawn: bandSides.every((side) => side.samples > 0 && side.least >= leastInk(side)),
-          tooltip: tooltipLook.outline,
-          tooltipDrawn: tooltipSides.every((side) => side.least >= leastInk(side))
-        };
-      }).toEqual({
-        band: `1px solid ${palette.canvasText} 1px`,
-        bandDrawn: true,
-        tooltip: `1px solid ${palette.canvasText} -1px`,
-        tooltipDrawn: true
-      });
-      await holdForcedColors(page);
-      await shoot(page, 'daily-use-hovered', 'analytics', theme, true);
+      await expectHoveredColumn(page, dailyUse, HOVERED_DAY, { label: `Daily use (${where})`, screen: 'daily-use-hovered', theme, palette });
+
+      // A pill of Time of day hovered: Evening, its band and its tooltip
+      await expectHoveredColumn(page, timeOfDay, HOVERED_TIME, { label: `Time of day (${where})`, screen: 'time-of-day-hovered', theme, palette });
     });
 
     test(`the full-page view loading: its placeholder (analytics, ${theme} palette)`, async ({ page, storage, extensionId }) => {
@@ -669,5 +746,33 @@ test.describe('Forced colors: the shapes of Analytics drawn by their fill alone 
       await expectEdges(page, placeholder, `The loading placeholder (${where})`, palette);
       await shoot(page, 'loading', 'analytics', theme, true);
     });
+
+    for (const size of FALLBACK_SIZES) {
+      test(`the full-page view, a chart that failed to draw: 'Chart unavailable' (${size.name}, ${theme} palette)`, async ({ page, storage, extensionId, extensionErrors }) => {
+        const why = "the test makes Daily use's render throw (refuseTheDayLabels), and its card's ErrorBoundary catches it";
+        extensionErrors.allow(DAY_LABELS_REFUSED, why);
+        extensionErrors.allow('ErrorBoundary caught an error', why);
+        extensionErrors.allow('Error Report', why);
+        await seed(storage, theme, { used: true });
+        await page.addInitScript(refuseTheDayLabels, DAY_LABELS_REFUSED);
+        await page.setViewportSize({ width: size.width, height: size.height });
+        await page.goto(`chrome-extension://${extensionId}/src/analytics.html`);
+        const analytics = new AnalyticsPage(page);
+        const fallback = analytics.getChartCard('Daily use').getByRole('alert');
+        await expect(fallback).toHaveText('Chart unavailable');
+        // The other chart draws: only Daily use failed
+        await expect(analytics.getChartCard('Time of day').getByTestId('chart-bar')).toHaveCount(4);
+        const palette = await paletteOf(page, theme);
+        const where = `${size.name}, ${theme} palette`;
+
+        await toMiddle(fallback);
+        await forcedColors(page, theme, false);
+        await expectUnforced(page, fallback, `'Chart unavailable' (${where})`, '--background-color-subtle');
+        await shoot(page, 'chart-unavailable', size.name, theme, false);
+        await forcedColors(page, theme, true);
+        await expectEdges(page, fallback, `'Chart unavailable' (${where})`, palette);
+        await shoot(page, 'chart-unavailable', size.name, theme, true);
+      });
+    }
   }
 });

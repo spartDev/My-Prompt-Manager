@@ -35,10 +35,13 @@ import TidyUpCard from './TidyUpCard';
 /** The page's side gutter: the content keeps to a 1100px column on a wide screen, the header with it */
 const GUTTER = 'px-4 sm:px-6 lg:px-[max(2rem,calc(50vw-550px))]';
 
-/** Shown in place of a chart that failed to draw */
+/**
+ * Shown in place of a chart that failed to draw. In forced colors, which force its fill to Canvas, a 1px
+ * edge in CanvasText keeps its shape
+ */
 const ChartErrorFallback: FC = () => (
   <div
-    className="flex items-center justify-center rounded-xl bg-subtle"
+    className={`flex items-center justify-center rounded-xl bg-subtle ${FILL_EDGE_FORCED_COLORS}`}
     style={{ height: CHART_HEIGHT }}
     role="alert"
   >
