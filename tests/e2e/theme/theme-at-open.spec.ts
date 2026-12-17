@@ -10,12 +10,14 @@
  * init script notes the Theme control's checked radio at every change of the page from its first one:
  * the stored theme is the only choice it ever shows.
  *
- * As Chrome answers, the theme's one read lands before Settings' reads, made one after another, even in
- * the picker window, where Settings asks its first read before the theme's: those tests pass on main
- * too. Only a theme that waits lands after them, as the move of a theme an old release kept in
- * localStorage waits for the settings lock and a write. Each test is run again with the theme's read
- * held by an init script until Settings' own reads have landed: Settings stays in its loading state,
- * with no Theme control, until it is released. Red on main, where Settings showed System.
+ * As Chrome answers, the theme's one read lands before Settings' last read (its reads are made one after
+ * another), even in the picker window, where Settings' first read lands before the theme's: those tests
+ * pass on main too. Only a theme that waits lands after them all, as the move of a theme an old release
+ * kept in localStorage waits for the settings lock and a write. Each test is run again with the theme's
+ * read held by an init script until Settings' own reads have landed: Settings stays in its loading
+ * state, with no Theme control, until it is released. Red on main, where Settings showed System. The
+ * move itself runs, unheld, in the picker window: Settings shows the theme it moves, and that alone
+ * (System, then Dark, before My-Prompt-Manager-67dy).
  *
  * Screenshots in THEME_AT_OPEN_SCREENSHOTS (test-results/theme-at-open when unset):
  * settings-at-once-<surface>-<theme>.png.
@@ -164,4 +166,25 @@ test.describe('Settings opened at once shows the stored theme (My-Prompt-Manager
       }
     }
   }
+
+  test('picker-window, a theme an old release kept in localStorage: Settings shows the theme it moves, and that alone', async ({ page, storage, extensionId }) => {
+    // The stored theme is System, the one the move replaces; the system light, so System is drawn apart from Dark
+    await seedLibrary(storage, { prompts: PROMPTS, settings: { theme: 'system' } });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 400, height: 500 });
+    await page.addInitScript(noteThemeChoices);
+    await page.addInitScript(() => {
+      if (location.protocol === 'chrome-extension:') {
+        localStorage.setItem('prompt-library-theme', 'dark');
+      }
+    });
+    await page.goto(`chrome-extension://${extensionId}/src/popup.html?picker=true`);
+
+    const chosen = page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { checked: true });
+    await expect(chosen).toHaveText(LABELS.dark);
+    await expect(page.locator('html')).toHaveClass(/(^|\s)dark(\s|$)/);
+    expect(await themeChoices(page), 'every choice the Theme control showed, from the first').toEqual([LABELS.dark]);
+    expect((await storage.getSettings())?.theme, 'the theme moved to storage').toBe('dark');
+    expect(await page.evaluate(() => localStorage.getItem('prompt-library-theme')), 'the old key, once moved').toBeNull();
+  });
 });

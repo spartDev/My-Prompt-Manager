@@ -62,9 +62,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   const [loading, setLoading] = useState(true);
   // The stored theme, null until ThemeProvider has read it. That read is not one of Settings' own, and
   // nothing in the code orders it before them: as Chrome answers, its one read lands before Settings'
-  // reads, made one after another, but a theme that waits lands after them, as the move of a theme an
-  // old release kept in localStorage waits for the settings lock and a write. Settings waits for it too,
-  // so its Theme control never shows a theme the user did not choose (My-Prompt-Manager-67dy)
+  // last read (Settings makes them one after another; in the element picker's window its first lands
+  // before the theme's), but a theme that waits lands after them all, as the move of a theme an old
+  // release kept in localStorage waits for the settings lock and a write. Settings waits for it too, so
+  // its Theme control never shows a theme the user did not choose (My-Prompt-Manager-67dy), nor the copy
+  // of the last theme the page is drawn in until then (My-Prompt-Manager-q813)
   const { theme } = useThemeContext();
 
   // A switch waits for its own change alone, keeping the keyboard (the Loading State of
