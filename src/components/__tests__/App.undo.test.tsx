@@ -28,6 +28,9 @@
  * while the editor saves, the save working or failing; Undo pressed while a starter Category is created,
  * the starter arriving before the Category that comes back.
  *
+ * Escape in a dialog under the Notification (My-Prompt-Manager-lvsq): a Category sheet, busy or not, and
+ * the editor's confirmations keep it, and the Notification keeps its Undo; the next Escape closes it.
+ *
  * StorageManager is the real one over the test storage. Each test reads the keyboard at every commit
  * from the press of Undo (keyboardAtCommits): none ends with it on the document.
  */
@@ -1420,5 +1423,143 @@ describe('App: Cmd/Ctrl+S on Undo in the editor, the storage full (My-Prompt-Man
     expect(save).toBeInTheDocument();
     expect(document.activeElement).not.toBe(document.body);
     expect(save).toHaveFocus();
+  });
+});
+
+// My-Prompt-Manager-lvsq: one Escape, one layer. The Notification of a deleted Category shows above a Category
+// sheet and the confirmations, and closes on an Escape that reaches the window (ToastContainer): an Escape in
+// the dialog closed the dialog and the Notification together, and the Undo of the deletion was lost. The dialog
+// keeps an Escape from inside it (useModalFocus), so it closes alone, and the Notification keeps its Undo; the
+// next Escape, with the keyboard outside every dialog, closes the Notification as anywhere
+describe('App: Escape in a dialog under the Notification of a deleted Category (My-Prompt-Manager-lvsq)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  /** Work deleted, then Writing's Category sheet opened, the keyboard in its name; resolves to the Notification's Undo */
+  const deleteWorkThenOpenWriting = async (user: User): Promise<{ undo: HTMLElement; name: HTMLElement }> => {
+    const undo = await deleteWork(user);
+    await user.click(screen.getByRole('button', { name: 'Edit category Writing' }));
+    const name = within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('textbox', { name: 'Category name' });
+    await waitFor(() => { expect(name).toHaveFocus(); });
+    return { undo, name };
+  };
+
+  it('in Writing\'s Category sheet: Escape closes the sheet alone, its way back gives Writing\'s row the keyboard, and the Notification keeps its Undo, which brings Work back', async () => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    const { undo } = await deleteWorkThenOpenWriting(user);
+
+    await user.keyboard('{Escape}');
+
+    expect(undo).toBeInTheDocument();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Category deleted');
+    await waitForSheetToLeave();
+    expect(screen.getByRole('button', { name: 'Edit category Writing' })).toHaveFocus();
+    expect(undo).toBeInTheDocument();
+
+    await user.click(undo);
+
+    expect(await screen.findByRole('button', { name: 'Edit category Work' })).toBeInTheDocument();
+    expect(getMockStorageManager().restoreCategory).toHaveBeenCalledTimes(1);
+  });
+
+  it('then a second Escape, Writing\'s row with the keyboard, closes the Notification as anywhere and moves nothing; Work stays deleted', async () => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    const { undo } = await deleteWorkThenOpenWriting(user);
+    await user.keyboard('{Escape}');
+    await waitForSheetToLeave();
+    const row = screen.getByRole('button', { name: 'Edit category Writing' });
+    expect(row).toHaveFocus();
+    expect(undo).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
+    expect(row).toHaveFocus();
+    expect(getMockStorageManager().restoreCategory).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Edit category Work' })).not.toBeInTheDocument();
+  });
+
+  // Held, the Escape repeats from Writing's row, outside every dialog once the sheet has closed: the sheet's
+  // Escape holds them back until it is let go, as the editor's Undo does (My-Prompt-Manager-3k82)
+  it('held in Writing\'s Category sheet, one repeat: the sheet closes, and neither the repeat nor the key\'s release closes the Notification', async () => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    const { undo } = await deleteWorkThenOpenWriting(user);
+
+    await user.keyboard('{Escape>2/}');
+
+    expect(undo).toBeInTheDocument();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Category deleted');
+    await waitForSheetToLeave();
+    expect(screen.getByRole('button', { name: 'Edit category Writing' })).toHaveFocus();
+    expect(undo).toBeInTheDocument();
+  });
+
+  // As the new Category row of the editor keeps an Escape while it waits (My-Prompt-Manager-oaa2): the sheet is
+  // the layer the Escape was pressed in, and it does nothing with it while its save runs
+  it('in a Category sheet busy saving, which ignores Escape: the sheet stays, the keyboard in its name, and the Notification keeps its Undo', async () => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    const { undo, name } = await deleteWorkThenOpenWriting(user);
+    const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+    await user.keyboard(' 2');
+    const storageManager = getMockStorageManager();
+    const updateCategory = (Object.getPrototypeOf(storageManager) as StorageManager).updateCategory;
+    let release: () => void = () => undefined;
+    vi.mocked(storageManager.updateCategory).mockImplementationOnce((id: string, updates: Partial<Omit<Category, 'id'>>) => new Promise<Category>((resolve, reject) => {
+      release = () => { updateCategory.call(storageManager, id, updates).then(resolve, reject); };
+    }));
+    await user.keyboard('{Enter}');
+    expect(await within(sheet).findByRole('button', { name: /saving/i })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+
+    expect(sheet).toBeInTheDocument();
+    expect(name).toHaveFocus();
+    expect(undo).toBeInTheDocument();
+
+    // The save ends: the sheet closes, and "Category saved" takes the Notification's place. Let go in a
+    // synchronous act: an awaited one returned only once the Notification of the deletion, still showing,
+    // had run out its 6 s, past the test's 5 s, while the sheet had closed within 300 ms
+    act(() => { release(); });
+    await waitForSheetToLeave();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Category saved');
+  });
+
+  // The confirmations of the editor, over the Notification in the room under its bar (My-Prompt-Manager-apyz)
+  it.each([
+    ['Discard changes?', 'Keep editing', async (user: User): Promise<void> => {
+      await user.type(await screen.findByLabelText('Content'), ' more');
+      // The editor's own Escape asks, and goes no further (PromptEditor): the Notification stays
+      await user.keyboard('{Escape}');
+    }],
+    ['Delete Prompt', 'Cancel', async (user: User): Promise<void> => {
+      await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
+    }]
+  ] as const)('in %s over the editor: Escape closes the confirmation alone, and the Notification keeps its Undo in the editor\'s room', async (title, safeChoice, ask) => {
+    await seed();
+    const user = userEvent.setup();
+    await renderApp(keyboardAtCommits());
+    await deleteWork(user);
+    await user.click(screen.getByRole('tab', { name: 'Library' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Summarize' }));
+    await ask(user);
+    const confirmation = await screen.findByRole('dialog', { name: title });
+    await waitFor(() => { expect(within(confirmation).getByRole('button', { name: safeChoice })).toHaveFocus(); });
+    const undo = undoInTheEditor();
+
+    await user.keyboard('{Escape}');
+
+    expect(screen.queryByRole('dialog', { name: title })).not.toBeInTheDocument();
+    expect(screen.getByTestId('editor-sheet')).toBeInTheDocument();
+    expect(undo).toBeInTheDocument();
+    expect(undoInTheEditor()).toBe(undo);
   });
 });

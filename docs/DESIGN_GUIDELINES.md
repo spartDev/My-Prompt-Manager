@@ -1019,7 +1019,18 @@ exit of the Welcome, below, after 6s); a failure (error, warning) has a red !
 round (`bg-inverse-alert`), is a `role="alert"`, and leaves after 6s. There is no close button and no
 progress bar: Escape closes it, from the commit that shows it (a `useLayoutEffect` of `ToastContainer`),
 so an Escape pressed as it lands, before React runs that commit's passive effects, is not lost
-(My-Prompt-Manager-qu0d).
+(My-Prompt-Manager-qu0d). One Escape closes one layer (My-Prompt-Manager-lvsq): the Notification hears
+only an Escape that no layer under the keyboard has kept. A dialog or sheet (`useModalFocus`: a Category
+sheet, What's new, a confirmation, the storage warning, Analytics' Clear history, the import's preview)
+keeps an Escape from inside it: the dialog closes alone, or does nothing while it waits
+([Loading State](#loading-state): a Category sheet creating, saving or deleting), and the Notification
+stays, its Undo with it. Held, the Escape's repeats reach nothing until the key is let go, as those of
+Escape on Undo: from the control the dialog gives the keyboard back to, they would close the
+Notification, or, in the editor, ask "Discard changes?" again or close it. The next Escape, the keyboard
+outside every dialog, closes the Notification. The Prompt editor keeps its own the same way (its Escape asks
+"Discard changes?" or closes it), as do its new Category row and a filled search field, which the Escape
+clears. Escape on Undo itself is the Notification's, from outside the dialog under it, which closes with
+it (see [When the control with the keyboard leaves](#when-the-control-with-the-keyboard-leaves)).
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
 Category) can be reached and read; it runs out the rest once neither is. Pressed, Undo leaves with its
 Notification at once, and the keyboard it had goes to the landing of the screen on display, in the
