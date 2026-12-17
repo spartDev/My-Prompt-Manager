@@ -15,6 +15,7 @@ import {
   rankByUses,
   weekdayUsage
 } from '../../services/usageInsights';
+import { FILL_EDGE_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 import { formatPlatformName, formatRelativeTime, Logger, toError } from '../../utils';
 import { ensureStorageAvailable } from '../../utils/chromeStorage';
@@ -164,7 +165,7 @@ const AnalyticsDashboard: FC<AnalyticsDashboardProps> = ({ onBack }) => {
 
       <main className={`flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar pb-8 ${GUTTER}`} data-scroll-container>
         {loading && !stats ? (
-          <div className="mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse" role="status" aria-label="Loading analytics" />
+          <div className={`mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse ${FILL_EDGE_FORCED_COLORS}`} role="status" aria-label="Loading analytics" />
         ) : (
           <>
             <StatsHero total={history.length} weekdays={weekdays} wide />

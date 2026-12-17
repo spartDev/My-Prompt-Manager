@@ -14,6 +14,7 @@ import {
   weekdayUsage,
   withLatestUsage
 } from '../../services/usageInsights';
+import { FILL_EDGE_FORCED_COLORS } from '../../theme/forcedColors';
 import type { LibraryFilter, Prompt } from '../../types';
 import { formatPlatformName } from '../../utils';
 import { isLibraryEmpty, isStatsEmpty } from '../../utils/emptyStates';
@@ -181,7 +182,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
         data-scroll-container
       >
         {loading && !stats ? (
-          <div className="mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse" role="status" aria-label="Loading analytics" />
+          <div className={`mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse ${FILL_EDGE_FORCED_COLORS}`} role="status" aria-label="Loading analytics" />
         ) : (
           <>
             {hasData ? (
