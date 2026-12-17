@@ -2,12 +2,14 @@
  * Settings opened before the stored theme is read (My-Prompt-Manager-67dy). The theme is read by its
  * ThemeProvider, apart from Settings' own reads, and nothing made Settings wait for it: Settings showed its
  * groups as soon as its own reads landed, the Theme control on System, the theme the hook starts from,
- * until the theme's read landed. As Chrome answers, the theme's read lands first, even in the element
- * picker's window, which opens on Settings and asks Settings' first read before it; a theme that waits
- * lands after Settings' reads: the move of a theme an old release kept in localStorage waits for the
- * settings lock and a write. Each test here holds the theme's read, or that move's write, until Settings'
- * own reads have landed. The Theme control shows the stored theme from the first time it shows, never a
- * theme the user did not choose: Settings keeps its loading state until the theme is read.
+ * until the theme's read landed. As Chrome answers, the theme's read lands before Settings' last read,
+ * even in the element picker's window, which opens on Settings and whose first read of Settings lands
+ * before it; a theme that waits lands after all of Settings' reads: the move of a theme an old release
+ * kept in localStorage waits for the settings lock and a write. Each test here holds the theme's read, or
+ * that move's write, until Settings' own reads have landed. The Theme control shows the stored theme from
+ * the first time it shows, never a theme the user did not choose: Settings keeps its loading state until
+ * the theme is read. Nor the copy of the last theme read or set, which the page is drawn in meanwhile
+ * (My-Prompt-Manager-q813).
  */
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { ThemeProvider } from '../../contexts/ThemeContext';
+import { THEME_COPY_KEY } from '../../hooks/useTheme';
 import { getMockStorageManager } from '../../test/mocks';
 import { pauseRead, pauseWrite, settle } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_SETTINGS, type Prompt, type Settings } from '../../types';
@@ -115,6 +118,23 @@ describe('Settings opened before the stored theme is read (My-Prompt-Manager-67d
 
     expect(await screen.findByRole('radio', { name: THEME_LABELS[theme], checked: true })).toBeInTheDocument();
     expect(recording.seen, 'what the Theme control showed').toEqual([THEME_LABELS[theme]]);
+  });
+
+  it('shows the stored theme alone, never the copy the page is drawn in until it is read (My-Prompt-Manager-q813)', async () => {
+    // The last theme read or set, Dark, the page's colors until the stored theme, Light, is read
+    localStorage.setItem(THEME_COPY_KEY, 'dark');
+    const themeRead = await storeWithThemeReadHeld('light');
+    renderSettings();
+    await themeRead.reached;
+    await settingsReadsLanded();
+
+    expectHeld();
+    expect(document.documentElement.classList.contains('dark'), 'drawn in the copy meanwhile').toBe(true);
+    themeRead.resume();
+
+    expect(await screen.findByRole('radio', { name: 'Light', checked: true })).toBeInTheDocument();
+    expect(recording.seen, 'what the Theme control showed').toEqual(['Light']);
+    expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
 
   it('shows the stored theme in the element picker\'s window, which opens on Settings', async () => {

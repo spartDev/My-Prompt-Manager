@@ -1703,6 +1703,14 @@ active:opacity-80       /* Alternative press effect */
 
 The extension uses **class-based dark mode**: `useTheme` puts the `.dark` class on `<html>`, and `src/theme/tokens.css` overrides every color token under `.dark`. Token classes (`bg-card`, `text-secondary`, `border-input`...) therefore switch theme by themselves.
 
+### The first frames
+
+The stored theme lives in `chrome.storage`, which answers after a page's first frames (50 to 90 ms). So each page keeps a **copy** of the last theme read or set in its `localStorage`, under `prompt-library-theme-copy`: the popup, the side panel and Analytics share it, one origin, and it answers at once. Each entry calls `applyThemeCopy()` before `createRoot`, which puts the class as the copy says (the system's theme without a copy), and `useTheme` starts its `resolvedTheme` from the copy and sets the class in a layout effect, before a commit is painted. No frame drawn once the bundle has run is in another theme (My-Prompt-Manager-q813, `tests/e2e/theme/theme-first-frames.spec.ts`).
+
+- The copy colors the page, never a control: `theme`, which Settings' Theme control shows, stays null until the stored theme is read, and Settings waits for it.
+- Not the key `prompt-library-theme`: development builds of 1.0.0 kept the theme there (4d29ba81 to ed6e6d1a, July and August 2025; no tagged Release did, v1.0.1 reads it from `chrome.storage`), and `useTheme` moves it into storage, then removes it, while the stored theme is System.
+- Limits: no copy at the first opening after an install, nor after the update that brings the copy (localStorage outlives an update, so later ones find it): that opening is drawn in the system's theme until the read lands; a frame drawn before any script runs is the CSS's alone, light.
+
 ### Dark Mode Patterns
 
 Write one token class, never a light class plus a `dark:` variant:

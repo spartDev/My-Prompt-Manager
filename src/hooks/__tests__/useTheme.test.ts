@@ -1,12 +1,13 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { StorageManager } from "../../services/storage";
 import { testThemeToggle } from "../../test/helpers/theme-helpers";
 import { pauseRead, settle } from "../../test/utils/storageGates";
 import type { Settings } from "../../types";
 import { DEFAULT_SETTINGS } from "../../types";
 import type { GlobalWithMocks } from "../../types/test-helpers";
-import { useTheme } from "../useTheme";
+import { THEME_COPY_KEY, useTheme } from "../useTheme";
 
 describe("useTheme", () => {
   let mockMatchMedia: {
@@ -571,7 +572,7 @@ describe("useTheme", () => {
       expect(result.current.theme).toBe("system");
     });
 
-    it("should not listen for system changes when theme is not system", async () => {
+    it("keeps an explicit theme when the system's changes", async () => {
       // Arrange
       mockMatchMedia.matches = false; // System is light
       await chrome.storage.local.set({
@@ -612,6 +613,26 @@ describe("useTheme", () => {
 
       // Assert - Should still be dark (system change shouldn't affect explicit theme)
       expect(result.current.resolvedTheme).toBe("dark");
+    });
+
+    it("follows the system's theme under System when it changes while the page is open", async () => {
+      mockMatchMedia.matches = false; // The system is light
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "system" } });
+
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("system"); });
+      expect(result.current.resolvedTheme).toBe("light");
+
+      // The system turns dark: the media query reads dark from now on, and fires its change
+      mockMatchMedia.matches = true;
+      const changeHandler = mockMatchMedia.addEventListener.mock.calls.find(([type]) => type === "change")?.[1] as () => void;
+      await act(async () => {
+        changeHandler();
+      });
+
+      // Setting the theme to the System it already was changed no state: React did not render again
+      expect(result.current.resolvedTheme).toBe("dark");
+      await waitFor(() => { expect(document.documentElement.classList.contains("dark")).toBe(true); });
     });
 
     it("should cleanup media query listener on unmount", async () => {
@@ -886,7 +907,7 @@ describe("useTheme", () => {
       consoleErrorSpy.mockRestore();
     });
 
-    it("should handle missing theme in storage change event", async () => {
+    it("gives System, as a read of them would, when stored settings change to hold no theme", async () => {
       // Arrange
       await chrome.storage.local.set({
         settings: {
@@ -920,8 +941,181 @@ describe("useTheme", () => {
         );
       });
 
-      // Assert - Should remain unchanged
+      // Assert - The theme a read gives settings with no theme: no Theme control is left on Light
+      await waitFor(() => { expect(result.current.theme).toBe("system"); });
+    });
+  });
+
+  describe("Storage changes the theme follows (My-Prompt-Manager-q813)", () => {
+    const change = async (newValue: unknown, oldValue: unknown) => {
+      await act(async () => {
+        (globalThis as GlobalWithMocks).__triggerChromeStorageChange__?.({ settings: { newValue, oldValue } }, "local");
+      });
+    };
+
+    it("gives System when another surface stores a theme that is no theme, as a read gives it", async () => {
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "light" } });
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("light"); });
+
+      // A hand edit: was kept as it came, and left the Theme control with no choice checked
+      await change({ ...DEFAULT_SETTINGS, theme: "blue" }, { ...DEFAULT_SETTINGS, theme: "light" });
+
+      expect(result.current.theme).toBe("system");
+    });
+
+    it("gives System, the default, once Clear All Data has removed the settings, and the copy follows", async () => {
+      mockMatchMedia.matches = false; // The system is light
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "dark" } });
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("dark"); });
+
+      await act(async () => {
+        await StorageManager.getInstance().clearAllData();
+        await settle();
+      });
+
+      // Was kept on Dark, which no read would give any more, and the copy with it
+      expect((await chrome.storage.local.get("settings")).settings).toBeUndefined();
+      expect(result.current.theme).toBe("system");
+      expect(result.current.resolvedTheme).toBe("light");
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("system");
+    });
+  });
+
+  describe("The copy of the theme, for the next opening (My-Prompt-Manager-q813)", () => {
+    it("keeps the theme read, once it is read", async () => {
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "dark" } });
+      const themeRead = pauseRead("settings");
+
+      const { result } = renderHook(() => useTheme());
+      await themeRead.reached;
+      await settle();
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBeNull();
+
+      await act(async () => {
+        themeRead.resume();
+        await settle();
+      });
+      expect(result.current.theme).toBe("dark");
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("dark");
+    });
+
+    it("keeps the theme set, and the one another surface stores", async () => {
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "light" } });
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(localStorage.getItem(THEME_COPY_KEY)).toBe("light"); });
+
+      await act(async () => {
+        await result.current.setTheme("dark");
+      });
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("dark");
+
+      await act(async () => {
+        (globalThis as GlobalWithMocks).__triggerChromeStorageChange__?.(
+          { settings: { newValue: { ...DEFAULT_SETTINGS, theme: "system" }, oldValue: { ...DEFAULT_SETTINGS, theme: "dark" } } },
+          "local",
+        );
+      });
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("system");
+    });
+
+    it("is never shown as the theme: theme stays null until the stored one is read", async () => {
+      mockMatchMedia.matches = false; // The system is light
+      localStorage.setItem(THEME_COPY_KEY, "dark");
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "light" } });
+      const themeRead = pauseRead("settings");
+
+      const { result } = renderHook(() => useTheme());
+      await themeRead.reached;
+      await settle();
+
+      // Drawn in the copy, not chosen: a control that shows the theme waits
+      expect(result.current.theme).toBeNull();
+      expect(result.current.resolvedTheme).toBe("dark");
+
+      await act(async () => {
+        themeRead.resume();
+        await settle();
+      });
+      // The stored theme wins over a copy that is stale, and becomes the copy
       expect(result.current.theme).toBe("light");
+      expect(result.current.resolvedTheme).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("light");
+    });
+
+    it("toggles from the copy's theme, the one the page is drawn in, before the stored one is read", async () => {
+      mockMatchMedia.matches = false; // The system is light
+      localStorage.setItem(THEME_COPY_KEY, "dark");
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "dark" } });
+      const themeRead = pauseRead("settings");
+
+      const { result } = renderHook(() => useTheme());
+      await themeRead.reached;
+      await act(async () => {
+        await result.current.toggleTheme();
+      });
+
+      expect(result.current.theme).toBe("light");
+      await act(async () => {
+        themeRead.resume();
+        await settle();
+      });
+      expect(result.current.theme).toBe("light");
+    });
+
+    it("leaves the move of a theme an old release kept in localStorage as it was, its key apart", async () => {
+      localStorage.setItem("prompt-library-theme", "dark");
+      localStorage.setItem(THEME_COPY_KEY, "light");
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "system" } });
+
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("dark"); });
+
+      expect(((await chrome.storage.local.get("settings")).settings as Settings).theme).toBe("dark");
+      expect(localStorage.getItem("prompt-library-theme")).toBeNull();
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("dark");
+    });
+
+    it("moves a theme an old release kept in localStorage over a stored value that is no theme, as over System", async () => {
+      localStorage.setItem("prompt-library-theme", "dark");
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: null } });
+
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("dark"); });
+
+      expect(((await chrome.storage.local.get("settings")).settings as Settings).theme).toBe("dark");
+      expect(localStorage.getItem("prompt-library-theme")).toBeNull();
+    });
+
+    it("keeps the copy as it was when the read of the stored theme fails: System then is no theme stored", async () => {
+      mockMatchMedia.matches = false; // The system is light
+      localStorage.setItem(THEME_COPY_KEY, "dark");
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "dark" } });
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => { /* keeps the expected error out of the output */ });
+      vi.mocked(StorageManager.getInstance().getSettings).mockRejectedValueOnce(new Error("Storage read error"));
+
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("system"); });
+      await act(async () => {
+        await settle();
+      });
+
+      // Writing System there would open the next page light over the Dark stored, until its read landed
+      expect(localStorage.getItem(THEME_COPY_KEY)).toBe("dark");
+      consoleErrorSpy.mockRestore();
+    });
+
+    it("keeps working when localStorage refuses the copy", async () => {
+      vi.mocked(localStorage.setItem).mockImplementation(() => { throw new Error("QuotaExceededError"); });
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "dark" } });
+
+      const { result } = renderHook(() => useTheme());
+      await waitFor(() => { expect(result.current.theme).toBe("dark"); });
+
+      expect(result.current.resolvedTheme).toBe("dark");
+      await waitFor(() => { expect(document.documentElement.classList.contains("dark")).toBe(true); });
     });
   });
 });
