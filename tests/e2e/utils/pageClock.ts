@@ -5,6 +5,11 @@
  * it once read 7936 ms (My-Prompt-Manager-3n11).
  */
 
+import type { Page } from '@playwright/test';
+
+/** The page's clock now, `performance.now()` read in the page: the clock its timers run on */
+export const pageNow = (page: Page): Promise<number> => page.evaluate(() => performance.now());
+
 /**
  * How much shorter than the time that passed a span of `performance.now()` may read: Chrome coarsens it
  * to 100 µs at most

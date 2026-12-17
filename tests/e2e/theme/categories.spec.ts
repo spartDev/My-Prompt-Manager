@@ -106,12 +106,12 @@ test.describe('Categories view on the tokens', () => {
       await expect(rows.nth(1)).toHaveCSS('background-color', TRANSPARENT);
       // :hover follows the pointer's last event: a stray one (the real macOS cursor over a headed window, or
       // another worker's window opening under it) moves the hit off the row, so hover again until it holds.
-      // For 10 s at most, a few hovers of 1 s each: toPass has no time limit of its own (Playwright 1.65), and
-      // a row that never takes the color ran to the test's timeout (My-Prompt-Manager-pyvt)
+      // For 10 s at most, a few hovers of 1 s each: the `expect.toPass.timeout` of playwright.config.ts, without
+      // which a row that never takes the color ran to the test's timeout (My-Prompt-Manager-pyvt)
       await expect(async () => {
         await rows.nth(1).hover();
         await expect(rows.nth(1)).toHaveCSS('background-color', colors.muted, { timeout: 1_000 });
-      }).toPass({ timeout: 10_000 });
+      }).toPass();
       await page.screenshot({ path: `${SCREENSHOT_DIR}/row-hover-${theme}.png` });
     });
 

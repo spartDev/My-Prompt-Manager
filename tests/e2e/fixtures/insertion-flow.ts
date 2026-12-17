@@ -1,4 +1,4 @@
-import type { Locator, Page } from '@playwright/test';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import { expect } from './extension';
 import { enterKeys, promptRow, promptSelector } from './platform-pages';
@@ -20,6 +20,68 @@ export const undoButton = (page: Page) => insertionPill(page).getByRole('button'
 
 /** The sweep drawn over the input field after an Insertion. */
 export const insertionSweep = (page: Page) => host(page).locator('.mpm-sweep');
+
+/** When a confirmation of an Insertion was put in the selector's shadow root, and taken out of it */
+export interface PillTimes {
+  shownAt: number;
+  hiddenAt?: number;
+}
+
+/**
+ * Notes, on the page's own clock (tests/e2e/utils/pageClock.ts), when each confirmation pill (`role="status"`)
+ * is put in the selector's open shadow root and when it is taken out: `window.__pillTimes`, in order. The
+ * content script's timers run in the same page, on the same clock. It watches the shadow host there is,
+ * and any the content script adds later. Run once per document: a second run leaves the first watching.
+ */
+const watchPills = (): void => {
+  const scope = window as unknown as { __pillTimes?: PillTimes[] };
+  if (scope.__pillTimes) {
+    return;
+  }
+  const times: PillTimes[] = [];
+  scope.__pillTimes = times;
+  const watch = (root: ShadowRoot) => {
+    let shown: Element | null = null;
+    new MutationObserver(() => {
+      const now = performance.now();
+      const pill = root.querySelector('[role="status"]');
+      if (shown !== null && pill !== shown) {
+        times[times.length - 1].hiddenAt = now;
+        shown = null;
+      }
+      if (pill !== null && shown === null) {
+        times.push({ shownAt: now });
+        shown = pill;
+      }
+    }).observe(root, { childList: true, subtree: true });
+  };
+  const current = document.getElementById('mpm-prompt-selector');
+  if (current?.shadowRoot) {
+    watch(current.shadowRoot);
+  }
+  new MutationObserver((records) => {
+    for (const node of records.flatMap((record) => [...record.addedNodes])) {
+      if (node instanceof HTMLElement && node.id === 'mpm-prompt-selector' && node.shadowRoot) {
+        watch(node.shadowRoot);
+      }
+    }
+  }).observe(document, { childList: true, subtree: true });
+};
+
+/**
+ * Starts noting the confirmation pills (`pillTimes`). On a context, from the first script of every page it
+ * opens next; on a page already open, from now on, in its current document and the next ones.
+ */
+export async function notePillTimes(target: BrowserContext | Page): Promise<void> {
+  await target.addInitScript(watchPills);
+  if (!('pages' in target)) {
+    await target.evaluate(watchPills);
+  }
+}
+
+/** The confirmation pills noted since `notePillTimes`, in order */
+export const pillTimes = (page: Page): Promise<PillTimes[]> =>
+  page.evaluate(() => (window as unknown as { __pillTimes?: PillTimes[] }).__pillTimes ?? []);
 
 /** The plain text the input field holds: the value of a textarea, the text of a contenteditable. */
 export const fieldText = (field: Locator) =>
@@ -150,6 +212,24 @@ export async function tabToUndo(page: Page): Promise<void> {
   await expect(undoButton(page)).toBeFocused();
 }
 
+/**
+ * Notes, on the page's own clock, the next time the focus goes into the selector's shadow root:
+ * `window.__selectorFocusedAt`. A focusin there reaches the document with the shadow host as its target.
+ */
+async function noteSelectorFocus(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const scope = window as unknown as { __selectorFocusedAt?: number };
+    scope.__selectorFocusedAt = undefined;
+    const note = (event: FocusEvent): void => {
+      if (event.target instanceof HTMLElement && event.target.id === 'mpm-prompt-selector') {
+        scope.__selectorFocusedAt = performance.now();
+        document.removeEventListener('focusin', note, true);
+      }
+    };
+    document.addEventListener('focusin', note, true);
+  });
+}
+
 /** How many controls a real page can have after its input field: Gemini had 95 on 2026-11-11. */
 const CONTROLS_AFTER_FIELD = 30;
 
@@ -198,6 +278,7 @@ export async function expectKeyboardInsertionFlow(page: Page, { field, prompt }:
     await expect(pill).toBeVisible();
   };
   await addControlsAfterField(page);
+  await notePillTimes(page);
 
   // Tab from the top of the page reaches the input field, which holds text before the Insertion
   await page.keyboard.press('Tab');
@@ -208,13 +289,19 @@ export async function expectKeyboardInsertionFlow(page: Page, { field, prompt }:
 
   // // then Enter: the first Prompt of the list is inserted
   await insert();
-  const shown = Date.now();
   expect(await enterKeys(page)).toBe(0);
 
   // Tab in the field goes straight to Undo, past the page's own controls, within the 2.8s the
-  // confirmation stays; Shift+Tab comes back to the field, and the confirmation is still there
+  // confirmation stays; Shift+Tab comes back to the field, and the confirmation is still there.
+  // From the moment the pill is put in the shadow root to Undo's focusin, both noted in the page on its own
+  // clock (a span of Date.now() in the test can be fooled by a step of the system clock, My-Prompt-Manager-f6wk)
+  await noteSelectorFocus(page);
   await tabToUndo(page);
-  expect(Date.now() - shown).toBeLessThan(2800);
+  const undoReachedAt = await page.evaluate(() => (window as unknown as { __selectorFocusedAt?: number }).__selectorFocusedAt);
+  const shown = (await pillTimes(page)).at(-1);
+  expect(shown, 'the pill noted').toBeDefined();
+  expect(undoReachedAt, 'the focus on Undo noted').toBeDefined();
+  expect((undoReachedAt ?? Number.POSITIVE_INFINITY) - (shown?.shownAt ?? 0), 'from the pill put in to Undo reached by Tab, in ms').toBeLessThan(2800);
   await page.keyboard.press('Shift+Tab');
   await expect(field).toBeFocused();
   await expect(pill).toBeVisible();
