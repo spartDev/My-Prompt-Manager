@@ -83,3 +83,13 @@ export const CHART_BAND_FORCED_COLORS = CHART_TRACK_FORCED_COLORS;
  */
 export const GHOST_BAR_FORCED_COLORS =
   'forced-colors:border-[1.5px] forced-colors:border-dashed forced-colors:border-[CanvasText]';
+
+/**
+ * The Notification's pill in forced colors (My-Prompt-Manager-3l5a). It is drawn by its fill, bg-inverse, and
+ * its shadow, shadow-toast, alone: forced colors force the fill to Canvas and drop the shadow, so it drew no
+ * shape, and its text lay over the text under it, the Section header's where it floats. It draws the edge of
+ * a shape drawn by its fill alone (FILL_EDGE_FORCED_COLORS): 1px in CanvasText inside its box, which takes no
+ * room, so nothing moves; its action's own edge (src/popup.css) is 6px or more inside it. The pill never
+ * takes the keyboard, so no focus utility of its own clears the edge's outline
+ */
+export const NOTIFICATION_FORCED_COLORS = FILL_EDGE_FORCED_COLORS;
