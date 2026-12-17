@@ -30,6 +30,13 @@ import StatsEmpty from './StatsEmpty';
 import StatsHero from './StatsHero';
 import TidyUpCard from './TidyUpCard';
 
+/**
+ * Where App asks Analytics to put the keyboard (`takeFocus`): `mostUsed`, the first Most used row left, or the
+ * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, as the Library
+ * read when the editor closes can give the row that opened it to another Prompt
+ */
+export type AnalyticsLanding = 'mostUsed' | 'content';
+
 export interface AnalyticsTabProps {
   /** Callback when user wants to expand to full dashboard */
   onExpandDashboard?: () => void;
@@ -45,8 +52,8 @@ export interface AnalyticsTabProps {
   onGoToLibrary?: () => void;
   /** Opens the editor on a new Prompt, from the empty state of an empty Library */
   onAddNew?: () => void;
-  /** Take the keyboard (the Prompt opened from Most used has gone), then call onFocusTaken */
-  takeFocus?: boolean;
+  /** Take the keyboard where the landing says (AnalyticsLanding), then call onFocusTaken */
+  takeFocus?: AnalyticsLanding | null;
   onFocusTaken?: () => void;
   /**
    * The Notification in the room the Section makes for it under its header, or null while it has none:
@@ -64,7 +71,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   onReviewPrompts,
   onGoToLibrary,
   onAddNew,
-  takeFocus = false,
+  takeFocus = null,
   onFocusTaken,
   notification
 }) => {
@@ -84,14 +91,14 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
-  // The first Most used row left gets the keyboard, or the content when none is. In the commit that asks
-  // for it, the one that closes the editor after its Prompt was deleted, so the keyboard is never on the
-  // document in between (My-Prompt-Manager-dfai)
+  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the read
+  // that follows can change what a row opens (AnalyticsLanding). In the commit that asks for it, the one that
+  // closes the editor, so the keyboard is never on the document in between (My-Prompt-Manager-dfai)
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (!takeFocus || loading) { return; }
+    if (takeFocus === null || loading) { return; }
     const main = mainRef.current;
-    const row = main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button');
+    const row = takeFocus === 'mostUsed' ? main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button') : null;
     (row ?? main)?.focus();
     onFocusTaken?.();
   }, [takeFocus, loading, onFocusTaken]);
@@ -175,12 +182,14 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       </SectionHeader>
 
       {/* Content (Atelier 1C): the hero, Top platform and Top category, Most used, Tidy up; with no
-          Insertion in the period, their ghosts and Tidy up */}
+          Insertion in the period, their ghosts and Tidy up. It takes the keyboard where no Most used row can
+          (takeFocus), out of the Tab order, its ring drawn inside it as for the import preview's content, since
+          its edges are the Section's */}
       <main
         ref={mainRef}
         tabIndex={-1}
         aria-label="Analytics"
-        className="flex-1 overflow-auto custom-scrollbar px-4 pb-[18px] outline-none"
+        className="flex-1 overflow-auto custom-scrollbar px-4 pb-[18px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
         data-scroll-container
       >
         {loading && !stats ? (

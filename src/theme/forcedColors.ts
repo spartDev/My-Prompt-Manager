@@ -1,3 +1,5 @@
+import { NO_CATEGORY_COLOR } from './categoryChip';
+
 /**
  * The mark of the item chosen among several in forced colors (Forced Colors in docs/DESIGN_GUIDELINES.md),
  * which force its fill and border to the user's palette as the others': a 3px bar in Highlight under its
@@ -22,6 +24,22 @@ export const CHOSEN_FORCED_COLORS_MARK =
  */
 export const CATEGORY_COLOR_FORCED_COLORS =
   'forced-color-adjust-none forced-colors:border forced-colors:border-[CanvasText] forced-colors:shadow-none';
+
+/**
+ * The grey of a Category with no color in forced colors (My-Prompt-Manager-pvb5): a token, not user data,
+ * so it is forced as every token is, its fill to Canvas, and only its 1px edge in CanvasText inside its box
+ * is drawn, an empty ring, as the Prompt selector draws such a dot (My-Prompt-Manager-qofy). Forced colors
+ * take its shadow off, and force what it holds (the Category sheet preview's initial) to CanvasText
+ */
+export const NO_CATEGORY_COLOR_FORCED_COLORS = 'forced-colors:border forced-colors:border-[CanvasText]';
+
+/**
+ * The forced-colors classes of a swatch or dot filled with `color`, the color a Category is drawn in
+ * (categoryColorOf): a Category's own color is kept (CATEGORY_COLOR_FORCED_COLORS), the grey of one with
+ * none is forced (NO_CATEGORY_COLOR_FORCED_COLORS)
+ */
+export const categoryColorForcedColors = (color: string): string =>
+  color === NO_CATEGORY_COLOR ? NO_CATEGORY_COLOR_FORCED_COLORS : CATEGORY_COLOR_FORCED_COLORS;
 
 /**
  * A bar of Analytics in forced colors (My-Prompt-Manager-66e9): Prompts used's weekday bars, the bar of a

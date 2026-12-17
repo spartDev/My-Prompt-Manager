@@ -1,9 +1,9 @@
 import type { FC } from 'react';
 
 import {
-  CATEGORY_COLOR_FORCED_COLORS,
   CHART_BAR_FORCED_COLORS,
   CHART_TRACK_FORCED_COLORS,
+  categoryColorForcedColors,
   FILL_EDGE_FORCED_COLORS,
   TOP_RANK_FORCED_COLORS
 } from '../../theme/forcedColors';
@@ -19,7 +19,7 @@ export interface RankRowContentProps {
   count: number;
   /** The count of the first row: the bar is sized against it */
   top: number;
-  /** A Category's own color, shown as a dot before the label */
+  /** The color a Category is drawn in (categoryColorOf), shown as a dot before the label */
   dotColor?: string;
   /** A second piece of text at the right of the label, from the sm width up */
   meta?: string;
@@ -34,7 +34,7 @@ export interface RankRowContentProps {
 export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, top, dotColor, meta }) => {
   const title = (
     <span className="min-w-0 flex items-center gap-1.5">
-      {dotColor && <span aria-hidden="true" className={`w-2 h-2 shrink-0 rounded-full ${CATEGORY_COLOR_FORCED_COLORS}`} style={{ backgroundColor: dotColor }} />}
+      {dotColor && <span aria-hidden="true" className={`w-2 h-2 shrink-0 rounded-full ${categoryColorForcedColors(dotColor)}`} style={{ backgroundColor: dotColor }} />}
       <span className="text-[13px] font-semibold text-primary truncate">{label}</span>
     </span>
   );

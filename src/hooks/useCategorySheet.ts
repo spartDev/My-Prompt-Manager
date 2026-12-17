@@ -8,14 +8,20 @@ export type CategorySheetMode = 'create' | 'edit';
 
 type Phase = 'closed' | 'open' | 'closing';
 
+/**
+ * The mode, with the Category being edited (null when creating) and the draft color: a create starts with
+ * the color it is given; an edit with the Category's own, none for a Category with no color, drawn grey with
+ * no preset chosen, which Save keeps without one until a swatch is picked (My-Prompt-Manager-pvb5)
+ */
+export type CategorySheetDraft =
+  | { mode: 'create'; category: null; color: string }
+  | { mode: 'edit'; category: Category; color: string | undefined };
+
 interface SheetState {
   phase: Phase;
-  mode: CategorySheetMode;
-  /** The Category being edited; null when creating */
-  category: Category | null;
-  /** The draft: what the Category will be called and colored */
+  draft: CategorySheetDraft;
+  /** What the Category will be called */
   name: string;
-  color: string;
   /** Counts the openings: each one is a new sheet, with its own form state */
   session: number;
 }
@@ -31,15 +37,12 @@ export interface UseCategorySheetOptions {
   onOpenChange?: (open: boolean) => void;
 }
 
-export interface UseCategorySheetReturn {
+export type UseCategorySheetReturn = CategorySheetDraft & {
   /** On the page: open, or playing its exit */
   isMounted: boolean;
   /** Open and taking input; false while it plays its exit */
   isOpen: boolean;
-  mode: CategorySheetMode;
-  category: Category | null;
   name: string;
-  color: string;
   /** A new value at each opening, to key the sheet so each opening starts afresh */
   session: number;
   setName: (name: string) => void;
@@ -50,14 +53,12 @@ export interface UseCategorySheetReturn {
   openEdit: (category: Category) => void;
   /** Plays the exit, then takes the sheet off the page; saves nothing */
   close: () => void;
-}
+};
 
 const CLOSED: SheetState = {
   phase: 'closed',
-  mode: 'create',
-  category: null,
+  draft: { mode: 'create', category: null, color: DEFAULT_CATEGORY_COLOR },
   name: '',
-  color: DEFAULT_CATEGORY_COLOR,
   session: 0
 };
 
@@ -92,7 +93,7 @@ export function useCategorySheet({ onClosed, onOpenChange }: UseCategorySheetOpt
   const openCreate = useCallback((color: string) => {
     cancelExit();
     phaseRef.current = 'open';
-    setState(prev => ({ phase: 'open', mode: 'create', category: null, name: '', color, session: prev.session + 1 }));
+    setState(prev => ({ phase: 'open', draft: { mode: 'create', category: null, color }, name: '', session: prev.session + 1 }));
     onOpenChangeRef.current?.(true);
   }, [cancelExit]);
 
@@ -101,10 +102,9 @@ export function useCategorySheet({ onClosed, onOpenChange }: UseCategorySheetOpt
     phaseRef.current = 'open';
     setState(prev => ({
       phase: 'open',
-      mode: 'edit',
-      category,
+      // '' is no color too
+      draft: { mode: 'edit', category, color: category.color || undefined },
       name: category.name,
-      color: category.color || DEFAULT_CATEGORY_COLOR,
       session: prev.session + 1
     }));
     onOpenChangeRef.current?.(true);
@@ -128,16 +128,14 @@ export function useCategorySheet({ onClosed, onOpenChange }: UseCategorySheetOpt
   }, []);
 
   const setColor = useCallback((color: string) => {
-    setState(prev => ({ ...prev, color }));
+    setState(prev => ({ ...prev, draft: { ...prev.draft, color } }));
   }, []);
 
   return {
+    ...state.draft,
     isMounted: state.phase !== 'closed',
     isOpen: state.phase === 'open',
-    mode: state.mode,
-    category: state.category,
     name: state.name,
-    color: state.color,
     session: state.session,
     setName,
     setColor,

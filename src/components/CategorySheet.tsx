@@ -2,11 +2,11 @@ import type { FC, MouseEvent } from 'react';
 import { useActionState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
-import { findPresetColor, PRESET_COLORS, swatchTextColor } from '../constants/colors';
+import { categoryColorOf, findPresetColor, NO_CATEGORY_COLOR_TEXT, PRESET_COLORS, swatchTextColor } from '../constants/colors';
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
-import { CATEGORY_COLOR_FORCED_COLORS } from '../theme/forcedColors';
+import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../theme/forcedColors';
 import { cn, formatCount, toError } from '../utils';
 
 export interface CategorySheetProps {
@@ -23,7 +23,8 @@ export interface CategorySheetProps {
    */
   deleting?: boolean;
   name: string;
-  color: string;
+  /** The draft color; none for a Category with no color, drawn grey with no preset chosen (My-Prompt-Manager-pvb5) */
+  color: string | undefined;
   /** Edit mode: how many Prompts are in the Category */
   promptCount?: number;
   onNameChange: (name: string) => void;
@@ -103,8 +104,9 @@ const CategorySheet: FC<CategorySheetProps> = ({
     ? (promptCount > 0 ? `Used by ${formatCount(promptCount, 'prompt', 'prompts')}` : 'Not used yet')
     : 'Add prompts to it from the editor.';
   const blank = name.trim() === '';
-  // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen
-  const selectedPreset = findPresetColor(color)?.value;
+  // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen; so is no color
+  const selectedPreset = color === undefined ? undefined : findPresetColor(color)?.value;
+  const previewColor = categoryColorOf(color);
 
   // Create/Save and Delete keep the keyboard while their write runs: the Loading State of
   // docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the start (useBusyButton)
@@ -213,8 +215,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
           <span
             aria-hidden="true"
             data-testid="category-sheet-preview"
-            className={cn('grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300', CATEGORY_COLOR_FORCED_COLORS)}
-            style={{ backgroundColor: color, color: swatchTextColor(color) }}
+            className={cn('grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300', categoryColorForcedColors(previewColor))}
+            style={{ backgroundColor: previewColor, color: color ? swatchTextColor(color) : NO_CATEGORY_COLOR_TEXT }}
           >
             {initialOf(name)}
           </span>

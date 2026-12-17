@@ -2,10 +2,10 @@ import type { AnimationEvent, FC, ReactNode } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
-import { DEFAULT_CATEGORY_COLOR, getColorName, nextCategoryColor } from '../constants/colors';
+import { categoryColorOf, getColorName, nextCategoryColor } from '../constants/colors';
 import { useCategorySheet } from '../hooks/useCategorySheet';
 import { keyboardInOpenDialog } from '../hooks/useModalFocus';
-import { CATEGORY_COLOR_FORCED_COLORS } from '../theme/forcedColors';
+import { categoryColorForcedColors } from '../theme/forcedColors';
 import { type AppError, type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import { cn, Logger, toError } from '../utils';
 import { isCategoriesEmpty } from '../utils/emptyStates';
@@ -181,9 +181,9 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   const handleSubmit = async (): Promise<void> => {
     // A deletion runs and closes the sheet when it ends: there is nothing left to save
     if (deletingRef.current) {return;}
-    const { name, color, category } = sheet;
+    const { mode, name, color, category } = sheet;
 
-    if (sheet.mode === 'create') {
+    if (mode === 'create') {
       try {
         await onCreateCategory({ name, color }, addButtonRef.current);
       } catch (error) {
@@ -198,11 +198,11 @@ const CategoryManager: FC<CategoryManagerProps> = ({
       return;
     }
 
-    if (!category) {return;}
-    // Admission trims the name, so spaces around it are no change
+    // Admission trims the name, so spaces around it are no change. A Category with no color keeps none until
+    // a swatch is picked: its grey is drawn, never written (My-Prompt-Manager-pvb5)
     const updates: Partial<Category> = {
       ...(name.trim() !== category.name && { name }),
-      ...(color !== (category.color || DEFAULT_CATEGORY_COLOR) && { color })
+      ...(color !== undefined && color !== category.color && { color })
     };
     if (Object.keys(updates).length > 0) {
       await onUpdateCategory(category.id, updates);
@@ -455,11 +455,12 @@ const CategoryManager: FC<CategoryManagerProps> = ({
 
             {categories.map((category) => {
                 const isDefault = category.name === DEFAULT_CATEGORY;
-                const swatchColor = category.color || '#6B7280';
+                // Grey for a Category with no color (My-Prompt-Manager-pvb5)
+                const swatchColor = categoryColorOf(category.color);
                 const content = (
                   <span className="flex items-center space-x-4 flex-1">
                     <span
-                      className={cn('w-8 h-8 rounded-lg border border-default shadow-sm', CATEGORY_COLOR_FORCED_COLORS)}
+                      className={cn('w-8 h-8 rounded-lg border border-default shadow-sm', categoryColorForcedColors(swatchColor))}
                       style={{ backgroundColor: swatchColor }}
                       title={getColorName(swatchColor)}
                     />
