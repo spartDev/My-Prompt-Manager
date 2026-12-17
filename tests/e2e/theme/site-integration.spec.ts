@@ -4,7 +4,8 @@
  * One row per site in one card: logo, name, domain and switch. A site switched off keeps its logo, greyed
  * and dimmed. Custom sites follow the Platforms, with Export and Remove in a ⋯ menu; the last row adds one.
  * The Add a custom site form refuses a scheme typed without its colon, and reads http: and https: with no
- * slash as Chrome does (My-Prompt-Manager-igta). Its error is an alert that describes the field, which it
+ * slash as Chrome does (My-Prompt-Manager-igta), and refuses a host with a space, which Chromium reads as
+ * %20 (My-Prompt-Manager-497j). Its error is an alert that describes the field, which it
  * marks invalid (My-Prompt-Manager-v4yo). An import that works gives the keyboard to the switch of the site
  * imported (My-Prompt-Manager-sd84); the import's preview lets the keyboard scroll its content, and scrolls
  * itself where the view is too short for its header and footer (My-Prompt-Manager-wy8f).
@@ -16,6 +17,7 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { fillAddress } from '../utils/customSiteAddress';
 import { animationsDone, focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
@@ -240,19 +242,6 @@ const pressWithThePointer = async (locator: Locator): Promise<void> => {
  * screen reader announces an alert as it enters the page, not the same one left in place
  */
 const markAsSeen = (locator: Locator) => locator.evaluate((element) => { element.setAttribute('data-seen', ''); });
-
-/**
- * Types an address in the Website URL field. The form fills that field with the current tab's address
- * when Chrome gives it, if the field is still empty; under load that lands in the middle of a fill and
- * leaves the extension page's own address before the one typed. So fill again until the field holds
- * the address alone: once it does, the form no longer fills it
- */
-const fillAddress = async (field: Locator, address: string) => {
-  await expect(async () => {
-    await field.fill(address);
-    await expect(field).toHaveValue(address, { timeout: 1000 });
-  }).toPass();
-};
 
 /** Chrome's own accessibility tree, the one a screen reader reads: its nodes of a role, not ignored */
 const chromeAccessibilityNodes = async (page: Page, role: string) => {
@@ -539,7 +528,7 @@ test.describe('Site integration Settings on the tokens', () => {
       await expect(pick).toHaveCSS('color', colors.secondary);
       await expect(section.getByRole('button', { name: 'Add Site' })).toHaveCSS('background-color', colors.accent);
 
-      await url.fill('chatgpt.com');
+      await fillAddress(url, 'chatgpt.com');
       await section.getByRole('button', { name: 'Add Site' }).click();
       await expect(section.getByText('This site is already added')).toHaveCSS('color', colors.dangerText);
       await expect(url).toHaveCSS('border-top-color', ERROR_BORDER);
@@ -1583,6 +1572,35 @@ test.describe('Site integration Settings on the tokens', () => {
       await expect(denied).toBeVisible();
     }
     expect(await permissionRequests(page)).toEqual([['http://chat.example.com/*'], ['https://chat.example.com/*']]);
+    expect(await storedCustomSites(storage)).toEqual([]);
+  });
+
+  // My-Prompt-Manager-497j: Chromium's URL parser reads a space in a host as %20, where Node's throws, so
+  // the unit tests never reach the form's character rule (HOSTNAME_CHARACTERS) with one: it alone refuses
+  // these addresses here
+  test('an address with a space in its host is refused with the form\'s error, Chrome asked nothing', async ({ page, storage, extensionId }) => {
+    await recordPermissionRequests(page);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    await (await openAddMethod(section, 'Manual Configuration')).click();
+
+    const url = section.getByLabel('Website URL *');
+    const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+    const rows = [
+      { address: 'exa mple.com', read: 'https://exa mple.com', hostname: 'exa%20mple.com' },
+      { address: 'https //chat.example.com', read: 'https://https //chat.example.com', hostname: 'https%20' }
+    ];
+    for (const { address, read, hostname } of rows) {
+      // As the form reads it: an address with no scheme is https
+      expect(await page.evaluate((typed) => new URL(typed).hostname, read), `Chromium's hostname of ${read}`).toBe(hostname);
+
+      await fillAddress(url, address);
+      await expect(url).not.toHaveAttribute('aria-invalid');
+      await addSite.click();
+      await expect(section.getByRole('alert')).toHaveText('Please enter a valid URL');
+      await expect(url).toHaveAttribute('aria-invalid', 'true');
+      await expect(url).toHaveValue(address);
+    }
+    expect(await permissionRequests(page)).toEqual([]);
     expect(await storedCustomSites(storage)).toEqual([]);
   });
 

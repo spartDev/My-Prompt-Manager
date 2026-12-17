@@ -32,6 +32,7 @@ import type { CustomSite } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
 import { expect, test, waitForBackgroundTarget } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { fillAddress } from '../utils/customSiteAddress';
 import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/custom-site-http';
@@ -164,7 +165,7 @@ test.describe('A Custom site served over http', () => {
       const { section } = await openSiteSettings(context, extensionId);
       await section.getByRole('button', { name: /Add a custom site/ }).click();
       await section.getByRole('button', { name: /Manual Configuration/ }).click();
-      await section.getByLabel('Website URL *').fill(HTTP_URL);
+      await fillAddress(section.getByLabel('Website URL *'), HTTP_URL);
       await section.getByLabel('Display Name').fill('Local chat');
       await section.getByRole('button', { name: 'Add Site', exact: true }).click();
       await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
