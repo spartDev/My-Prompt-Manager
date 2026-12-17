@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
@@ -13,22 +13,39 @@ export const usePrompts = (): UsePromptsReturn => {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<AppError | null>(null);
   const readNewest = useNewestRead();
+  // How many writes have put what they wrote in `prompts`: createPrompt, updatePrompt, deletePrompt and togglePin
+  // each count one as they do
+  const writesShown = useRef(0);
 
   // Never rejects: resolves to true once the Prompts are read, to false when the read failed, its
   // error then in `error` (Try again says which, My-Prompt-Manager-p4y9). Only the newest read counts:
   // one that ends after a newer one has started changes neither the Prompts, the error nor `loading`,
-  // and resolves to the newer read's outcome (useNewestRead, My-Prompt-Manager-7v5k)
-  const refreshPrompts = useCallback((): Promise<boolean> => {
+  // and resolves to the newer read's outcome (useNewestRead, My-Prompt-Manager-7v5k). Nor does a read that
+  // ends after a write shown since it started: it may have read the Prompts before that write, and its Prompts
+  // would put back on screen what the write replaced, for the next edit to write back over it. The Prompts are
+  // read again instead, and that read lands (Copilot 4957046348 on PR #887)
+  const refreshPrompts = useCallback(async (): Promise<boolean> => {
     setLoading(true);
     setError(null);
-    return readNewest(() => StorageManager.getInstance().getPrompts(), (outcome) => {
-      if (outcome.ok) {
-        setPrompts(outcome.value);
-      } else {
-        setError(outcome.error as AppError);
+    for (;;) {
+      const writesBefore = writesShown.current;
+      const read = { outrunByAWrite: false };
+      const ok = await readNewest(() => StorageManager.getInstance().getPrompts(), (outcome) => {
+        if (outcome.ok && writesShown.current !== writesBefore) {
+          read.outrunByAWrite = true;
+          return;
+        }
+        if (outcome.ok) {
+          setPrompts(outcome.value);
+        } else {
+          setError(outcome.error as AppError);
+        }
+        setLoading(false);
+      });
+      if (!read.outrunByAWrite) {
+        return ok;
       }
-      setLoading(false);
-    });
+    }
   }, [readNewest]);
 
   // A failed create, update or delete is not stored as `error`: App treats that as a load
@@ -44,6 +61,7 @@ export const usePrompts = (): UsePromptsReturn => {
       );
 
       setPrompts(prev => [...prev, newPrompt]);
+      writesShown.current += 1;
     } finally {
       setLoading(false);
     }
@@ -60,6 +78,7 @@ export const usePrompts = (): UsePromptsReturn => {
       setPrompts(prev =>
         prev.map(prompt => prompt.id === id ? updatedPrompt : prompt)
       );
+      writesShown.current += 1;
     } finally {
       setLoading(false);
     }
@@ -72,6 +91,7 @@ export const usePrompts = (): UsePromptsReturn => {
       await StorageManager.getInstance().deletePrompt(id, asRead);
 
       setPrompts(prev => prev.filter(prompt => prompt.id !== id));
+      writesShown.current += 1;
     } finally {
       setLoading(false);
     }
@@ -86,6 +106,7 @@ export const usePrompts = (): UsePromptsReturn => {
     setPrompts(prev =>
       prev.map(prompt => prompt.id === id ? updatedPrompt : prompt)
     );
+    writesShown.current += 1;
   }, []);
 
   // Initial load

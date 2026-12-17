@@ -282,19 +282,21 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // the Prompt's card or Most used row
   const closeEditor = (openerLeaves = false): void => {
     // A save refused as its Prompt's id names another Prompt since (handleFormSubmit): the Library is read again
-    // as the editor closes. In Analytics, that read can give the Most used row that opened the editor to another
-    // Prompt: a row is keyed by its Prompt's id, one row to an id, which shows the last Prompt that bears it, and
-    // once the read gives the later ones ids of their own, the row of that id, the same element, shows the first.
-    // Given back the keyboard, the row then opened a Prompt the user did not choose at the next Enter (Copilot
-    // 4956454321 on PR #887): the Analytics content takes it, which no read changes. A Library card keeps the
-    // keyboard: keyed by its id and its rank among those that bear it (listKeys), the first stays its own card,
-    // and a later one's card leaves as the read lands, the active Library filter's pill taking the keyboard from
-    // it (My-Prompt-Manager-21d9)
-    const readAgain = readAgainOnCloseRef.current;
-    if (readAgain) {
+    // as the editor closes
+    if (readAgainOnCloseRef.current) {
       readAgainOnCloseRef.current = false;
       void refreshPrompts();
     }
+    // Opened from Analytics on an id another Prompt bore too, the Most used row that opened the editor may name
+    // another Prompt by the time it closes: a row is keyed by its Prompt's id, one row to an id, which shows the
+    // last Prompt that bears it, and once a read gives the later ones ids of their own (that one, as the editor
+    // closes, or any landing while it is open: the Undo of a deleted Category), the row of that id, the same
+    // element, shows the first. Given back the keyboard, the row then opened a Prompt the user did not choose at
+    // the next Enter (Copilot 4956454321 and 4957046389 on PR #887): the Analytics content takes it, which no read
+    // changes. A Library card keeps the keyboard: keyed by its id and its rank among those that bear it
+    // (listKeys), the first stays its own card, and a later one's card leaves as the read lands, the active
+    // Library filter's pill taking the keyboard from it (My-Prompt-Manager-21d9)
+    const rowMayNameAnother = currentView === 'analytics' && editor?.mode === 'edit' && editor.asRead.sharedWhenRead;
     const opener = editorTriggerRef.current;
     editorTriggerRef.current = null;
     setEditor(null);
@@ -304,7 +306,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // Cancel, Discard or Delete's confirmation would press it with its repeats, and Edit, New or a Most
     // used row would open the editor again
     ignoreHeldEnter();
-    if (readAgain && currentView === 'analytics') {
+    if (rowMayNameAnother) {
       setFocusAnalytics('content');
     } else if (!openerLeaves && opener !== document.body && opener.isConnected) {
       editorReturnRef.current = opener;
