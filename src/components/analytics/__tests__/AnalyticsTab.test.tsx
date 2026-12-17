@@ -162,7 +162,7 @@ describe('AnalyticsTab', () => {
 
     it('gives the keyboard to the first row left when asked to, once', () => {
       const onFocusTaken = vi.fn();
-      render(<AnalyticsTab prompts={PROMPTS.filter(p => p.id !== 'p1')} takeFocus onFocusTaken={onFocusTaken} />);
+      render(<AnalyticsTab prompts={PROMPTS.filter(p => p.id !== 'p1')} takeFocus="mostUsed" onFocusTaken={onFocusTaken} />);
 
       expect(screen.getAllByTestId('most-used-row')[0]).toHaveFocus();
       expect(screen.getAllByTestId('most-used-row')[0]).toHaveAccessibleName('Email Composer, 2 uses. Open');
@@ -170,9 +170,29 @@ describe('AnalyticsTab', () => {
     });
 
     it('gives the keyboard to the Analytics content when no row is left', () => {
-      render(<AnalyticsTab prompts={[unused]} takeFocus onFocusTaken={vi.fn()} />);
+      render(<AnalyticsTab prompts={[unused]} takeFocus="mostUsed" onFocusTaken={vi.fn()} />);
 
       expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+    });
+
+    // The Library read as the editor closes can give the row that opened it to another Prompt, keeping the element
+    // (Copilot 4956454321 on PR #887): asked for the content, the content takes it, never a row, once
+    it('gives the keyboard to the Analytics content itself when asked to, rows or not, once', () => {
+      const onFocusTaken = vi.fn();
+      render(<AnalyticsTab takeFocus="content" onFocusTaken={onFocusTaken} />);
+
+      expect(screen.getAllByTestId('most-used-row').length).toBeGreaterThan(0);
+      expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+      expect(onFocusTaken).toHaveBeenCalledTimes(1);
+    });
+
+    // Its edges are the Section's: its ring is drawn inside it, in the accent, at a keyboard focus only
+    it('draws the ring of the content inside it, at a keyboard focus', () => {
+      render(<AnalyticsTab />);
+
+      const content = screen.getByRole('main', { name: 'Analytics' });
+      expect(content).toHaveClass('focus-visible:outline-2', 'focus-visible:-outline-offset-2', 'focus-visible:outline-accent');
+      expect(content).not.toHaveClass('outline-none');
     });
 
     it('offers View all when more Prompts were used than the rows shown', () => {
