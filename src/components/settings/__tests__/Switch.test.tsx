@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -88,6 +88,35 @@ describe('Switch', () => {
     await user.keyboard('[Space>6/]');
     expect(onChange).toHaveBeenCalledTimes(3);
     expect(toggle).toHaveFocus();
+  });
+
+  // Copilot on PR #892: a button presses on Space's keyup when a keydown of it, a repeat too, armed it.
+  // A Space pressed while the switch waits, let go once the other request has ended, would turn the
+  // site on from a press that was refused
+  it.each([
+    ['waits', { waiting: true }],
+    ['is busy', { busy: true }]
+  ] as const)('a Space pressed while it %s toggles nothing, its repeats and its keyup once the wait ends either; a fresh Space does', async (_case, during) => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { rerender } = render(<Switch checked={false} onChange={onChange} {...during} ariaLabel="Chat" />);
+    const toggle = screen.getByRole('switch', { name: 'Chat' });
+    await user.tab();
+    await user.keyboard('[Space>]');
+
+    rerender(<Switch checked={false} onChange={onChange} ariaLabel="Chat" />);
+    expect(toggle).not.toHaveAttribute('aria-disabled');
+    // The key's auto-repeat, which would arm the switch again: happy-dom arms nothing with a dispatched
+    // keydown, so the proof is defaultPrevented; user-event's keyup clicks if its own keydown was not
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { toggle.dispatchEvent(repeat); });
+    await user.keyboard('[/Space]');
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(repeat.defaultPrevented).toBe(true);
+
+    await user.keyboard('[Space]');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('busy, it shows a spinner in its knob, the busy cursor, and is never dimmed; idle, none of it', () => {

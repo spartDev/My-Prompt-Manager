@@ -23,8 +23,8 @@ export interface PickerState {
    */
   startingPicker: boolean;
   /**
-   * From the press of Pick Element until the picker sends the element, its start fails, or the pick is
-   * cancelled on the page or its tab closes
+   * From the press of Pick Element until the picker sends the element of this pick, its start fails, or
+   * the pick is cancelled on the page, its tab closes, or another pick replaces it there
    */
   pickingElement: boolean;
   pickerError: string | null;
@@ -132,8 +132,8 @@ export function usePickerWindow({
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
   // The name this page gives the pick it last asked the service worker for (START_ELEMENT_PICKER's
-  // pickId), until the page sends the element, its start fails or the pick ends on its tab: the end of
-  // another pick, on another tab or on this one, is not this pick's (My-Prompt-Manager-nzbl)
+  // pickId), until the page sends the element, its start fails or the pick ends on its tab: the element
+  // or the end of another pick, on another tab or on this one, is not this pick's (My-Prompt-Manager-nzbl)
   const pickId = useRef<string | null>(null);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
@@ -162,6 +162,9 @@ export function usePickerWindow({
   // lifecycle. State setters (setCustomSelector, etc.) are stable references.
   useEffect(() => {
     const handleMessage = (message: { type?: string; data?: unknown }) => {
+      // The element picked, which the service worker sends every extension page, named by its pick: one
+      // of another pick, a page's that replaced this one's on its tab say, is not this pick's
+      // (My-Prompt-Manager-nzbl)
       if (message.type === 'ELEMENT_PICKER_RESULT') {
         const data = message.data as {
           fingerprint?: ElementFingerprint;
@@ -169,9 +172,10 @@ export function usePickerWindow({
           elementType?: string;
           elementInfo?: Record<string, unknown>;
           hostname?: string;
+          pickId?: unknown;
         } | undefined;
 
-        if (data?.selector) {
+        if (data?.selector && pickId.current !== null && data.pickId === pickId.current) {
           setCustomSelector(data.selector);
           setElementFingerprint(data.fingerprint || null);
           setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);

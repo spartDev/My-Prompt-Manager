@@ -5,6 +5,7 @@ import type { BusyButton, BusyResult } from '../../hooks/useBusyButton';
 import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUnderWay } from '../../hooks/usePermissionRequest';
 import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
 import type { CustomSite, ElementFingerprint } from '../../types';
+import { ignoreRepeatedEnter } from '../../utils/keyboard';
 
 interface AddCustomSiteFormProps {
   siteConfigs: Record<string, unknown>;
@@ -480,9 +481,11 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             {/* Busy while it picks, in the Loading State as Add Site is: aria-disabled, never disabled, so
                 Enter on it keeps the keyboard (My-Prompt-Manager-hwzy). It waits while Add Site is busy too,
                 and while another control asks Chrome for a site's permission (My-Prompt-Manager-nzbl).
-                Either way a press does nothing, at full strength with no hover change */}
+                Either way a press does nothing, at full strength with no hover change; an Enter held
+                through the wait presses nothing once it ends (ignoreRepeatedEnter): a fresh press does */}
             <button
               type="button"
+              onKeyDown={ignoreRepeatedEnter}
               onClick={() => {
                 if (pickWaits || permissionRequestUnderWay()) {
                   return;
@@ -678,8 +681,10 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
           )}
           {/* Busy, or waiting for another control's request to Chrome or for Pick Element's start, it keeps
               the keyboard at full strength, with no hover change, and a press does nothing. Busy alone
-              shows the spinner */}
+              shows the spinner. It and Cancel ignore the repeats of an Enter held (ignoreRepeatedEnter):
+              one held through the wait would press them once it ends, Cancel taking the fields typed */}
           <button
+            onKeyDown={ignoreRepeatedEnter}
             onClick={() => {
               if (addSiteWaits || permissionRequestUnderWay()) {
                 return;
@@ -699,6 +704,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             {adding ? 'Adding Site...' : 'Add Site'}
           </button>
           <button
+            onKeyDown={ignoreRepeatedEnter}
             onClick={() => {
               // Waits while Add Site is busy or Pick Element starts: a press does nothing
               if (cancelWaits) {

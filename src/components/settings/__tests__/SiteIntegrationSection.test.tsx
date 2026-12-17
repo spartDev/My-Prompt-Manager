@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
+import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import type { CustomSite } from '../../../types';
 import SiteIntegrationSection from '../SiteIntegrationSection';
@@ -702,6 +703,31 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
     expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
     expect(row).not.toHaveAttribute('aria-disabled');
     await user.click(row);
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+
+  // Copilot on PR #892: the repeats of an Enter held on the row through the wait would open the way to
+  // add a site once Chrome answers, the form and its fields gone with it
+  it('an Enter held on the row while it waits presses nothing once Chrome answers; a fresh Enter opens the chooser', async () => {
+    const answer = holdThePermission();
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const row = getAddButton();
+    const { user, addSite } = await addASiteWithEnter('a.example.com');
+    await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+    act(() => { row.focus(); });
+    await user.keyboard('{Enter>}');
+
+    await act(async () => { answer(false); await new Promise((resolve) => { setTimeout(resolve, 350); }); });
+    expect(row).not.toHaveAttribute('aria-disabled');
+    let repeat: KeyboardEvent | undefined;
+    act(() => { repeat = enterRepeatOn(row); });
+    await user.keyboard('{/Enter}');
+
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('a.example.com');
+    expect(repeat?.defaultPrevented).toBe(true);
+
+    await user.keyboard('{Enter}');
     expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
   });
 });

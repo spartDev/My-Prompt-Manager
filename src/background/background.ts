@@ -1859,7 +1859,9 @@ async function handleElementSelected(
       return;
     }
 
-    // Forward selected element data to all popup instances and the picker window
+    // Forward selected element data to all popup instances and the picker window, named by the pick
+    // its session holds (its pickId, never one the page sends): the page that asked takes it, the
+    // others leave it (My-Prompt-Manager-nzbl)
     tellExtensionPages({
       type: "ELEMENT_PICKER_RESULT",
       data: {
@@ -1868,6 +1870,7 @@ async function handleElementSelected(
         elementType: data?.elementType,
         elementInfo: data?.elementInfo,
         hostname: data?.hostname,
+        ...(session.pickId !== undefined ? { pickId: session.pickId } : {}),
       },
     }, "Could not send the element picked to the extension pages", tabId);
 

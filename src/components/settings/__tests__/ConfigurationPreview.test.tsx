@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { type ComponentProps, type FC, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSiteConfiguration, SecurityWarning } from '../../../types';
 import ConfigurationPreview from '../ConfigurationPreview';
 
@@ -449,6 +450,27 @@ describe('ConfigurationPreview', () => {
       expect(screen.getByRole('button', { name: 'Cancel' })).not.toHaveAttribute('aria-disabled');
       await user.click(screen.getByRole('button', { name: 'Cancel' }));
       expect(mockOnClose).toHaveBeenCalledTimes(1);
+    });
+
+    // Copilot on PR #892: the repeats of an Enter held through the wait would import once it ends
+    it('an Enter held on Replace & Import while it waits presses nothing once the wait ends; a fresh Enter does', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} duplicate={true} waiting={true} />);
+      const replace = screen.getByRole('button', { name: 'Replace & Import' });
+      act(() => { replace.focus(); });
+      await user.keyboard('{Enter>}');
+
+      rerender(<ConfigurationPreview {...defaultProps} duplicate={true} waiting={false} />);
+      expect(replace).not.toHaveAttribute('aria-disabled');
+      let repeat: KeyboardEvent | undefined;
+      act(() => { repeat = enterRepeatOn(replace); });
+      await user.keyboard('{/Enter}');
+
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+      expect(repeat?.defaultPrevented).toBe(true);
+
+      await user.keyboard('{Enter}');
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
     });
   });
 

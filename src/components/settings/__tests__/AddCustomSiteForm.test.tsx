@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { useBusyButton } from '../../../hooks/useBusyButton';
+import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
 
@@ -1495,6 +1496,40 @@ describe('AddCustomSiteForm', () => {
       expect(chrome.permissions.request).not.toHaveBeenCalled();
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(props.onCancel).not.toHaveBeenCalled();
+    });
+
+    // Copilot on PR #892: never disabled, a waiting button keeps the keyboard, so the repeats of an Enter
+    // held through the wait would press it once the wait ends: Cancel would close the form, the fields
+    // typed with it
+    it.each([
+      ['Cancel, while Pick Element starts', 'Cancel', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Add Site, while Pick Element starts', 'Add Site', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Pick Element, while it picks', 'Picking...', { pickingElement: true }, { pickingElement: false }]
+    ] as const)('an Enter held on %s presses nothing once the wait ends; a fresh Enter does', async (_case, name, during, after) => {
+      const user = userEvent.setup();
+      const { props, rerender } = renderForm({ pickerState: { ...defaultPickerState, ...during } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const waiting = screen.getByRole('button', { name });
+      const pressed = () => ({
+        Cancel: props.onCancel,
+        'Add Site': chrome.permissions.request,
+        'Picking...': props.onStartElementPicker
+      })[name];
+      act(() => { waiting.focus(); });
+      await user.keyboard('{Enter>}');
+
+      rerender(<FormWithItsBusyState {...props} pickerState={{ ...defaultPickerState, ...after }} />);
+      expect(waiting).not.toHaveAttribute('aria-disabled');
+      let repeat: KeyboardEvent | undefined;
+      act(() => { repeat = enterRepeatOn(waiting); });
+      await user.keyboard('{/Enter}');
+
+      expect(pressed()).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://newsite.com');
+      expect(repeat?.defaultPrevented).toBe(true);
+
+      await user.keyboard('{Enter}');
+      await waitFor(() => { expect(pressed()).toHaveBeenCalledTimes(1); });
     });
 
     it('started, it picks on the page: Add Site and Cancel are free, however long the pick takes', () => {

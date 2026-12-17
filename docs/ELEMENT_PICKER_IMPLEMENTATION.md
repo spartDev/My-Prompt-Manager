@@ -33,7 +33,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 
 ### Settings (`src/hooks/usePickerWindow.ts`)
 
-Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint, with the hostname of the page picked on (`pickedHostname`), and for `ELEMENT_PICKER_CANCELLED`: the end of the pick it named (`pickId`), cancelled on the page or with its tab closed, ends "Picking...", Pick Element free again with no error, the element picked before kept; the end of another pick, of another tab or of an earlier start on the same tab, changes nothing (My-Prompt-Manager-nzbl). The picker runs on the active tab, or the picker window's original tab, while the form's address is a field of its own: Add Site refuses a pick whose page's hostname is not the address's, before Chrome is asked, and saves nothing (My-Prompt-Manager-79c8, Loading State in [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)).
+Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint, with the hostname of the page picked on (`pickedHostname`), from the result of the pick it named alone: the service worker names each result by the `pickId` of the session it took, never one the page sends, so the element of another pick, of the surface that replaced its pick on its tab say, leaves the form and a pick it started since alone; and for `ELEMENT_PICKER_CANCELLED`: the end of the pick it named (`pickId`), cancelled on the page or with its tab closed, ends "Picking...", Pick Element free again with no error, the element picked before kept; the end of another pick, of another tab or of an earlier start on the same tab, changes nothing (My-Prompt-Manager-nzbl). The picker runs on the active tab, or the picker window's original tab, while the form's address is a field of its own: Add Site refuses a pick whose page's hostname is not the address's, before Chrome is asked, and saves nothing (My-Prompt-Manager-79c8, Loading State in [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)).
 
 ## Message flow
 
@@ -44,7 +44,7 @@ Pick Element in the form
 → service worker: injects the content script if needed, sends ACTIVATE_ELEMENT_PICKER { source: 'background', attempt }
 → the user clicks an element
 → content script: ELEMENT_SELECTED
-→ service worker: ELEMENT_PICKER_RESULT to every extension page, then focuses the picker window
+→ service worker: ELEMENT_PICKER_RESULT { selector, ..., pickId } to every extension page, then focuses the picker window
   (for "Place the icon": stores the pick as the Platform's override, and sends no result)
 → the form fills in its selector
 ```

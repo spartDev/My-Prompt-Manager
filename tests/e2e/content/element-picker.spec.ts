@@ -95,16 +95,21 @@ test.describe('Element picker integration', () => {
     await expect(page.getByRole('button', { name: 'Picking...' })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
 
-    await background.evaluate(() => {
+    // The element picked, as the service worker sends it every extension page: named by the pick the
+    // form started, which takes only its own (My-Prompt-Manager-nzbl)
+    const pickId = await page.evaluate(() =>
+      (window as unknown as { __pickerStarts: Array<{ data: { pickId: string } }> }).__pickerStarts[0]?.data.pickId);
+    await background.evaluate((name) => {
       void chrome.runtime.sendMessage({
         type: 'ELEMENT_PICKER_RESULT',
         data: {
           selector: '#notes',
           elementType: 'TEXTAREA',
           hostname: 'chat.example.com',
+          pickId: name,
         },
       });
-    });
+    }, pickId);
 
     // After element is picked, the positioning options should appear
     await expect(page.getByLabel('Placement')).toBeVisible();

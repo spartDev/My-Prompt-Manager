@@ -12,7 +12,7 @@ import type { CustomSite, CustomSiteConfiguration, SecurityWarning } from '../..
 import type { ToastType } from '../../types/components';
 import type { ShowToast } from '../../types/hooks';
 import { Logger, toError } from '../../utils';
-import { ignoreHeldEnter, ignoreHeldSpace, keyboardOnAnElement } from '../../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldSpace, ignoreRepeatedEnter, keyboardOnAnElement } from '../../utils/keyboard';
 
 import AddCustomSiteForm from './AddCustomSiteForm';
 import AddMethodChooser from './AddMethodChooser';
@@ -680,10 +680,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         {/* Opens the way to add a custom site: by hand, or from a configuration code. While Add Site
             waits for Chrome it waits too, as Cancel and Pick Element do, and while Pick Element starts or
             another control asks Chrome: aria-disabled, never disabled, the keyboard kept at full
-            strength, the busy cursor and no hover change; a press does nothing */}
+            strength, the busy cursor and no hover change; a press does nothing, and an Enter held through
+            the wait presses nothing once it ends (ignoreRepeatedEnter): a fresh press does */}
         <button
           ref={addRowRef}
           type="button"
+          onKeyDown={ignoreRepeatedEnter}
           onClick={() => {
             if (addRowWaits || permissionRequestUnderWay()) {
               return;

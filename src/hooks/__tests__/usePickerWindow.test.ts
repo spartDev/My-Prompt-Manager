@@ -6,8 +6,32 @@ import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
 import type { CustomSite } from '../../types';
 import { usePickerWindow } from '../usePickerWindow';
 
-const activeTabAt = (url: string) => {
-  vi.mocked(chrome.tabs.query).mockResolvedValue([{ id: 1, url, title: 'Copilot' } as chrome.tabs.Tab] as never);
+const activeTabAt = (url: string, id = 1) => {
+  vi.mocked(chrome.tabs.query).mockResolvedValue([{ id, url, title: 'Copilot' } as chrome.tabs.Tab] as never);
+};
+
+/** Sends the hook's listener what the service worker sends every extension page */
+const fromTheServiceWorker = (message: { type: string; data?: unknown }) => {
+  const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
+    | ((message: { type: string; data?: unknown }) => void)
+    | undefined;
+  expect(listener, 'the hook listens to the service worker').toBeDefined();
+  act(() => { listener?.(message); });
+};
+
+/** The name the hook gave the pick it last asked START_ELEMENT_PICKER for */
+const sentPickId = (): unknown => vi.mocked(chrome.runtime.sendMessage).mock.calls
+  .map(([message]) => message as { type?: string; data?: { pickId?: unknown } })
+  .filter((message) => message.type === 'START_ELEMENT_PICKER')
+  .at(-1)?.data?.pickId;
+
+/** The hook, its picker started on the active tab (the side panel's, or the picker window's original tab) */
+const pickingOnTab1 = async (interfaceMode: 'popup' | 'sidepanel' = 'sidepanel') => {
+  vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
+  const hook = renderHook(() => usePickerWindow({ interfaceMode, siteConfigs: {}, customSites: [] }));
+  await act(async () => { await hook.result.current.startElementPicker(); });
+  expect(hook.result.current.pickerState.pickingElement).toBe(true);
+  return hook;
 };
 
 describe('usePickerWindow: whether the site of the current tab is integrated', () => {
@@ -245,43 +269,87 @@ describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of
 describe('usePickerWindow: the element picked', () => {
   beforeEach(() => {
     vi.mocked(chrome.tabs.query).mockReset();
-    vi.mocked(chrome.tabs.query).mockResolvedValue([] as never);
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
     vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
   });
 
-  /** Sends the hook's listener ELEMENT_PICKER_RESULT, as the service worker forwards a pick */
+  /** ELEMENT_PICKER_RESULT for the pick the hook last started, by its name, as the service worker forwards it */
   const pickerResult = (data: Record<string, unknown>) => {
-    const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
-      | ((message: { type: string; data: unknown }) => void)
-      | undefined;
-    expect(listener, 'the hook listens for the pick').toBeDefined();
-    act(() => { listener?.({ type: 'ELEMENT_PICKER_RESULT', data }); });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { ...data, pickId: sentPickId() } });
+  };
+  type Hook = Awaited<ReturnType<typeof pickingOnTab1>>;
+  /** Pick Element pressed again: a new pick, named afresh */
+  const pickAgain = async ({ result }: Hook) => {
+    await act(async () => { await result.current.startElementPicker(); });
   };
 
-  it('comes with the hostname of the page it was picked on, which a reset forgets', () => {
-    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+  it('comes with the hostname of the page it was picked on, which a reset forgets', async () => {
+    const { result } = await pickingOnTab1();
     expect(result.current.pickerState.pickedHostname).toBeNull();
 
     pickerResult({ selector: '#notes', elementType: 'textarea', hostname: 'chat.example.com' });
 
-    expect(result.current.pickerState).toMatchObject({ customSelector: '#notes', pickedHostname: 'chat.example.com' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#notes', pickedHostname: 'chat.example.com', pickingElement: false });
 
     act(() => { result.current.resetPickerState(); });
     expect(result.current.pickerState).toMatchObject({ customSelector: '', elementFingerprint: null, pickedHostname: null });
   });
 
-  it('a pick that names no page has no hostname, and one picked since takes its own', () => {
-    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+  it('a pick that names no page has no hostname, and one picked since takes its own', async () => {
+    const hook = await pickingOnTab1();
     pickerResult({ selector: '#notes', hostname: 'chat.example.com' });
 
+    await pickAgain(hook);
     pickerResult({ selector: '#composer' });
-    expect(result.current.pickerState).toMatchObject({ customSelector: '#composer', pickedHostname: null });
+    expect(hook.result.current.pickerState).toMatchObject({ customSelector: '#composer', pickedHostname: null });
 
+    await pickAgain(hook);
     pickerResult({ selector: '#composer', hostname: '' });
-    expect(result.current.pickerState.pickedHostname).toBeNull();
+    expect(hook.result.current.pickerState.pickedHostname).toBeNull();
 
+    await pickAgain(hook);
     pickerResult({ selector: '#prompt', hostname: 'www.example.org' });
-    expect(result.current.pickerState).toMatchObject({ customSelector: '#prompt', pickedHostname: 'www.example.org' });
+    expect(hook.result.current.pickerState).toMatchObject({ customSelector: '#prompt', pickedHostname: 'www.example.org' });
+  });
+
+  // Copilot on PR #892: the service worker sends the element picked to every extension page. A side
+  // panel whose pick a picker window's replaced on the same tab, told so, may pick again, on another tab:
+  // the element of the picker window's pick is not its own, and would end its new pick with a selector
+  // of the other page, Add Site saving it
+  it('takes only the element of the pick it named: the result of the pick that replaced its own leaves its new pick under way', async () => {
+    const hook = await pickingOnTab1();
+    const replaced = sentPickId();
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: 1, pickId: replaced } });
+    expect(hook.result.current.pickerState.pickingElement).toBe(false);
+    activeTabAt('https://wiki.example.com/', 2);
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 2 } as never);
+    await pickAgain(hook);
+    const own = sentPickId();
+    expect(own).not.toBe(replaced);
+
+    // The element the user picked for the picker window, on the first tab
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#composer', hostname: 'chat.example.com', pickId: 'the-picker-window-pick' } });
+
+    expect(hook.result.current.pickerState).toMatchObject({ pickingElement: true, customSelector: '', pickedHostname: null, elementFingerprint: null });
+
+    // Its own pick's end still reaches it
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#article', hostname: 'wiki.example.com', pickId: own } });
+    expect(hook.result.current.pickerState).toMatchObject({ pickingElement: false, customSelector: '#article', pickedHostname: 'wiki.example.com' });
+  });
+
+  it.each([
+    ['naming no pick', {}],
+    ['naming a pick that is no string', { pickId: 1 }],
+    ['of the pick it named before', 'before']
+  ] as const)('a result %s changes nothing: it goes on picking', async (_case, naming) => {
+    const hook = await pickingOnTab1();
+    const before = sentPickId();
+    await pickAgain(hook);
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#composer', ...(naming === 'before' ? { pickId: before } : naming) } });
+
+    expect(hook.result.current.pickerState).toMatchObject({ pickingElement: true, customSelector: '' });
   });
 });
 
@@ -331,33 +399,9 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     window.history.replaceState(null, '', '/');
   });
 
-  /** Sends the hook's listener what the service worker sends every extension page */
-  const fromTheServiceWorker = (message: { type: string; data?: unknown }) => {
-    const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
-      | ((message: { type: string; data?: unknown }) => void)
-      | undefined;
-    expect(listener, 'the hook listens to the service worker').toBeDefined();
-    act(() => { listener?.(message); });
-  };
-
-  /** The name the hook gave the pick it last asked START_ELEMENT_PICKER for */
-  const sentPickId = (): unknown => vi.mocked(chrome.runtime.sendMessage).mock.calls
-    .map(([message]) => message as { type?: string; data?: { pickId?: unknown } })
-    .filter((message) => message.type === 'START_ELEMENT_PICKER')
-    .at(-1)?.data?.pickId;
-
-  /** The hook, its picker started on the tab of id 1 (the side panel's active tab, or the picker window's original tab) */
-  const pickingOnTab1 = async (interfaceMode: 'popup' | 'sidepanel' = 'sidepanel') => {
-    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true, tabId: 1 } as never);
-    const hook = renderHook(() => usePickerWindow({ interfaceMode, siteConfigs: {}, customSites: [] }));
-    await act(async () => { await hook.result.current.startElementPicker(); });
-    expect(hook.result.current.pickerState.pickingElement).toBe(true);
-    return hook;
-  };
-
   it('on the tab it picks on: it picks no more, Pick Element free again, with no error; the element picked before stays', async () => {
     const { result } = await pickingOnTab1();
-    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com' } });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com', pickId: sentPickId() } });
     await act(async () => { await result.current.startElementPicker(); });
     expect(result.current.pickerState.pickingElement).toBe(true);
 
@@ -401,7 +445,7 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
   it('names each pick afresh: the end of its earlier pick, told late, leaves the pick under way on the same tab alone', async () => {
     const { result } = await pickingOnTab1();
     const earlier = sentPickId();
-    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com' } });
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com', pickId: earlier } });
     await act(async () => { await result.current.startElementPicker(); });
     const later = sentPickId();
     expect(later).toEqual(expect.any(String));

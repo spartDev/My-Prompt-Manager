@@ -1841,6 +1841,19 @@ describe('background: the element picked, sent to the extension pages', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  // Copilot on PR #892: every extension page hears the result; the pick's name tells the one that asked
+  it('names the pick it is the element of, by the name its page gave it, never one the page sends', async () => {
+    const listener = await startServiceWorker();
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id, pickId: 'site-pick' } });
+
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes', hostname: 'chat.example.com', pickId: 'from-the-page' } }, { tab: SITE_TAB }))
+      .toEqual({ success: true });
+
+    const results = vi.mocked(chrome.runtime.sendMessage).mock.calls.map(([message]) => message as { type?: string })
+      .filter((message) => message.type === 'ELEMENT_PICKER_RESULT');
+    expect(results).toEqual([{ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com', pickId: 'site-pick' } }]);
+  });
+
   it('logs any other failure to send the result, as a warning', async () => {
     const listener = await startServiceWorker();
     const logger = await import('../../utils/logger');

@@ -1,6 +1,6 @@
 import type { FC, Ref } from 'react';
 
-import { ignoreRepeatedEnter } from '../../utils/keyboard';
+import { ignoreHeldSpace, ignoreRepeatedEnter } from '../../utils/keyboard';
 
 interface SwitchProps {
   checked: boolean;
@@ -33,7 +33,10 @@ interface SwitchProps {
  * Chrome takes the keyboard from a disabled button: it keeps the keyboard and its colors at full
  * strength, its knob shows a spinner in the accent, the busy cursor, and a press does nothing. As it
  * keeps the keyboard, an Enter held down would toggle it again each time a save ends: it ignores the
- * key's repeats (ignoreRepeatedEnter), so a held Enter toggles it once, as a held Space does.
+ * key's repeats (ignoreRepeatedEnter), so a held Enter toggles it once, as a held Space does. A Space
+ * pressed while it is busy or waits is prevented, its repeats too until it is let go (ignoreHeldSpace):
+ * Space presses a button on its keyup, so one pressed during the wait and let go after it would
+ * otherwise toggle it, a site turned on from a press that was refused.
  *
  * Waiting, while another control asks Chrome for a site's permission (a Custom site's switch that is off,
  * whose change would ask Chrome too, My-Prompt-Manager-nzbl), it is all that busy is but the spinner.
@@ -59,7 +62,13 @@ const Switch: FC<SwitchProps> = ({ checked, onChange, busy = false, waiting = fa
         onChange(!checked);
       }
     }}
-    onKeyDown={ignoreRepeatedEnter}
+    onKeyDown={(event) => {
+      ignoreRepeatedEnter(event);
+      if (event.key === ' ' && (busy || waiting)) {
+        event.preventDefault();
+        ignoreHeldSpace();
+      }
+    }}
     className={`
       group relative inline-flex shrink-0 w-[42px] h-6 rounded-full
       transition-colors duration-(--duration-track) focus-interactive cursor-pointer aria-disabled:cursor-wait
