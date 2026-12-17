@@ -11,13 +11,14 @@
  * Captures light and dark screenshots (test-results/prompt-insertion/).
  */
 
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, insertionSweep, tabToUndo, undoButton } from '../fixtures/insertion-flow';
 import { expectSelectorOpen, openPlatform, PLATFORM_FIELD, PLATFORM_FIXTURES, type PlatformFixture, promptRow, promptsButton } from '../fixtures/platform-pages';
 import { holdHover } from '../utils/hover';
+import { CLOCK_TOLERANCE_MS } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/prompt-insertion';
@@ -45,6 +46,49 @@ const insertByTyping = async (page: Page, platform: PlatformFixture, promptId: s
   await promptRow(page, promptId).click();
   await expect(insertionPill(page)).toBeVisible();
 };
+
+/** When a confirmation of an Insertion was put in the selector's shadow root, and taken out of it */
+interface PillTimes {
+  shownAt: number;
+  hiddenAt?: number;
+}
+
+/**
+ * Notes, on the page's own clock (tests/e2e/utils/pageClock.ts), when each confirmation pill (`role="status"`)
+ * is put in the selector's open shadow root and when it is taken out: `window.__pillTimes`, in order.
+ * The content script's timers run in the same page, on the same clock. Registered before the page opens,
+ * it watches the shadow host from the moment the content script adds it.
+ */
+const notePillTimes = (context: BrowserContext) =>
+  context.addInitScript(() => {
+    const times: PillTimes[] = [];
+    (window as unknown as { __pillTimes: PillTimes[] }).__pillTimes = times;
+    const watch = (root: ShadowRoot) => {
+      let shown: Element | null = null;
+      new MutationObserver(() => {
+        const now = performance.now();
+        const pill = root.querySelector('[role="status"]');
+        if (shown !== null && pill !== shown) {
+          times[times.length - 1].hiddenAt = now;
+          shown = null;
+        }
+        if (pill !== null && shown === null) {
+          times.push({ shownAt: now });
+          shown = pill;
+        }
+      }).observe(root, { childList: true, subtree: true });
+    };
+    new MutationObserver((records) => {
+      for (const node of records.flatMap((record) => [...record.addedNodes])) {
+        if (node instanceof HTMLElement && node.id === 'mpm-prompt-selector' && node.shadowRoot) {
+          watch(node.shadowRoot);
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  });
+
+const pillTimes = (page: Page): Promise<PillTimes[]> =>
+  page.evaluate(() => (window as unknown as { __pillTimes: PillTimes[] }).__pillTimes);
 
 test.describe('Insertion on each Platform', () => {
   for (const platform of PLATFORM_FIXTURES) {
@@ -77,6 +121,7 @@ test.describe('Insertion on each Platform', () => {
 test.describe('Insertion confirmation: time and motion', () => {
   test('the pill stays 2.8s, longer while it is hovered, and the sweep is drawn in the shadow root over the field', async ({ context, storage }) => {
     await seed(storage);
+    await notePillTimes(context);
     const page = await openPlatform(context, 'claude');
     // Room above the input field for the pill
     await page.addStyleTag({ content: 'main { margin-top: 120px; }' });
@@ -84,7 +129,6 @@ test.describe('Insertion confirmation: time and motion', () => {
     const input = field(page, 'claude');
 
     await insertByTyping(page, 'claude', 'review');
-    const shown = Date.now();
     const pill = insertionPill(page);
 
     // The pill is a status, above the field on its right; the sweep covers the field exactly
@@ -103,9 +147,13 @@ test.describe('Insertion confirmation: time and motion', () => {
     await expect(insertionSweep(page)).toHaveAttribute('aria-hidden', 'true');
     expect(await page.evaluate(() => document.querySelector('.mpm-sweep, .mpm-inserted'))).toBeNull();
 
-    // It leaves by itself, not before 2.8s
+    // It leaves by itself, not before 2.8s: from the moment it is put in the shadow root to the one it
+    // is taken out, on the page's own clock (a span of Date.now() in the test can be fooled by a step of
+    // the system clock, My-Prompt-Manager-3n11)
     await expect(pill).toBeHidden({ timeout: 5000 });
-    expect(Date.now() - shown).toBeGreaterThanOrEqual(2800);
+    const [stay] = await pillTimes(page);
+    expect(stay.hiddenAt, 'the pill taken out of the shadow root').toBeDefined();
+    expect((stay.hiddenAt ?? 0) - stay.shownAt).toBeGreaterThanOrEqual(2800 - CLOCK_TOLERANCE_MS);
 
     // Hovered, it stays; it leaves 2.8s after the pointer has gone
     await insertByTyping(page, 'claude', 'review', ' //');
