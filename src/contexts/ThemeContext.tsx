@@ -6,7 +6,8 @@ import { type Theme, useTheme } from '../hooks/useTheme';
 export type { Theme };
 
 interface ThemeContextType {
-  theme: Theme;
+  /** The theme stored; null until it is read (useTheme), which Settings waits for */
+  theme: Theme | null;
   resolvedTheme: 'light' | 'dark';
   setTheme: (theme: Theme) => Promise<void>;
   toggleTheme: () => Promise<void>;

@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { testThemeToggle } from "../../test/helpers/theme-helpers";
+import { pauseRead, settle } from "../../test/utils/storageGates";
 import type { Settings } from "../../types";
 import { DEFAULT_SETTINGS } from "../../types";
 import type { GlobalWithMocks } from "../../types/test-helpers";
@@ -103,13 +104,61 @@ describe("useTheme", () => {
       // Act
       const { result } = renderHook(() => useTheme());
 
-      // Assert - Initially system theme
-      expect(result.current.theme).toBe("system");
+      // Assert - No theme until the stored one is read (My-Prompt-Manager-67dy)
+      expect(result.current.theme).toBeNull();
 
       // Wait for initialization
       await waitFor(() => {
         expect(result.current.theme).toBe("dark");
       });
+    });
+
+    it("gives no theme until the stored one is read, and draws the page in the system's meanwhile (My-Prompt-Manager-67dy)", async () => {
+      mockMatchMedia.matches = true; // The system is dark
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "light" } });
+      const themeRead = pauseRead("settings");
+
+      const { result } = renderHook(() => useTheme());
+      await themeRead.reached;
+      await settle();
+
+      // Never System, which the user did not choose: nothing, while the read is held
+      expect(result.current.theme).toBeNull();
+      expect(result.current.resolvedTheme).toBe("dark");
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+      themeRead.resume();
+
+      await waitFor(() => { expect(result.current.theme).toBe("light"); });
+      expect(result.current.resolvedTheme).toBe("light");
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+    });
+
+    it("toggles from the theme the page is drawn in before the stored one is read", async () => {
+      mockMatchMedia.matches = false; // The system is light
+      await chrome.storage.local.set({ settings: { ...DEFAULT_SETTINGS, theme: "light" } });
+      const themeRead = pauseRead("settings");
+
+      const { result } = renderHook(() => useTheme());
+      await themeRead.reached;
+      expect(result.current.theme).toBeNull();
+
+      await act(async () => {
+        await result.current.toggleTheme();
+      });
+
+      // The opposite of the system's light, the page's theme until the read lands
+      const data = await chrome.storage.local.get("settings");
+      expect((data.settings as Settings).theme).toBe("dark");
+      expect(result.current.theme).toBe("dark");
+
+      // The read, which took Light from storage before the toggle, lands: the toggle stays
+      await act(async () => {
+        themeRead.resume();
+        await settle();
+      });
+      expect(result.current.theme).toBe("dark");
+      expect(result.current.resolvedTheme).toBe("dark");
     });
 
     it("should migrate from localStorage if Chrome storage is empty", async () => {
@@ -794,13 +843,11 @@ describe("useTheme", () => {
       // Act
       const { result } = renderHook(() => useTheme());
 
-      // Wait for error to be handled
+      // Assert - A read that fails gives System, so nothing waits on it forever
       await waitFor(() => {
-        expect(getSpy).toHaveBeenCalled();
+        expect(result.current.theme).toBe("system");
       });
-
-      // Assert - Should default to system theme
-      expect(result.current.theme).toBe("system");
+      expect(getSpy).toHaveBeenCalled();
 
       getSpy.mockRestore();
       consoleErrorSpy.mockRestore();
