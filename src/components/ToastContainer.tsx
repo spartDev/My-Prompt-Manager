@@ -2,6 +2,7 @@ import type { FC } from 'react';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { useNarrowSidePanel } from '../hooks/useNarrowSidePanel';
+import { NOTIFICATION_FORCED_COLORS } from '../theme/forcedColors';
 import type { Toast } from '../types/hooks';
 import { cn } from '../utils';
 import { ignoreHeldEnter } from '../utils/keyboard';
@@ -229,6 +230,9 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       className={cn(
         'animate-toast-in left-1/2 [transform:translateX(-50%)] z-50 flex items-center gap-[9px] pl-3.5 pr-1.5',
         'bg-inverse text-on-inverse-strong shadow-toast leading-[1.4] antialiased',
+        // In forced colors, which force its fill to Canvas and drop its shadow, a 1px edge in CanvasText
+        // inside its box, so its text does not lie bare over the text under it (My-Prompt-Manager-3l5a)
+        NOTIFICATION_FORCED_COLORS,
         // In the flow, it is as wide as its text, as a floating pill is, and centered in its parent as
         // toast-in centers it on the screen: half its room to the right, then half its own width back
         inFlow ? 'relative w-max max-w-full' : 'fixed top-3 max-w-[calc(100%-32px)]',

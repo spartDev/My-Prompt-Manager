@@ -1,10 +1,11 @@
 /**
  * E2E: the Library's cards rise when the Library filter or the Prompts listed change, and not when a pin
- * only reorders them (My-Prompt-Manager-gdfa), on the built extension. Chrome restarts a CSS animation on a
- * node moved in the DOM, and React reorders the cards' nodes at a pin under All, the moved card's own or
- * those around it: with the rise's class left on the cards once they had risen, every card React moved faded
- * out and rose again, the one holding the keyboard invisible for its stagger delay. Six Prompts, Alpha the
- * oldest, last unless pinned.
+ * only reorders them once they have risen (My-Prompt-Manager-gdfa), on the built extension. Chrome restarts a
+ * CSS animation on a node moved in the DOM, and React reorders the cards' nodes at a pin under All, the moved
+ * card's own or those around it: with the rise's class left on the cards once they had risen, every card React
+ * moved faded out and rose again, the one holding the keyboard invisible for its stagger delay. Six Prompts,
+ * Alpha the oldest, last unless pinned. A pin while the cards rise: library-rise-pin-mid-rise.spec.ts
+ * (My-Prompt-Manager-fbl4).
  *
  * - A pin under All, from the keyboard (Tab, then Enter; light and dark) and the pointer (a click of the
  *   mouse), in the popup (400 x 500) and a side panel 320 x 600: the top card's Unpin sends Alpha last
@@ -15,10 +16,10 @@
  *   starts on a card: no read finds a card below full opacity or with a transform other than its own before
  *   the press, and no rise starts. Red on main, where Alpha read opacity 0 and translateY(12px) after the
  *   commit of the Unpin, and Bravo to Foxtrot after that of the Pin.
- * - The cards still rise, popup and side panel: at the first show, and at a change of the Library filter
- *   (All to Pinned, then back to All), every card starts a rise (animationstart, card-rise or
- *   card-rise-again), below full opacity as it starts; at rest each card is at full opacity, with no
- *   transform (none, or on main the identity its ended rise keeps).
+ * - The cards still rise, popup and side panel: at the first show, and at each change of the Library filter
+ *   (All to Pinned, where Alpha alone is listed, then back to All), every card listed starts a rise
+ *   (animationstart, card-rise or card-rise-again), below full opacity as it starts; at rest each card is at
+ *   full opacity, with no transform (none, or on main the identity its ended rise keeps).
  * - Reduced motion, popup and side panel: the rise at the first show lasts 1 ms with no delay, and Enter on
  *   the top card's Unpin plays none (red on main, where Alpha read opacity 0 after the commit).
  *
@@ -274,12 +275,16 @@ const takeRises = (page: Page): Promise<Rise[]> =>
   });
 
 /**
- * Every card rose; with `belowFull`, each below full opacity as its rise started. A rise of 1 ms, under reduced
- * motion, can have ended by the time its start is told
+ * Every card listed rose, those of `titles` (the six by default); with `belowFull`, each below full opacity as its
+ * rise started. A rise of 1 ms, under reduced motion, can have ended by the time its start is told
  */
-const expectEveryCardRose = (rises: readonly Rise[], where: string, belowFull = true): void => {
+const expectEveryCardRose = (
+  rises: readonly Rise[],
+  where: string,
+  { titles = TITLES, belowFull = true }: { titles?: readonly string[]; belowFull?: boolean } = {}
+): void => {
   test.info().annotations.push({ type: 'rises', description: JSON.stringify({ where, rises }) });
-  expect([...new Set(rises.map((rise) => rise.title))].sort(), `the cards that rose (${where})`).toEqual([...TITLES].sort());
+  expect([...new Set(rises.map((rise) => rise.title))].sort(), `the cards that rose (${where})`).toEqual([...titles].sort());
   for (const rise of rises) {
     expect(rise.name, `${rise.title}'s keyframes (${where})`).toMatch(/^card-rise(-again)?$/);
     if (belowFull) {
@@ -288,7 +293,7 @@ const expectEveryCardRose = (rises: readonly Rise[], where: string, belowFull = 
   }
 };
 
-test.describe('The Library\'s cards rise when the list changes, never when a pin only reorders them (My-Prompt-Manager-gdfa)', () => {
+test.describe('The Library\'s cards rise when the list changes, never when a pin only reorders them once they have risen (My-Prompt-Manager-gdfa)', () => {
   for (const surface of SURFACES) {
     for (const move of MOVES) {
       for (const theme of ['light', 'dark'] as const) {
@@ -348,7 +353,8 @@ test.describe('The Library\'s cards rise when the list changes, never when a pin
       await page.getByTestId('library-filter-pinned').click();
       await expect(page.getByTestId('prompt-card')).toHaveCount(1);
       await animationsDone(page);
-      await takeRises(page);
+      expectEveryCardRose(await takeRises(page), `the switch to Pinned, ${surface.name}`, { titles: ['Alpha'] });
+      expect(await cardsAtRest(page)).toEqual(restOf(['Alpha']));
 
       await page.getByTestId('library-filter-all').click();
       await expect(page.getByTestId('prompt-card')).toHaveCount(TITLES.length);
@@ -362,7 +368,7 @@ test.describe('The Library\'s cards rise when the list changes, never when a pin
       await noteTheRises(page);
       await openSurface(page, extensionId, surface, 'light', 'reduce');
       const rises = await takeRises(page);
-      expectEveryCardRose(rises, `the first show under reduced motion, ${surface.name}`, false);
+      expectEveryCardRose(rises, `the first show under reduced motion, ${surface.name}`, { belowFull: false });
       for (const rise of rises) {
         expect([rise.duration, rise.delay], `${rise.title}'s rise under reduced motion`).toEqual(['0.001s', '0s']);
       }

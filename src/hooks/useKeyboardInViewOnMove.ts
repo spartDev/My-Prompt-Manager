@@ -31,10 +31,10 @@ const heightWithMargins = (item: Element): number => {
  * can end up out of the list's visible area, its ring unseen (WCAG 2.4.11). Under All, Enter on the top
  * card's Unpin sends the card to the end of the list, and Enter on the bottom card's Pin sends it to the top.
  *
- * In the commit that moves the item, once the control has the keyboard again, before any passive effect:
- * when the control with the keyboard is in an item of `list` whose place in `keys` the change moved, it
- * matches `:focus-visible`, and its ring (RING_ROOM around its box) is not whole inside `scroller` from top
- * to bottom, the item is scrolled into view, `block: 'nearest'`, with its scroll margin. When the item and
+ * In the commit that moves the item, once the control has kept the keyboard or been given it back, before any
+ * passive effect: when the control with the keyboard is in an item of `list` whose place in `keys` the change
+ * moved, it matches `:focus-visible`, and its ring (RING_ROOM around its box) is not whole inside `scroller`
+ * from top to bottom, the item is scrolled into view, `block: 'nearest'`, with its scroll margin. When the item and
  * its scroll margin are taller than the scroller, the scroller moves the control alone the nearest way, its
  * ring clear of the edge. Smoothly, but at once under `prefers-reduced-motion`.
  *
