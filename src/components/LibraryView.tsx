@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { AnimationEvent, FC } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { DEFAULT_SETTINGS } from '../constants';
@@ -221,17 +221,27 @@ const LibraryView: FC<LibraryViewProps> = ({
   const resultsLabel = resultCount === 0 ? 'No results' : `${String(resultCount)} result${resultCount !== 1 ? 's' : ''}`;
 
   // The cards rise again when the Library filter or the Prompts listed change, not at a keystroke
-  // that lists the same ones, nor when a pin only reorders them
+  // that lists the same ones, nor when a pin only reorders them. They wear the rise only while they
+  // rise: Chrome starts a CSS animation over on a node moved in the document, and React moves the
+  // cards' nodes at a reorder, so every card a pin moved faded out and rose again, the one with the
+  // keyboard unseen for its stagger delay (My-Prompt-Manager-gdfa)
   const listedKey = [
     activeFilter.kind,
     activeFilter.kind === 'category' ? activeFilter.categoryId : '',
     ...finalFilteredPrompts.map(prompt => prompt.id).sort()
   ].join('|');
-  const [rise, setRise] = useState({ listed: listedKey, again: false });
+  const [rise, setRise] = useState({ listed: listedKey, again: false, rising: true });
   if (rise.listed !== listedKey) {
-    setRise({ listed: listedKey, again: !rise.again });
+    setRise({ listed: listedKey, again: !rise.again, rising: true });
   }
   const riseClass = rise.again ? 'animate-list-rise-again' : 'animate-list-rise';
+  // The rise ends with the last card's, the latest of the stagger; not with an animation of the
+  // card's content, nor with a rise of an earlier list, whose keyframes were the other twin's
+  const handleRiseEnd = (event: AnimationEvent<HTMLDivElement>) => {
+    if (event.target === event.currentTarget.lastElementChild && event.animationName === (rise.again ? 'card-rise-again' : 'card-rise')) {
+      setRise(current => (current.listed === rise.listed ? { ...current, rising: false } : current));
+    }
+  };
 
   // A change that moves a card within the list, as a pin under All, can leave its control with the
   // keyboard out of view: when that control matches :focus-visible, the list scrolls to the card, with the
@@ -388,6 +398,7 @@ const LibraryView: FC<LibraryViewProps> = ({
                 className={cn('grid grid-cols-1 gap-3 px-4 pb-3', !isSearchActive && 'pt-3')}
                 role="list"
                 aria-label={`${String(resultCount)} prompt${resultCount !== 1 ? 's' : ''} found`}
+                onAnimationEnd={handleRiseEnd}
               >
                 {finalFilteredPrompts.map((prompt: Prompt, index) => (
                   // An item of the list: a screen reader counts the Prompts as it enters it. Scrolled to
@@ -395,7 +406,7 @@ const LibraryView: FC<LibraryViewProps> = ({
                   <div
                     key={cardKeys[index]}
                     role="listitem"
-                    className={cn('min-w-0 scroll-my-3', riseClass)}
+                    className={cn('min-w-0 scroll-my-3', rise.rising && riseClass)}
                     style={{ animationDelay: `${String(Math.min(index, MOTION.listStaggerSteps) * MOTION.listStagger)}ms` }}
                   >
                     <PromptCard
