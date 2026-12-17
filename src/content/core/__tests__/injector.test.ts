@@ -84,12 +84,12 @@ vi.mock('../../ui/element-factory', () => {
 
 // The Prompt selector's controller, replaced by a recorder: the injector's part is to wire it
 const selectorMock = vi.hoisted(() => ({
-  instances: [] as { callbacks: any; toggle: any; setTrigger: any; close: any; destroy: any; isOpen: boolean }[]
+  instances: [] as { callbacks: any; followFocus: any; forgetFocus: any; toggle: any; setTrigger: any; close: any; destroy: any; isOpen: boolean }[]
 }));
 
 vi.mock('../../selector/controller', () => ({
   PromptSelectorController: moduleMocks.fn(function(callbacks: unknown) {
-    const instance = { callbacks, toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
+    const instance = { callbacks, followFocus: vi.fn(), forgetFocus: vi.fn(), toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
     selectorMock.instances.push(instance);
     return instance;
   })
