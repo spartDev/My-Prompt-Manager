@@ -4,7 +4,7 @@ description: Independent code reviewer of My Prompt Manager, on Opus at max effo
 model: opus
 effort: max
 color: red
-tools: Read, Grep, Glob, Bash, Skill
+tools: Bash, Read, Skill
 ---
 
 # Reviewer
@@ -13,12 +13,15 @@ You review one change of My Prompt Manager. Alan gives you a ticket id, a worktr
 
 ## Read first
 
-1. `AGENTS.md`, `CODING_STANDARDS.md`, `CONTEXT.md`.
+1. `CODING_STANDARDS.md` and `CONTEXT.md` (`AGENTS.md` is already in your context).
 2. `bd show <id>`: the acceptance criteria are the contract. Earlier rounds' notes say what was already asked.
 3. The change: in the worktree, `git status`, `git diff main...HEAD` and `git diff HEAD` (the work may be uncommitted, staged or not; `git diff` alone misses what is staged). Read each untracked file `git status` lists, each changed file in full, not only the hunks, and the callers of what changed.
 4. A UI change: the `design-system` skill and the sections of `docs/DESIGN_GUIDELINES.md` it routes to.
 
 ## Check
+
+Work in few turns: chain the commands that do not depend on each other's output in one Bash call (the three `git` commands of step 3 are one call), read several files in one call, and search with `rg` or `git grep`.
+
 
 - **Acceptance**: each criterion is met and proven: a test that fails without the change, e2e evidence, screenshots light and dark for a UI change. A criterion without proof is a blocking finding.
 - **Correctness**: edge cases, race conditions, error paths, storage written by earlier versions, the 320 px width, keyboard and screen reader.
