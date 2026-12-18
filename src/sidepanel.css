@@ -36,10 +36,12 @@ body {
   toast-room-clear-close, on every floating pill whose text gives way where its room ends (all but the
   one read whole): that room runs from 16px of the left edge to 8px short of the button, the side panel
   less 84px, so a pill as wide as its room still keeps clear of it (My-Prompt-Manager-dclj). At 320px
-  that leaves its text 170px, 124px beside Undo, which cuts more of it (docs/DESIGN_GUIDELINES.md,
-  Notification; My-Prompt-Manager-2dqm). The pill read whole (Toast.whole, the exit of the Welcome: two
-  lines, 238px wide, never cut) keeps its width, as 236px would break its second line: at 320px it
-  stands from 16px to 254px, 6px from the button.
+  that leaves its text 170px, 124px beside Undo, too little for one line: under 360px every
+  Notification is laid out as one read whole, its message and its sub wrapping in that room, nothing
+  cut (ToastContainer; docs/DESIGN_GUIDELINES.md, Notification; My-Prompt-Manager-2dqm). The pill read
+  whole by choice (Toast.whole, the exit of the Welcome: two lines, 238px wide, never cut) keeps its
+  width, as 236px would break its second line: at 320px it stands from 16px to 254px, 6px from the
+  button.
 */
 .toast-clear-close {
   translate: clamp(calc(16px - 50vw + 50%), calc(50vw - 68px - 50%), 0px) 0;
@@ -47,6 +49,26 @@ body {
 
 .toast-room-clear-close {
   max-width: calc(100% - 84px);
+}
+
+/*
+  toast-whole-pixels, on every pill laid out whole by the width, under 360px (ToastContainer,
+  My-Prompt-Manager-2dqm): the pill is as wide as its lines, a fraction of a pixel more or less than a
+  whole number. Its two
+  translations (toast-in's -50% and toast-clear-close's) then carry that fraction, and Chrome draws the
+  pill a fifth of a pixel off its box, its text and its action's ring smudged across two pixels (in
+  forced colors, Undo's ring at 320px read 54.8 off Highlight where the tolerance is 48). Rounded up to
+  an even number of pixels, both land on whole ones; a pill as wide as its room is already. A centered
+  pill lands on them only where the side panel is an even number of pixels wide: at an odd width
+  (333px) half of it, its middle, is on a half pixel, and so is the pill. Not the
+  pill read whole by choice: wider than its room at 320px, it stands at 16px already, and rounded up it
+  would come 4px from the button. Chrome 129 and later only: before it, the pill keeps its width to
+  the fraction, as it has in the popup.
+*/
+@supports (width: calc-size(max-content, size)) {
+  .toast-whole-pixels {
+    width: calc-size(max-content, round(up, size, 2px));
+  }
 }
 
 /*

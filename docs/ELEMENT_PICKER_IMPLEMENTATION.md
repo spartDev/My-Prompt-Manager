@@ -8,7 +8,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 
 ## How a pick starts
 
-`startElementPicker` in `src/hooks/usePickerWindow.ts` first asks for the host permission when the tab needs it (see [PROGRAMMATIC_INJECTION.md](./PROGRAMMATIC_INJECTION.md)), then:
+`startElementPicker` in `src/hooks/usePickerWindow.ts` stops on a page Chrome keeps extensions out of (any page but http and https, and the Chrome Web Store), asking Chrome nothing, and says so (My-Prompt-Manager-ovxt). Elsewhere it first asks for the host permission when the tab needs it (see [PROGRAMMATIC_INJECTION.md](./PROGRAMMATIC_INJECTION.md)), then:
 
 - **In the side panel**: sends `START_ELEMENT_PICKER` for the active tab.
 - **In the action popup**: sends `OPEN_PICKER_WINDOW` and closes itself. The service worker opens `src/popup.html` in a window of type `popup` (400 x 600, at 100, 100), with the URL parameters `picker=true`, `originalTabId`, `originalUrl` and `originalHostname`. The window opens on Settings (`src/App.tsx`, which skips the launch screen there). It does not start the picker: the user opens the form again and clicks Pick Element, and the window then sends `START_ELEMENT_PICKER` for `originalTabId`.
@@ -33,7 +33,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 
 ### Settings (`src/hooks/usePickerWindow.ts`)
 
-Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint.
+Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint, with the hostname of the page picked on (`pickedHostname`). The picker runs on the active tab, or the picker window's original tab, while the form's address is a field of its own: Add Site refuses a pick whose page's hostname is not the address's, before Chrome is asked, and saves nothing (My-Prompt-Manager-79c8, Loading State in [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)).
 
 ## Message flow
 

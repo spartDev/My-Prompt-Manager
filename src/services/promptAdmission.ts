@@ -58,19 +58,127 @@ const HIDDEN_CHARACTERS =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the purpose of this pattern
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B\u202A-\u202E\u2060-\u206F\uFEFF]/g;
 
-const BLACK_FLAG = '\u{1F3F4}';
+/** Unicode tag characters (a way to hide text) */
+const TAG_CHARACTER = /[\u{E0000}-\u{E007F}]/u;
 
 /**
- * Unicode tag characters (a way to hide text), except inside the three flag emoji
- * that are built from them: England (gbeng), Scotland (gbsct) and Wales (gbwls).
+ * The three flag emoji built from tag characters, whose tag characters are kept: England (gbeng),
+ * Scotland (gbsct) and Wales (gbwls). Each is 14 code units: the black flag and six tag characters.
  */
-const TAG_CHARACTERS =
-  /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}|[\u{E0000}-\u{E007F}]/gu;
+const FLAGS: readonly string[] = [
+  '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}',
+  '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}',
+  '\u{1F3F4}\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}'
+];
+const FLAG_UNITS = 14;
 
+/** A tag character is U+DB40 followed by a low half from U+DC00 to U+DC7F */
+const TAG_HIGH_HALF = 0xdb40;
+const isTagLowHalf = (unit: number): boolean => unit >= 0xdc00 && unit <= 0xdc7f;
+
+/**
+ * Removes the tag characters that are not inside one of the three flags until none is left: exactly the
+ * text that one pass removing them, repeated until the text stops changing, gives (My-Prompt-Manager-jqca).
+ *
+ * Removing a tag character joins the units on each side of it, and a lone U+DB40 joined to a lone low half
+ * from U+DC00 to U+DC7F is another tag character: one pass over '\uDB40' + U+E0001 + '\uDC69' leaves
+ * U+E0069. Why only the joins are looked at again: after the first pass, every tag character outside a
+ * flag is one that a removal joined, so each later pass looks only where the pass before joined two units.
+ * A nest n levels deep costs n small steps, not n passes over the whole text, which on a crafted Backup or
+ * Share code would freeze the popup for seconds to minutes. `before` and `after` chain the units still in
+ * the text, so a join finds its two units however much was removed between them. Each pass decides which
+ * tag characters are in a flag on the text as it was before it, as one replacement over the text does.
+ */
+function removeTagCharacters(text: string): string {
+  if (!TAG_CHARACTER.test(text)) {
+    return text;
+  }
+
+  const end = text.length;
+  const before = new Int32Array(end);
+  const after = new Int32Array(end);
+  for (let at = 0; at < end; at++) {
+    before[at] = at - 1;
+    after[at] = at + 1;
+  }
+  const removed = new Uint8Array(end);
+
+  const isTagAt = (high: number): boolean =>
+    high >= 0 && text.charCodeAt(high) === TAG_HIGH_HALF && after[high] < end && isTagLowHalf(text.charCodeAt(after[high]));
+
+  // A flag is the black flag then six tag characters: walk back over tag characters to a black flag, and
+  // read the flag from there
+  const inFlag = (high: number): boolean => {
+    let start = high;
+    for (let place = 1; place <= 6; place++) {
+      const second = before[start];
+      start = second >= 0 ? before[second] : -1;
+      if (start < 0) {
+        return false;
+      }
+      // U+1F3F4, the black flag
+      if (text.charCodeAt(start) === 0xd83c && text.charCodeAt(second) === 0xdff4) {
+        let units = '';
+        for (let at = start; at < end && units.length < FLAG_UNITS; at = after[at]) {
+          units += text[at];
+        }
+        return FLAGS.includes(units);
+      }
+      if (!isTagAt(start)) {
+        return false;
+      }
+    }
+    return false;
+  };
+
+  // The first pass looks at every tag character, by the index of its high half
+  let tags: number[] = [];
+  for (let at = 0; at < end - 1; at++) {
+    if (isTagAt(at)) {
+      tags.push(at);
+    }
+  }
+
+  while (tags.length > 0) {
+    const removing = tags.filter((high) => !inFlag(high));
+    const joins: number[] = [];
+    // In index order, the unit before each removal stays in the text: it marks the join
+    for (const high of removing) {
+      const left = before[high];
+      const right = after[after[high]];
+      removed[high] = 1;
+      removed[after[high]] = 1;
+      if (left >= 0) {
+        after[left] = right;
+      }
+      if (right < end) {
+        before[right] = left;
+      }
+      // Tag characters side by side make one join
+      if (joins.at(-1) !== left) {
+        joins.push(left);
+      }
+    }
+    tags = joins.filter(isTagAt);
+  }
+
+  let kept = '';
+  let run = 0;
+  for (let at = 0; at < end; at++) {
+    if (removed[at] === 1) {
+      kept += text.slice(run, at);
+      run = at + 1;
+    }
+  }
+  return kept + text.slice(run);
+}
+
+/**
+ * The Hidden characters below U+FFFF first: removing them can join two lone halves into a tag character,
+ * removed next. Removing a tag character joins only halves, so it never makes one of the others.
+ */
 function removeHiddenCharacters(text: string): string {
-  return text
-    .replace(HIDDEN_CHARACTERS, '')
-    .replace(TAG_CHARACTERS, (match) => (match.startsWith(BLACK_FLAG) ? match : ''));
+  return removeTagCharacters(text.replace(HIDDEN_CHARACTERS, ''));
 }
 
 /** Title and category are labels and are trimmed; content is never trimmed. */
@@ -108,6 +216,9 @@ export function admit(input: PromptTextPatch): Admission<PromptTextPatch> {
     const max = PROMPT_LIMITS[field];
     admitted[field] = value;
 
+    // One reason per field, the first check that fails. A new check goes before too_long: the Undo of a
+    // deleted Category lifts too_long (readmitCategoryName), so a check after it would go unseen there
+    // for a name over the limit
     if (value.trim().length === 0) {
       errors[field] = {
         field,
@@ -403,6 +514,43 @@ export function identifyStored(
 }
 
 /**
+ * The read's and the upgrade pass's repair of Prompts stored under one id (My-Prompt-Manager-3dh7): a raw
+ * stored entry that reads as a Prompt (readPrompt) and carries the id of one before it, ids compared as
+ * stored, is given a new id from `newId`, and nothing else about it changes, its place included. The first
+ * keeps the id. Before My-Prompt-Manager-86zn, restoring twice a Backup whose Prompt id holds a lone
+ * surrogate stored the Prompt again under the same stored id (Chrome writes U+FFFD in its place), and a hand
+ * edit can leave the same: deletePrompt, which finds the Prompts by id, deleted both, and updatePrompt
+ * edited the first whichever was meant. An entry that is not a readable Prompt is neither compared nor
+ * changed. Other entries are returned as the same objects; `changed` tells the caller whether a write is
+ * needed, so a Library with no shared id is never written.
+ */
+export function renewSharedIds(
+  entries: readonly unknown[],
+  newId: () => string
+): { entries: unknown[]; changed: boolean } {
+  const ids = new Set<string>();
+  let changed = false;
+
+  const renewed = entries.map((entry: unknown) => {
+    const prompt = isRecord(entry) ? readPrompt(entry) : null;
+    if (!isRecord(entry) || prompt === null) {
+      return entry;
+    }
+    if (!ids.has(prompt.id)) {
+      ids.add(prompt.id);
+      return entry;
+    }
+
+    changed = true;
+    const id = newId();
+    ids.add(id);
+    return { ...entry, id };
+  });
+
+  return { entries: renewed, changed };
+}
+
+/**
  * The upgrade pass for Category names, the counterpart of scrubStored: removes
  * Hidden characters from the `name` of raw stored Categories and trims it, as Admission does,
  * and never refuses or shortens a name or drops a malformed entry. Entries with nothing to
@@ -604,11 +752,31 @@ export function admitRestored(
 }
 
 /**
+ * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
+ * low half (U+DC00 to U+DFFF) not after a high half.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Text as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
+ * Chrome writes a string it is given (tests/e2e/storage/backup-restore-ids.spec.ts). Not Admission, which
+ * keeps a lone surrogate: what it should make of one waits on My-Prompt-Manager-imoy. A restore compares a
+ * Backup's ids and Category names with the stored ones in this form, the one Chrome wrote them in:
+ * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
+ * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn).
+ */
+export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
+
+/**
  * Restore (Backup), the Category a Prompt names: a Backup names it by exact name, but the
  * Library may spell it differently (`Work` for a Backup's `work`), because Category names are
  * unique ignoring case. Returns the stored spelling when the name, once admitted, equals a
- * stored Category's name ignoring case and none exactly; otherwise the name unchanged. It never
- * invents a Category, and a name that would be refused is left for the route to refuse.
+ * stored Category's name ignoring case and none exactly; otherwise the name unchanged. Names are
+ * compared as Chrome stores them (asStored), so a name that holds a lone surrogate meets the stored
+ * one Chrome wrote from it. The default Category counts as stored when it is not, as every Library has
+ * it (getCategories writes it when it is missing): `uncategorized` is spelled Uncategorized, never a
+ * Category of its own beside it. It never invents a Category, and a name that would be refused is left
+ * for the route to refuse.
  * `storedCategories` is the raw stored value, so reading it never writes.
  */
 export function matchStoredCategory(name: string, storedCategories: unknown): string {
@@ -617,16 +785,42 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
     return name;
   }
 
-  const admitted = admission.text.category;
-  const storedNames = Array.isArray(storedCategories)
+  const admitted = asStored(admission.text.category);
+  const stored = Array.isArray(storedCategories)
     ? storedCategories.flatMap((entry: unknown) => (isRecord(entry) && typeof entry.name === 'string' ? [entry.name] : []))
     : [];
-  if (storedNames.includes(admitted)) {
+  // After the stored names: a name an earlier Release left beside it ignoring case keeps its Prompts
+  const storedNames = stored.includes(DEFAULT_CATEGORY) ? stored : [...stored, DEFAULT_CATEGORY];
+  if (storedNames.some((stored) => asStored(stored) === admitted)) {
     return name;
   }
 
   const key = admitted.toLowerCase();
-  return storedNames.find((stored) => stored.toLowerCase() === key) ?? name;
+  return storedNames.find((stored) => asStored(stored).toLowerCase() === key) ?? name;
+}
+
+/**
+ * Admission for the name of a Category whose deletion is undone (restoreCategory): a name the
+ * Library held moments before, so it is admitted as the upgrade pass admits a stored name
+ * (scrubStoredCategories, planCategoryMerge). It is cleaned of Hidden characters and trimmed, and
+ * never shortened. A name over the limit, or one stored as "", which creating a Category refuses but
+ * a hand edit or an earlier Release can leave stored, and which the pass keeps, comes back as it
+ * was: the Undo gives back what the deletion took, and refused, it would lose the Category
+ * (My-Prompt-Manager-1d9p). Those are the only refusals of admit() the Undo lifts: every refusal of
+ * "", whatever its reason, and too_long. admit() reports one reason for the name, the first of its
+ * checks that fails, so a check added to admit() later refuses the Undo too when it comes before
+ * too_long: after it, too_long would hide it for a name over the limit, which the Undo would give
+ * back. A check that must refuse "" at the Undo goes here, not in admit(). A name that cleaning
+ * empties (" ", U+200B) is refused, as admit() refuses it: the pass would merge that Category into
+ * the default Category, where its Prompts stay. Cleaning a clean name changes nothing, so a name the
+ * pass cleaned comes back unchanged.
+ */
+export function readmitCategoryName(name: string): Admission<string> {
+  const admission = admit({ category: name });
+  if (!admission.ok && name !== '' && admission.errors.category?.reason !== 'too_long') {
+    return admission;
+  }
+  return { ok: true, text: cleanLabel(name) };
 }
 
 /** A non-text change that keeps the result typed: counts one use. */
@@ -650,6 +844,16 @@ export function togglePin(prompt: StoredPrompt): StoredPrompt {
  */
 export function repointPrompt(prompt: StoredPrompt, category: string): StoredPrompt {
   return mintStored({ ...prompt, category });
+}
+
+/**
+ * A non-text change that keeps the result typed: gives the Prompt another id, every other field as it is.
+ * Only the Undo of a Category deletion uses it, to give a Prompt back the id it shared with a Prompt before
+ * it, which the deletion replaced by one of its own, when storage cannot hold the new one
+ * (StorageManager.restoreCategory, My-Prompt-Manager-ejjq).
+ */
+export function withId(prompt: StoredPrompt, id: string): StoredPrompt {
+  return mintStored({ ...prompt, id });
 }
 
 /**

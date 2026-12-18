@@ -370,7 +370,7 @@ export const analyticsWorkflows = {
     // Wait for the new page to open when button is clicked
     const [newPage] = await Promise.all([
       context.waitForEvent('page'),
-      page.getByRole('button', { name: 'View full analytics dashboard' }).click()
+      page.getByRole('button', { name: 'Full Dashboard', exact: true }).click()
     ]);
 
     // Wait for the page to navigate to the analytics URL

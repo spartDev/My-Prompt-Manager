@@ -1,5 +1,5 @@
 /**
- * E2E: the side panel's close button stays free under a one-line Notification as wide as its room
+ * E2E: the side panel's close button stays free under a Notification as wide as its room
  * (My-Prompt-Manager-dclj).
  *
  * My-Prompt-Manager-h1dh moved the Welcome's exit Notification, two lines high, off the close button.
@@ -9,19 +9,24 @@
  * resting there held the Notification's time, and a click there was lost.
  *
  * In a side panel 320, 360 and 400px wide, light and dark, two Notifications too long for their room:
- * - the Library: "Prompt copied", the sub a Prompt title cut with an ellipsis;
+ * - the Library: "Prompt copied", the sub a Prompt title too long for one line;
  * - Categories: "Category deleted", the sub a 49-character name, then Undo.
  * From the frame the pill is put in to the frame it leaves, its entrance included, every pixel of the
  * close button's box is hit tested with elementFromPoint, which reads the page as drawn (the pill's
  * transform, its stacking, the rounded corners): none reaches the pill, and as the pill rests each
- * pixel reaches the button as with no Notification. At rest the pill is one line high and fills its
- * room, from 16px of the left edge to 8px short of the Library's close button (the screen less 68px),
- * its sub cut: 8px or more from the button. Settings and Analytics put the button where Categories
- * does. With "Category deleted" resting, the side panel then goes to the Library, Categories, Analytics
- * and Categories again: a Section arriving from a tab further left slides in from 26px left of where it
- * rests, and its close button came under the pill for the first frames of the slide (Codex on PR #669);
- * in every frame of the four slides, none of its pixels reaches the pill, and from the left it holds
- * still where it rests. The Welcome's exit Notification, two lines high, is hit tested the same way in
+ * pixel reaches the button as with no Notification. At rest the pill fills its room. At 360 and
+ * 400px it floats, one line high, its sub cut, from 16px of the left edge to 8px short of the
+ * Library's close button (the screen less 68px): 8px or more from the button. At 320px it is laid out
+ * whole, its sub on lines of its own under the message, never cut (My-Prompt-Manager-2dqm, read as
+ * drawn in tests/e2e/sidepanel/notification-narrow.spec.ts), in the room the Section makes for it under
+ * its header (My-Prompt-Manager-dmoc): 16px from each edge, below the close button. Settings and
+ * Analytics put the button where Categories does. With "Category deleted" resting, the side panel then
+ * goes to the Library, Categories, Analytics and Categories again: a Section arriving from a tab further
+ * left slides in from 26px left of where it rests, and its close button came under the pill for the
+ * first frames of the slide (Codex on PR #669); in every frame of the four slides, none of its pixels
+ * reaches the pill, and from the left it holds still where it rests. The pill is followed from place to
+ * place: a Section that makes room for it (each one at 320px, Analytics at every width) shows it in its
+ * own room as it arrives, the floating one gone. The Welcome's exit Notification, two lines high, is hit tested the same way in
  * tests/e2e/welcome/welcome-exit.spec.ts.
  * In the popup, which has no close button, the same Notification stays centered, 16px from each edge.
  *
@@ -56,7 +61,7 @@ const LIBRARY_CLOSE_INSET = 60;
 /** The side panel's close button, in the header of every Section */
 const CLOSE = '[data-testid="close-modal"][aria-label="Close side panel"]';
 
-/** Longer than any side panel leaves a one-line pill, so its sub is cut */
+/** Longer than any side panel leaves a one-line pill, so its sub is cut, or wraps under 360px */
 const LONG_TITLE = 'Quarterly business review narrative for the leadership offsite';
 
 /** A Category name of 49 of the 50 characters a name may have */
@@ -127,7 +132,9 @@ type CloseWatchWindow = typeof globalThis & {
 
 /**
  * Starts watching the close button under the Notification `message`, before the action that shows
- * it: from the frame the pill is put in until it leaves, every frame
+ * it: from the frame the pill is put in until it leaves, every frame. The pill is found again where it
+ * goes: a Section that makes room for it under its header shows it there as it arrives, and the
+ * floating one, or the one of the Section before, leaves in the same commit (My-Prompt-Manager-dmoc)
  */
 const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
   page.evaluate(({ watched, selector }) => {
@@ -137,6 +144,8 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
       return { left, top, right, bottom, width, height };
     };
     let pill: HTMLElement | null = null;
+    const current = (): HTMLElement | null =>
+      [...document.querySelectorAll<HTMLElement>('[data-testid="toast"]')].find((found) => (found.textContent ?? '').includes(watched)) ?? null;
     const hits = (): CloseHits | null => {
       const button = document.querySelector(selector);
       if (!button) {
@@ -167,6 +176,9 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
 
     const sample = (): void => {
       if (!pill?.isConnected) {
+        pill = current();
+      }
+      if (!pill) {
         return;
       }
       watch.frames++;
@@ -198,11 +210,16 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
     };
 
     new MutationObserver(() => {
-      if (pill?.isConnected === false && watch.goneAt === undefined) {
-        watch.goneAt = performance.now();
+      if (pill?.isConnected === false) {
+        // Moved to the room of the Section that arrives, or gone
+        pill = current();
+        if (pill === null && watch.goneAt === undefined) {
+          watch.goneAt = performance.now();
+        }
+        return;
       }
-      const found = document.querySelector<HTMLElement>('[data-testid="toast"]');
-      if (pill === null && found && (found.textContent ?? '').includes(watched)) {
+      const found = current();
+      if (pill === null && watch.shownAt === undefined && found) {
         watch.shownAt = performance.now();
         pill = found;
         // The frame it is put in, then every frame until it leaves
@@ -230,16 +247,36 @@ const animationsDone = (page: Page): Promise<void> =>
 /** The pill at rest, with its sub, whose cut shows when its text is wider than its box */
 interface PillAtRest {
   pill: Box;
-  sub: { scrollWidth: number; clientWidth: number };
+  /** The sub's box, its overflow, and the box of its text as drawn, past a box that clips it included */
+  sub: { box: Box; scrollWidth: number; clientWidth: number; text: Box };
 }
 
 const pillAtRest = (page: Page): Promise<PillAtRest> =>
   page.getByTestId('toast').evaluate((pill) => {
     const { left, top, right, bottom, width, height } = pill.getBoundingClientRect();
     const sub = pill.querySelector<HTMLElement>('[data-testid="toast-sub"]');
+    const boxOf = (rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }) => ({
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height
+    });
+    const none = { left: Number.NaN, top: Number.NaN, right: Number.NaN, bottom: Number.NaN, width: Number.NaN, height: Number.NaN };
+    // The text where it is laid out: a box grown to fit an unbroken word holds it, the pill may not
+    const range = document.createRange();
+    if (sub) {
+      range.selectNodeContents(sub);
+    }
     return {
       pill: { left, top, right, bottom, width, height },
-      sub: { scrollWidth: sub?.scrollWidth ?? 0, clientWidth: sub?.clientWidth ?? 0 }
+      sub: {
+        box: sub ? boxOf(sub.getBoundingClientRect()) : none,
+        scrollWidth: sub?.scrollWidth ?? 0,
+        clientWidth: sub?.clientWidth ?? 0,
+        text: sub ? boxOf(range.getBoundingClientRect()) : none
+      }
     };
   });
 
@@ -277,20 +314,47 @@ const expectFreeThroughout = (watch: CloseWatch, rest: CloseHits | null): void =
   expect(watch.lastHits?.onButton, 'pixels reaching the close button as the pill rests, as with no Notification').toBe(rest?.onButton);
 };
 
-/** One line high, as wide as its room: from 16px of the left edge to 8px short of the Library's close button */
+/**
+ * As wide as its room. From 360px it floats, one line high, its sub cut, from 16px of the left edge to
+ * 8px short of the Library's close button. Under 360px it is laid out whole, its sub on lines of its
+ * own, never cut (My-Prompt-Manager-2dqm), in the Section's room under its header, 16px from each edge,
+ * below the close button (My-Prompt-Manager-dmoc)
+ */
 const expectAsWideAsItsRoom = (atRest: PillAtRest, width: number, close: Box): void => {
   const { pill, sub } = atRest;
-  expect(pill.height, 'one line high').toBe(40);
-  expect(sub.scrollWidth, 'the sub, cut: the pill is as wide as its room').toBeGreaterThan(sub.clientWidth);
+  if (width < 360) {
+    expect(pill.height, 'more than one line high: the message, then the sub').toBeGreaterThan(40);
+    expect(sub.scrollWidth, 'the sub, whole in its box').toBeLessThanOrEqual(sub.clientWidth);
+    // Its box and its text inside the pill: a box grown to fit an unbroken word is whole, and past the pill
+    for (const [what, box] of [['its box', sub.box], ['its text', sub.text]] as const) {
+      expect(box.left, `the sub, ${what} inside the pill on the left`).toBeGreaterThanOrEqual(pill.left - 0.5);
+      expect(box.right, `the sub, ${what} inside the pill on the right`).toBeLessThanOrEqual(pill.right + 0.5);
+      expect(box.bottom, `the sub, ${what} inside the pill below`).toBeLessThanOrEqual(pill.bottom + 0.5);
+    }
+  } else {
+    expect(pill.height, 'one line high').toBe(40);
+    expect(sub.scrollWidth, 'the sub, cut: the pill is as wide as its room').toBeGreaterThan(sub.clientWidth);
+  }
   expect(pill.left, 'the pill, 16px from the left edge').toBeCloseTo(NOTIFICATION_EDGE, 0);
-  expect(pill.right, 'the pill, 8px short of the Library\'s close button').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
-  expect(close.left - pill.right, 'room between the pill and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+  if (width < 360) {
+    expect(pill.right, 'the pill, 16px from the right edge, in the Section\'s room').toBeCloseTo(width - NOTIFICATION_EDGE, 0);
+    expect(pill.top, 'the pill, below the close button').toBeGreaterThanOrEqual(close.bottom);
+  } else {
+    expect(pill.right, 'the pill, 8px short of the Library\'s close button').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
+    expect(close.left - pill.right, 'room between the pill and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+  }
 };
 
-test.describe('The side panel\'s close button under a one-line Notification as wide as its room', () => {
+/** Where the right edge of a pill as wide as its room rests: in the Section's room under 360px, floating clear of the close button from there */
+const roomRight = (width: number): number => (width < 360 ? width - NOTIFICATION_EDGE : width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE);
+
+/** How the sub of a pill as wide as its room shows at that width */
+const subAt = (width: number): string => (width < 360 ? 'its sub whole on lines of its own' : 'its sub cut');
+
+test.describe('The side panel\'s close button under a Notification as wide as its room', () => {
   for (const width of SIDE_PANEL_WIDTHS) {
     for (const theme of ['light', 'dark'] as const) {
-      test(`the Library: "Prompt copied", its sub cut, covers no pixel of the close button in any frame, 8px clear of it (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`the Library: "Prompt copied", ${subAt(width)}, covers no pixel of the close button in any frame, 8px clear of it (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts, categories, settings: { theme } });
         await openSidePanel(page, extensionId, width, theme);
 
@@ -316,7 +380,7 @@ test.describe('The side panel\'s close button under a one-line Notification as w
         }
       });
 
-      test(`Categories: "Category deleted" with Undo, its sub cut, covers no pixel of the close button in any frame, where Settings and Analytics have it too (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`Categories: "Category deleted" with Undo, ${subAt(width)}, covers no pixel of the close button in any frame, where Settings and Analytics have it too (sidepanel ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { prompts, categories, settings: { theme } });
         await openSidePanel(page, extensionId, width, theme);
         const categoryManager = new CategoryManagerPage(page);
@@ -435,7 +499,7 @@ test.describe('The side panel\'s close button under a one-line Notification as w
         await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
         await fs.writeFile(path.join(SCREENSHOT_DIR, `crossings-sidepanel-${String(width)}-${theme}.json`), `${JSON.stringify(report, null, 2)}\n`);
 
-        expect(resting.pill.right, 'the pill as wide as its room, resting before the first slide').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
+        expect(resting.pill.right, 'the pill as wide as its room, resting before the first slide').toBeCloseTo(roomRight(width), 0);
         for (const crossing of crossings) {
           expect(crossing.slidingFrames, `frames of the slide into ${crossing.tab} (${crossing.arrives}) sampled with the Notification`).toBeGreaterThan(0);
         }

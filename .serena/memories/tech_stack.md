@@ -15,7 +15,6 @@ Versions are not listed here: read them from `package.json` (dependencies and de
 - **@types/chrome** (Chrome API TypeScript definitions)
 
 ## Security & Utilities
-- **DOMPurify** (cleans the text fields of custom site configurations in `src/utils/configurationSecurity.ts`; never Prompt text, which is Verbatim per `CODING_STANDARDS.md`)
 - **uuid** (Unique ID generation)
 - **lz-string** (Data compression)
 
@@ -24,12 +23,13 @@ Versions are not listed here: read them from `package.json` (dependencies and de
 - **Husky** (Git hooks)
 - **@testing-library/react** (Component testing)
 - **happy-dom** (the default DOM testing environment, set in `vitest.config.ts`) and **jsdom** (for the tests that ask for it)
+- **fast-check** (property-based tests: `src/services/__tests__/*.property.test.ts`, generators in `src/test/arbitraries.ts`; `docs/TESTING.md`, Property-based tests)
 
 ## Architecture Patterns
 - **Strategy Pattern**: Platform-specific implementations
 - **Factory Pattern**: UI element creation
 - **Observer Pattern**: Event management and DOM mutations
-- **Singleton Pattern**: `StorageManager` and `PromptManager`, which the content script never loads
+- **Singleton Pattern**: `StorageManager`, `PromptManager` and `UsageTracker`, which the content script never loads; the content script's own three singletons are in `.serena/memories/code_style_conventions.md` (Content Script Patterns)
 - **Module Pattern**: TypeScript module organization
 
 ## Build System

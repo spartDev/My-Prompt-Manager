@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildCategory } from '../../test/builders/buildCategory';
 import { buildPrompt } from '../../test/builders/buildPrompt';
-import { LOOKALIKE_CATEGORY_NAMES } from '../../test/helpers/category-names';
+import { NEAR_MISS_CATEGORY_NAMES } from '../../test/helpers/category-names';
 import type { LibraryFilter, Prompt } from '../../types';
 import {
   ALL_PROMPTS,
@@ -222,12 +222,12 @@ describe('applyLibraryFilter', () => {
       .toEqual(['Delta', 'Alpha', 'Charlie']);
   });
 
-  it('each of the lookalike Category names lists only its own Prompt, by exact name', () => {
-    const lookalikes = LOOKALIKE_CATEGORY_NAMES.map((name, i) => buildCategory({ id: `cat-${String(i)}`, name }));
-    const lookalikePrompts = LOOKALIKE_CATEGORY_NAMES.map((name, i) => buildPrompt({ id: `p-${String(i)}`, title: `Prompt ${String(i)}`, category: name }));
+  it('each of the near-miss Category names lists only its own Prompt, by exact name', () => {
+    const nearMisses = NEAR_MISS_CATEGORY_NAMES.map((name, i) => buildCategory({ id: `cat-${String(i)}`, name }));
+    const nearMissPrompts = NEAR_MISS_CATEGORY_NAMES.map((name, i) => buildPrompt({ id: `p-${String(i)}`, title: `Prompt ${String(i)}`, category: name }));
 
-    expect(lookalikes.map(c => titles(applyLibraryFilter(lookalikePrompts, { kind: 'category', categoryId: c.id }, lookalikes, 'title'))))
-      .toEqual(LOOKALIKE_CATEGORY_NAMES.map((_, i) => [`Prompt ${String(i)}`]));
+    expect(nearMisses.map(c => titles(applyLibraryFilter(nearMissPrompts, { kind: 'category', categoryId: c.id }, nearMisses, 'title'))))
+      .toEqual(NEAR_MISS_CATEGORY_NAMES.map((_, i) => [`Prompt ${String(i)}`]));
   });
 
   it('a Category follows its current name, so a renamed Category keeps its Prompts', () => {

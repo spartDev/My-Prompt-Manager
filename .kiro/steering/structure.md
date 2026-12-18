@@ -57,7 +57,7 @@ src/
 ### When to Use Service Layer
 - **Trigger**: Need data operations, business logic, or Chrome API interactions
 - **Location**: `src/services/[serviceName].ts`
-- **Action**: Create service class, use singleton pattern for stateful services
+- **Action**: Write a module of functions, not a class. When the service owns a `chrome.storage` key, guard each read-then-write with a module-level `AsyncMutex` (`src/utils/asyncMutex.ts`) given a `scope`, so the popup, the side panel and the service worker share its lock, as `src/services/siteSettings.ts`, `src/services/iconPlacementRepairs.ts`, `src/whatsNew/storage.ts` and `src/welcome/storage.ts` do, and, for a `chrome.storage.local` key, give that lock its place in the order Clear All Data takes them (`docs/SERVICES_AND_HOOKS.md`, "StorageManager: locks"). `StorageManager`, `PromptManager` and `UsageTracker` are older singletons, not the pattern to copy
 
 ### When to Use Custom Hooks
 - **Trigger**: Need reusable stateful logic for React components

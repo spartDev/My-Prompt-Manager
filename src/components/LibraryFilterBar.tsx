@@ -1,9 +1,10 @@
 import type { FC } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-import { DEFAULT_CATEGORY_COLOR } from '../constants/colors';
+import { categoryColorOf } from '../constants/colors';
 import { useRadioGroup } from '../hooks/useRadioGroup';
 import { ALL_PROMPTS } from '../services/libraryFilter';
+import { CHOSEN_FORCED_COLORS_MARK, categoryColorForcedColors } from '../theme/forcedColors';
 import type { Category, LibraryFilter } from '../types';
 import { keyboardOnAnElement } from '../utils/keyboard';
 
@@ -17,6 +18,11 @@ export interface LibraryFilterBarProps {
   /** Move focus to the active pill (arriving from Review in Analytics), then call onFocusActiveDone */
   focusActive?: boolean;
   onFocusActiveDone?: () => void;
+  /**
+   * The id of the list the filter filters, the cards: when a change takes away the card whose control has
+   * the keyboard, the active pill takes it, as when a pill of the row leaves with it
+   */
+  listId?: string;
 }
 
 interface FilterOption {
@@ -35,6 +41,14 @@ const FIXED_OPTIONS: FilterOption[] = [
 
 /** Room kept beside a pill scrolled into view, so the edge fade does not cover it */
 const FADE_WIDTH = 32;
+
+/**
+ * The active pill's mark in forced colors (My-Prompt-Manager-cyuo), which force its fill and border as
+ * the others': the active Section tab's bar in Highlight under its label, in from each side by the pill's
+ * padding (px-3), so it runs under its icon or dot and its label. Without it only the font weight
+ * tells it apart there
+ */
+const ACTIVE_PILL_FORCED_COLORS_MARK = `${CHOSEN_FORCED_COLORS_MARK} forced-colors:after:inset-x-3`;
 
 const filterKey = (filter: LibraryFilter): string =>
   filter.kind === 'category' ? `category:${filter.categoryId}` : filter.kind;
@@ -56,7 +70,8 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
   activeFilter,
   onChange,
   focusActive = false,
-  onFocusActiveDone
+  onFocusActiveDone,
+  listId
 }) => {
   const rowRef = useRef<HTMLDivElement>(null);
   const rowId = useId();
@@ -71,7 +86,8 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
       key: `category:${category.id}`,
       label: category.name,
       filter: { kind: 'category', categoryId: category.id } as const,
-      color: category.color || DEFAULT_CATEGORY_COLOR
+      // Grey for a Category with no color (My-Prompt-Manager-pvb5)
+      color: categoryColorOf(category.color)
     }))
   ];
   const activeKey = filterKey(activeFilter);
@@ -120,15 +136,22 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
   });
 
   // A pill or the x with the keyboard can leave with a change of the filter: the x with the review
-  // filter it clears, a Category's pill with its last Prompt (a write that lands while the pill has the
-  // keyboard, as the editor's way back gives it to the active pill while the deletion is written). The
-  // active pill then takes the keyboard, All once the filter is back on it, in the commit that removes
-  // the one that had it, so it is never on the document (My-Prompt-Manager-xhtx). Whether the keyboard
-  // is in the row is read while rendering, before the commit removes anything, through the row's id
-  // as a ref is not read while rendering; with the keyboard elsewhere, or on no element, nothing moves
-  const keyboardInRow = document.getElementById(rowId)?.contains(document.activeElement) ?? false;
+  // filter it clears, a Category's pill once a read that lands while the pill has the keyboard leaves its
+  // Category with no Prompt, as the Undo of a deleted Category's, which takes its Prompts back out of the
+  // Default Category (My-Prompt-Manager-y1k1). The active pill then takes the keyboard, All once the
+  // filter is back on it, in the commit that removes the one that had it, so it is never on the document
+  // (My-Prompt-Manager-xhtx). So does a card's control with the keyboard that leaves the list the filter
+  // filters (listId) with its card: a read that lands takes the card out of the active filter, as the Undo
+  // of a deleted Category's, the Library on Uncategorized, after the editor's way back gave the card's Edit
+  // the keyboard (My-Prompt-Manager-21d9); the active pill is where that way back goes when the card has
+  // already left (My-Prompt-Manager-dfai). Whether the keyboard is in the row or the list is read while
+  // rendering, before the commit removes anything, through their ids as a ref is not read while rendering;
+  // with the keyboard elsewhere, or on no element, nothing moves
+  const keyboardInRowOrList = [rowId, listId].some(
+    id => id !== undefined && (document.getElementById(id)?.contains(document.activeElement) ?? false)
+  );
   useLayoutEffect(() => {
-    if (keyboardInRow && !keyboardOnAnElement() && activeIndex >= 0) {
+    if (keyboardInRowOrList && !keyboardOnAnElement() && activeIndex >= 0) {
       pills.current[activeIndex]?.focus();
     }
   });
@@ -142,6 +165,21 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
       onFocusActiveDone?.();
     }
   }, [focusActive, activeIndex, pills, onFocusActiveDone]);
+  // The keyboard on the active pill follows the active filter when it changes with no press of the user's,
+  // as a press or an arrow moves the keyboard to the pill it picks first. The last Prompt of the active
+  // Category deleted from the editor takes the Category's pill away in the commit that closes the editor,
+  // where the way back gives All the keyboard; a refused write brings the Prompt back with its
+  // Notification, and the pill, back and active, takes the keyboard back from All (My-Prompt-Manager-dfai,
+  // My-Prompt-Manager-y1k1). In the commit that changes the filter
+  const activePillRef = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const before = activePillRef.current;
+    const active = pills.current[activeIndex] ?? null;
+    activePillRef.current = active;
+    if (before !== null && before !== active && before === document.activeElement) {
+      active?.focus();
+    }
+  });
 
   // Keep the active pill fully visible, clear of the edge fades
   useEffect(() => {
@@ -183,7 +221,7 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
               data-testid={`library-filter-${option.key}`}
               className={`shrink-0 h-8 px-3 inline-flex items-center gap-1.5 rounded-full border text-sm whitespace-nowrap transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 isActive
-                  ? 'bg-accent-selected border-accent text-accent-strong font-semibold'
+                  ? `bg-accent-selected border-accent text-accent-strong font-semibold ${ACTIVE_PILL_FORCED_COLORS_MARK}`
                   : 'bg-card border-default text-secondary font-medium hover:bg-muted'
               }`}
             >
@@ -191,7 +229,7 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
               {option.color && (
                 <span
                   data-testid="category-dot"
-                  className="w-2 h-2 rounded-full shrink-0"
+                  className={`w-2 h-2 rounded-full shrink-0 ${categoryColorForcedColors(option.color)}`}
                   style={{ backgroundColor: option.color }}
                   aria-hidden="true"
                 />

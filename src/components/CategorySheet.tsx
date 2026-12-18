@@ -2,10 +2,11 @@ import type { FC, MouseEvent } from 'react';
 import { useActionState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
-import { findPresetColor, PRESET_COLORS, swatchTextColor } from '../constants/colors';
+import { categoryColorOf, findPresetColor, NO_CATEGORY_COLOR_TEXT, PRESET_COLORS, swatchTextColor } from '../constants/colors';
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
+import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../theme/forcedColors';
 import { cn, formatCount, toError } from '../utils';
 
 export interface CategorySheetProps {
@@ -22,7 +23,8 @@ export interface CategorySheetProps {
    */
   deleting?: boolean;
   name: string;
-  color: string;
+  /** The draft color; none for a Category with no color, drawn grey with no preset chosen (My-Prompt-Manager-pvb5) */
+  color: string | undefined;
   /** Edit mode: how many Prompts are in the Category */
   promptCount?: number;
   onNameChange: (name: string) => void;
@@ -40,6 +42,8 @@ export interface CategorySheetProps {
    * save or deletion runs, nor while the hold of its failure lasts
    */
   onClose: () => void;
+  /** The id of its dialog: CategoryManager reads through it, while rendering, whether the sheet has the keyboard */
+  id?: string;
 }
 
 /** A refusal, shown under the name until the name changes */
@@ -87,7 +91,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
   onColorChange,
   onSubmit,
   onDelete,
-  onClose
+  onClose,
+  id
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -99,8 +104,9 @@ const CategorySheet: FC<CategorySheetProps> = ({
     ? (promptCount > 0 ? `Used by ${formatCount(promptCount, 'prompt', 'prompts')}` : 'Not used yet')
     : 'Add prompts to it from the editor.';
   const blank = name.trim() === '';
-  // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen
-  const selectedPreset = findPresetColor(color)?.value;
+  // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen; so is no color
+  const selectedPreset = color === undefined ? undefined : findPresetColor(color)?.value;
+  const previewColor = categoryColorOf(color);
 
   // Create/Save and Delete keep the keyboard while their write runs: the Loading State of
   // docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the start (useBusyButton)
@@ -155,7 +161,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
   // A create, save or deletion runs: it holds the draft, so the sheet is frozen until it ends
   const busy = submitting || deletionBusy;
 
-  // While one runs, closing would look like cancelling it: the sheet waits for it to end
+  // While one runs, closing would look like cancelling it: the sheet waits for it to end, and Cancel,
+  // Close and the backdrop say so, waiting with the busy button (Loading State, My-Prompt-Manager-shn5)
   const dismiss = () => {
     if (!busy) {
       onClose();
@@ -184,13 +191,14 @@ const CategorySheet: FC<CategorySheetProps> = ({
       <div
         aria-hidden="true"
         data-testid="category-sheet-backdrop"
-        className={cn('absolute inset-0 bg-backdrop', open ? 'animate-backdrop-in' : 'animate-backdrop-out')}
+        className={cn('absolute inset-0 bg-backdrop', open ? 'animate-backdrop-in' : 'animate-backdrop-out', busy && 'cursor-wait')}
         onClick={dismiss}
       />
       <div
         // useModalFocus pauses a dialog still in the document (beneath a confirmation). Leaving, the sheet
         // stays in it for its exit, yet is closed: without the ref, the focus goes back to the opener at once
         ref={open ? panelRef : undefined}
+        id={id}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -207,8 +215,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
           <span
             aria-hidden="true"
             data-testid="category-sheet-preview"
-            className="grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300"
-            style={{ backgroundColor: color, color: swatchTextColor(color) }}
+            className={cn('grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300', categoryColorForcedColors(previewColor))}
+            style={{ backgroundColor: previewColor, color: color ? swatchTextColor(color) : NO_CATEGORY_COLOR_TEXT }}
           >
             {initialOf(name)}
           </span>
@@ -221,7 +229,11 @@ const CategorySheet: FC<CategorySheetProps> = ({
             onClick={dismiss}
             aria-label="Close"
             title="Close (Esc)"
-            className="grid size-[34px] flex-none place-items-center rounded-full border border-default bg-card text-secondary hover:bg-muted transition-colors focus-interactive active:scale-90"
+            aria-disabled={busy ? true : undefined}
+            className={cn(
+              'grid size-[34px] flex-none place-items-center rounded-full border border-default bg-card text-secondary transition-colors focus-interactive',
+              busy ? 'cursor-wait' : 'hover:bg-muted active:scale-90'
+            )}
           >
             {CloseIcon}
           </button>
@@ -270,20 +282,26 @@ const CategorySheet: FC<CategorySheetProps> = ({
                       onColorChange(preset.value);
                     }
                   }}
-                  className="swatch-spring size-8 rounded-full cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[5px] focus-visible:outline-accent"
+                  // In forced colors a swatch keeps its color and draws its edge (CATEGORY_COLOR_FORCED_COLORS); its
+                  // focus ring and its chosen ring, which it would keep in the app's colors, take system colors of
+                  // their own: Highlight, and CanvasText past a gap in Canvas (My-Prompt-Manager-6iww)
+                  className={cn(
+                    'swatch-spring size-8 rounded-full cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[5px] focus-visible:outline-accent forced-colors:focus-visible:outline-[Highlight] forced-colors:[--swatch-gap:Canvas] forced-colors:[--swatch-ring:CanvasText]',
+                    CATEGORY_COLOR_FORCED_COLORS
+                  )}
                   style={{
                     backgroundColor: preset.value,
                     transform: selected ? 'scale(1.12)' : 'none',
-                    boxShadow: selected ? `0 0 0 2px var(--background-color-card), 0 0 0 4px ${preset.value}` : 'none'
+                    boxShadow: selected ? `0 0 0 2px var(--swatch-gap, var(--background-color-card)), 0 0 0 4px var(--swatch-ring, ${preset.value})` : 'none'
                   }}
                 />
               );
             })}
           </div>
 
-          {/* Busy, Delete and Create/Save keep the keyboard at full strength, the busy cursor and no hover
-              or press change (Loading State); the one pressed shows the spinner and its busy name. At 320 px
-              the row stays within the sheet's content box: Cancel is pushed right by its margin, not a
+          {/* Busy, Delete, Cancel and Create/Save keep the keyboard at full strength, the busy cursor and no
+              hover or press change (Loading State); the one pressed shows the spinner and its busy name. At
+              320 px the row stays within the sheet's content box: Cancel is pushed right by its margin, not a
               spacer and its gap, and the busy button gives 4px a side of its padding to the spinner */}
           <div className="flex items-center gap-2">
             {isEdit && onDelete && (
@@ -303,7 +321,11 @@ const CategorySheet: FC<CategorySheetProps> = ({
             <button
               type="button"
               onClick={dismiss}
-              className="ms-auto h-11 px-[18px] rounded-full border border-strong bg-card text-sm font-bold text-secondary hover:bg-muted transition-colors focus-secondary"
+              aria-disabled={busy ? true : undefined}
+              className={cn(
+                'ms-auto h-11 px-[18px] rounded-full border border-strong bg-card text-sm font-bold text-secondary transition-colors focus-secondary',
+                busy ? 'cursor-wait' : 'hover:bg-muted'
+              )}
             >
               Cancel
             </button>

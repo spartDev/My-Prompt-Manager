@@ -1,11 +1,13 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { buildPrompt } from '../../test/builders';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
+import { MOTION } from '../../theme/motion';
 import type { AppError, Category } from '../../types';
 import CategoryManager from '../CategoryManager';
 import { STARTER_CATEGORIES } from '../emptyStates/CategoriesEmpty';
@@ -32,8 +34,16 @@ const renderManager = (overrides: Partial<Props> = {}) => {
   return { props, user: userEvent.setup(), ...utils };
 };
 
+/**
+ * Waits, on real timers, for the Category sheet to unmount, MOTION.categorySheetOut (280 ms) after it
+ * closes. sheetGone waited 272 to 287 ms at loads of 14 to 16 on 10 cores. With Testing Library's default
+ * of 1 s, a worker paused past both deadlines has the exit and the wait's timeout fire in the same pass,
+ * before the render that takes the sheet away: a 1.2 s pause failed 18 of the file's 47 tests
+ * (My-Prompt-Manager-j3zt and -vreh). 3 s, as waitForSheetToLeave in App.whatsNew.test.tsx, still fails
+ * a sheet that never leaves before Vitest's 5 s for the test.
+ */
 const sheetGone = async () => {
-  await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+  await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); }, { timeout: 3000 });
 };
 
 describe('CategoryManager', () => {
@@ -329,17 +339,63 @@ describe('CategoryManager', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    // Under load the old test failed two ways (My-Prompt-Manager-vreh). Reported: its rerender came while the
+    // render that ends Create's action, a transition, had yielded part-way; act finished that render first,
+    // the sheet read its useActionState state, a promise, which act counts as a suspension even resolved, and
+    // the act, not awaited, dropped its work, the rerender with it: no row. Then: a worker held 270 ms or
+    // more after Create let the sheet's exit end first, and the row popped at once. The exit now runs on
+    // the test's clock, and the rerender comes before that render can start. The test prints no React
+    // warning: React prints the act-scope one once per file, and spent here, it would be missing from the
+    // failure of a later test whose act drops its work
     it('pops the new Category in once the sheet has gone', async () => {
+      const consoleError = vi.spyOn(console, 'error');
+      onTestFinished(() => { consoleError.mockRestore(); });
       const { user, props, rerender } = renderManager();
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
-      await user.keyboard('Research{Enter}');
-      rerender(<CategoryManager {...props} categories={[...baseCategories, { id: 'new', name: 'Research', color: '#0369A1' }]} />);
+      await user.keyboard('Research');
+      vi.useFakeTimers();
+      try {
+        // Create takes the keyboard first, as a user's click gives it. Left in the name, the keyboard would
+        // go back to Add category as the rerender's act runs the closing sheet's effects, and user-event, on
+        // the name's blur, would send its change in an act of its own. Begun while the rerender's act
+        // flushes, that act cannot flush, warns that a component suspended, and empties React's act queue.
+        // Sync acts, as in CategorySheet.test.tsx: an awaited one around Create does not settle
+        const create = screen.getByRole('button', { name: 'Create' });
+        act(() => { create.focus(); });
+        act(() => { create.click(); });
+        const sheet = screen.getByRole('dialog');
+        // Interval 0, for two reasons. Under fake timers, vi.waitFor moves the clock by its interval at each
+        // check: with 10 ms, the sheet had left before the check at 279 ms below. And a check at once finds
+        // the exit right after the commit that draws it, before React's next task, the render that ends
+        // Create's action: the rerender below commits before that render can start and yield. The sheet
+        // closes and Create's action settles during this wait, outside act, as they do in the extension:
+        // act warnings are off meanwhile, as Testing Library's own waits turn them off
+        const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+        const wasActEnvironment = actEnvironment.IS_REACT_ACT_ENVIRONMENT;
+        actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+        try {
+          await vi.waitFor(() => { expect(sheet).toHaveClass('animate-category-sheet-out'); }, { interval: 0 });
+        } finally {
+          actEnvironment.IS_REACT_ACT_ENVIRONMENT = wasActEnvironment;
+        }
+        // As in App, the Category arrives while the sheet plays its exit
+        rerender(<CategoryManager {...props} categories={[...baseCategories, { id: 'new', name: 'Research', color: '#0369A1' }]} />);
 
-      const row = () => screen.getAllByTestId('category-row').find(r => r.dataset.categoryName === 'Research');
-      expect(row()).toHaveClass('opacity-0');
-      await sheetGone();
-      expect(row()).toHaveClass('animate-category-pop');
+        const row = () => screen.getAllByTestId('category-row').find(r => r.dataset.categoryName === 'Research');
+        expect(row()).toHaveClass('opacity-0');
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut - 1); });
+        expect(sheet).toBeInTheDocument();
+        expect(row()).toHaveClass('opacity-0');
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(sheet).not.toBeInTheDocument();
+        expect(row()).toHaveClass('animate-category-pop');
+      } finally {
+        vi.useRealTimers();
+      }
+      // React prints the act-scope warning two microtasks after the act: a task later, it would be out
+      await new Promise(resolve => { setTimeout(resolve, 0); });
+      expect(consoleError).not.toHaveBeenCalled();
     });
 
     it('settles the new Category once its pop has ended', async () => {
@@ -347,6 +403,14 @@ describe('CategoryManager', () => {
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
       await user.keyboard('Research{Enter}');
+      // The Category arrives once React has drawn the end of Create's action, Create no longer "Creating...".
+      // Rerendered while that render is under way, act stops at the sheet's useActionState state, a promise:
+      // already resolved, but act counts the read of any promise in a render as a suspension, and drops the
+      // rerender with the rest of its work: the leaving sheet stays (My-Prompt-Manager-vreh). The wait took
+      // 6 to 8 ms at loads of 44 to 49 on 10 cores, 15 to 21 ms with that render made to yield once. React
+      // draws that end in slices: a process stopped for a second inside one wakes with the wait's 1 s due,
+      // and Node runs the wait's timer before React's next slice. 3 s, as sheetGone
+      await waitFor(() => { expect(screen.queryByRole('button', { name: 'Creating...', hidden: true })).not.toBeInTheDocument(); }, { timeout: 3000 });
       rerender(<CategoryManager {...props} categories={[...baseCategories, { id: 'new', name: 'Research', color: '#0369A1' }]} />);
       await sheetGone();
 
@@ -406,6 +470,68 @@ describe('CategoryManager', () => {
 
       await sheetGone();
       expect(props.onUpdateCategory).not.toHaveBeenCalled();
+    });
+
+    // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, and no color until a swatch is picked
+    describe('a Category with no color', () => {
+      const plain: Category = { id: 'plain', name: 'Plain' };
+      const swatchOf = (name: string): HTMLElement | null =>
+        screen.getByRole('button', { name: `Edit category ${name}` }).querySelector<HTMLElement>('[style*="background-color"]');
+
+      it('shows a grey swatch in its row, the tertiary text token, and keeps a grey border while its sheet is open', async () => {
+        const { user } = renderManager({ categories: [...baseCategories, plain] });
+
+        expect(swatchOf('Plain')?.style.backgroundColor).toBe('var(--text-color-tertiary)');
+        expect(swatchOf('Email')?.style.backgroundColor).toBe('#DB2777');
+        // In forced colors the grey, a token, is forced to an empty square; a Category's own color is kept
+        expect(swatchOf('Plain')).not.toHaveClass('forced-color-adjust-none');
+        expect(swatchOf('Plain')).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+        expect(swatchOf('Email')).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        expect(screen.getByRole('button', { name: 'Edit category Plain' }).style.boxShadow).toBe('inset 0 0 0 2px var(--text-color-tertiary)');
+      });
+
+      it('opens its sheet with no preset chosen and a grey preview', async () => {
+        const { user } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+
+        const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+        expect(within(sheet).queryAllByRole('button', { pressed: true })).toEqual([]);
+        expect(within(sheet).getByTestId('category-sheet-preview').style.backgroundColor).toBe('var(--text-color-tertiary)');
+      });
+
+      it('saves a new name with no color when no swatch is picked', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        await user.keyboard(' 2{Enter}');
+
+        await waitFor(() => { expect(props.onUpdateCategory).toHaveBeenCalledWith('plain', { name: 'Plain 2' }); });
+      });
+
+      it('saves nothing when nothing changed', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        await user.keyboard('{Enter}');
+
+        await sheetGone();
+        expect(props.onUpdateCategory).not.toHaveBeenCalled();
+      });
+
+      it('saves the swatch picked, Ocean Blue included', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+        await user.click(within(sheet).getByRole('button', { name: 'Ocean Blue' }));
+        expect(within(sheet).getByRole('button', { name: 'Ocean Blue' })).toHaveAttribute('aria-pressed', 'true');
+        await user.click(within(sheet).getByRole('button', { name: 'Save' }));
+
+        expect(props.onUpdateCategory).toHaveBeenCalledWith('plain', { color: '#2563EB' });
+      });
     });
 
     it('keeps a custom color: no swatch is chosen and Save does not change it', async () => {
@@ -546,6 +672,158 @@ describe('CategoryManager', () => {
     });
   });
 
+  // My-Prompt-Manager-zqfe: App asks it as Undo leaves with its Notification, the keyboard on the document
+  describe('the keyboard of an Undo, while the Category comes back (restoringId)', () => {
+    const withoutIdeas = [baseCategories[0], baseCategories[2]];
+
+    it('the list of Categories takes it as it is asked; the Category back, its row takes it and the landing is done', () => {
+      const onRestoreLanded = vi.fn();
+      const { rerender, props } = renderManager({ categories: withoutIdeas, restoringId: 'ideas', onRestoreLanded });
+
+      expect(screen.getByRole('region', { name: 'Your Categories' })).toHaveFocus();
+      expect(onRestoreLanded).not.toHaveBeenCalled();
+
+      rerender(<CategoryManager {...props} categories={[...baseCategories]} />);
+
+      expect(screen.getByRole('button', { name: 'Edit category Ideas' })).toHaveFocus();
+      expect(onRestoreLanded).toHaveBeenCalledTimes(1);
+    });
+
+    it('with the keyboard on an element as it is asked, nothing moves, then or as the Category comes back', () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        elsewhere.focus();
+        const onRestoreLanded = vi.fn();
+        const { rerender, props } = renderManager({ categories: withoutIdeas, restoringId: 'ideas', onRestoreLanded });
+
+        expect(elsewhere).toHaveFocus();
+
+        rerender(<CategoryManager {...props} categories={[...baseCategories]} />);
+
+        expect(elsewhere).toHaveFocus();
+        expect(onRestoreLanded).toHaveBeenCalledTimes(1);
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it('the first Category of the user\'s back behind a Category sheet opened meanwhile: the sheet closed, "Add category" has the keyboard', async () => {
+      const onRestoreLanded = vi.fn();
+      const { user, rerender, props } = renderManager({ categories: [baseCategories[0]], restoringId: 'ideas', onRestoreLanded });
+      expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => { expect(dialog).toContainElement(document.activeElement as HTMLElement); });
+
+      // The Category back behind the sheet: its row is out of reach, the keyboard stays in the sheet
+      rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} />);
+      expect(onRestoreLanded).toHaveBeenCalledTimes(1);
+      // App's landing done
+      rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} restoringId={null} />);
+      expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+      await user.keyboard('{Escape}');
+      await sheetGone();
+
+      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    });
+
+    it('the first Category of the user\'s back with the keyboard moved out of the empty Categories meanwhile: it stays there, "Add category" does not take it', async () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        const { rerender, props } = renderManager({ categories: [baseCategories[0]], restoringId: 'ideas' });
+        expect(screen.getByRole('button', { name: 'Create a category' })).toHaveFocus();
+        act(() => { elsewhere.focus(); });
+
+        rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} />);
+        rerender(<CategoryManager {...props} categories={[baseCategories[0], baseCategories[1]]} restoringId={null} />);
+
+        expect(elsewhere).toHaveFocus();
+      } finally {
+        elsewhere.remove();
+      }
+    });
+  });
+
+  // My-Prompt-Manager-4qxy: the first Category of the user replaces the empty Categories with the list.
+  // "Add category" takes the keyboard from the control that leaves with them, "Create a category" or a
+  // starter, or from the sheet "Create a category" opened, whose way back then finds nothing; from nowhere else
+  describe('the keyboard as the first Category of the user replaces the empty Categories', () => {
+    const onlyDefault = [baseCategories[0]];
+    const withIdeas = [baseCategories[0], baseCategories[1]];
+
+    it('a starter pressed with the keyboard: its Category shown, "Add category" has the keyboard', async () => {
+      const { user, rerender, props } = renderManager({ categories: onlyDefault });
+      act(() => { screen.getByRole('button', { name: 'Create category Work' }).focus(); });
+      await user.keyboard('{Enter}');
+      expect(props.onCreateCategory).toHaveBeenCalledWith({ name: 'Work', color: '#2563EB' }, expect.anything());
+
+      rerender(<CategoryManager {...props} categories={[...onlyDefault, { id: 'work', name: 'Work', color: '#2563EB' }]} />);
+
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus(); });
+    });
+
+    it('"Create a category", then Create in its sheet, the Category shown before the sheet closes: the sheet closed, "Add category" has the keyboard', async () => {
+      let created: (category: Category) => void = () => undefined;
+      const onCreateCategory = vi.fn(() => new Promise<Category>((resolve) => { created = resolve; }));
+      const { user, rerender, props } = renderManager({ categories: onlyDefault, onCreateCategory });
+      await user.click(screen.getByRole('button', { name: 'Create a category' }));
+      const sheet = screen.getByRole('dialog', { name: 'New category' });
+      await user.type(within(sheet).getByRole('textbox', { name: 'Category name' }), 'Ideas');
+      await user.click(within(sheet).getByRole('button', { name: 'Create' }));
+
+      // Stored: the parent shows it while the sheet waits for the creation to resolve, the keyboard in the sheet
+      rerender(<CategoryManager {...props} categories={withIdeas} />);
+      expect(sheet).toContainElement(document.activeElement as HTMLElement);
+      // The exit runs on the test's clock, as in the vreh tests below: on the machine's, a worker held 280 ms
+      // would let the sheet leave before the check that it is still there. setTimeout alone is faked, as the
+      // awaited act settles Create's promise, which a fake queueMicrotask would hold
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await act(async () => { created(baseCategories[1]); });
+        // Closed, the sheet plays its exit: "Add category" has the keyboard already, not the leaving sheet's
+        // Create, inert, which Chrome would leave for the document at its next frame (read through the sheet's id)
+        expect(sheet).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut); });
+        expect(sheet).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    });
+
+    it('the keyboard on a control outside the empty Categories as Categories are read (the Categories tab, after a Backup restored from Settings): it stays there', () => {
+      const tab = document.createElement('button');
+      document.body.append(tab);
+      try {
+        const { rerender, props } = renderManager({ categories: onlyDefault });
+        act(() => { tab.focus(); });
+
+        // The passive effects of that commit run within it
+        rerender(<CategoryManager {...props} categories={withIdeas} />);
+
+        expect(screen.getAllByTestId('category-row')).toHaveLength(2);
+        expect(tab).toHaveFocus();
+      } finally {
+        tab.remove();
+      }
+    });
+
+    it('the keyboard on no element as Categories are read: nothing left with it, so nothing moves', () => {
+      const { rerender, props } = renderManager({ categories: onlyDefault });
+      expect(document.activeElement).toBe(document.body);
+
+      rerender(<CategoryManager {...props} categories={withIdeas} />);
+
+      expect(screen.getAllByTestId('category-row')).toHaveLength(2);
+      expect(document.activeElement).toBe(document.body);
+    });
+  });
+
   describe('closing', () => {
     it.each([
       ['Escape', async (user: ReturnType<typeof userEvent.setup>) => { await user.keyboard('{Escape}'); }],
@@ -564,30 +842,70 @@ describe('CategoryManager', () => {
       expect(screen.getByRole('button', { name: 'Edit category Ideas' })).toHaveFocus();
     });
 
+    // The exit runs on the test's clock (My-Prompt-Manager-vreh): on the machine's, a worker held 280 ms
+    // after Escape let the sheet leave before the test looked at it. Escape is a fireEvent, in act: the
+    // exit starts in the commit of the key press
     it('plays the exit before leaving the page, without taking input', async () => {
       const { user } = renderManager();
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
-      expect(screen.getByRole('dialog')).toHaveClass('animate-category-sheet-in');
-      await user.keyboard('{Escape}');
+      const sheet = screen.getByRole('dialog');
+      expect(sheet).toHaveClass('animate-category-sheet-in');
+      vi.useFakeTimers();
+      try {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 
-      const leaving = screen.getByRole('dialog', { hidden: true });
-      expect(leaving).toHaveClass('animate-category-sheet-out');
-      expect(screen.getByTestId('category-sheet-backdrop')).toHaveClass('animate-backdrop-out');
-      await sheetGone();
+        expect(screen.getByRole('dialog', { hidden: true })).toBe(sheet);
+        expect(sheet).toHaveClass('animate-category-sheet-out');
+        expect(screen.getByTestId('category-sheet-backdrop')).toHaveClass('animate-backdrop-out');
+        // Without taking input: inert, the leaving sheet and its backdrop are out of reach
+        expect(sheet.closest('[inert]')).not.toBeNull();
+        expect(screen.getByTestId('category-sheet-backdrop').closest('[inert]')).not.toBeNull();
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut - 1); });
+        expect(sheet).toBeInTheDocument();
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(sheet).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
+    // Reopened during the exit for certain (My-Prompt-Manager-vreh): on the machine's clock, a worker held
+    // 280 ms after Escape let the exit end first, and the reopening was a plain one
     it('opens again as one fresh sheet when reopened during its exit', async () => {
       const { user } = renderManager();
 
       await user.click(screen.getByRole('button', { name: 'Add category' }));
-      await user.keyboard('Draft{Escape}');
-      await user.click(screen.getByRole('button', { name: 'Add category' }));
+      await user.keyboard('Draft');
+      vi.useFakeTimers();
+      try {
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+        expect(screen.getByRole('dialog', { hidden: true })).toHaveClass('animate-category-sheet-out');
+        fireEvent.click(screen.getByRole('button', { name: 'Add category' }));
 
-      // Past the exit: the closing that was cancelled does not take the new sheet away
-      await new Promise(resolve => { setTimeout(resolve, 400); });
-      expect(screen.getAllByRole('dialog')).toHaveLength(1);
-      expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveValue('');
+        // Past the exit: the closing that was cancelled does not take the new sheet away
+        act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut); });
+        expect(screen.getAllByRole('dialog')).toHaveLength(1);
+        expect(screen.getByRole('dialog')).toHaveClass('animate-category-sheet-in');
+        expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveValue('');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // App puts its tab bar out of reach while the sheet is open (onSheetOpenChange), and hears it open and
+    // close in the update that does it (My-Prompt-Manager-dmoc). A view that goes away with its sheet still
+    // open tells App on its way out, or the tab bar would stay out of reach
+    it('tells App the sheet is closed as the view goes away with it open', async () => {
+      const onSheetOpenChange = vi.fn();
+      const { user, unmount } = renderManager({ onSheetOpenChange });
+
+      await user.click(screen.getByRole('button', { name: 'Edit category Ideas' }));
+      expect(onSheetOpenChange).toHaveBeenLastCalledWith(true);
+      onSheetOpenChange.mockClear();
+
+      unmount();
+      expect(onSheetOpenChange.mock.calls).toEqual([[false]]);
     });
 
     it('steps the screen back while the sheet is open, out of reach of assistive technology', async () => {

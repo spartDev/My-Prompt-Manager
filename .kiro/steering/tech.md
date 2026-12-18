@@ -88,7 +88,7 @@ Their versions are in `package.json`; the minimum Chrome version is `minimum_chr
 
 ## Security Requirements (CRITICAL)
 
-- **Prompt text is Verbatim** (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`): Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission. DOMPurify cleans only the text fields of custom site configurations (`src/utils/configurationSecurity.ts`), never Prompt text.
+- **Prompt text is Verbatim** (`CODING_STANDARDS.md`, `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`): Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name (never the content) and refuses empty or over-limit text; from then on the text is read, shown, copied and inserted exactly as stored (filling in its Variables at Insertion is the user's own change), never sanitized, escaped or rewritten. It reaches the page only through text sinks (React text, `textContent`, text nodes or `value`, `execCommand('insertText')`, a paste event that carries only `text/plain`, an editor's own text API), never `innerHTML`. Any new route that brings text into the Library goes through Admission. Nothing sanitizes text with DOMPurify: the text fields of a custom site configuration are kept as typed too, never escaped: trimmed and cut to their lengths, but the selector, trimmed and refused when over 300 characters, never cut (`src/utils/configurationSecurity.ts`).
 - **CSP Compliance**: No inline scripts, proper event delegation only
 - **Data Validation**: Validate ALL imported configuration with error handling
 - **Chrome Extension**: Service workers only, declarative permissions
@@ -133,7 +133,7 @@ npm run typecheck      # Must pass - TypeScript strict mode
 1. Create service in `src/services/[serviceName].ts` (camelCase)
 2. Create hook in `src/hooks/use[ServiceName].ts`
 3. Add comprehensive tests in `__tests__/` directories
-4. Use singleton pattern for stateful services
+4. Write a module of functions, not a class. When the service owns a `chrome.storage` key, guard each read-then-write with a module-level `AsyncMutex` (`src/utils/asyncMutex.ts`) given a `scope`, so the popup, the side panel and the service worker share its lock, as `src/services/siteSettings.ts`, `src/services/iconPlacementRepairs.ts`, `src/whatsNew/storage.ts` and `src/welcome/storage.ts` do, and, for a `chrome.storage.local` key, give that lock its place in the order Clear All Data takes them (`docs/SERVICES_AND_HOOKS.md`, "StorageManager: locks"). `StorageManager`, `PromptManager` and `UsageTracker` are older singletons, not the pattern to copy
 
 ### Error Handling Standards
 - Provide clear, actionable error messages

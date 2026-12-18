@@ -22,8 +22,8 @@ const GHOST_CARD = 'absolute w-[150px] h-[92px] rounded-[18px] border-[1.5px] bo
 const LINE = 'h-[7px] rounded-full bg-(--border-color-default)';
 
 /**
- * The illustration of the empty Library: two ghost cards behind a Prompt card that floats, with a
- * Variable in its text, and a + badge.
+ * The illustration of the empty Library: two ghost cards behind a Prompt card that floats once and
+ * rests (MOTION.float), with a Variable in its text, and a + badge.
  */
 const LibraryIllustration: FC = () => (
   <div className="relative w-[236px] h-32">

@@ -1,4 +1,4 @@
-import { type FC, type ReactNode, useId } from 'react';
+import { type FC, type ReactNode, type Ref, useId } from 'react';
 
 import { getBrandColors } from '../../constants/brandColors';
 import type { RepairStatus } from '../../services/iconPlacementRepairs';
@@ -20,7 +20,15 @@ interface SiteRowProps {
   onRemove?: (hostname: string) => Promise<void> | void;
   onExport?: (hostname: string) => Promise<void> | void;
   exporting?: boolean;
+  /**
+   * The change of this site's switch is saving: the switch is busy, keeping the keyboard, and the
+   * menu's actions wait (My-Prompt-Manager-6bvn). The other rows stay free
+   */
   saving?: boolean;
+  /** The ref of the switch: a custom site just added takes the keyboard there */
+  switchRef?: Ref<HTMLButtonElement>;
+  /** The row's id: a custom site's, so the list knows whether a row it removes has the keyboard */
+  rowId?: string;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
   placement?: {
     status: RepairStatus;
@@ -70,6 +78,8 @@ const SiteRow: FC<SiteRowProps> = ({
   onExport,
   exporting = false,
   saving = false,
+  switchRef,
+  rowId,
   placement
 }) => {
   const labelId = useId();
@@ -98,6 +108,7 @@ const SiteRow: FC<SiteRowProps> = ({
   return (
     <SettingsRow
       testId="site-row"
+      id={rowId}
       label={name}
       labelId={labelId}
       detail={detail}
@@ -137,9 +148,10 @@ const SiteRow: FC<SiteRowProps> = ({
             />
           )}
           <Switch
+            ref={switchRef}
             checked={isEnabled}
             onChange={(checked) => { void onToggle(hostname, checked); }}
-            disabled={saving}
+            busy={saving}
             labelledBy={labelId}
           />
         </div>

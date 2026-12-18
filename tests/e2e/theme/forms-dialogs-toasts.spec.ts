@@ -108,7 +108,10 @@ test.describe('Forms, dialogs and toasts on the tokens', () => {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/delete-confirmation-${theme}.png` });
     });
 
-    test(`a save refused for lack of storage opens the storage warning on the backdrop and keeps the Add form (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`a save refused for lack of storage opens the storage warning on the backdrop and keeps the Add form (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      // The editor logs the refusal of its save twice, as the save's and as its form's
+      extensionErrors.allow('Failed to save prompt', 'the test seeds Prompts past the 8 MB cap, so the save is refused');
+      extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
       // 420 Prompts of 19,000 characters store 8.1 MB, past StorageManager's 8 MB cap on the Prompts
       // (77% of Chrome's 10 MB): the warning must say the limit is reached
       const fullLibrary = Array.from({ length: 420 }, (_, i) =>
@@ -171,7 +174,8 @@ test.describe('Forms, dialogs and toasts on the tokens', () => {
       await page.screenshot({ path: `${SCREENSHOT_DIR}/save-refused-${theme}.png` });
     });
 
-    test(`a Notification is the top-center pill, violet for a confirmation, red for a failure, and the switch silences both (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`a Notification is the top-center pill, violet for a confirmation, red for a failure, and the switch silences both (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Import failed', 'the test imports a file that is not a backup, for the failure Notification');
       await openPopup(page, storage, extensionId, theme);
       await page.getByTestId('tab-settings').click();
       const notificationsSwitch = page.getByRole('switch', { name: 'Show notifications' });

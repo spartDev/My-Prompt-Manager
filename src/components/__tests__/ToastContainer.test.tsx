@@ -1,9 +1,33 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { StrictMode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { StrictMode, useRef } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Toast } from '../../types/hooks';
+import NotificationSlot from '../NotificationSlot';
 import ToastContainer from '../ToastContainer';
+
+interface LandingScreenProps {
+  toast: Toast | null;
+  onDismiss: (id: string) => void;
+  /** Whether the slot names the primary button its landing */
+  landing?: boolean;
+  landingDisabled?: boolean;
+  onEscapeWithKeyboard?: () => void;
+}
+
+/** The Welcome's arrangement: the Notification in a slot that names a landing, the primary button, beside it */
+const LandingScreen = ({ toast, onDismiss, landing = true, landingDisabled = false, onEscapeWithKeyboard }: LandingScreenProps) => {
+  const primaryRef = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <NotificationSlot testId="slot" landing={landing ? primaryRef : undefined}>
+        <ToastContainer toast={toast} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} wrap inFlow />
+      </NotificationSlot>
+      <button type="button">Back</button>
+      <button type="button" ref={primaryRef} disabled={landingDisabled}>Add 9 prompts</button>
+    </>
+  );
+};
 
 describe('ToastContainer', () => {
   const onDismiss = vi.fn();
@@ -70,6 +94,31 @@ describe('ToastContainer', () => {
     expect(onDismiss).toHaveBeenCalledWith('toast-1');
   });
 
+  // My-Prompt-Manager-3k82: the keyboard on Undo leaves with the pill, and the screen gives it a place
+  it('closing on Escape with the keyboard on its action, says so; with the keyboard elsewhere, says nothing', () => {
+    const onEscapeWithKeyboard = vi.fn();
+    const toast = createToast({ action: { label: 'Undo', onClick: vi.fn() } });
+    const { rerender } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    try {
+      act(() => { outside.focus(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenCalledWith('toast-1');
+      expect(onEscapeWithKeyboard).not.toHaveBeenCalled();
+
+      rerender(<ToastContainer toast={{ ...toast, id: 'toast-2' }} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+      act(() => { screen.getByRole('button', { name: 'Undo' }).focus(); });
+      fireEvent.keyDown(window, { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenLastCalledWith('toast-2');
+      expect(onEscapeWithKeyboard).toHaveBeenCalledTimes(1);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it('ignores other keys, and Escape once the Notification is gone', () => {
     const { rerender } = render(<ToastContainer toast={createToast()} onDismiss={onDismiss} />);
     fireEvent.keyDown(window, { key: 'Enter' });
@@ -119,6 +168,38 @@ describe('ToastContainer', () => {
     expect(onResume).toHaveBeenCalledTimes(1);
   });
 
+  // My-Prompt-Manager-apyz: the Notification on screen moves into the editor's room as it opens and back
+  // to the top as it closes, a new pill each time. One taken away under the pointer or with the focus
+  // fires no leave nor focusout: its time would stay held, the Notification on screen for good
+  it('taken out of the document while held, gives its time back; gone or held by nothing, says nothing', () => {
+    const onPause = vi.fn();
+    const onResume = vi.fn();
+    const toast = createToast({ sub: 'Marketing', action: { label: 'Undo', onClick: vi.fn() } });
+    const { unmount } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} />);
+
+    fireEvent.mouseEnter(screen.getByTestId('toast'));
+    expect(onPause.mock.calls).toEqual([['toast-1']]);
+    // The editor opens: App shows the same Notification in its room, a pill of its own
+    unmount();
+    expect(onResume.mock.calls).toEqual([['toast-1']]);
+
+    // Shown anew, focused, then hidden with its action (Undo pressed): taken out while held too, and the
+    // hook ignores the time given back by a Notification no longer shown
+    onPause.mockClear();
+    onResume.mockClear();
+    const { rerender } = render(<ToastContainer toast={toast} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    act(() => { screen.getByRole('button', { name: 'Undo' }).focus(); });
+    expect(onPause.mock.calls).toEqual([['toast-1']]);
+    rerender(<ToastContainer toast={null} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    expect(onResume.mock.calls).toEqual([['toast-1']]);
+
+    // Held by nothing, it says nothing as it goes
+    onResume.mockClear();
+    rerender(<ToastContainer toast={createToast({ id: 'toast-2' })} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    rerender(<ToastContainer toast={null} onDismiss={onDismiss} onPause={onPause} onResume={onResume} inFlow />);
+    expect(onResume).not.toHaveBeenCalled();
+  });
+
   it('mounts a new pill for a new Notification, so the entrance plays again', () => {
     const { rerender } = render(<ToastContainer toast={createToast()} onDismiss={onDismiss} />);
     const first = screen.getByTestId('toast');
@@ -166,6 +247,21 @@ describe('ToastContainer', () => {
       expect(pill).not.toHaveClass('top-3');
       expect(pill).not.toHaveClass('max-w-[calc(100%-32px)]');
       expect(pill.getAttribute('style')).toBeNull();
+    });
+
+    // My-Prompt-Manager-apyz: in the editor's room under its bar, which passes inFlow alone. Block-level in
+    // the flow, the pill would fill its room; it is as wide as its text, one line high, its sub cut, as
+    // a floating pill is from 360px
+    it('inFlow without wrap: as wide as its text and never wider than its parent, one line high, its sub cut', () => {
+      render(<ToastContainer toast={createToast({ message: 'Category created', sub: 'Customer research interviews' })} onDismiss={onDismiss} inFlow />);
+
+      const pill = screen.getByTestId('toast');
+      expect(pill).toHaveClass('relative', 'w-max', 'max-w-full', 'left-1/2', 'h-10', 'rounded-full');
+      expect(pill).not.toHaveClass('fixed');
+      expect(pill).not.toHaveClass('toast-clear-close');
+      expect(pill).not.toHaveClass('toast-room-clear-close');
+      expect(screen.getByTestId('toast-message')).toHaveClass('shrink-0', 'truncate');
+      expect(screen.getByTestId('toast-sub')).toHaveClass('truncate');
     });
 
     // My-Prompt-Manager-ojz.19: the exit of the Welcome, shown on the Library, which passes neither opt-in
@@ -256,6 +352,134 @@ describe('ToastContainer', () => {
     });
   });
 
+  // My-Prompt-Manager-2dqm: the room a floating pill keeps from the side panel's close button leaves its
+  // text 170px in a 320px side panel (124px beside Undo), where a one-line pill cut the end of a long
+  // message and most or all of its sub. Under 360px, which only a side panel is (the popup is 400px
+  // wide), every Notification is laid out as one read whole, in the same room: nothing is cut. The
+  // layout as drawn is proven in tests/e2e/sidepanel/notification-narrow.spec.ts
+  describe('in a side panel under 360px', () => {
+    const NARROW = '(width < 360px)';
+    let narrow = false;
+    let listeners: Array<() => void> = [];
+    const originalMatchMedia = window.matchMedia;
+
+    beforeEach(() => {
+      narrow = false;
+      listeners = [];
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === NARROW ? narrow : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: (_type: string, listener: () => void) => { listeners.push(listener); },
+        removeEventListener: (_type: string, listener: () => void) => { listeners = listeners.filter((other) => other !== listener); },
+        dispatchEvent: vi.fn()
+      })) as unknown as typeof window.matchMedia;
+    });
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    /** The side panel resized across 360px */
+    const resize = (toNarrow: boolean) => {
+      narrow = toNarrow;
+      act(() => {
+        for (const listener of [...listeners]) {
+          listener();
+        }
+      });
+    };
+
+    const expectReadWhole = () => {
+      const pill = screen.getByTestId('toast');
+      // As wide as its lines rounded up to whole pixels (src/sidepanel.css), so its ring is drawn on them
+      expect(pill).toHaveClass('w-max', 'min-h-10', 'py-1.5', 'rounded-[20px]', 'toast-whole-pixels');
+      expect(pill).not.toHaveClass('h-10');
+      expect(pill).not.toHaveClass('rounded-full');
+      const text = screen.getByTestId('toast-text');
+      expect(text).toHaveClass('flex-col', 'items-start');
+      expect(text).not.toHaveClass('items-center');
+      // A word longer than the room breaks where it must, so no line runs past the pill
+      const message = screen.getByTestId('toast-message');
+      expect(message).toHaveClass('min-w-0', 'wrap-anywhere');
+      expect(message).not.toHaveClass('truncate');
+      expect(message).not.toHaveClass('shrink-0');
+      const sub = screen.getByTestId('toast-sub');
+      expect(sub).toHaveClass('min-w-0', 'wrap-anywhere');
+      expect(sub).not.toHaveClass('truncate');
+    };
+
+    it('lays every Notification out as one read whole: the message wraps, the sub on lines of its own, nothing cut', () => {
+      narrow = true;
+      render(<ToastContainer toast={createToast({ type: 'error', message: "Couldn't import configuration", sub: 'Invalid configuration code. Please check the value and try again.' })} onDismiss={onDismiss} />);
+
+      expectReadWhole();
+    });
+
+    it('keeps the room of a pill whose text gives way, short of the close button, and its action', () => {
+      narrow = true;
+      const onClick = vi.fn();
+      render(<ToastContainer toast={createToast({ message: 'Category deleted', sub: 'Customer research, interviews and usability tests', action: { label: 'Undo', onClick } })} onDismiss={onDismiss} />);
+
+      expectReadWhole();
+      // The one read whole by choice (the Welcome's exit) gives that room up; laid out whole by the width, it keeps it
+      expect(screen.getByTestId('toast')).toHaveClass('toast-clear-close', 'toast-room-clear-close', 'fixed', 'max-w-[calc(100%-32px)]');
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      expect(onClick).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the width of the one read whole by choice to its lines: it stands at 16px already', () => {
+      narrow = true;
+      render(<ToastContainer toast={createToast({ message: '4 prompts added', sub: 'Open your AI chat and type //', whole: true })} onDismiss={onDismiss} />);
+
+      const pill = screen.getByTestId('toast');
+      expect(pill).toHaveClass('w-max', 'toast-clear-close');
+      expect(pill).not.toHaveClass('toast-room-clear-close');
+      expect(pill).not.toHaveClass('toast-whole-pixels');
+    });
+
+    it('from 360px, the one-line pill as before, its sub cut', () => {
+      render(<ToastContainer toast={createToast({ sub: 'Weekly status update' })} onDismiss={onDismiss} />);
+
+      expect(window.matchMedia).toHaveBeenCalledWith(NARROW);
+      expect(screen.getByTestId('toast')).toHaveClass('h-10', 'rounded-full', 'toast-room-clear-close');
+      expect(screen.getByTestId('toast')).not.toHaveClass('toast-whole-pixels');
+      expect(screen.getByTestId('toast-text')).toHaveClass('items-center');
+      expect(screen.getByTestId('toast-message')).toHaveClass('shrink-0', 'truncate');
+      expect(screen.getByTestId('toast-message')).not.toHaveClass('wrap-anywhere');
+      expect(screen.getByTestId('toast-sub')).toHaveClass('truncate');
+      expect(screen.getByTestId('toast-sub')).not.toHaveClass('wrap-anywhere');
+    });
+
+    it('follows the side panel resized across 360px while the Notification shows', () => {
+      render(<ToastContainer toast={createToast({ sub: 'Weekly status update' })} onDismiss={onDismiss} />);
+      expect(screen.getByTestId('toast')).toHaveClass('h-10');
+
+      resize(true);
+      expectReadWhole();
+
+      resize(false);
+      expect(screen.getByTestId('toast')).toHaveClass('h-10', 'rounded-full');
+      expect(screen.getByTestId('toast')).not.toHaveClass('toast-whole-pixels');
+      expect(screen.getByTestId('toast-sub')).toHaveClass('truncate');
+    });
+
+    it('keeps the Welcome\'s pill in its flow, wrapped, and lays its text out whole: its sub under the message, its width on whole pixels', () => {
+      narrow = true;
+      render(<ToastContainer toast={createToast({ type: 'error', message: "Couldn't add the prompts", sub: 'Storage is full', duration: 0 })} onDismiss={onDismiss} wrap inFlow />);
+
+      // As from 360px: in the flow, never wider than it, clear of no close button
+      const pill = screen.getByTestId('toast');
+      expect(pill).toHaveClass('relative', 'max-w-full', 'w-max', 'min-h-10');
+      expect(pill).not.toHaveClass('toast-clear-close');
+      expect(pill).not.toHaveClass('toast-room-clear-close');
+      // What changes under 360px: the sub on lines of its own, whole, and the width rounded up to whole pixels
+      expectReadWhole();
+    });
+  });
+
   // My-Prompt-Manager-5lf: the Welcome's Try again refused again, whose pressed button left with its Notification
   describe('focusAction: the action takes the keyboard as the Notification shows', () => {
     const failure = createToast({ type: 'error', message: "Couldn't add the prompts", duration: 0, action: { label: 'Try again', onClick: vi.fn() } });
@@ -335,6 +559,129 @@ describe('ToastContainer', () => {
       rerender(<ToastContainer toast={{ ...toast }} onDismiss={onDismiss} wrap />);
 
       expect(document.activeElement).toBe(document.body);
+    });
+  });
+
+  // My-Prompt-Manager-o9ro: the Welcome's Try again, pressed or closed by Escape, left the keyboard on
+  // the document; its slot names the primary button, which takes it before the pill leaves
+  describe('a slot\'s landing: the keyboard on the action as the Notification leaves goes there', () => {
+    const failure = createToast({ type: 'error', message: "Couldn't add the prompts", duration: 0, action: { label: 'Try again', onClick: vi.fn() } });
+
+    const tryAgain = (): HTMLElement => screen.getByRole('button', { name: 'Try again' });
+    const primary = (): HTMLElement => screen.getByRole('button', { name: 'Add 9 prompts' });
+
+    it('pressed with the keyboard on it, the landing takes the keyboard before the pill leaves', () => {
+      render(<LandingScreen onDismiss={onDismiss} toast={failure} />);
+      act(() => { tryAgain().focus(); });
+      // Where the keyboard is as the screen is told the Notification goes
+      let atDismiss: Element | null = null;
+      onDismiss.mockImplementationOnce(() => { atDismiss = document.activeElement; });
+
+      fireEvent.click(tryAgain());
+
+      expect(primary()).toHaveFocus();
+      // The pill is still in the document: the keyboard went straight from the action to the landing
+      expect(screen.getByTestId('toast')).toBeInTheDocument();
+      expect(onDismiss).toHaveBeenCalledWith('toast-1');
+      expect(atDismiss).toBe(tryAgain());
+    });
+
+    it('Escape with the keyboard on its action: the landing takes the keyboard, and the screen is not asked for a place', () => {
+      const onEscapeWithKeyboard = vi.fn();
+      render(<LandingScreen onDismiss={onDismiss} toast={failure} onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+      act(() => { tryAgain().focus(); });
+
+      fireEvent.keyDown(tryAgain(), { key: 'Escape' });
+
+      expect(onDismiss).toHaveBeenCalledWith('toast-1');
+      expect(primary()).toHaveFocus();
+      expect(onEscapeWithKeyboard).not.toHaveBeenCalled();
+    });
+
+    it('with the keyboard elsewhere, pressed or closed by Escape, it moves nothing', () => {
+      render(<LandingScreen onDismiss={onDismiss} toast={failure} />);
+      const back = screen.getByRole('button', { name: 'Back' });
+      act(() => { back.focus(); });
+
+      fireEvent.click(tryAgain());
+      fireEvent.keyDown(back, { key: 'Escape' });
+
+      expect(back).toHaveFocus();
+    });
+
+    it('an action that moves the keyboard itself as it is pressed keeps that place', () => {
+      const back = (): HTMLElement => screen.getByRole('button', { name: 'Back' });
+      render(<LandingScreen onDismiss={onDismiss} toast={{ ...failure, action: { label: 'Try again', onClick: () => { back().focus(); } } }} />);
+      act(() => { tryAgain().focus(); });
+
+      fireEvent.click(tryAgain());
+
+      expect(back()).toHaveFocus();
+    });
+
+    it.each([
+      ['a slot that names none', true],
+      ['no slot', false]
+    ] as const)('with %s, the keyboard leaves with the pill as before, and Escape asks the screen for a place', (_where, inSlot) => {
+      const onEscapeWithKeyboard = vi.fn();
+      const toast = { ...failure, action: { label: 'Undo', onClick: vi.fn() } };
+      const pill = <ToastContainer toast={toast} onDismiss={onDismiss} onEscapeWithKeyboard={onEscapeWithKeyboard} inFlow={inSlot} />;
+      render(inSlot ? <NotificationSlot testId="slot">{pill}</NotificationSlot> : pill);
+      const undo = screen.getByRole('button', { name: 'Undo' });
+      act(() => { undo.focus(); });
+
+      fireEvent.keyDown(undo, { key: 'Escape' });
+
+      expect(undo).toHaveFocus();
+      expect(onEscapeWithKeyboard).toHaveBeenCalledTimes(1);
+    });
+
+    it('a landing that cannot take the keyboard (disabled) is passed over: Escape asks the screen for a place, as with none', () => {
+      const onEscapeWithKeyboard = vi.fn();
+      render(<LandingScreen onDismiss={onDismiss} toast={failure} landingDisabled onEscapeWithKeyboard={onEscapeWithKeyboard} />);
+      act(() => { tryAgain().focus(); });
+
+      fireEvent.keyDown(tryAgain(), { key: 'Escape' });
+
+      expect(primary()).not.toHaveFocus();
+      expect(onEscapeWithKeyboard).toHaveBeenCalledTimes(1);
+    });
+
+    it('the next Notification that asks takes the keyboard back from the landing it was given to (a Try again refused again)', () => {
+      const { rerender } = render(<LandingScreen onDismiss={onDismiss} toast={failure} />);
+      act(() => { tryAgain().focus(); });
+      fireEvent.click(tryAgain());
+      rerender(<LandingScreen onDismiss={onDismiss} toast={null} />);
+      expect(primary()).toHaveFocus();
+
+      rerender(<LandingScreen onDismiss={onDismiss} toast={{ ...failure, id: 'again', focusAction: true }} />);
+
+      expect(tryAgain()).toHaveFocus();
+    });
+
+    it('not once the user has moved the keyboard off the landing, even back onto it: it stays where the user put it', () => {
+      const { rerender } = render(<LandingScreen onDismiss={onDismiss} toast={failure} />);
+      act(() => { tryAgain().focus(); });
+      fireEvent.click(tryAgain());
+      rerender(<LandingScreen onDismiss={onDismiss} toast={null} />);
+      expect(primary()).toHaveFocus();
+      act(() => { screen.getByRole('button', { name: 'Back' }).focus(); });
+      act(() => { primary().focus(); });
+
+      rerender(<LandingScreen onDismiss={onDismiss} toast={{ ...failure, id: 'again', focusAction: true }} />);
+
+      expect(primary()).toHaveFocus();
+    });
+
+    it('a Notification that does not ask leaves the keyboard on the landing', () => {
+      const { rerender } = render(<LandingScreen onDismiss={onDismiss} toast={failure} />);
+      act(() => { tryAgain().focus(); });
+      fireEvent.click(tryAgain());
+      rerender(<LandingScreen onDismiss={onDismiss} toast={null} />);
+
+      rerender(<LandingScreen onDismiss={onDismiss} toast={{ ...failure, id: 'again' }} />);
+
+      expect(primary()).toHaveFocus();
     });
   });
 });

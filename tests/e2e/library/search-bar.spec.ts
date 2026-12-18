@@ -10,6 +10,7 @@ import type { Page } from '@playwright/test';
 
 import type { Category, Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { animationsDone } from '../utils/animations';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/search-bar';
@@ -244,12 +245,27 @@ test.describe('Library search bar', () => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await open(page, storage, extensionId);
     const field = page.getByRole('searchbox', { name: 'Search prompts' });
+    // A card wears its rise only while it rises (My-Prompt-Manager-gdfa): its length and delay are read as it
+    // starts, the opening's rises ended first
+    await animationsDone(page);
+    await page.evaluate(() => {
+      const rises: string[] = [];
+      (window as Window & { __rises?: string[] }).__rises = rises;
+      document.addEventListener('animationstart', (event) => {
+        if (event.target instanceof HTMLElement && event.target.getAttribute('role') === 'listitem') {
+          const style = getComputedStyle(event.target);
+          rises.push(`${event.animationName} ${style.animationDuration} after ${style.animationDelay}`);
+        }
+      }, true);
+    });
 
     await field.fill('email');
     await expect(page.getByRole('button', { name: 'Clear search' })).toHaveCSS('animation-duration', '0.001s');
-    const risingCard = page.getByTestId('prompt-card').first().locator('..');
-    await expect(risingCard).toHaveCSS('animation-duration', '0.001s');
-    await expect(risingCard).toHaveCSS('animation-delay', '0s');
+    await expect(page.getByTestId('prompt-card')).toHaveCount(2);
+    await expect.poll(() => page.evaluate(() => (window as Window & { __rises?: string[] }).__rises)).toEqual([
+      expect.stringMatching(/^card-rise(-again)? 0\.001s after 0s$/),
+      expect.stringMatching(/^card-rise(-again)? 0\.001s after 0s$/)
+    ]);
     await expect(page.getByTestId('search-bar')).toHaveCSS('transition-duration', '0.001s');
 
     await field.fill('zzz');

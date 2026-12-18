@@ -1,11 +1,12 @@
 import type { FC, ReactNode } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { prefersReducedMotion } from '../../theme/motion';
 import { cn } from '../../utils';
 import { LAST_STEP, STEP_COUNT, type WelcomeAction, type WelcomeDirection } from '../../welcome/reducer';
 import type { WelcomeStep } from '../../welcome/storage';
 import { LogoIcon } from '../icons/HeaderIcons';
+import NotificationSlot from '../NotificationSlot';
 
 export interface WelcomeFrameProps {
   /** The step shown */
@@ -90,57 +91,6 @@ const BackButton: FC<{ pop: boolean; onClick: () => void }> = ({ pop, onClick })
 };
 
 /**
- * The room of the Notification, under the header, 8px below it. Empty, it takes none. Once a
- * Notification has shown there, it keeps the tallest room one took for as long as the step stays: a
- * Notification that goes (a Pack toggled hides the failure of a refused add) moves no Pack, title or
- * text under the pointer, and the next failure shows in the same room. Mounted anew at each step
- * change, which gives the room back (My-Prompt-Manager-5lf)
- */
-const NotificationSlot: FC<{ children: ReactNode }> = ({ children }) => {
-  const slotRef = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState<number | null>(null);
-
-  // The slot's height while a Notification is in it, the tallest kept
-  const keep = useCallback((): void => {
-    const slot = slotRef.current;
-    if (!slot || slot.childElementCount === 0) {
-      return;
-    }
-    const { height } = slot.getBoundingClientRect();
-    if (height > 0) {
-      setRoom((kept) => (kept !== null && kept >= height ? kept : height));
-    }
-  }, []);
-
-  // After each render, before the paint: the one that brings a Notification records its room
-  useLayoutEffect(keep);
-
-  // And when the slot grows outside a render (a late font swap wrapping the pill onto two lines)
-  useEffect(() => {
-    const slot = slotRef.current;
-    if (!slot || typeof ResizeObserver === 'undefined') {
-      return;
-    }
-    const observer = new ResizeObserver(keep);
-    observer.observe(slot);
-    return () => {
-      observer.disconnect();
-    };
-  }, [keep]);
-
-  return (
-    <div
-      ref={slotRef}
-      data-testid="welcome-notification"
-      className={cn('flex-none pt-2', room === null && 'empty:hidden')}
-      style={room === null ? undefined : { minHeight: room }}
-    >
-      {children}
-    </div>
-  );
-};
-
-/**
  * The step slot, mounted anew at each step. Reached by a step change, it slides in from the side the
  * step comes from and gives the keyboard to the step's title; at the opening it shows at once and
  * moves no focus. It may shrink to the room left (min-h-0), so a step can scroll a part of itself
@@ -191,10 +141,20 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
   // Read once: a setting changed while the Welcome is open never starts the opening fade late
   const [animated] = useState(() => !prefersReducedMotion());
   const closeName = context === 'sidepanel' ? 'Close side panel' : 'Close';
+  // The primary button: the landing of the Notification's Try again, which leaves with the keyboard
+  // pressed or closed by Escape (My-Prompt-Manager-o9ro)
+  const primaryRef = useRef<HTMLButtonElement>(null);
 
-  // The latest step and handler, for the one key listener
+  // The latest step and handler, for the one key listener: taken in the commit, as its layout effects
+  // run, so a key acts with the render on screen. A passive effect can run later: React 19.3.1 runs
+  // the passive effects of a commit off the Sync lane (an update from a promise or a timer, such as a
+  // refused add of the Packs settling, not from a click or a key), made outside act and with no layout
+  // effect setting state, in a later task of its Scheduler, once it has yielded to the browser. An
+  // ArrowLeft in between would change step with the handler of the render before, whose step change
+  // hides no Notification (that render had none), and leave the failure Notification over the step
+  // it moves to (My-Prompt-Manager-5frc)
   const latest = useRef({ step, onAction });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { step, onAction };
   });
 
@@ -268,8 +228,13 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
 
         {/* The Notification, under the header: the room it takes comes from the step, whose own 12px
             (py-3) stand between it and the title. Keyed by the step: the room a Notification took stays
-            until the step changes */}
-        {notification !== undefined && <NotificationSlot key={step}>{notification}</NotificationSlot>}
+            until the step changes. Its Try again, pressed or closed by Escape, gives the keyboard to the
+            primary button, the same add, before it leaves (My-Prompt-Manager-o9ro) */}
+        {notification !== undefined && (
+          <NotificationSlot key={step} testId="welcome-notification" className="pt-2" landing={primaryRef}>
+            {notification}
+          </NotificationSlot>
+        )}
 
         {/* The step slot: centered in the room left, scrolling there when taller. Clipped sideways for
             the slide, at the screen's edge rather than the content's (-mx/px), so a card's shadow fades
@@ -314,6 +279,7 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
             />
           )}
           <button
+            ref={primaryRef}
             type="button"
             data-testid="welcome-primary"
             onClick={() => {

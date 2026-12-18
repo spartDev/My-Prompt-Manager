@@ -3,6 +3,7 @@ import type React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import CategoryManager from '../CategoryManager';
 import CategorySheet from '../CategorySheet';
@@ -67,6 +68,51 @@ const expectIdle = (element: HTMLElement): void => {
   expect(element).not.toHaveClass('cursor-wait');
 };
 
+const backdrop = (): HTMLElement => screen.getByTestId('category-sheet-backdrop');
+
+/**
+ * My-Prompt-Manager-shn5: while a write or its hold runs, Cancel and Close do nothing, and say so:
+ * they wait with the busy button, with no spinner, and the backdrop takes the busy cursor
+ */
+const expectDismissalsWaiting = (): void => {
+  for (const name of ['Cancel', 'Close']) {
+    expectWaiting(button(name));
+    expect(button(name).querySelector('.animate-spin')).toBeNull();
+  }
+  expect(backdrop()).toHaveClass('cursor-wait');
+};
+
+const expectDismissalsIdle = (): void => {
+  expectIdle(button('Cancel'));
+  expectIdle(button('Close'));
+  expect(backdrop()).not.toHaveClass('cursor-wait');
+};
+
+describe('CategorySheet colors', () => {
+  const preview = (): HTMLElement => screen.getByTestId('category-sheet-preview');
+
+  it('shows the color of the draft: its swatch chosen, the preview in it', () => {
+    render(<CategorySheet {...sheetProps({ mode: 'edit', color: '#0F766E' })} />);
+
+    expect(screen.getAllByRole('button', { pressed: true })).toEqual([button('Teal')]);
+    expect(preview().style.backgroundColor).toBe('#0F766E');
+    expect(preview()).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
+  });
+
+  // My-Prompt-Manager-pvb5: a Category with no color is grey, as the Prompt selector draws it
+  it('shows a draft with no color grey: no preset chosen, the preview in the tertiary, its initial in the card\'s color', () => {
+    render(<CategorySheet {...sheetProps({ mode: 'edit', color: undefined })} />);
+
+    expect(screen.queryAllByRole('button', { pressed: true })).toEqual([]);
+    expect(preview()).toHaveTextContent('R');
+    expect(preview().style.backgroundColor).toBe('var(--text-color-tertiary)');
+    expect(preview().style.color).toBe('var(--background-color-card)');
+    // In forced colors the grey, a token, is forced: Canvas in a CanvasText edge, the initial in CanvasText
+    expect(preview()).not.toHaveClass('forced-color-adjust-none');
+    expect(preview()).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+  });
+});
+
 // My-Prompt-Manager-f4r4: Delete and Create/Save keep the keyboard while their write runs, and follow
 // the Loading State of docs/DESIGN_GUIDELINES.md, as Import and the starter Categories do (tg6l)
 describe('CategorySheet while its write runs', () => {
@@ -91,6 +137,30 @@ describe('CategorySheet while its write runs', () => {
     await act(async () => { create.resolve(); await Promise.resolve(); });
     expect(button('Create')).toBe(primary);
     expectIdle(primary);
+  });
+
+  it('makes Cancel and Close wait while Create runs, aria-disabled at full strength, the keyboard kept on them, a press doing nothing, and gives the backdrop the busy cursor', async () => {
+    const create = heldSubmit();
+    const onClose = vi.fn();
+    render(<CategorySheet {...sheetProps({ onSubmit: create.onSubmit, onClose })} />);
+    expectDismissalsIdle();
+
+    act(() => { button('Create').click(); });
+
+    expectDismissalsWaiting();
+    for (const name of ['Cancel', 'Close']) {
+      const dismissal = button(name);
+      act(() => { dismissal.focus(); });
+      act(() => { dismissal.click(); });
+      expect(dismissal, name).toHaveFocus();
+    }
+    act(() => { backdrop().click(); });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => { create.resolve(); await Promise.resolve(); });
+    expectDismissalsIdle();
+    act(() => { button('Cancel').click(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('shows the spinner and "Saving..." on Save, and Delete waits with it, aria-disabled at full strength with no spinner', async () => {
@@ -134,10 +204,15 @@ describe('CategorySheet while its write runs', () => {
     expectWaiting(save);
     expect(save).toHaveClass('bg-accent', 'text-on-accent');
     expect(save.querySelector('.animate-spin')).toBeNull();
+    expectDismissalsWaiting();
     act(() => { remove.click(); });
     act(() => { save.click(); });
+    act(() => { button('Cancel').click(); });
+    act(() => { button('Close').click(); });
+    act(() => { backdrop().click(); });
     expect(props.onDelete).toHaveBeenCalledTimes(1);
     expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
   });
 
   it(`holds a refusal that comes at once until ${String(RETRY_FAILURE_HOLD_MS)} ms after the press of Create, then shows it with the idle Create`, async () => {
@@ -155,10 +230,12 @@ describe('CategorySheet while its write runs', () => {
     expectBusy(primary);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveAttribute('readonly');
+    expectDismissalsWaiting();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(primary).toHaveAccessibleName('Create');
     expectIdle(primary);
+    expectDismissalsIdle();
     expect(screen.getByRole('alert')).toHaveTextContent('Category with name "Research" already exists');
     expect(primary).toHaveFocus();
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -193,13 +270,17 @@ describe('CategorySheet while its write runs', () => {
     expectBusy(remove);
     expectWaiting(button('Save'));
     expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveAttribute('readonly');
+    expectDismissalsWaiting();
     act(() => { remove.click(); });
+    act(() => { button('Cancel').click(); });
     expect(props.onDelete).toHaveBeenCalledTimes(1);
+    expect(props.onClose).not.toHaveBeenCalled();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(remove).toHaveAccessibleName('Delete');
     expectIdle(remove);
     expectIdle(button('Save'));
+    expectDismissalsIdle();
     expect(remove).toHaveFocus();
     expect(vi.getTimerCount()).toBe(0);
   });

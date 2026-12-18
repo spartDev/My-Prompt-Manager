@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Dropdown, type DropdownItem, DropdownSeparator, useDropdown } from '../Dropdown';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { Dropdown, type DropdownItem, type DropdownProps, DropdownSeparator, useDropdown } from '../Dropdown';
 
 // Custom content that reads the Dropdown through useDropdown
 const CloseMenuButton = () => {
@@ -621,6 +622,501 @@ describe('Dropdown', () => {
       fireEvent.keyDown(item, { key: ' ' });
 
       expect(onSelect).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // My-Prompt-Manager-l5eq: the first item takes the keyboard only when the menu is opened with it. A
+  // mouse click gives the keyboard to the menu itself, so no item shows focus (focus:bg-muted, and the
+  // Highlight ring in forced colors) while the arrows still reach the items
+  describe('Where the keyboard goes as the menu opens', () => {
+    const twoItems = (): DropdownItem[] => [
+      { id: 'export', label: 'Export configuration', onSelect: vi.fn() },
+      { id: 'remove', label: 'Remove', onSelect: vi.fn() }
+    ];
+
+    const renderMenu = (items: DropdownItem[] = twoItems()) => {
+      const view = render(<Dropdown trigger={<button>Open Menu</button>} items={items} ariaLabel="Site actions" />);
+      return { ...view, trigger: screen.getByRole('button', { name: 'Open Menu' }) };
+    };
+
+    it('opened with a mouse click, gives the keyboard to the menu, not to its first item', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderMenu();
+
+      await user.click(trigger);
+
+      const menu = await screen.findByRole('menu', { name: 'Site actions' });
+      expect(menu).toHaveFocus();
+      for (const item of screen.getAllByRole('menuitem')) {
+        expect(item).not.toHaveFocus();
+      }
+    });
+
+    it('opened with a mouse click, puts the keyboard on the first item with ArrowDown, and on the last with ArrowUp', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderMenu();
+
+      await user.click(trigger);
+      await screen.findByRole('menu');
+      await user.keyboard('{ArrowDown}');
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+
+      await user.click(trigger);
+      await waitFor(() => { expect(screen.queryByRole('menu')).not.toBeInTheDocument(); });
+      await user.click(trigger);
+      await screen.findByRole('menu');
+      await user.keyboard('{ArrowUp}');
+      expect(screen.getByRole('menuitem', { name: 'Remove' })).toHaveFocus();
+    });
+
+    it('opened with Enter, puts the keyboard on its first item', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderMenu();
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+
+      await screen.findByRole('menu');
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    });
+
+    it('opened with Space, puts the keyboard on its first item', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderMenu();
+
+      trigger.focus();
+      await user.keyboard(' ');
+
+      await screen.findByRole('menu');
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    });
+
+    it('opened with Enter, skips a disabled first item', async () => {
+      const user = userEvent.setup();
+      const [exportItem, removeItem] = twoItems();
+      const { trigger } = renderMenu([{ ...exportItem, disabled: true }, removeItem]);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+
+      await screen.findByRole('menu');
+      expect(screen.getByRole('menuitem', { name: 'Remove' })).toHaveFocus();
+    });
+
+    it('opened with Enter while every item is disabled, gives the keyboard to the menu, whose arrows reach the items once enabled', async () => {
+      const user = userEvent.setup();
+      const items = twoItems();
+      const withItems = (disabled: boolean) => (
+        <Dropdown
+          trigger={<button>Open Menu</button>}
+          items={items.map(item => ({ ...item, disabled }))}
+          ariaLabel="Site actions"
+        />
+      );
+      const { rerender } = render(withItems(true));
+
+      screen.getByRole('button', { name: 'Open Menu' }).focus();
+      await user.keyboard('{Enter}');
+
+      const menu = await screen.findByRole('menu', { name: 'Site actions' });
+      expect(menu).toHaveFocus();
+
+      // As a site's switch finishes saving, SiteRow enables its items again
+      rerender(withItems(false));
+      await user.keyboard('{ArrowDown}');
+
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    });
+
+    it('opened by a click no pointer made (detail 0, as a screen reader activates a button), puts the keyboard on its first item', async () => {
+      const { trigger } = renderMenu();
+
+      // The button does not have the keyboard first: the click alone says how the menu opened
+      fireEvent.click(trigger, { detail: 0 });
+
+      await screen.findByRole('menu');
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    });
+
+    it('leaves the keyboard where it is when the items change while the menu is open', async () => {
+      const user = userEvent.setup();
+      const items = twoItems();
+      const { trigger, rerender } = renderMenu(items);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.keyboard('{ArrowDown}');
+      const remove = screen.getByRole('menuitem', { name: 'Remove' });
+      expect(remove).toHaveFocus();
+
+      rerender(
+        <Dropdown
+          trigger={<button>Open Menu</button>}
+          items={[...items, { id: 'rename', label: 'Rename', onSelect: vi.fn() }]}
+          ariaLabel="Site actions"
+        />
+      );
+
+      expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
+      expect(remove).toHaveFocus();
+    });
+
+    it('opened by its owner (controlled open), takes the keyboard from no one', () => {
+      const items = twoItems();
+      const withMenu = (open: boolean) => (
+        <>
+          <input aria-label="Elsewhere" />
+          <Dropdown trigger={<button>Open Menu</button>} items={items} open={open} />
+        </>
+      );
+      const { rerender } = render(withMenu(false));
+      const elsewhere = screen.getByRole('textbox', { name: 'Elsewhere' });
+      elsewhere.focus();
+
+      rerender(withMenu(true));
+
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      expect(elsewhere).toHaveFocus();
+    });
+
+    it('opened by its owner after a click it did not follow, takes the keyboard from no one', async () => {
+      const user = userEvent.setup();
+      const items = twoItems();
+      // The owner ignores the request to open
+      const ignore = vi.fn();
+      const withMenu = (open: boolean) => (
+        <>
+          <input aria-label="Elsewhere" />
+          <Dropdown trigger={<button>Open Menu</button>} items={items} open={open} onOpenChange={ignore} />
+        </>
+      );
+      const { rerender } = render(withMenu(false));
+
+      await user.click(screen.getByRole('button', { name: 'Open Menu' }));
+      expect(ignore).toHaveBeenCalledWith(true);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      const elsewhere = screen.getByRole('textbox', { name: 'Elsewhere' });
+      await user.click(elsewhere);
+      expect(elsewhere).toHaveFocus();
+
+      rerender(withMenu(true));
+
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      expect(elsewhere).toHaveFocus();
+    });
+
+    it('closed, opens nothing with ArrowDown on its button, which keeps the keyboard', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderMenu();
+
+      trigger.focus();
+      await user.keyboard('{ArrowDown}');
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toHaveFocus();
+    });
+  });
+
+  // My-Prompt-Manager-2pfa: an item chosen closed the menu, and the keyboard the item had fell to the
+  // document; only Escape gave it back to the button
+  describe('Where the keyboard goes as an item is chosen', () => {
+    const renderWatched = (items: DropdownItem[], props: Partial<DropdownProps> = {}) => {
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(
+        <>
+          <input aria-label="Elsewhere" />
+          <Dropdown trigger={<button>Open Menu</button>} items={items} ariaLabel="Site actions" {...props} />
+        </>
+      ));
+      return { keyboard, trigger: screen.getByRole('button', { name: 'Open Menu' }) };
+    };
+
+    it('chosen with Enter, gives the keyboard back to the button, in the press, never on the document', async () => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn();
+      const { keyboard, trigger } = renderWatched([{ id: 'export', label: 'Export configuration', onSelect }]);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+      keyboard.start();
+      await user.keyboard('{Enter}');
+
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('chosen with Space, gives the keyboard back to the button, never on the document', async () => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn();
+      const { keyboard, trigger } = renderWatched([{ id: 'export', label: 'Export configuration', onSelect }]);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      keyboard.start();
+      await user.keyboard(' ');
+
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('clicked, gives the keyboard back to the button, as a screen reader\'s click needs', async () => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn();
+      const { keyboard, trigger } = renderWatched([{ id: 'export', label: 'Export configuration', onSelect }]);
+
+      await user.click(trigger);
+      await screen.findByRole('menu');
+      keyboard.start();
+      await user.click(screen.getByRole('menuitem', { name: 'Export configuration' }));
+
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('leaves the keyboard where the item\'s action put it', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderWatched([{
+        id: 'rename',
+        label: 'Rename',
+        onSelect: () => { screen.getByRole('textbox', { name: 'Elsewhere' }).focus(); }
+      }]);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.keyboard('{Enter}');
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: 'Elsewhere' })).toHaveFocus();
+    });
+
+    it('with focusTriggerOnClose false, does not take the keyboard to the button', async () => {
+      const user = userEvent.setup();
+      const { trigger } = renderWatched([{ id: 'export', label: 'Export configuration', onSelect: vi.fn() }], { focusTriggerOnClose: false });
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.keyboard('{Enter}');
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).not.toHaveFocus();
+    });
+
+    it('with closeOnSelect false, keeps the menu open and the keyboard on the item', async () => {
+      const user = userEvent.setup();
+      const onSelect = vi.fn();
+      const { trigger } = renderWatched([{ id: 'export', label: 'Export configuration', onSelect }], { closeOnSelect: false });
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      const item = await screen.findByRole('menuitem', { name: 'Export configuration' });
+      await user.keyboard('{Enter}');
+
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      expect(item).toHaveFocus();
+    });
+  });
+
+  // My-Prompt-Manager-vx3b: an Enter held on the button opened the menu and its first repeat pressed the
+  // item that took the keyboard; Tab walked the items and out of the page with the menu left open
+  describe('A key held on the button, and Tab in the menu', () => {
+    const twoItems = () => {
+      const exportItem = vi.fn();
+      const removeItem = vi.fn();
+      const items: DropdownItem[] = [
+        { id: 'export', label: 'Export configuration', onSelect: exportItem },
+        { id: 'remove', label: 'Remove', onSelect: removeItem }
+      ];
+      return { items, exportItem, removeItem };
+    };
+
+    const renderBetween = (items: DropdownItem[]) => {
+      render(
+        <>
+          <button>Before</button>
+          <Dropdown trigger={<button>Open Menu</button>} items={items} ariaLabel="Site actions" />
+          <button>After</button>
+        </>
+      );
+      return screen.getByRole('button', { name: 'Open Menu' });
+    };
+
+    it('Enter held on the button opens the menu and presses nothing: its repeats reach neither the item with the keyboard nor the button', async () => {
+      const user = userEvent.setup();
+      const { items, exportItem, removeItem } = twoItems();
+      const trigger = renderBetween(items);
+
+      trigger.focus();
+      // Down, two auto-repeats, then let go
+      await user.keyboard('{Enter>3/}');
+
+      expect(exportItem).not.toHaveBeenCalled();
+      expect(removeItem).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+
+      // A fresh Enter presses the item
+      await user.keyboard('{Enter}');
+      expect(exportItem).toHaveBeenCalledTimes(1);
+    });
+
+    it('Space held on the button opens the menu and presses nothing', async () => {
+      const user = userEvent.setup();
+      const { items, exportItem } = twoItems();
+      const trigger = renderBetween(items);
+
+      trigger.focus();
+      await user.keyboard('{ >3/}');
+
+      expect(exportItem).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+      expect(screen.getByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    });
+
+    it('Enter held on an item presses it once: its repeats neither open the menu again from the button nor press anything', async () => {
+      const user = userEvent.setup();
+      const { items, exportItem } = twoItems();
+      const trigger = renderBetween(items);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.keyboard('{Enter>3/}');
+
+      expect(exportItem).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toHaveFocus();
+    });
+
+    it('Space held on an item presses it once: its repeats, on the button by then, do not open the menu again', async () => {
+      const user = userEvent.setup();
+      const { items, exportItem } = twoItems();
+      const trigger = renderBetween(items);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.keyboard('{ >3/}');
+
+      expect(exportItem).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toHaveFocus();
+    });
+
+    // An item whose action hands the keyboard to another control, as a custom site's Remove does once its
+    // row goes: the repeats would press that control, an Enter's at each repeat, a Space's as it is let go
+    it.each([
+      ['Enter', '{Enter>3/}', '{Enter}'],
+      ['Space', '{ >3/}', ' ']
+    ])('%s held on an item whose action hands the keyboard to another control presses nothing there, nor as it is let go; a fresh press does', async (_key, held, fresh) => {
+      const user = userEvent.setup();
+      const elsewherePressed = vi.fn();
+      render(
+        <>
+          <Dropdown
+            trigger={<button>Open Menu</button>}
+            items={[{ id: 'go', label: 'Go elsewhere', onSelect: () => { screen.getByRole('button', { name: 'Elsewhere' }).focus(); } }]}
+            ariaLabel="Site actions"
+          />
+          <button onClick={elsewherePressed}>Elsewhere</button>
+        </>
+      );
+
+      screen.getByRole('button', { name: 'Open Menu' }).focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.keyboard(held);
+
+      expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus();
+      expect(elsewherePressed).not.toHaveBeenCalled();
+
+      await user.keyboard(fresh);
+      expect(elsewherePressed).toHaveBeenCalledTimes(1);
+    });
+
+    it('Enter held on the button of a Dropdown with content of its own, which leaves the keyboard on the button, opens it once: its repeats do not close it again', async () => {
+      const user = userEvent.setup();
+      render(
+        <Dropdown trigger={<button>Open Menu</button>}>
+          <p>Content of its own</p>
+        </Dropdown>
+      );
+      const trigger = screen.getByRole('button', { name: 'Open Menu' });
+
+      trigger.focus();
+      // Down, one auto-repeat, then let go
+      await user.keyboard('{Enter>2/}');
+
+      expect(trigger).toHaveFocus();
+      expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText('Content of its own')).toBeInTheDocument();
+    });
+
+    it('Tab in the open menu closes it, and the keyboard goes on to the control after the button', async () => {
+      const user = userEvent.setup();
+      const trigger = renderBetween(twoItems().items);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.tab();
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.getByRole('button', { name: 'After' })).toHaveFocus();
+    });
+
+    it('Shift+Tab in the open menu closes it, and the keyboard goes back to the control before the button', async () => {
+      const user = userEvent.setup();
+      const trigger = renderBetween(twoItems().items);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+      await user.tab({ shift: true });
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Before' })).toHaveFocus();
+    });
+
+    it('Tab in a menu opened with a click, which holds the keyboard itself, closes it the same way', async () => {
+      const user = userEvent.setup();
+      const trigger = renderBetween(twoItems().items);
+
+      await user.click(trigger);
+      expect(await screen.findByRole('menu')).toHaveFocus();
+      await user.tab();
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'After' })).toHaveFocus();
+    });
+
+    it('keeps its items out of the Tab order, reached with the arrows', async () => {
+      const user = userEvent.setup();
+      const trigger = renderBetween(twoItems().items);
+
+      trigger.focus();
+      await user.keyboard('{Enter}');
+      await screen.findByRole('menu');
+
+      for (const item of screen.getAllByRole('menuitem')) {
+        expect(item).toHaveAttribute('tabindex', '-1');
+      }
     });
   });
 

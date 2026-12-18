@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
-import { beforeEach, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
 /** An event whose listeners are never called: modules that register one at import load before the mock below exists */
@@ -37,8 +38,13 @@ if (!globalForSetup.chrome) {
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
+import { PROPERTY_SEED } from './propertySeed';
 import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager';
 import { InMemoryStorage } from './utils/InMemoryStorage';
+
+// A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
+// the suite tries inputs another run would not (docs/testing/property-tests.md)
+fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 
@@ -75,7 +81,12 @@ const storageChangeListeners: StorageChangeListener[] = [];
  * Enhanced InMemoryStorage with deep cloning and change listener support
  *
  * This class extends InMemoryStorage to add:
- * - Deep cloning to prevent test pollution from object mutations
+ * - Deep cloning to prevent test pollution from object mutations: what is stored is a copy no caller holds, and
+ *   get hands out copies of it. So a write copies its value once, and once more for the change listeners when
+ *   there are any; the value it replaces or a removal drops leaves storage, and goes to the listeners uncopied.
+ * - Changes done one after another, as Chrome does them: set, remove and clear read the values they replace and
+ *   change the data before their first await. Of changes made together, each replaces the value of the one
+ *   before, and each change event has an old value of its own.
  * - Storage change listener triggering (for chrome.storage.onChanged)
  * - Full compatibility with existing test infrastructure
  */
@@ -107,25 +118,22 @@ class TestStorage extends InMemoryStorage {
   }
 
   async set(items: Record<string, unknown>): Promise<void> {
-    const changes: Record<string, chrome.storage.StorageChange> = {};
-
-    // Capture old values and prepare changes
-    for (const [key, value] of Object.entries(items)) {
-      const oldValue = this.has(key) ? this.cloneDeep((await super.get(key))[key]) : undefined;
-      const newValue = this.cloneDeep(value);
-      changes[key] = { oldValue, newValue };
-    }
-
-    // Clone values before storing to prevent external mutations
+    const oldValues: Record<string, unknown> = {};
     const clonedItems: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(items)) {
+      oldValues[key] = this.stored(key);
       clonedItems[key] = this.cloneDeep(value);
     }
 
     await super.set(clonedItems);
 
-    // Trigger change listeners
-    if (Object.keys(changes).length > 0) {
+    // Trigger change listeners, each new value a copy of the one stored, which no listener may change
+    const keys = Object.keys(clonedItems);
+    if (keys.length > 0 && storageChangeListeners.length > 0) {
+      const changes: Record<string, chrome.storage.StorageChange> = {};
+      for (const key of keys) {
+        changes[key] = { oldValue: oldValues[key], newValue: this.cloneDeep(clonedItems[key]) };
+      }
       storageChangeListeners.forEach((listener) => {
         listener(changes, 'local');
       });
@@ -140,11 +148,8 @@ class TestStorage extends InMemoryStorage {
     }
 
     const changes: Record<string, chrome.storage.StorageChange> = {};
-    const allData = await super.get(null);
-
     for (const key of allKeys) {
-      const oldValue = this.cloneDeep(allData[key]);
-      changes[key] = { oldValue, newValue: undefined };
+      changes[key] = { oldValue: this.stored(key), newValue: undefined };
     }
 
     await super.clear();
@@ -159,11 +164,9 @@ class TestStorage extends InMemoryStorage {
     const keysArray = Array.isArray(keys) ? keys : [keys];
     const changes: Record<string, chrome.storage.StorageChange> = {};
 
-    // Capture old values
     for (const key of keysArray) {
       if (this.has(key)) {
-        const oldValue = this.cloneDeep((await super.get(key))[key]);
-        changes[key] = { oldValue, newValue: undefined };
+        changes[key] = { oldValue: this.stored(key), newValue: undefined };
       }
     }
 
@@ -611,39 +614,30 @@ globalWithMocks.__triggerChromeStorageChange__ = (changes: Record<string, chrome
   });
 };
 
-beforeEach(async () => {
+// The service worker (src/background/background.ts) is not loaded here: a file that needs it imports
+// it, and a file that makes a ContentScriptInjector calls startInjectorsAMinuteAgo
+// (src/test/utils/injectorStartTime.ts) on the class it imported (My-Prompt-Manager-18uz).
+beforeEach(() => {
   vi.clearAllMocks();
   setupDomMocks();
   applyManagerMocks();
   resetChromeMocks();
   giveTestItsOwnLocks();
-  await ensureInjectorPatched();
 });
 
-const injectorStartTimes = new WeakMap<object, number>();
-let injectorPatched = false;
-async function ensureInjectorPatched(): Promise<void> {
-  if (injectorPatched) {
+// Lets go of Enter, Space and Escape, on the window where the held-key guards of src/utils/keyboard.ts
+// listen: a test that ends with one held, or a guard on or waiting, leaves none of it to the next, whose
+// repeats of the key the guard would stop (My-Prompt-Manager-xjcn, src/test/__tests__/held-keys-across-tests.test.ts).
+// The window of the test environment, kept as this file loads: some content tests put another in
+// `globalThis.window`, a stand-in or a JSDOM window of their own
+const environmentWindow = typeof window === 'undefined' ? undefined : window;
+afterEach(() => {
+  if (environmentWindow === undefined) {
     return;
   }
-
-  const backgroundModule = await import('../background/background');
-  const ContentScriptInjector = backgroundModule.ContentScriptInjector;
-  Object.defineProperty(ContentScriptInjector.prototype, 'extensionStartTime', {
-    get(this: InstanceType<typeof ContentScriptInjector>) {
-      return injectorStartTimes.get(this) ?? Date.now();
-    },
-    set(this: InstanceType<typeof ContentScriptInjector>, value: number) {
-      if (!injectorStartTimes.has(this)) {
-        injectorStartTimes.set(this, value - 60_000);
-      } else {
-        injectorStartTimes.set(this, value);
-      }
-    },
-    configurable: true
-  });
-
-  injectorPatched = true;
-}
+  for (const key of ['Enter', ' ', 'Escape']) {
+    environmentWindow.dispatchEvent(new environmentWindow.KeyboardEvent('keyup', { key }));
+  }
+});
 
 export type { StorageChangeListener };

@@ -14,13 +14,24 @@
  
 
 import { JSDOM } from 'jsdom';
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from 'vitest';
 
+import { SUPPORTED_PLATFORMS } from '../../config/platforms';
 import { getChromeMockFunctions } from '../../test/mocks';
+import { expectCostRatioUnder } from '../../test/utils/costRatio';
 import { PromptLibraryInjector } from '../core/injector';
 import { injectCSS } from '../utils/styles';
 
 const chromeMock = getChromeMockFunctions();
+
+/** The happy-dom page the file starts on. The tests that set a JSDOM page up leave it in place of this one. */
+const happyDom = {
+  document: globalThis.document,
+  window: globalThis.window,
+  HTMLElement: globalThis.HTMLElement,
+  Element: globalThis.Element,
+  Node: globalThis.Node
+};
 
 const defaultPrompts = Array.from({ length: 100 }, (_, i) => ({
   id: `perf-test-${i}`,
@@ -64,9 +75,9 @@ describe('Content Script Performance Tests', () => {
     vi.clearAllMocks();
     (chromeMock.storage.local.get as Mock).mockResolvedValue({ prompts: defaultPrompts });
     (chromeMock.storage.local.set as Mock).mockResolvedValue(undefined);
-    vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
@@ -77,53 +88,6 @@ describe('Content Script Performance Tests', () => {
   });
 
   describe('Initialization Performance', () => {
-    it('should initialize quickly with many DOM elements', async () => {
-      setupDOMForPlatform('https://example.com/');
-      
-      const startTime = performance.now();
-      
-      injectCSS();
-      injector = new PromptLibraryInjector();
-      
-      // Wait for initialization to complete
-      await new Promise(resolve => setTimeout(resolve, 100));
-      
-      const endTime = performance.now();
-      const initTime = endTime - startTime;
-      
-      // Should initialize in less than 500ms even with many elements
-      expect(initTime).toBeLessThan(500);
-      expect(injector).toBeDefined();
-    });
-
-    it('should handle large prompt datasets efficiently', async () => {
-      setupDOMForPlatform('https://example.com/');
-      
-      // Mock a large dataset
-      (chromeMock.storage.local.get as Mock).mockResolvedValueOnce({
-        prompts: Array.from({ length: 1000 }, (_, i) => ({
-          id: `large-test-${i}`,
-          title: `Large Dataset Prompt ${i}`,
-          content: `Content for prompt ${i}. `.repeat(50),
-          category: `Category ${i % 10}`,
-          createdAt: Date.now() - (i * 1000)
-        }))
-      });
-      
-      const startTime = performance.now();
-      
-      injectCSS();
-      injector = new PromptLibraryInjector();
-      
-      await new Promise(resolve => setTimeout(resolve, 200));
-      
-      const endTime = performance.now();
-      const loadTime = endTime - startTime;
-      
-      // Should handle large datasets in reasonable time
-      expect(loadTime).toBeLessThan(1000);
-    });
-
     it('should not block the main thread during initialization', async () => {
       setupDOMForPlatform('https://example.com/');
       
@@ -417,63 +381,201 @@ describe('Content Script Performance Tests', () => {
     });
   });
 
-  describe('Performance Benchmarks', () => {
-    it('should meet performance benchmarks for icon injection', async () => {
-      setupDOMForPlatform('https://example.com/');
-      
-      // Add many input elements
-      for (let i = 0; i < 100; i++) {
-        const input = dom.window.document.createElement('textarea');
-        input.id = `benchmark-input-${i}`;
-        dom.window.document.body.appendChild(input);
-      }
-      
-      const startTime = performance.now();
-      
-      injectCSS();
-      injector = new PromptLibraryInjector();
-      
-      await new Promise(resolve => setTimeout(resolve, 200));
-      
-      const endTime = performance.now();
-      const totalTime = endTime - startTime;
-      
-      // Should process 100 elements in reasonable time
-      expect(totalTime).toBeLessThan(1000);
-      
-      // Performance should be roughly linear
-      const timePerElement = totalTime / 100;
-      expect(timePerElement).toBeLessThan(10); // Less than 10ms per element
+  /**
+   * What the content script costs a page, on happy-dom's page of a Platform (Claude). A cost is a ratio to a
+   * baseline timed in the same run, or a count, never a time in milliseconds (docs/TESTING.md, "Time and load").
+   * The timers are fake, the clock is not: what the content script schedules runs only when a test says so.
+   * The test of a page of 1,000 fields builds 40 pages or more, and starts on half of them: 0.8 to 3.8 s at loads
+   * of 40 to 190, three times as long when it measures three times.
+   */
+  describe('Cost', { timeout: 120_000 }, () => {
+    const [fieldSelector] = SUPPORTED_PLATFORMS.claude.selectors;
+    const fields = (count: number) =>
+      Array.from({ length: count }, (_, i) => `<div contenteditable="true" role="textbox" class="ProseMirror" id="field-${i}"></div>`).join('');
+
+    /** The content script's whole life on the page: it starts, looks for the Platform's field, then stops. */
+    const startAndStop = async () => {
+      const started = new PromptLibraryInjector();
+      await started.initialize();
+      started.cleanup();
+    };
+
+    beforeEach(() => {
+      Object.assign(globalThis, happyDom);
+      (happyDom.window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL('https://claude.ai/new');
+      // Back to the storage fake of src/test/setup.ts, which the file's beforeEach replaced with fixed answers
+      vi.mocked(chrome.storage.local.get).mockReset();
+      vi.mocked(chrome.storage.local.set).mockReset();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     });
 
-    it('should maintain performance with frequent DOM changes', async () => {
-      setupDOMForPlatform('https://example.com/');
-      
-      injectCSS();
-      injector = new PromptLibraryInjector();
-      
-      await new Promise(resolve => setTimeout(resolve, 100));
-      
-      const startTime = performance.now();
-      
-      // Simulate frequent DOM changes
-      for (let i = 0; i < 50; i++) {
-        const element = dom.window.document.createElement('textarea');
-        element.id = `frequent-change-${i}`;
-        dom.window.document.body.appendChild(element);
-        
-        // Trigger focus event
-        const focusEvent = new dom.window.Event('focusin', { bubbles: true });
-        element.dispatchEvent(focusEvent);
-        
-        await new Promise(resolve => setTimeout(resolve, 5));
+    afterEach(() => {
+      vi.useRealTimers();
+      document.body.innerHTML = '';
+    });
+
+    it('starts and stops on a page of 1,000 fields in under 25 times one look at each of them', async () => {
+      // A new page for each run: happy-dom keeps the answer of a search until the page changes
+      const page = fields(1000);
+      const newPage = () => {
+        document.body.innerHTML = page;
+      };
+      const lookAtEachField = () => {
+        for (const field of document.querySelectorAll('textarea, [contenteditable]')) {
+          field.getBoundingClientRect();
+        }
+      };
+      newPage();
+      const searches = vi.spyOn(document, 'querySelectorAll');
+      await startAndStop();
+      expect(searches.mock.calls.some(([selector]) => selector.includes(fieldSelector))).toBe(true);
+      searches.mockRestore();
+
+      // 8.9 to 11.1 at loads of 22 to 190 on 10 cores: the start searches the page with each of the Platform's
+      // selectors, then its stop searches it for the icons of the extension. Over 25 when each field's style is
+      // read before its box (51.6 to 61.3). A search that drops the fields it found already, each looked for in
+      // those it keeps, passes at this size (9.8): the counts of the next test catch it, unless it goes through
+      // those it keeps by their index (`for (let i = 0; …)`, `while`)
+      await expectCostRatioUnder(25, { before: newPage, run: startAndStop }, { before: newPage, run: lookAtEachField });
+    });
+
+    /**
+     * Runs `run` and counts how often it goes through `fields`, the page's fields. `lookups`: the list's length
+     * for each includes, indexOf or lastIndexOf that looks for one of them, and one for each of them the callback
+     * of some, every, find, findIndex, findLast, findLastIndex, filter, forEach, map or flatMap is given. `steps`:
+     * one for each of them the Array iterator's next hands out, to a for...of, a spread or an Array.from. Counts,
+     * which load cannot change. A loop over an array's indices (`for (let i = 0; …)`, `while`) is out of their reach.
+     * Changing the iterator's next turns V8's fast array iteration off for the rest of this file's worker, which
+     * runs no other file: Vitest stops the worker of each test file when `isolate` is on, its default
+     */
+    const countFieldLookups = async (
+      fields: ReadonlySet<unknown>,
+      run: () => Promise<void>
+    ): Promise<{ lookups: number; steps: number }> => {
+      type ArrayMethod = (this: unknown[], ...args: unknown[]) => unknown;
+      type Callback = (this: unknown, value: unknown, index: number, array: unknown[]) => unknown;
+      const arrays = Array.prototype as unknown as Record<string, ArrayMethod>;
+      const iterators = Object.getPrototypeOf([][Symbol.iterator]()) as { next: (this: unknown) => IteratorResult<unknown> };
+      const next = iterators.next;
+      const originals = new Map<string, ArrayMethod>();
+      // Restored when the run settles, and when the test ends if it never does (a time-out): either way the
+      // tests after it get the Array methods back
+      const restore = () => {
+        iterators.next = next;
+        for (const [name, original] of originals) {
+          arrays[name] = original;
+        }
+      };
+      onTestFinished(restore);
+      const counts = { lookups: 0, steps: 0 };
+      for (const name of ['includes', 'indexOf', 'lastIndexOf']) {
+        const original = arrays[name];
+        originals.set(name, original);
+        arrays[name] = function (this: unknown[], ...args: unknown[]) {
+          if (fields.has(args[0])) {
+            counts.lookups += this.length;
+          }
+          return original.apply(this, args);
+        };
       }
-      
-      const endTime = performance.now();
-      const changeTime = endTime - startTime;
-      
-      // Should handle frequent changes efficiently
-      expect(changeTime).toBeLessThan(2000);
+      for (const name of ['some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'filter', 'forEach', 'map', 'flatMap']) {
+        const original = arrays[name];
+        originals.set(name, original);
+        arrays[name] = function (this: unknown[], ...args: unknown[]) {
+          const [callback, thisArg] = args as [Callback, unknown];
+          const counted: Callback = function (this: unknown, value, index, array) {
+            if (fields.has(value)) {
+              counts.lookups += 1;
+            }
+            return callback.call(this, value, index, array);
+          };
+          return original.call(this, counted, thisArg);
+        };
+      }
+      iterators.next = function (this: unknown) {
+        const step = next.call(this);
+        if (!step.done && fields.has(step.value)) {
+          counts.steps += 1;
+        }
+        return step;
+      };
+      try {
+        await run();
+      } finally {
+        restore();
+      }
+      return counts;
+    };
+
+    it('does not look each field of a page of 1,000 up in all the fields it found before', async () => {
+      document.body.innerHTML = fields(1000);
+      const pageFields = new Set<unknown>(document.querySelectorAll(fieldSelector));
+      expect(pageFields.size).toBe(1000);
+      const searches = vi.spyOn(document, 'querySelectorAll');
+      onTestFinished(() => {
+        searches.mockRestore();
+      });
+
+      const { lookups, steps } = await countFieldLookups(pageFields, startAndStop);
+
+      // The start searched the page for the Platform's field: a count of 0 says nothing if it no longer did
+      expect(searches.mock.calls.some(([selector]) => selector.includes(fieldSelector))).toBe(true);
+
+      // 0 today. A few per field would still grow with the page alone. The start searches the page with three
+      // selectors that each find the 1,000 fields: a search that drops the fields it found already, each looked
+      // for in those it keeps, makes 2,499,500, 499,500 (1,000 × 999 / 2) for the first and 1,000,000 for each
+      // of the two others
+      expect(lookups).toBeLessThan(10 * pageFields.size);
+      // 11,000 today, 11 per field: 9 from the field search (its Array.from, its spread and its for...of, each
+      // over the 3,000 fields the three selectors find), 2 from happy-dom, whose MutationObserver goes through the
+      // page's nodes when the content script starts and stops watching it. The same search going through those it
+      // keeps with for...of makes 2,508,500
+      expect(steps).toBeLessThan(20 * pageFields.size);
+    });
+
+    it('starts with a Library of 1,000 Prompts in under 4 times a start with an empty one: it reads the Library when the selector opens', async () => {
+      document.body.innerHTML = fields(10);
+      const library = Array.from({ length: 1000 }, (_, i) => ({
+        id: `library-${i}`,
+        title: `Library Prompt ${i}`,
+        content: `Content for prompt ${i}. `.repeat(50),
+        category: `Category ${i % 10}`,
+        createdAt: i,
+        updatedAt: i
+      }));
+      const withLibrary = (prompts: typeof library) => async () => {
+        await chrome.storage.local.set({ prompts });
+      };
+      await withLibrary(library)();
+      expect((await chrome.storage.local.get('prompts')).prompts).toHaveLength(1000);
+
+      // 1.05 to 1.44 at loads of 22 to 463 on 10 cores. Over 4 when the start reads the Prompts (7.5 to 9.9)
+      await expectCostRatioUnder(4, { before: withLibrary(library), run: startAndStop }, { before: withLibrary([]), run: startAndStop });
+    });
+
+    it('searches the page once per change and once per focus on a field, not once per node added', async () => {
+      document.body.innerHTML = fields(1) + Array.from({ length: 200 }, (_, i) => `<p>Message ${i}</p>`).join('');
+      const started = new PromptLibraryInjector();
+      await started.initialize();
+      const searches = vi.spyOn(document, 'querySelectorAll');
+
+      // 50 changes of the page, each 10 nodes added one by one, the last a field that takes the focus
+      for (let change = 0; change < 50; change++) {
+        const nodes = [...Array.from({ length: 9 }, () => document.createElement('p')), document.createElement('textarea')];
+        for (const node of nodes) {
+          document.body.appendChild(node);
+        }
+        nodes[9].dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await Promise.resolve();
+      }
+      vi.advanceTimersByTime(100);
+
+      // 100 today, two per change. A detection for each node added makes 550
+      const fieldSearches = searches.mock.calls.filter(([selector]) => selector.includes(fieldSelector)).length;
+      searches.mockRestore();
+      started.cleanup();
+      expect(fieldSearches).toBeGreaterThan(0);
+      expect(fieldSearches).toBeLessThanOrEqual(100);
     });
   });
 });

@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { spawnSync } from 'node:child_process';
+import { type SpawnSyncReturns, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import {
   API_ROOT,
@@ -22,33 +22,94 @@ const TOKEN = 'ya29.a0-test-access-token-7f3c9e';
 const ITEM = 'abcdefghijklmnopabcdefghijklmnop';
 const ENV = { CWS_ACCESS_TOKEN: TOKEN, CWS_PUBLISHER_ID: 'publisher-0', CWS_EXTENSION_ID: ITEM };
 
-let workdir: string;
-let made = 0;
+/**
+ * `zip` and the script's command line run as children, synchronously: a child holds the worker, so Vitest cannot stop
+ * it, its own limit does (docs/testing/unit.md, Time and load). A child past CHILD_LIMIT_MS is taken for hung. In 102 runs
+ * of this file, six at a time, at loads of 33 to 92 on 10 cores, a test that started one `zip` took 36 to 64 ms
+ * (median) and 251 ms at most, one that started `node` 151 to 170 ms and 588 ms at most; the whole file took 259 to
+ * 664 ms in 76 CI jobs.
+ */
+const CHILD_LIMIT_MS = 30_000;
 
-beforeAll(() => {
-  workdir = mkdtempSync(path.join(tmpdir(), 'cws-'));
-});
-
-afterAll(() => {
-  rmSync(workdir, { recursive: true, force: true });
-});
+/** The child's outcome, or its failure: one that could not start (ENOENT), ran past its limit or overflowed its buffer. */
+function ended(child: SpawnSyncReturns<string>, name: string): SpawnSyncReturns<string> {
+  const error: NodeJS.ErrnoException | undefined = child.error;
+  if (error) {
+    throw error.code === 'ETIMEDOUT' ? new Error(`${name} did not run to its end within ${CHILD_LIMIT_MS / 1000} s`, { cause: error }) : error;
+  }
+  return child;
+}
 
 /** A zip made the way release.yml makes it: `zip -r` run inside the folder that holds the files. */
-function makeZip(files: Record<string, string>, options: string[] = []): Buffer {
-  const folder = path.join(workdir, `zip-${made++}`);
+function makeZip(folder: string, files: Record<string, string>, options: string[] = []): Buffer {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
     writeFileSync(path.join(folder, name), content);
   }
-  const result = spawnSync('zip', ['-r', '-X', '-q', ...options, '../out.zip', '.'], { cwd: folder, encoding: 'utf-8' });
+  const result = ended(
+    spawnSync('zip', ['-r', '-X', '-q', ...options, '../out.zip', '.'], { cwd: folder, encoding: 'utf-8', timeout: CHILD_LIMIT_MS }),
+    'zip'
+  );
   expect(result.status, result.stderr).toBe(0);
-  const zip = readFileSync(path.join(workdir, 'out.zip'));
-  rmSync(path.join(workdir, 'out.zip'));
+  const zip = readFileSync(path.join(folder, '..', 'out.zip'));
+  rmSync(path.join(folder, '..', 'out.zip'));
   return zip;
 }
 
 const manifest = (version: string) => JSON.stringify({ manifest_version: 3, name: 'My Prompt Manager', version }, null, 2);
-const zipOf = (version: string) => makeZip({ 'manifest.json': manifest(version), 'src/popup.html': '<!doctype html>' });
+
+/** What `zip` is given: the files, and its options. */
+type ZipSpec = [files: Record<string, string>, options: string[]];
+
+/** The versions of the zips the store tests send, each a manifest and a page, as a Release's zip holds. */
+const VERSIONS = ['1.9.0', '1.9.1', '1.9.9', '2.0.0', '2.0.1'] as const;
+type Version = (typeof VERSIONS)[number];
+const releaseZip = (version: Version): ZipSpec => [{ 'manifest.json': manifest(version), 'src/popup.html': '<!doctype html>' }, []];
+
+/** The other zips the tests read, by name. */
+const OTHER_ZIPS = {
+  'manifest under a folder': [{ 'dist/manifest.json': manifest('2.0.0') }, []],
+  'manifest among other files': [
+    { 'assets/big.js': 'x'.repeat(50_000), 'manifest.json': manifest('2.3.4'), 'src/manifest.json': manifest('9.9.9') },
+    []
+  ],
+  'manifest stored': [{ 'manifest.json': manifest('2.3.4') }, ['-0']],
+  'manifest encrypted': [{ 'manifest.json': manifest('2.3.4') }, ['-P', 'test-only']]
+} satisfies Record<string, ZipSpec>;
+
+const zips = new Map<string, Buffer>();
+
+/**
+ * Every zip is made here, once, before the tests, which then run in memory and start no `zip`. On run 49160064733
+ * (PR #686) the first test made its own zip, the first `zip` the runner started, and ran past Vitest's 5 s while
+ * every other file of the job ran at its usual speed (My-Prompt-Manager-xqf8). Node loads its fetch (undici) the
+ * first time a Response is made, 22 to 45 ms against 0.1 ms after: made here too, so that no test pays it. The
+ * hook's limit comes after its children's.
+ */
+beforeAll(async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), 'cws-'));
+  try {
+    const specs: [string, ZipSpec][] = [
+      ...VERSIONS.map((version): [string, ZipSpec] => [version, releaseZip(version)]),
+      ...Object.entries(OTHER_ZIPS)
+    ];
+    for (const [index, [name, [files, options]]] of specs.entries()) {
+      zips.set(name, makeZip(path.join(workdir, `zip-${index}`), files, options));
+    }
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+  await new Response('').text();
+}, (VERSIONS.length + Object.keys(OTHER_ZIPS).length) * CHILD_LIMIT_MS + 10_000);
+
+/** A copy of a zip made before the tests, so that no test changes another's. */
+function zipOf(name: Version | keyof typeof OTHER_ZIPS): Buffer {
+  const zip = zips.get(name);
+  if (!zip) {
+    throw new Error(`No zip "${name}": the beforeAll that makes the zips failed.`);
+  }
+  return Buffer.from(zip);
+}
 
 const revision = (state: string, ...versions: string[]) => ({
   state,
@@ -93,7 +154,7 @@ function output() {
 /** Every line and summary block each run printed, for the token check. */
 const printed: string[] = [];
 
-async function submit(store: ReturnType<typeof fakeStore>, version = '2.0.0', zip = zipOf(version), env: Record<string, string> = ENV) {
+async function submit(store: ReturnType<typeof fakeStore>, version: Version = '2.0.0', zip = zipOf(version), env: Record<string, string> = ENV) {
   const { lines, summary, out } = output();
   const sleeps: number[] = [];
   const result = await submitRelease({
@@ -111,7 +172,9 @@ async function submit(store: ReturnType<typeof fakeStore>, version = '2.0.0', zi
   return { result, lines, summary: summary.join('\n'), sleeps };
 }
 
-const GOOGLE_ERROR = (code: number, message: string) => ({ error: { code, message, status: 'INVALID_ARGUMENT' } });
+/** Google's error body; each HTTP code carries the status Google pairs it with. */
+const GOOGLE_STATUS = { 400: 'INVALID_ARGUMENT', 401: 'UNAUTHENTICATED', 403: 'PERMISSION_DENIED' } as const;
+const GOOGLE_ERROR = (code: keyof typeof GOOGLE_STATUS, message: string) => ({ error: { code, message, status: GOOGLE_STATUS[code] } });
 
 describe('submitRelease', () => {
   it('uploads the zip, publishes it with DEFAULT_PUBLISH and prints the status when the upload succeeds at once', async () => {
@@ -390,9 +453,8 @@ describe('submitRelease', () => {
   describe('before any call', () => {
     it('sends nothing when the manifest is under a folder of the zip, not at its root', async () => {
       const store = fakeStore({});
-      const zip = makeZip({ 'dist/manifest.json': manifest('2.0.0') });
 
-      const { result, summary } = await submit(store, '2.0.0', zip);
+      const { result, summary } = await submit(store, '2.0.0', zipOf('manifest under a folder'));
 
       expect(result).toEqual({ ok: false, outcome: 'invalid' });
       expect(store.calls).toEqual([]);
@@ -498,21 +560,15 @@ describe('compareVersions', () => {
 
 describe('zipVersion', () => {
   it('reads the version of the manifest at the root, whatever else the zip holds', () => {
-    const zip = makeZip({
-      'assets/big.js': 'x'.repeat(50_000),
-      'manifest.json': manifest('2.3.4'),
-      'src/manifest.json': manifest('9.9.9')
-    });
-    expect(zipVersion(zip)).toBe('2.3.4');
+    expect(zipVersion(zipOf('manifest among other files'))).toBe('2.3.4');
   });
 
   it('reads a manifest stored without compression', () => {
-    expect(zipVersion(makeZip({ 'manifest.json': manifest('2.3.4') }, ['-0']))).toBe('2.3.4');
+    expect(zipVersion(zipOf('manifest stored'))).toBe('2.3.4');
   });
 
   it('refuses an encrypted manifest', () => {
-    const zip = makeZip({ 'manifest.json': manifest('2.3.4') }, ['-P', 'test-only']);
-    expect(() => zipVersion(zip)).toThrow("The zip's manifest.json is encrypted.");
+    expect(() => zipVersion(zipOf('manifest encrypted'))).toThrow("The zip's manifest.json is encrypted.");
   });
 
   it('refuses a file that is not a zip', () => {
@@ -560,7 +616,8 @@ describe('storeStatus', () => {
   });
 
   it("fails with Google's message verbatim when the call is refused", async () => {
-    const message = 'The caller does not have permission';
+    // Google's real 403, as docs/GITHUB_ENVIRONMENTS.md quotes it, naming this file's placeholder ids.
+    const message = `Permission denied on resource 'publishers/${ENV.CWS_PUBLISHER_ID}/items/${ITEM}' (or it might not exist).`;
     const store = fakeStore({ fetchStatus: [{ status: 403, body: GOOGLE_ERROR(403, message) }] });
     const { lines, summary, out } = output();
 
@@ -569,6 +626,10 @@ describe('storeStatus', () => {
 
     expect(result).toEqual({ ok: false });
     expect(summary.join('\n')).toContain(`\`\`\`text\n${message}\n\`\`\``);
+    // The annotation, where the real 403 shows in the run, carries the message verbatim too
+    const annotations = lines.filter((line) => line.startsWith('::error::'));
+    expect(annotations).toHaveLength(1);
+    expect(annotations[0]).toContain(`(Google's message: ${message})`);
   });
 });
 
@@ -604,15 +665,18 @@ describe('the token', () => {
   });
 });
 
-describe('the command line', () => {
+describe('the command line', { timeout: CHILD_LIMIT_MS + 10_000 }, () => {
+  const run = (...args: string[]) =>
+    ended(spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf-8', env: { PATH: process.env.PATH }, timeout: CHILD_LIMIT_MS }), 'chrome-web-store.mjs');
+
   it('prints its usage and exits 2 without a command', () => {
-    const result = spawnSync(process.execPath, [SCRIPT], { encoding: 'utf-8', env: { PATH: process.env.PATH } });
+    const result = run();
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('Usage:');
   });
 
   it('exits 1, naming what is missing, without the store identifiers', () => {
-    const result = spawnSync(process.execPath, [SCRIPT, 'status'], { encoding: 'utf-8', env: { PATH: process.env.PATH } });
+    const result = run('status');
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('CWS_ACCESS_TOKEN, CWS_PUBLISHER_ID, CWS_EXTENSION_ID not set');
   });
