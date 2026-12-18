@@ -18,6 +18,7 @@ import {
   readInputText,
   removeTypedTrigger,
   selectInsertionPoint,
+  takesPrompt,
   textAround,
   textBeforeCaret
 } from '../inputText';
@@ -1116,6 +1117,63 @@ describe('focusAtEnd', () => {
     expect(selection?.isCollapsed).toBe(true);
     expect(field.contains(selection?.focusNode ?? null)).toBe(true);
     expect(textBeforeCaret(field)).toBe('First\nSecond');
+  });
+});
+
+// My-Prompt-Manager-ikk3 and My-Prompt-Manager-zhye: the strategies refuse a field that takes no
+// Prompt, and the Prompt selector gives the keyboard to another control in its place
+describe('takesPrompt', () => {
+  const inputOf = (type: string | null): HTMLInputElement => {
+    const field = document.createElement('input');
+    if (type !== null) {
+      field.setAttribute('type', type);
+    }
+    return field;
+  };
+
+  it.each([null, 'text', 'search', 'url', 'tel', 'email', 'not-a-type'])('takes an <input type="%s">, which the user types text in', (type) => {
+    expect(takesPrompt(inputOf(type))).toBe(true);
+  });
+
+  it.each(['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'hidden', 'file', 'number', 'range', 'color', 'date', 'password'])(
+    'refuses an <input type="%s">',
+    (type) => {
+      expect(takesPrompt(inputOf(type))).toBe(false);
+    }
+  );
+
+  it('takes a textarea, and an editable element', () => {
+    expect(takesPrompt(document.createElement('textarea'))).toBe(true);
+    expect(takesPrompt(editable('draft'))).toBe(true);
+  });
+
+  it('refuses a disabled or read-only field', () => {
+    const disabled = Object.assign(document.createElement('textarea'), { disabled: true });
+    const readOnly = Object.assign(inputOf('text'), { readOnly: true });
+
+    expect([takesPrompt(disabled), takesPrompt(readOnly)]).toEqual([false, false]);
+  });
+
+  it('refuses an element that is neither a text field nor editable: a <button>, a <div>', () => {
+    const button = document.createElement('button');
+    button.textContent = 'Send';
+
+    expect([takesPrompt(button), takesPrompt(document.createElement('div'))]).toEqual([false, false]);
+  });
+
+  // A page served as application/xhtml+xml keeps its tag names lowercase ('textarea'), and its
+  // <textarea> is an HTMLTextAreaElement all the same: told apart by its tag name, it was refused
+  it('tells the fields of an XHTML page apart by what they are, not by their lowercase tag name', () => {
+    const lowercase = <T extends Element>(field: T): T => {
+      // happy-dom gives every HTML element an uppercase tag name, as an HTML document does
+      Object.defineProperty(field, 'tagName', { value: field.tagName.toLowerCase() });
+      return field;
+    };
+
+    expect(takesPrompt(lowercase(document.createElement('textarea')))).toBe(true);
+    expect(takesPrompt(lowercase(inputOf('text')))).toBe(true);
+    expect(takesPrompt(lowercase(inputOf('submit')))).toBe(false);
+    expect(takesPrompt(lowercase(Object.assign(document.createElement('textarea'), { readOnly: true })))).toBe(false);
   });
 });
 
