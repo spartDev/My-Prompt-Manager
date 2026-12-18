@@ -466,6 +466,28 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.description).toBeUndefined();
       expect(decoded.positioning?.selector).toBe('#prompt-input');
     });
+
+    // My-Prompt-Manager-t917: the selector was trimmed as text is, of U+00A0 and the other spaces of
+    // Unicode too, which the browser reads as part of a name: `#curl\(1\)` then U+00A0, the Element
+    // picker's selector of the id `curl(1)` then U+00A0, came back as `#curl\(1\)`, another element's
+    it('a selector is trimmed of the whitespace of CSS only: a U+00A0 at its end stays', async () => {
+      const decoded = await roundTrip({
+        ...baseCustomSite,
+        positioning: { mode: 'custom', selector: ' \t\n\r\f#curl\\(1\\)\u00A0\f\r\n\t ', placement: 'after' }
+      });
+
+      expect(decoded.positioning?.selector).toBe('#curl\\(1\\)\u00A0');
+    });
+
+    it('a selector of spaces alone, U+00A0 among them, is none, as when it is empty', () => {
+      const { sanitizedConfig } = ConfigurationEncoder.validate({
+        hostname: 'example.com',
+        displayName: 'Example Site',
+        positioning: { mode: 'custom', selector: '\u00A0 \u3000', placement: 'after', fingerprint: sampleFingerprint }
+      });
+
+      expect(sanitizedConfig.positioning?.selector).toBe('');
+    });
   });
 
   // My-Prompt-Manager-b9sb: after 13zv, a selector holding "/*" or "url(" anywhere, or "on", letters and
@@ -474,7 +496,10 @@ describe('ConfigurationEncoder', () => {
   // and a code of it was refused at import. An id holding a script word, its punctuation escaped as the
   // picker escapes it, names an element and runs nothing, and a placeholder holding "behavior:" is a
   // value no browser reads as CSS. Release 2.0.1 exported the url(), "/*", id and "behavior:" rows (its
-  // own patterns refused on…= and "behaviour:")
+  // own patterns refused on…= and "behaviour:"). My-Prompt-Manager-t917: after b9sb, a path through a
+  // custom element whose name ends in "behavior" (`x-behavior:nth-of-type(2)`), and a placeholder holding
+  // a "<" then "month=", were refused too; 2.0.1 exported the paths. An id that ends with U+00A0 lost it to
+  // the trim, the code naming another element
   describe('a selector the Element picker writes travels in a code as written', () => {
     const PICKER_SELECTORS = [
       'textarea[data-placeholder="/api/*"]',
@@ -488,7 +513,13 @@ describe('ConfigurationEncoder', () => {
       'div[data-href="/c?conversation=1"]',
       'div[data-q="month=12"]',
       'textarea[data-placeholder="Expected behavior: it works"]',
-      'textarea[data-placeholder="Expected behaviour: it works"]'
+      'textarea[data-placeholder="Expected behaviour: it works"]',
+      'x-behavior:nth-of-type(2) > textarea',
+      'main > chat-behavior:nth-of-type(2) > div > textarea',
+      'my-behavior:nth-child(2)',
+      'behavior:nth-of-type(2) > textarea',
+      'textarea[data-placeholder="Use < 1 and month=12"]',
+      '#curl\\(1\\)\u00A0'
     ];
 
     /**

@@ -18,13 +18,18 @@
  *    any selector invalid, so the first two cannot see where one starts or ends. The second reading shows
  *    where "url(" starts a url and where it is part of a longer name, a function's (U+00D7 then `url(a b)`).
  *
+ * And one check over every case it names, no seed (My-Prompt-Manager-t917): isSelectorSafe takes
+ * behavior: before a colon only where Chromium reads a pseudo-class there, and takes it before each
+ * pseudo-class it knows, then a selector's text; never then a declaration's (a url, split by a comment or
+ * a space or spelled with an escape too, a "(" that opens no function, a brace, ";", "!").
+ *
  * No extension: a page of Playwright's Chromium.
  */
 import { expect, type Page, test } from '@playwright/test';
 import fc from 'fast-check';
 
 import { PROPERTY_SEED } from '../../../src/test/propertySeed';
-import { isSelectorSafe } from '../../../src/utils/configurationSecurity';
+import { FUNCTIONAL_PSEUDO_CLASSES, isSelectorSafe, PSEUDO_CLASSES } from '../../../src/utils/configurationSecurity';
 import { tokenizeCss } from '../../../src/utils/cssTokenizer';
 
 /** Runs of each property, each on up to 100 selectors or urls */
@@ -247,5 +252,112 @@ test.describe('A Custom site selector, read by Chromium', () => {
     expect(oneValue).toBeGreaterThan(1000);
     expect(takenAsCustomValue).toBeGreaterThan(3000);
     expect(refusedAsCustomValue).toBeGreaterThan(1400);
+  });
+
+  test('isSelectorSafe takes behavior: before a colon only where Chromium reads a pseudo-class it knows, and before each', async ({ page }) => {
+    // The argument each functional pseudo-class takes; "p" for the others (:not(p), :has(p))
+    const ARGUMENTS: Readonly<Record<string, string>> = {
+      dir: 'ltr',
+      lang: 'en',
+      state: 'x',
+      'nth-child': '2',
+      'nth-last-child': '2',
+      'nth-of-type': '2',
+      'nth-last-of-type': '2'
+    };
+    // Each pseudo-class isSelectorSafe knows, and some in other cases or spelled with an escape
+    const known = [
+      ...PSEUDO_CLASSES,
+      ...[...FUNCTIONAL_PSEUDO_CLASSES].map((name) => `${name}(${ARGUMENTS[name] ?? 'p'})`),
+      'HOVER',
+      'Nth-Of-Type(2)',
+      '\\68 over'
+    ];
+    // What it does not take for one: a pseudo-element, names Chromium does not know, a function as a name
+    // and a name as a function, url(), a space or a comment after the colon, a vendor prefix, the Kelvin
+    // sign for a "k"
+    const OTHERS = [
+      'x', 'url(a)', 'url("a")', 'hover(1)', 'not', 'before', ':before', 'blank', 'nth-col(2)', 'target-within', 'hover-x',
+      ' hover', '/**/hover', '-webkit-any(p)', 'lin\u212A'
+    ];
+    // behavior and behaviour, in capitals or spelled with an escape, Internet Explorer's -ms- and _ before
+    // it too, as a type, a class or a descendant
+    const NAMES = ['behavior', 'behaviour', 'BEHAVIOR', 'behaviou\\72', '\\62 ehavior', '-ms-behavior', '\\2d ms-behavior', '_behavior'];
+    const PREFIXES = ['', '.', 'div ', 'main > '];
+    const withPrefixes = (pseudoClasses: readonly string[]): string[] =>
+      PREFIXES.flatMap((prefix) => NAMES.flatMap((name) => pseudoClasses.map((pseudoClass) => `${prefix}${name}:${pseudoClass}`)));
+    const selectors = withPrefixes([...known, ...OTHERS]);
+
+    // Each known pseudo-class, then what a declaration holds and no selector does, as Internet Explorer would
+    // read the value of behavior:: a url (quoted, escaped or broken too, or split by a comment, a space, a form
+    // feed, an escaped space, an escaped "(" or a tab an escape writes; url( after a colon too), a "(" that
+    // opens no function, a function after no colon, a brace, a ";" or a "!"; or a url as the argument of a
+    // functional one. And then what a selector holds, a url in a quoted value or a comment, or a name or an
+    // id holding "url", too
+    const DECLARATION_TAILS = [
+      ' url(a.htc)', 'url(a.htc)', ',url(a.htc)', ' url("a.htc")', ' u\\72l(a.htc)', ' url(a"b)', ' url(#default#VML)',
+      ' url/**/(a.htc)', ' u/**/rl(a.htc)', ' ur/**/l(a.htc)', ' u/**/r/**/l/**/(a.htc)', ' url/**/(#default#VML)', ' url (a.htc)',
+      ' url\f(a.htc)', ' url\\ (a.htc)', ' url\\9(a.htc)', ' u\\72l/**/(a.htc)', ' \\75rl/**/(a.htc)', ' url\\28 a.htc)',
+      ' ur/**/l\\28 a.htc)', ':URL("a.htc")', ':url\\20(a.htc)', ':ur\\9 l(a.htc)', ' (a.htc)', ' x(a.htc)',
+      ';behavior:url(a.htc)', ' ;x:url(a.htc)', ';x:y', '}', '{x}', ' !important'
+    ];
+    const SELECTOR_TAILS = [' > textarea', '.x', ', p', '[data-x="url(a.htc)"]', ' /* url(a.htc) */', ' > url-box', '#curl\\(1\\)'];
+    const withTails = (prefixes: readonly string[], tails: readonly string[]): string[] =>
+      prefixes.flatMap((prefix) =>
+        NAMES.flatMap((name) => known.flatMap((pseudoClass) => tails.map((tail) => `${prefix}${name}:${pseudoClass}${tail}`)))
+      );
+    const declarations = [
+      ...withTails([...PREFIXES, 'div{'], DECLARATION_TAILS),
+      ...withTails(['div{'], ['', ...SELECTOR_TAILS]),
+      ...withPrefixes(['not(url(a.htc))', 'has(url(a.htc))', 'not(url/**/(a.htc))', 'not(u/**/rl(a.htc))', 'has(url (a.htc))'])
+    ];
+    // :is() and :where() drop what they cannot read, so Chromium parses these, matching nothing by the url
+    const forgiving = withPrefixes(['is(url(a.htc))', 'where(url(a.htc))', 'is(url/**/(a.htc))', 'where(u/**/rl(a.htc))']);
+    const withSelectorTails = withTails(PREFIXES, SELECTOR_TAILS);
+
+    const parse = (texts: readonly string[]): Promise<boolean[]> =>
+      page.evaluate(
+        (list) =>
+          list.map((selector) => {
+            try {
+              document.querySelector(selector);
+              return true;
+            } catch {
+              return false;
+            }
+          }),
+        texts
+      );
+    const parses = await parse(selectors);
+    const declarationParses = await parse(declarations);
+    const selectorTailParses = await parse(withSelectorTails);
+    const taken = selectors.filter((selector) => isSelectorSafe(selector));
+    const refusedChromiumParses = selectors.filter((selector, index) => !isSelectorSafe(selector) && parses[index]);
+
+    // Taken only where Chromium reads a pseudo-class, so never as the property; and taken before each one known
+    expect(selectors.filter((selector, index) => isSelectorSafe(selector) && !parses[index])).toEqual([]);
+    expect(withPrefixes(known).filter((selector) => !isSelectorSafe(selector))).toEqual([]);
+    // Never in a declaration's text, which Chromium parses as no selector, so refusing it costs none
+    expect([...declarations, ...forgiving].filter((selector) => isSelectorSafe(selector))).toEqual([]);
+    expect(declarations.filter((_, index) => declarationParses[index])).toEqual([]);
+    // And taken in a selector's, which Chromium parses
+    expect(withSelectorTails.filter((selector, index) => !isSelectorSafe(selector) || !selectorTailParses[index])).toEqual([]);
+
+    // 2,656 selectors, 2,176 taken, and 128 refused that Chromium parses: `before`, `:before` (pseudo-elements),
+    // `/**/hover` (a comment after the colon) and `-webkit-any(p)` (a vendor prefix), 32 each; 88,832
+    // declarations, all refused, none parsed, and 128 inside :is() or :where(), refused; 15,232 selectors with
+    // a tail, all taken and parsed (Chromium 158, 2026-12-17)
+    test.info().annotations.push({
+      type: 'behavior: before a colon',
+      description: JSON.stringify({
+        selectors: selectors.length,
+        taken: taken.length,
+        refusedChromiumParses: refusedChromiumParses.length,
+        refusedChromiumParsesAfterTheColon: [...new Set(refusedChromiumParses.map((selector) => selector.slice(selector.indexOf(':') + 1)))],
+        declarations: declarations.length,
+        forgiving: forgiving.length,
+        withSelectorTails: withSelectorTails.length
+      })
+    });
   });
 });
