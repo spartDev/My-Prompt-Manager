@@ -20,6 +20,12 @@ export interface PickerState {
   pickerError: string | null;
   customSelector: string;
   elementFingerprint: ElementFingerprint | null;
+  /**
+   * The hostname of the page the element was picked on, as the picker's script there reads it; null
+   * with no pick, or a pick that names no page. Add Site refuses a pick whose page is not the address's
+   * site (My-Prompt-Manager-79c8)
+   */
+  pickedHostname: string | null;
 }
 
 export interface UsePickerWindowOptions {
@@ -51,6 +57,54 @@ const BUILT_IN_ORIGINS = [
   'https://chat.mistral.ai/',
 ];
 
+/**
+ * Pick Element's reason on a page `isOpenToExtensions` refuses (My-Prompt-Manager-ovxt). Its step
+ * starts by closing My Prompt Manager, the one step that works in every mode: the side panel stays
+ * open as the tab goes to the site, its form still holding the address it had, so Pick Element
+ * pressed again there picks on the site for that address; the picker window keeps starting on its
+ * original tab; the action popup closes on its own as the user leaves it. Opened again on the site,
+ * each starts afresh there
+ */
+const PICKER_PAGE_OUT_OF_REACH =
+  'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
+
+/** The hosts of the Chrome Web Store, its former address included (`extension_urls.cc` in Chromium) */
+const WEB_STORE_HOSTS = ['chromewebstore.google.com', 'chrome.google.com'];
+
+/**
+ * Whether Chrome can grant this extension the page's origin, so the Element picker can run there.
+ * - An http or https page alone: the manifest's optional_host_permissions name no other scheme, so
+ *   Chrome's own pages (chrome://), extension pages (chrome-extension://, this extension's own
+ *   included), files, about:, data: and view-source: pages are origins it cannot ask for. A PDF
+ *   keeps its own address in the tab: an https one is asked for, a file: one refused as a file.
+ *   Chromium refuses chrome:// and other extensions' pages to every extension too
+ *   (`PermissionsData::IsRestrictedUrl`, extensions/common/permissions/permissions_data.cc).
+ * - Not the Chrome Web Store: Chrome grants its origin, as any https one, then refuses every
+ *   extension the page ("The extensions gallery cannot be scripted."): `IsScriptableURL` in
+ *   chrome/common/extensions/chrome_extensions_client.cc refuses each host `IsWebstoreDomain`
+ *   matches, a store host or one of its subdomains, a trailing dot ignored as GURL::DomainIs does.
+ * A host an ExtensionSettings policy blocks is not known here: Chrome refuses it at the injection.
+ */
+const isOpenToExtensions = (url: URL): boolean => {
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return false;
+  }
+  const host = url.hostname.replace(/\.$/, '');
+  return !WEB_STORE_HOSTS.some((store) => host === store || host.endsWith(`.${store}`));
+};
+
+/** The host of a tab's address, null for no address or one that is not a URL */
+const hostnameOf = (url: string | null): string | null => {
+  if (!url) {
+    return null;
+  }
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+};
+
 export function usePickerWindow({
   interfaceMode,
   siteConfigs,
@@ -64,9 +118,9 @@ export function usePickerWindow({
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [customSelector, setCustomSelector] = useState('');
   const [elementFingerprint, setElementFingerprint] = useState<ElementFingerprint | null>(null);
+  const [pickedHostname, setPickedHostname] = useState<string | null>(null);
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
-  const [isCurrentSiteIntegrated, setIsCurrentSiteIntegrated] = useState(false);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -106,6 +160,7 @@ export function usePickerWindow({
         if (data?.selector) {
           setCustomSelector(data.selector);
           setElementFingerprint(data.fingerprint || null);
+          setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
           setPickingElement(false);
 
           Logger.debug('Element picker result received', {
@@ -129,45 +184,33 @@ export function usePickerWindow({
       void (async () => {
         try {
           const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-          if (tabs.length > 0 && tabs[0]?.url) {
-            const activeTab = tabs[0];
-            const tabUrl = activeTab.url;
-            const tabTitle = activeTab.title;
-
-            if (tabUrl) {
-              const url = new URL(tabUrl);
-              const hostname = url.hostname;
-
-              setCurrentTabUrl(tabUrl);
-              setCurrentTabTitle(tabTitle || null);
-
-              const isBuiltIn = getPlatformByHostname(hostname) !== undefined || Object.keys(siteConfigs).includes(hostname);
-              const isCustom = customSites.some((site) => site.hostname === hostname);
-              setIsCurrentSiteIntegrated(isBuiltIn || isCustom);
-            }
+          const activeTab = tabs[0];
+          if (activeTab?.url && hostnameOf(activeTab.url) !== null) {
+            setCurrentTabUrl(activeTab.url);
+            setCurrentTabTitle(activeTab.title || null);
           }
         } catch (error) {
           Logger.error('Failed to get current tab', toError(error));
         }
       })();
     }
-  }, [isPickerWindow, siteConfigs, customSites]);
+  }, [isPickerWindow]);
 
-  const currentSiteHostname = (() => {
-    if (!currentTabUrl) {
-      return 'this website';
-    }
-
-    try {
-      return new URL(currentTabUrl).hostname;
-    } catch {
-      return 'this website';
-    }
-  })();
+  const currentTabHostname = hostnameOf(currentTabUrl);
+  const currentSiteHostname = currentTabHostname ?? 'this website';
+  // Read from the sites of this render, not kept from the last read of the tab: the current tab's own
+  // custom site removed turns "Add a custom site" on in the commit that removes its row, so the keyboard
+  // that row had lands there (My-Prompt-Manager-2pfa); a site added for the tab turns it off as its row comes
+  const isCurrentSiteIntegrated = currentTabHostname !== null && (
+    getPlatformByHostname(currentTabHostname) !== undefined
+    || Object.keys(siteConfigs).includes(currentTabHostname)
+    || customSites.some((site) => site.hostname === currentTabHostname)
+  );
 
   const resetPickerState = useCallback(() => {
     setCustomSelector('');
     setElementFingerprint(null);
+    setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
   }, []);
@@ -175,7 +218,8 @@ export function usePickerWindow({
   /**
    * Initiates the element picker to select a DOM element for custom positioning.
    * Determines the target tab (original tab in picker window mode, or active tab otherwise),
-   * requests site permission if needed, and sends the appropriate message to start the picker.
+   * refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking Chrome
+   * nothing, requests site permission if needed, and sends the appropriate message to start the picker.
    * In popup mode, opens a dedicated picker window and closes the popup.
    * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
    * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
@@ -213,6 +257,16 @@ export function usePickerWindow({
       // Check if we need permission for this tab's URL
       if (targetTab.url) {
         const url = new URL(targetTab.url);
+
+        // A page Chrome lets no extension into: asking for its origin fails, and saying "Permission
+        // denied" blamed a refusal the user never made. Not the extension's failure, so not logged as one
+        if (!isOpenToExtensions(url)) {
+          Logger.info('Pick Element pressed on a page Chrome keeps extensions out of', { component: 'usePickerWindow', scheme: url.protocol });
+          return () => {
+            setPickerError(PICKER_PAGE_OUT_OF_REACH);
+            setPickingElement(false);
+          };
+        }
         const origin = `${url.protocol}//${url.hostname}/*`;
 
         // Skip permission check for built-in origins declared in manifest
@@ -282,6 +336,7 @@ export function usePickerWindow({
       pickerError,
       customSelector,
       elementFingerprint,
+      pickedHostname,
     },
     currentTabState: {
       currentTabUrl,

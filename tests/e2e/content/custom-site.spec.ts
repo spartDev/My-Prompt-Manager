@@ -34,6 +34,7 @@ import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } fro
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { expectInsertionFlow, expectKeyboardInsertionFlow, insertionPill, undoButton } from '../fixtures/insertion-flow';
 import { ENTER_COUNTER, enterKeys, promptRow, promptSelector } from '../fixtures/platform-pages';
+import { fillAddress } from '../utils/customSiteAddress';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -166,7 +167,7 @@ test.describe('Content script on a custom site', () => {
     const section = settings.getByRole('region', { name: 'AI sites' });
     await section.getByRole('button', { name: /Add a custom site/ }).click();
     await section.getByRole('button', { name: /Manual Configuration/ }).click();
-    await section.getByLabel('Website URL *').fill(CUSTOM_SITE_HOSTNAME);
+    await fillAddress(section.getByLabel('Website URL *'), CUSTOM_SITE_HOSTNAME);
     await section.getByRole('button', { name: 'Add Site', exact: true }).click();
     await expect(section.getByText(CUSTOM_SITE_HOSTNAME).first()).toBeVisible();
 

@@ -161,6 +161,15 @@ export const MOTION = {
   // --- end Welcome exit ---
 } as const;
 
+/**
+ * The keyframes of the Library cards' rise: `animate-list-rise` plays `first`, its twin `animate-list-rise-again`
+ * plays `again` (tokens.css). LibraryView ends a card's rise on the end of the keyframes of its class
+ */
+export const LIST_RISE_KEYFRAMES = {
+  first: 'card-rise',
+  again: 'card-rise-again'
+} as const;
+
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 
 /** True when the user asked for reduced motion: every animation is then near instant */

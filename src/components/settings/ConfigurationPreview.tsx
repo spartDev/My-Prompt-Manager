@@ -78,11 +78,13 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
     >
       <div className={`absolute inset-0 bg-backdrop backdrop-blur-sm ${isProcessing ? 'cursor-wait' : ''}`} aria-hidden="true" onClick={close}></div>
       {/* A column no taller than the view: the content scrolls, so the footer and the reason beside its
-          button stay in view */}
+          button stay in view. Where the content can shrink no further, the header and the footer taller
+          than the view (a side panel 320 px wide and 300 px high, a reason shown), the panel scrolls
+          itself, so Cancel can still be reached (My-Prompt-Manager-wy8f) */}
       <div
         ref={modalRef}
         tabIndex={-1}
-        className="relative flex flex-col max-h-full max-w-lg w-full bg-raised rounded-2xl shadow-2xl border border-default overflow-hidden focus:outline-none"
+        className="relative flex flex-col max-h-full max-w-lg w-full bg-raised rounded-2xl shadow-2xl border border-default overflow-x-hidden overflow-y-auto focus:outline-none"
       >
         {/* Header */}
         <div className="shrink-0 bg-card border-b border-default px-6 py-4">
@@ -118,8 +120,17 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
           </div>
         </div>
 
-        {/* Content */}
-        <div className="min-h-0 px-6 py-5 space-y-4 overflow-y-auto">
+        {/* Content. It takes the keyboard itself, as What's new's body does, so the arrow keys scroll it to
+            what lies out of view, the Existing Configuration warning in the popup with a reason shown: it
+            holds nothing else to focus (My-Prompt-Manager-wy8f). Its own name, not the dialog's, so that
+            one is not read twice. No focus:outline-none: it would turn the ring off for focus-visible too */}
+        <div
+          role="region"
+          aria-label="Configuration details"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take the keyboard to scroll when nothing inside it can (WCAG 2.1.1)
+          tabIndex={0}
+          className="min-h-0 px-6 py-5 space-y-4 overflow-y-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        >
 
           {/* Site Information Card */}
           <div className="bg-card border border-default rounded-lg p-4">

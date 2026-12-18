@@ -63,7 +63,6 @@ See our [Platform Integration Guide](docs/PLATFORM_INTEGRATION.md) to add your o
 | **Tailwind CSS** | Styling |
 | **Vite** | Build Tool |
 | **Vitest** | Testing Framework |
-| **DOMPurify** | XSS Protection |
 | **Husky** | Git Hooks |
 | **@crxjs/vite-plugin** | Chrome Extension Support |
 | **Recharts** | Analytics Charts |
@@ -325,18 +324,18 @@ npm test -- src/content/platforms/__tests__/claude-strategy.test.ts
 ### Security Features
 
 - **Content Security Policy (CSP):** Strict CSP prevents XSS attacks
-- **DOMPurify Integration:** Used for custom site configuration security only; Prompt text is stored as written (Hidden characters are removed once, when it is saved) and is never rewritten on read, on insertion or on display
+- **Text stays text:** Prompt text is stored as written (Hidden characters are removed once, when it is saved) and is never rewritten on read, on insertion or on display; a custom site's name, description and selector are kept as typed, and a configuration code exported by this Release carries them so. A site imported by an earlier Release, or from a code an earlier Release exported, keeps its text as that Release stored it (`Tom &amp; Jerry &lt;3` for `Tom & Jerry <3`), and a code you export of it carries the same, unless its selector holds script that the browser reads through an escape, a comment or a matcher such as `~=` (`java\73 cript:`, a backtick spelled `\60` outside an id, `[onclick~=run]`, `[onclick/**/=run]`), or `behavior:` outside a quoted value: this Release refuses that selector. To have the text as typed, import over it, with Replace & Import, a code exported from this Release by someone whose copy has the text as typed, or remove the site and add it again with Add Site and Pick Element. None of them is ever put into a page as HTML
 - **Permissions:** `storage`, `activeTab`, `tabs`, `sidePanel` and `scripting`, each explained in the [privacy policy](privacy-policy.md#permissions). The addresses of the seven Platforms are granted at install; any other site only when you allow it, one site at a time
 - **Restricted Host Access:** The extension's script is added only to the Platforms and the sites you allowed
 - **Chrome Web Store Compliance:** Follows security best practices
-- **Stored on your device:** What the extension keeps is in Chrome's storage on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it
+- **Stored on your device:** What the extension keeps is in Chrome's storage and in its pages' own storage, on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it
 - **Nothing sent by the extension:** It sends nothing to the developer or to anyone else: no telemetry, no analytics service, no crash reports, no ads. A Prompt you insert goes into the chat box of the site you are on, and what the extension shows inside a site's page can be read by that site's own scripts. A Share code, a configuration code or a Backup file leaves your device only where you put it
 - **Analytics is local:** The Analytics section counts your insertions on your device, from a usage history kept in Chrome's local storage. Nothing about your use is sent anywhere
 - **Element Picker Security:** It cannot pick an element whose attributes contain password, token, key, account, card or a few other such words, nor a field whose type marks it as a password, e-mail or phone field, or whose `autocomplete` marks it as a password, payment or one-time-code field; a phone or e-mail field that the page marks only by its label, its name or its `autocomplete` can be picked, and its description then keeps that label and name, not what you typed in it. It turns itself off on some sites that look sensitive (the list does not recognize every one). Values that look sensitive are left out of its description of an element, but not out of its CSS selector, and the description can hold the first 50 characters of a draft in the chat box: see [Element picker](privacy-policy.md#element-picker)
 
 ### Privacy Commitment
 
-- Everything stays on your device: what the extension keeps is in Chrome's storage on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it
+- Everything stays on your device: what the extension keeps is in Chrome's storage and in its pages' own storage, on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it
 - You decide what leaves: a Prompt you insert goes to the site you insert it on, that site's own scripts can read what the extension shows inside its page, and a Share code, a configuration code or a Backup file leaves your device only where you put it
 - No account, no server and no cloud storage
 - No analytics service and no telemetry: the Analytics section counts your insertions on your device, and nothing about your use is sent anywhere
@@ -454,7 +453,7 @@ For more complex integrations, see our comprehensive [Platform Integration Guide
 
 ### Debug Mode
 
-Turn on **Settings → Advanced → Debug mode**: detailed logging on the Platforms and Custom sites, and each time you open the popup or side panel the Welcome shows from its first step; once you finish it, What's new follows, with the installed Release's notes (else the newest Release that has notes). Debug mode records nothing about either: not the step reached, not the Welcome finished, not the Last seen Release, so turning Debug mode off gives back what you saw before. The Packs you add at the Welcome's end do go into your Library, as in normal use, and adding them again adds no duplicate. To reach Settings again and turn it off, finish the Welcome and close What's new. [docs/TESTING.md](docs/TESTING.md#the-welcome-by-hand) walks through a replay step by step, and through each of the Welcome's twelve scenarios by hand.
+Turn on **Settings → Advanced → Debug mode**: detailed logging on the Platforms and Custom sites, and each time you open the popup or side panel the Welcome shows from its first step; once you finish it, What's new follows, with the installed Release's notes (else the newest Release that has notes). Debug mode records nothing about either: not the step reached, not the Welcome finished, not the Last seen Release, so turning Debug mode off gives back what you saw before. The Packs you add at the Welcome's end do go into your Library, as in normal use, and adding them again adds no duplicate. To reach Settings again and turn it off, finish the Welcome and close What's new. [docs/testing/welcome-by-hand.md](docs/testing/welcome-by-hand.md) walks through a replay step by step, and through each of the Welcome's twelve scenarios by hand.
 
 Up to 2.0.0, the release build also turns on Debug mode's logging on the Platforms and the sites you allowed, with the boxes it draws in the page for warnings and errors, at `localhost` and on a page whose own localStorage holds the flag below. That localStorage is the site's own, so the flag reaches only the content script on that site's pages, never the switch in Settings. From 2.0.1, a release build (`npm run build`, what the Chrome Web Store gets) turns Debug mode on only with this switch, kept in the extension's own storage, which no site can write; only a development build (`npm run dev`) also turns on that logging, and the boxes it draws in the page for warnings and errors, at `localhost` and with the flag below. The flag never shows the Welcome or What's new, which read the switch alone.
 ```javascript

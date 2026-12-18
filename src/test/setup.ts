@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import fc from 'fast-check';
-import { beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
 /** An event whose listeners are never called: modules that register one at import load before the mock below exists */
@@ -43,7 +43,7 @@ import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager'
 import { InMemoryStorage } from './utils/InMemoryStorage';
 
 // A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
-// the suite tries inputs another run would not (docs/TESTING.md, Property-based tests)
+// the suite tries inputs another run would not (docs/testing/property-tests.md)
 fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
@@ -623,6 +623,21 @@ beforeEach(() => {
   applyManagerMocks();
   resetChromeMocks();
   giveTestItsOwnLocks();
+});
+
+// Lets go of Enter, Space and Escape, on the window where the held-key guards of src/utils/keyboard.ts
+// listen: a test that ends with one held, or a guard on or waiting, leaves none of it to the next, whose
+// repeats of the key the guard would stop (My-Prompt-Manager-xjcn, src/test/__tests__/held-keys-across-tests.test.ts).
+// The window of the test environment, kept as this file loads: some content tests put another in
+// `globalThis.window`, a stand-in or a JSDOM window of their own
+const environmentWindow = typeof window === 'undefined' ? undefined : window;
+afterEach(() => {
+  if (environmentWindow === undefined) {
+    return;
+  }
+  for (const key of ['Enter', ' ', 'Escape']) {
+    environmentWindow.dispatchEvent(new environmentWindow.KeyboardEvent('keyup', { key }));
+  }
 });
 
 export type { StorageChangeListener };

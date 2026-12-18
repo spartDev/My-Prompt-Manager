@@ -232,6 +232,34 @@ const STALE_BUILD_ERROR =
   "The extension was updated on disk. Reload it in chrome://extensions, then refresh this page and try again.";
 
 /**
+ * What Chrome says when the page an injection was for went away while it ran: its tab was closed or
+ * discarded, or it moved to a page the extension cannot script. Each is Chrome's whole message, only its
+ * numbers and its URL left open, so any other failure, one that names a tab or a frame among them, is
+ * still logged. A page Chrome refuses counts as gone because `injectContentScript` checks the permission
+ * and runs a probe script on the page before it injects: a refusal after those means the page changed.
+ * Each was seen in a probe of `chrome.scripting.executeScript` on Chromium 158 (My-Prompt-Manager-grbe)
+ * but the two marked as read in Chromium's source (`extensions/browser/script_executor.cc`,
+ * `extensions/browser/api/execute_code_function.cc`).
+ */
+const PAGE_GONE_MESSAGES: readonly RegExp[] = [
+  // The tab closed before the call; `chrome.tabs.get` ends it with a period, `chrome.scripting` does not
+  /^No tab with id: \d+\.?$/,
+  // The page went while the script was on its way: its tab or window closed, or its tab discarded
+  /^Frame with ID \d+ was removed\.$/,
+  // Its tab went with the frame still waiting (source)
+  /^Tab containing frame with ID \d+ was removed\.$/,
+  // The tab closed, in the words of `chrome.tabs.executeScript`, which `chrome.scripting` does not use (source)
+  /^The tab was closed\.$/,
+  // The tab moved to a site the extension has no permission for; Chrome names it, the extension holding "tabs"
+  /^Cannot access contents of url ".*"\. Extension manifest must request permission to access this host\.$/,
+  // The tab was discarded, its page unloaded
+  /^Cannot access contents of the page\. Extension manifest must request permission to access the respective host\.$/,
+  // The tab moved to a chrome:// page, or to an error page
+  /^Cannot access a chrome:\/\/ URL$/,
+  /^Frame with ID \d+ is showing error page$/,
+];
+
+/**
  * Content script injection controller
  * Handles programmatic injection of content scripts based on site enablement
  */
@@ -427,7 +455,8 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Classify injection error types for appropriate handling
+   * Classify injection error types for appropriate handling. `page_gone`: the page the injection was for
+   * went away while it ran (`PAGE_GONE_MESSAGES`), an ordinary event that logs nothing
    */
   private classifyInjectionError(
     error: Error,
@@ -437,7 +466,7 @@ export class ContentScriptInjector {
     | "tab_access_denied"
     | "orphaned_tab"
     | "network"
-    | "tab_closed"
+    | "page_gone"
     | "security"
     | "unknown" {
     const message = error.message;
@@ -459,8 +488,8 @@ export class ContentScriptInjector {
     if (message.includes("interrupted by user")) {
       return "network";
     }
-    if (message.includes("No tab with id")) {
-      return "tab_closed";
+    if (PAGE_GONE_MESSAGES.some((pattern) => pattern.test(message))) {
+      return "page_gone";
     }
     if (message.includes("violates CSP")) {
       return "security";
@@ -543,7 +572,7 @@ export class ContentScriptInjector {
           }
           break;
         case "network":
-        case "tab_closed":
+        case "page_gone":
           // Transient errors - suppress logging
           break;
         case "security":
@@ -678,7 +707,7 @@ export class ContentScriptInjector {
             error: `Cannot access this tab. Please refresh the page and try again.`,
             cause,
           };
-        case "tab_closed":
+        case "page_gone":
           return {
             success: false,
             error: `Tab is no longer available.`,

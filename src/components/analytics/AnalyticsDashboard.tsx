@@ -1,5 +1,6 @@
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { categoryColorOf } from '../../constants/colors';
 import { useDuplicateGroups } from '../../hooks/useDuplicateGroups';
 import { useNow } from '../../hooks/useNow';
 import { useUsageStats } from '../../hooks/useUsageStats';
@@ -15,6 +16,7 @@ import {
   rankByUses,
   weekdayUsage
 } from '../../services/usageInsights';
+import { FILL_EDGE_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 import { formatPlatformName, formatRelativeTime, Logger, toError } from '../../utils';
 import { ensureStorageAvailable } from '../../utils/chromeStorage';
@@ -34,10 +36,13 @@ import TidyUpCard from './TidyUpCard';
 /** The page's side gutter: the content keeps to a 1100px column on a wide screen, the header with it */
 const GUTTER = 'px-4 sm:px-6 lg:px-[max(2rem,calc(50vw-550px))]';
 
-/** Shown in place of a chart that failed to draw */
+/**
+ * Shown in place of a chart that failed to draw. In forced colors, which force its fill to Canvas, a 1px
+ * edge in CanvasText keeps its shape
+ */
 const ChartErrorFallback: FC = () => (
   <div
-    className="flex items-center justify-center rounded-xl bg-subtle"
+    className={`flex items-center justify-center rounded-xl bg-subtle ${FILL_EDGE_FORCED_COLORS}`}
     style={{ height: CHART_HEIGHT }}
     role="alert"
   >
@@ -164,7 +169,7 @@ const AnalyticsDashboard: FC<AnalyticsDashboardProps> = ({ onBack }) => {
 
       <main className={`flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar pb-8 ${GUTTER}`} data-scroll-container>
         {loading && !stats ? (
-          <div className="mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse" role="status" aria-label="Loading analytics" />
+          <div className={`mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse ${FILL_EDGE_FORCED_COLORS}`} role="status" aria-label="Loading analytics" />
         ) : (
           <>
             <StatsHero total={history.length} weekdays={weekdays} wide />
@@ -229,7 +234,8 @@ const AnalyticsDashboard: FC<AnalyticsDashboardProps> = ({ onBack }) => {
                       key: entry.name,
                       label: entry.name,
                       count: entry.count,
-                      dotColor: entry.color
+                      // Grey for a Category with no color (My-Prompt-Manager-pvb5)
+                      dotColor: categoryColorOf(entry.color)
                     }))}
                   />
                 )}

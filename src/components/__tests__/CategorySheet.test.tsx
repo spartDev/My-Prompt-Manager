@@ -3,6 +3,7 @@ import type React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import CategoryManager from '../CategoryManager';
 import CategorySheet from '../CategorySheet';
@@ -86,6 +87,31 @@ const expectDismissalsIdle = (): void => {
   expectIdle(button('Close'));
   expect(backdrop()).not.toHaveClass('cursor-wait');
 };
+
+describe('CategorySheet colors', () => {
+  const preview = (): HTMLElement => screen.getByTestId('category-sheet-preview');
+
+  it('shows the color of the draft: its swatch chosen, the preview in it', () => {
+    render(<CategorySheet {...sheetProps({ mode: 'edit', color: '#0F766E' })} />);
+
+    expect(screen.getAllByRole('button', { pressed: true })).toEqual([button('Teal')]);
+    expect(preview().style.backgroundColor).toBe('#0F766E');
+    expect(preview()).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
+  });
+
+  // My-Prompt-Manager-pvb5: a Category with no color is grey, as the Prompt selector draws it
+  it('shows a draft with no color grey: no preset chosen, the preview in the tertiary, its initial in the card\'s color', () => {
+    render(<CategorySheet {...sheetProps({ mode: 'edit', color: undefined })} />);
+
+    expect(screen.queryAllByRole('button', { pressed: true })).toEqual([]);
+    expect(preview()).toHaveTextContent('R');
+    expect(preview().style.backgroundColor).toBe('var(--text-color-tertiary)');
+    expect(preview().style.color).toBe('var(--background-color-card)');
+    // In forced colors the grey, a token, is forced: Canvas in a CanvasText edge, the initial in CanvasText
+    expect(preview()).not.toHaveClass('forced-color-adjust-none');
+    expect(preview()).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+  });
+});
 
 // My-Prompt-Manager-f4r4: Delete and Create/Save keep the keyboard while their write runs, and follow
 // the Loading State of docs/DESIGN_GUIDELINES.md, as Import and the starter Categories do (tg6l)

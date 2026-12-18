@@ -4,7 +4,6 @@
  * Never used and Duplicate pair).
  */
 
-import { DEFAULT_CATEGORY_COLOR } from '../constants/colors';
 import type { Category, Prompt, UsageEvent } from '../types';
 
 export interface WeekdayUsage {
@@ -29,8 +28,11 @@ export interface PlatformUsage {
 export interface CategoryUsage {
   name: string;
   count: number;
-  /** The Category's own color, else the default Category color */
-  color: string;
+  /**
+   * The Category's own color; none for a Category stored without a color, or no longer stored, which
+   * Analytics draws grey, as the Library does (categoryColorOf, My-Prompt-Manager-pvb5)
+   */
+  color?: string;
 }
 
 export interface DuplicateGroup {
@@ -100,9 +102,8 @@ export function topPlatform(events: UsageEvent[]): PlatformUsage | null {
 
 /**
  * The Categories by Insertions, most first, each Insertion counted in its Prompt's current Category;
- * Insertions of a deleted Prompt are left out. Ties go to the one used most recently. Each has its
- * own color; a Category stored without a color, or no longer stored, takes the default Category
- * color, as in the Library.
+ * Insertions of a deleted Prompt are left out. Ties go to the one used most recently. Each carries
+ * its stored color; a Category stored without a color, or no longer stored, carries none.
  */
 export function categoryRanking(events: UsageEvent[], prompts: Prompt[], categories: Category[] = []): CategoryUsage[] {
   const categoryOf = new Map(prompts.map(prompt => [prompt.id, prompt.category]));
@@ -110,7 +111,7 @@ export function categoryRanking(events: UsageEvent[], prompts: Prompt[], categor
   return rankByKey(events, event => categoryOf.get(event.promptId)).map(({ key, count }) => ({
     name: key,
     count,
-    color: colorOf.get(key) || DEFAULT_CATEGORY_COLOR
+    color: colorOf.get(key) || undefined
   }));
 }
 

@@ -600,7 +600,8 @@ describe('useCategories', () => {
     });
 
     // A Category given the deleted one's name during the Undo's 6 s refuses the restore. Still loading,
-    // the Library would stay on Loading your prompts... with New disabled (My-Prompt-Manager-nj6u).
+    // New would stay disabled, and an empty Library on Loading your prompts..., which shows only while
+    // there is no Prompt to show (My-Prompt-Manager-nj6u, My-Prompt-Manager-21d9).
     // The name is taken in another popup or side panel: a creation in this one would show Category
     // created, which replaces the Undo. This one reads the Categories again when the user leaves
     // Settings, which leaves the Undo shown

@@ -239,7 +239,7 @@ test.describe('Analytics on the tokens', () => {
     test(`in a 320 px side panel, Full Dashboard is a primary accent button that fits the header (${theme})`, async ({ page, storage, extensionId }) => {
       await openAnalyticsTab(page, storage, extensionId, theme, { surface: 'sidepanel' });
 
-      const fullDashboard = page.getByRole('button', { name: 'View full analytics dashboard' });
+      const fullDashboard = page.getByRole('button', { name: 'Full Dashboard', exact: true });
       await expect(fullDashboard).toHaveCSS('background-color', colors.accent);
       await expect(fullDashboard).toHaveCSS('color', ON_ACCENT);
       await expect(fullDashboard).toHaveCSS('background-image', 'none');
@@ -260,8 +260,10 @@ test.describe('Analytics on the tokens', () => {
     test(`the full-page view draws the tab's hero, cards and rankings on the tokens, and its charts in the accent of the mode (${theme})`, async ({ page, storage, extensionId }) => {
       await openDashboard(page, storage, extensionId, theme);
 
-      // The Section header of the tab: Eyebrow over a 27px title, seamless on bg-app
-      const header = page.getByRole('banner');
+      // The Section header of the tab: Eyebrow over a 27px title, seamless on bg-app. Its band, which
+      // draws the background and the line once the content scrolls, is the banner's parent: it holds
+      // the Notification's room under the header too, where a Section makes one (My-Prompt-Manager-dmoc)
+      const header = page.getByRole('banner').locator('..');
       await expect(header).toHaveCSS('background-color', colors.app);
       await expect(header).toHaveCSS('border-bottom-color', TRANSPARENT);
       await expect(header.getByRole('heading', { level: 1, name: 'Analytics' })).toHaveCSS('color', colors.primary);

@@ -2,6 +2,7 @@ import { type FC, useState } from 'react';
 
 import { useCountUp } from '../../hooks/useCountUp';
 import { busiestWeekday, type WeekdayUsage } from '../../services/usageInsights';
+import { CHART_BAR_FORCED_COLORS, FILL_EDGE_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 export interface StatsHeroProps {
@@ -41,7 +42,7 @@ const StatsHero: FC<StatsHeroProps> = ({ total, weekdays, wide = false }) => {
     <section
       aria-labelledby="stats-hero-label"
       data-testid="stats-hero"
-      className={`mt-3.5 px-[18px] pt-[18px] pb-3.5 rounded-hero bg-inverse text-on-inverse-strong shadow-hero ${wide ? 'md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:items-end md:gap-10 md:px-7 md:pt-7 md:pb-6' : ''}`}
+      className={`mt-3.5 px-[18px] pt-[18px] pb-3.5 rounded-hero bg-inverse text-on-inverse-strong shadow-hero ${FILL_EDGE_FORCED_COLORS} ${wide ? 'md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] md:items-end md:gap-10 md:px-7 md:pt-7 md:pb-6' : ''}`}
     >
       <div className="min-w-0">
         <h2 id="stats-hero-label" className="text-[13px] font-semibold text-on-inverse">Prompts used</h2>
@@ -73,7 +74,7 @@ const StatsHero: FC<StatsHeroProps> = ({ total, weekdays, wide = false }) => {
             >
               <div className="flex-1 w-full min-h-0 flex items-end justify-center">
                 <div
-                  className={`relative w-full ${wide ? 'max-w-[26px] md:max-w-[34px]' : 'max-w-[26px]'} rounded-full origin-bottom animate-bar-grow transition-colors duration-(--duration-track) ${bar}`}
+                  className={`relative w-full ${wide ? 'max-w-[26px] md:max-w-[34px]' : 'max-w-[26px]'} rounded-full origin-bottom animate-bar-grow transition-colors duration-(--duration-track) ${bar} ${CHART_BAR_FORCED_COLORS}`}
                   style={{
                     height: `max(6px, ${String(Math.round((weekday.count / max) * 100))}%)`,
                     animationDelay: `${String(MOTION.barDelay + index * MOTION.barStagger)}ms`

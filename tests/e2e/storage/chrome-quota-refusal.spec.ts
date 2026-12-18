@@ -100,7 +100,10 @@ test.describe("Chrome's own refusal of a write past its quota", () => {
   });
 
   for (const theme of ['light', 'dark'] as const) {
-    test(`a save whose write Chrome refuses, the store filled after its quota check, opens the storage warning (${theme})`, async ({ page, context, storage, extensionId }) => {
+    test(`a save whose write Chrome refuses, the store filled after its quota check, opens the storage warning (${theme})`, async ({ page, context, storage, extensionId, extensionErrors }) => {
+      // The editor logs the refusal of its save twice, as the save's and as its form's
+      extensionErrors.allow('Failed to save prompt', 'Chrome refuses the write of the Prompts, the store filled to the byte before it lands');
+      extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
       await seedLibrary(storage, { settings: { theme } });
       await page.addInitScript(holdTheNextPromptsWrite);
       await page.setViewportSize({ width: 400, height: 600 });

@@ -7,7 +7,8 @@ import {
   type ReactNode,
   useContext,
   useEffect,
-  useId, 
+  useEffectEvent,
+  useId,
   useRef,
   useState
 } from 'react';
@@ -16,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { useDropdownClose } from '../hooks/useDropdownClose';
 import { useEnhancedFloatingPosition } from '../hooks/useEnhancedFloatingPosition';
 import { cn } from '../utils';
+import { ignoreHeldEnter, ignoreHeldSpace, keyboardOnAnElement } from '../utils/keyboard';
 
 // Context for custom content to access dropdown controls
 interface DropdownContextValue {
@@ -54,6 +56,9 @@ export interface DropdownItem {
   /** Type of item - 'separator' items render as dividers */
   type?: 'item' | 'separator';
 }
+
+/** How the trigger opened the menu, which says where the keyboard goes as it opens */
+type OpenedWith = 'keyboard' | 'pointer';
 
 // Interface for trigger element props we need to extract
 interface TriggerHandlers {
@@ -171,6 +176,9 @@ export const Dropdown: FC<DropdownProps> = ({
   // Refs for positioning and close detection
   const triggerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  // How the trigger asked to open the menu: state, so that it renders with the open it asks for, in the
+  // same batch, and the effect that gives the menu the keyboard reads it once
+  const [openedWith, setOpenedWith] = useState<OpenedWith | null>(null);
 
   // Handle open state changes
   const handleOpenChange = (open: boolean) => {
@@ -180,8 +188,9 @@ export const Dropdown: FC<DropdownProps> = ({
     onOpenChange?.(open);
   };
 
-  // Toggle function for trigger click
-  const handleToggle = () => {
+  // The trigger's toggle, noting how it opens the menu; a close notes nothing
+  const handleToggle = (how: OpenedWith) => {
+    setOpenedWith(isOpen ? null : how);
     handleOpenChange(!isOpen);
   };
 
@@ -211,9 +220,17 @@ export const Dropdown: FC<DropdownProps> = ({
   });
 
   // Handle keyboard navigation for items mode
-  // Use primitive dependencies to avoid re-runs when items array reference changes
+  // Use a primitive dependency to avoid re-runs when items array reference changes
   const hasItems = !!items;
-  const itemCount = items?.length ?? 0;
+
+  // Tab and Shift+Tab close a menu, as a native one: the button takes the keyboard back, and the
+  // browser's own Tab, not prevented, moves it on from there to the control after it or before it
+  // (My-Prompt-Manager-vx3b). The button is only where that Tab starts, so even with focusTriggerOnClose
+  // off. An effect event, so the menu's key listener closes it with this render's onOpenChange
+  const leaveWithTab = useEffectEvent(() => {
+    triggerRef.current?.focus();
+    handleClose();
+  });
 
   useEffect(() => {
     if (!isOpen || !hasItems || !contentRef.current) {
@@ -221,6 +238,11 @@ export const Dropdown: FC<DropdownProps> = ({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab') {
+        leaveWithTab();
+        return;
+      }
+
       const itemElements = contentRef.current?.querySelectorAll<HTMLButtonElement>(
         'button[role="menuitem"]:not([disabled])'
       );
@@ -260,8 +282,24 @@ export const Dropdown: FC<DropdownProps> = ({
 
         case 'Enter':
         case ' ':
+          // A key held down presses nothing with its repeats: an Enter held on the button that opened the
+          // menu with it reaches the first item, which has the keyboard by then, and pressed it
+          // (Export configuration copied, My-Prompt-Manager-vx3b)
+          if (event.repeat) {
+            event.preventDefault();
+            break;
+          }
           if (document.activeElement instanceof HTMLButtonElement) {
             event.preventDefault();
+            // The item chosen hands the keyboard on, to the button or where its action puts it, and on
+            // from there when the action takes the button away (a custom site's Remove): the repeats of
+            // the key held from now press nothing there until it is let go. A Space's would arm the
+            // control that has the keyboard then, and the key let go would press it
+            if (event.key === 'Enter') {
+              ignoreHeldEnter();
+            } else {
+              ignoreHeldSpace();
+            }
             document.activeElement.click();
           }
           break;
@@ -274,22 +312,35 @@ export const Dropdown: FC<DropdownProps> = ({
     // Attach keyboard listener
     contentElement.addEventListener('keydown', handleKeyDown);
 
-    // Focus first item when opened with keyboard
-    if (itemCount > 0) {
-      const firstItem = contentElement.querySelector<HTMLButtonElement>(
-        'button[role="menuitem"]:not([disabled])'
-      );
-
-      // Only auto-focus if the trigger was activated with keyboard
-      if (document.activeElement === triggerRef.current) {
-        firstItem?.focus();
-      }
-    }
-
     return () => {
       contentElement.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, hasItems, itemCount]);
+  }, [isOpen, hasItems]);
+
+  // The keyboard as the trigger opens the menu (My-Prompt-Manager-l5eq), placed once, in the render
+  // that brings the trigger's request. Opened with the keyboard, the first enabled item takes it. Opened
+  // with a pointer, or with the keyboard while every item is disabled, the menu itself takes it, so no
+  // item shows focus (focus:bg-muted) and the arrows reach the items, once enabled for the latter. A
+  // request the owner does not follow in that render (controlled open) is dropped there, so a later open
+  // by the owner moves nothing; nor does any open the trigger did not ask
+  useEffect(() => {
+    if (openedWith === null) {
+      return;
+    }
+    setOpenedWith(null);
+    const menu = contentRef.current;
+    if (!isOpen || !hasItems || menu === null) {
+      return;
+    }
+    const firstItem = openedWith === 'keyboard'
+      ? menu.querySelector<HTMLButtonElement>('button[role="menuitem"]:not([disabled])')
+      : null;
+    if (firstItem) {
+      firstItem.focus();
+    } else {
+      menu.focus({ preventScroll: true });
+    }
+  }, [openedWith, isOpen, hasItems]);
 
   // Extract trigger props with runtime validation
   const triggerHandlers = extractTriggerHandlers(trigger.props);
@@ -307,13 +358,18 @@ export const Dropdown: FC<DropdownProps> = ({
     ref: triggerRef,
     onClick: (e: React.MouseEvent) => {
       triggerHandlers.onClick?.(e);
-      handleToggle();
+      // A click no pointer made (detail 0: a screen reader's activation, element.click()) opens as the keyboard does
+      handleToggle(e.detail === 0 ? 'keyboard' : 'pointer');
     },
     onKeyDown: (e: React.KeyboardEvent) => {
       // Handle Space and Enter keys to toggle dropdown and prevent scrolling
       if (e.key === ' ' || e.key === 'Enter') {
         e.preventDefault();
-        handleToggle();
+        // A key held down toggles the menu once: an item pressed with Space gives the keyboard back to
+        // the button, where the key's repeats would open the menu again (My-Prompt-Manager-vx3b)
+        if (!e.repeat) {
+          handleToggle('keyboard');
+        }
       }
       triggerHandlers.onKeyDown?.(e);
     },
@@ -354,11 +410,15 @@ export const Dropdown: FC<DropdownProps> = ({
       ref={contentRef}
       id={dropdownId}
       role={items ? 'menu' : 'dialog'}
+      // A menu opened with a pointer holds the keyboard itself, its items reached with the arrows
+      tabIndex={items ? -1 : undefined}
       aria-label={ariaLabel}
       aria-labelledby={!ariaLabel ? triggerHandlers.id : undefined}
       className={cn(
         'absolute z-50 min-w-32 overflow-hidden',
         'rounded-xl border border-default bg-card shadow-lg',
+        // Holding the keyboard, the menu draws no ring, Chrome's own included: its items show the keyboard
+        'focus:outline-none',
         'animate-in fade-in-0 zoom-in-95',
         className
       )}
@@ -381,11 +441,19 @@ export const Dropdown: FC<DropdownProps> = ({
               <button
                 key={item.id}
                 role="menuitem"
+                // Out of the Tab order, as a menu's items are: the arrows reach them, and Tab leaves the menu
+                tabIndex={-1}
                 disabled={item.disabled}
                 onClick={() => {
                   if (!item.disabled) {
                     item.onSelect();
                     if (closeOnSelect) {
+                      // The menu leaves with the item that has the keyboard: the button takes it back
+                      // first, as Escape gives it back, so it is never on the document; not when the
+                      // item's action has put it elsewhere (My-Prompt-Manager-2pfa)
+                      if (focusTriggerOnClose && (!keyboardOnAnElement() || contentRef.current?.contains(document.activeElement))) {
+                        triggerRef.current?.focus();
+                      }
                       handleClose();
                     }
                   }

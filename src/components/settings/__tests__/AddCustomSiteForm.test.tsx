@@ -13,6 +13,7 @@ const defaultPickerState = {
   pickerError: null as string | null,
   customSelector: '',
   elementFingerprint: null as ElementFingerprint | null,
+  pickedHostname: null as string | null,
 };
 
 const defaultPickerWindowState = {
@@ -797,6 +798,7 @@ describe('AddCustomSiteForm', () => {
           ...defaultPickerState,
           customSelector: '#my-input',
           elementFingerprint: fingerprint,
+          pickedHostname: 'newsite.com',
         },
       });
 
@@ -846,6 +848,7 @@ describe('AddCustomSiteForm', () => {
           ...defaultPickerState,
           customSelector: '.some-class',
           elementFingerprint: null,
+          pickedHostname: 'newsite.com',
         },
       });
 
@@ -872,6 +875,7 @@ describe('AddCustomSiteForm', () => {
         pickerState: {
           ...defaultPickerState,
           customSelector: '.some-class',
+          pickedHostname: 'newsite.com',
         },
       });
 
@@ -977,6 +981,164 @@ describe('AddCustomSiteForm', () => {
       await waitFor(() => {
         expect(props.onAdded).toHaveBeenCalledWith('newsite.com');
       });
+    });
+  });
+
+  // My-Prompt-Manager-79c8: the Element picker picks on the active tab, while the address is a field of
+  // its own, and Add Site saved the pick whatever page it was made on. On chat.example.com, the address
+  // changed to http://www.example.org and the chat box picked, www.example.org was saved with
+  // chat.example.com's selector, which finds nothing on www.example.org, and its fingerprint, which
+  // holds chat.example.com's whole page address and goes whole into the site's configuration code
+  describe('An element picked on another site\'s page', () => {
+    /** A fingerprint as the Element picker makes it, on the page at `url` */
+    const fingerprintAt = (url: string): ElementFingerprint => ({
+      primary: { id: 'notes' },
+      secondary: { tagName: 'textarea' },
+      content: {},
+      context: { parentTagName: 'main', siblingIndex: 0, siblingCount: 1, depth: 2 },
+      attributes: {},
+      meta: { generatedAt: 1_760_000_000_000, url, confidence: 'high' },
+    });
+
+    /** What the form holds once the Element picker has sent the chat box picked on `hostname`'s page */
+    const pickedOn = (hostname: string | null) => ({
+      ...defaultPickerState,
+      customSelector: '#notes',
+      elementFingerprint: fingerprintAt(`https://${hostname ?? 'chat.example.com'}/c/42?draft=1`),
+      pickedHostname: hostname,
+    });
+
+    const refusalFor = (picked: string, address: string) =>
+      `The element was picked on ${picked}, not on ${address}. Pick it again on ${address}, or change the URL.`;
+
+    it('is refused before Chrome is asked, nothing saved: the reason beside Add Site, which it describes and which keeps the keyboard, scrolled into view with it; the address kept and not marked', async () => {
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+      const { props } = renderForm({ pickerState: pickedOn('chat.example.com') });
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: 'http://www.example.org' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
+
+      fireEvent.click(addSite);
+
+      const message = refusalFor('chat.example.com', 'www.example.org');
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      expect(alert.nextElementSibling).toBe(addSite);
+      expect(addSite).toHaveAttribute('aria-describedby', alert.id);
+      expect(addSite).toHaveAccessibleDescription(message);
+      expect(addSite).toHaveFocus();
+      // Never busy: shown at once, as a refusal made before Chrome is asked
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).not.toHaveAttribute('aria-disabled');
+      // The address and the pick are each valid: it is the two together that are refused
+      expect(url).not.toHaveAttribute('aria-invalid');
+      expect(url).not.toHaveAttribute('aria-describedby');
+      expect(url).toHaveClass('border-input');
+      expect(url).toHaveValue('http://www.example.org');
+      const scrolled = scroll.mock.contexts.filter((element): element is HTMLElement => element instanceof HTMLElement && element.contains(alert) && element.contains(addSite));
+      expect(scrolled).toHaveLength(1);
+      scroll.mockRestore();
+
+      // Nothing asked, nothing saved, the form still open
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
+      expect(props.onAdded).not.toHaveBeenCalled();
+      expect(props.onCancel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the site the ticket names', 'chat.example.com', 'http://www.example.org', 'www.example.org'],
+      ['the site picked on, under www.', 'example.org', 'https://www.example.org/', 'www.example.org'],
+      ['the site picked on, without its www.', 'www.example.org', 'example.org', 'example.org'],
+      ['a subdomain of the site picked on', 'example.org', 'chat.example.org', 'chat.example.org'],
+    ])('is refused for %s', (_case, picked, address, hostname) => {
+      const { props } = renderForm({ pickerState: pickedOn(picked) });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: address } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor(picked, hostname));
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
+    });
+
+    it('is refused when the page it was picked on is not known, as one of another site', () => {
+      const { props } = renderForm({ pickerState: pickedOn(null) });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'chat.example.com' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor('another site', 'chat.example.com'));
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
+    });
+
+    // The address said first: a site already added is refused whatever was picked
+    it('says a site already added first, under the address', () => {
+      const existing: CustomSite = { hostname: 'www.example.org', displayName: 'Example', enabled: true, dateAdded: 0 };
+      renderForm({ customSites: [existing], pickerState: pickedOn('chat.example.com') });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'http://www.example.org' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent('This site is already added');
+    });
+
+    it.each([
+      ['typed with no scheme', 'chat.example.com'],
+      ['a page of the site', 'https://chat.example.com/c/42'],
+      ['in http, on another port', 'http://chat.example.com:8080/'],
+      ['in capitals', 'HTTPS://Chat.Example.COM'],
+    ])('picked on the address\'s own site, it saves as before, its selector and fingerprint with it: %s', async (_case, address) => {
+      const picked = pickedOn('chat.example.com');
+      const { props } = renderForm({ pickerState: picked });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: address } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      await waitFor(() => { expect(props.onAdded).toHaveBeenCalledWith('chat.example.com'); });
+      expect(props.onAddCustomSite).toHaveBeenCalledWith({
+        hostname: 'chat.example.com',
+        displayName: 'chat.example.com',
+        enabled: true,
+        positioning: {
+          mode: 'custom',
+          fingerprint: picked.elementFingerprint,
+          selector: '#notes',
+          placement: 'before',
+          offset: { x: 0, y: 0 },
+          zIndex: 1000,
+          description: undefined,
+        },
+      });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('its reason goes as the address is edited, or as Pick Element is pressed to pick again; refused again, it is a new alert', () => {
+      const { props } = renderForm({ pickerState: pickedOn('chat.example.com') });
+      const url = screen.getByLabelText('Website URL *');
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      fireEvent.change(url, { target: { value: 'http://www.example.org' } });
+
+      fireEvent.click(addSite);
+      const first = screen.getByRole('alert');
+      fireEvent.click(addSite);
+      expect(first).not.toBeInTheDocument();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor('chat.example.com', 'www.example.org'));
+
+      fireEvent.change(url, { target: { value: 'http://www.example.or' } });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(addSite).not.toHaveAttribute('aria-describedby');
+
+      fireEvent.click(addSite);
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor('chat.example.com', 'www.example.or'));
+      fireEvent.click(screen.getByRole('button', { name: 'Pick Element' }));
+      expect(props.onStartElementPicker).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(addSite).not.toHaveAttribute('aria-describedby');
     });
   });
 
@@ -1138,7 +1300,7 @@ describe('AddCustomSiteForm', () => {
 
     it('while Chrome asks, the positioning fields wait too: the offsets, Z-Index and Description readOnly, Placement aria-disabled, a change of it doing nothing', async () => {
       const answer = holdThePermission();
-      const { props } = renderForm({ pickerState: { ...defaultPickerState, customSelector: '#composer' } });
+      const { props } = renderForm({ pickerState: { ...defaultPickerState, customSelector: '#composer', pickedHostname: 'newsite.com' } });
       const user = userEvent.setup();
       const placement = screen.getByLabelText('Placement');
       expect(placement).not.toHaveAttribute('aria-disabled');
@@ -1390,6 +1552,26 @@ describe('AddCustomSiteForm', () => {
       });
 
       expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+    });
+
+    // The current tab is read async (usePickerWindow), so it can come once an address is typed. Once the
+    // field holds text the form no longer fills it, which fillAddress of tests/e2e/utils/customSiteAddress.ts
+    // relies on: one fill more at most (My-Prompt-Manager-pyvt)
+    it('keeps an address typed before the current tab is read, and fills no name', async () => {
+      const user = userEvent.setup();
+      const { rerender, props } = renderForm();
+      const url = screen.getByLabelText('Website URL *');
+      await user.type(url, 'chat.example.com');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site Title', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(url).toHaveValue('chat.example.com');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('');
     });
   });
 

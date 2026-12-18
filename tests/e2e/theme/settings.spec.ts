@@ -147,7 +147,8 @@ test.describe('Settings after Atelier 1C', () => {
     });
 
     // My-Prompt-Manager-ag4: the app's error toast, not a native alert, says the file is invalid
-    test(`an invalid Backup file is reported in an error toast on bg-inverse, not a native alert (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`an invalid Backup file is reported in an error toast on bg-inverse, not a native alert (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Import failed', 'the test imports a file that is not a backup');
       await openSettings(page, storage, extensionId, theme);
       const nativeDialogs: string[] = [];
       page.on('dialog', dialog => {

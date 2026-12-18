@@ -659,7 +659,7 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
 
   /**
    * A listing's time is a ratio to a baseline timed in the same run, never a time in milliseconds: a busy machine
-   * slows both sides alike (docs/TESTING.md). Each side is the fastest of 3 listings, the two taken in turns; a ratio
+   * slows both sides alike (docs/testing/unit.md, Time and load). Each side is the fastest of 3 listings, the two taken in turns; a ratio
    * over its limit is measured again, up to three times in all, and the lowest counts. A listing of the measured
    * side still running at the limit times the baseline is stopped there, which ends that attempt.
    */

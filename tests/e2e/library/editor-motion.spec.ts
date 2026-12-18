@@ -28,6 +28,12 @@ const prompt = createPromptSeed({
 
 const seconds = (ms: number): string => `${ms / 1000}s`;
 
+/** When, on the page's clock, the click on Save landed and the editor's sheet was taken out */
+interface SaveSpan {
+  clickedAt?: number;
+  goneAt?: number;
+}
+
 const openPopup = async (page: Page, storage: ExtensionStorage, extensionId: string, theme: 'light' | 'dark') => {
   await seedLibrary(storage, { prompts: [prompt], categories, settings: { theme } });
   await page.setViewportSize({ width: 400, height: 600 });
@@ -137,11 +143,31 @@ test.describe('Prompt editor motion', () => {
     await expect(sheet).toHaveCSS('animation-duration', '0.001s');
 
     await page.getByLabel('Content', { exact: true }).fill('Résume.');
-    const before = Date.now();
+    // From the click on Save to the sheet's removal, noted on the page's own clock, which the two timers
+    // of the Save sequence run on (tests/e2e/utils/pageClock.ts): a span of Date.now() in the test can be
+    // fooled by a step of the system clock (My-Prompt-Manager-f6wk). Shorter than the shorter of the two,
+    // so either one that ran in full, the Saved pause or the sheet's exit, fails it
+    await page.evaluate(() => {
+      const span: SaveSpan = {};
+      (window as unknown as { __saveSpan: SaveSpan }).__saveSpan = span;
+      document.addEventListener('click', () => { span.clickedAt = performance.now(); }, { capture: true, once: true });
+      const removal = new MutationObserver(() => {
+        if (span.clickedAt !== undefined && document.querySelector('[data-testid="editor-sheet"]') === null) {
+          span.goneAt = performance.now();
+          removal.disconnect();
+        }
+      });
+      removal.observe(document.body, { childList: true, subtree: true });
+    });
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(sheet).toHaveCount(0);
 
-    expect(Date.now() - before).toBeLessThan(MOTION.savedPause + MOTION.sheetOut);
+    const { clickedAt, goneAt } = await page.evaluate(() => (window as unknown as { __saveSpan: SaveSpan }).__saveSpan);
+    expect(clickedAt, 'the click on Save noted').toBeDefined();
+    expect(goneAt, 'the removal of the sheet noted').toBeDefined();
+    expect((goneAt ?? Number.POSITIVE_INFINITY) - (clickedAt ?? 0), 'from the click on Save to the sheet removed, in ms').toBeLessThan(
+      Math.min(MOTION.savedPause, MOTION.sheetOut),
+    );
     await expect(page.getByTestId('toast')).toContainText('Prompt created');
   });
 });

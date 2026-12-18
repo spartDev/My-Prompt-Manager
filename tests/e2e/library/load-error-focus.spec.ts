@@ -584,9 +584,10 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
 
       await page.keyboard.press('Enter');
 
-      // The Library, Review's read held: the filter bar as the read runs, shot before any assertion so
-      // a build that dims it, or leaves the keyboard on the document, still shows how
-      await expect(page.getByText('Loading your prompts...')).toBeVisible();
+      // The Library, Review's read held: the filter bar as the read runs, over the cards the review filter
+      // lists from the Prompts read before (My-Prompt-Manager-21d9), shot before any assertion so a build
+      // that dims it, or leaves the keyboard on the document, still shows how
+      await expect(page.getByRole('radiogroup', { name: 'Library filter' })).toBeVisible();
       await animationsDone(page);
       await page.mouse.move(2, HEIGHT - 2);
       await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
@@ -595,6 +596,7 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       await expect(pill).toBeFocused();
       await expect(pill).toBeChecked();
       expect(await pill.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+      await expect(page.getByText('Loading your prompts...')).toHaveCount(0);
       // Never disabled, never dimmed: its opacity times every ancestor's is 1, as for every pill
       const pills = await page.getByRole('radiogroup', { name: 'Library filter' }).getByRole('radio').evaluateAll((radios) => radios.map((radio) => {
         let opacity = 1;
@@ -605,11 +607,20 @@ test.describe('Error Loading Data: the keyboard after Try again', () => {
       }));
       test.info().annotations.push({ type: 'pills while the read runs', description: JSON.stringify({ theme, pills }) });
       expect(pills.filter((radio) => radio.disabled || radio.opacity !== 1)).toEqual([]);
-      await expect(page.getByTestId('prompt-card')).toHaveCount(0);
+      // The cards the review filter lists from the Prompts read before stay while the read runs, every
+      // Prompt here never used (My-Prompt-Manager-21d9). The first one marked, to find the element again
+      // once the read has landed. New waits, disabled, while the read runs
+      await expect(page.getByTestId('prompt-card')).toHaveCount(PROMPTS.length);
+      await page.getByTestId('prompt-card').first().evaluate((card) => { card.setAttribute('data-card-before-the-read', ''); });
+      const newPrompt = page.getByTestId('new-prompt-button');
+      await expect(newPrompt).toBeDisabled();
 
       await releaseTheHeldRead(page);
 
+      // The read landed, New ready again: the same cards, the marked one still the same element
+      await expect(newPrompt).toBeEnabled();
       await expect(page.getByTestId('prompt-card')).toHaveCount(PROMPTS.length);
+      await expect(page.locator('[data-card-before-the-read]')).toHaveCount(1);
       await expect(pill).toBeFocused();
       await expect(pill).toBeChecked();
       await expectNeverOnTheDocument(page, `the Never used pill, Review's read held then let go (${theme})`);
