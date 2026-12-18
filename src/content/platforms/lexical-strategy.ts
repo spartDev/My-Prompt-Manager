@@ -67,6 +67,10 @@ export abstract class LexicalStrategy extends PlatformStrategy {
    */
   private async _insertText(element: HTMLElement, text: string, via: string): Promise<InsertionResult> {
     if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+      // A button, a checkbox, a password field, a disabled or read-only field takes no Prompt
+      if (!PlatformStrategy.takesPrompt(element)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
       // A page whose own handler rewrote the value did not take the text
       return this.insertIntoTextControl(element, text)
         ? { success: true, method: `${via}-value` }

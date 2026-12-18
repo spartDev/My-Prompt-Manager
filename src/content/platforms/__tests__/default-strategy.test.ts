@@ -707,3 +707,143 @@ describe('DefaultStrategy: an element that holds no editable text', () => {
     element.remove();
   });
 });
+
+// My-Prompt-Manager-ikk3: on a Custom site the input field can be the element the user picked. A
+// picked <input type="submit" value="Send"> became 'SendPROMPT', and the Insertion reported success
+// and counted a use: its value is the button's label, which the page reads back as it was set
+describe('DefaultStrategy: an <input> or a <textarea> that takes no Prompt', () => {
+  /** The field the keyboard is in before the Insertion: a refusal leaves it there */
+  let elsewhere: HTMLTextAreaElement;
+
+  beforeEach(() => {
+    elsewhere = document.createElement('textarea');
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+  });
+
+  afterEach(() => {
+    elsewhere.remove();
+  });
+
+  /** Inserts into `field`, in the page, and checks that the Insertion failed and changed nothing */
+  const expectRefused = async (field: HTMLInputElement | HTMLTextAreaElement, value: string): Promise<void> => {
+    document.body.appendChild(field);
+    const heard: string[] = [];
+    field.addEventListener('input', () => heard.push('input'));
+    field.addEventListener('change', () => heard.push('change'));
+    expect(document.activeElement).toBe(elsewhere);
+
+    const result = await new DefaultStrategy('example.com').insert(field, 'PROMPT');
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(field.value).toBe(value);
+    // The page is told of no change, and the keyboard stays where it was: a refused Send button
+    // that took the focus would take the user's next Enter
+    expect(heard).toEqual([]);
+    expect(document.activeElement).toBe(elsewhere);
+    field.remove();
+  };
+
+  /** Each type, with a value of its own the Insertion must leave as it is */
+  const types: [type: string, value: string][] = [
+    ['submit', 'Send'],
+    ['button', 'Send'],
+    ['reset', 'Clear'],
+    ['image', 'Send'],
+    ['checkbox', 'on'],
+    ['radio', 'on'],
+    ['hidden', 'draft-42'],
+    // The user types in it, but its value is masked and a credential (PROMPT_INPUT_TYPES)
+    ['password', 'held'],
+    // The browser drops a value it cannot read as one of these: main emptied them, or reset them
+    ['number', '3'],
+    ['range', '20'],
+    ['color', '#112233'],
+    ['date', '2026-12-14'],
+    ['file', '']
+  ];
+
+  it.each(types)('reports failure on an <input type="%s">, and leaves it as it was', async (type, value) => {
+    const input = document.createElement('input');
+    input.type = type;
+    input.value = value;
+
+    await expectRefused(input, value);
+  });
+
+  /** A field of a type that takes a Prompt, which the user cannot type in */
+  const locked: [name: string, make: () => HTMLInputElement | HTMLTextAreaElement][] = [
+    ['a disabled text <input>', () => Object.assign(document.createElement('input'), { disabled: true })],
+    ['a read-only text <input>', () => Object.assign(document.createElement('input'), { readOnly: true })],
+    ['a read-only search <input>', () => Object.assign(document.createElement('input'), { type: 'search', readOnly: true })],
+    ['a disabled <textarea>', () => Object.assign(document.createElement('textarea'), { disabled: true })],
+    ['a read-only <textarea>', () => Object.assign(document.createElement('textarea'), { readOnly: true })]
+  ];
+
+  it.each(locked)('reports failure on %s, and leaves it as it was', async (_name, make) => {
+    const field = make();
+    field.value = 'held';
+
+    await expectRefused(field, 'held');
+  });
+});
+
+describe('DefaultStrategy: an <input> the user types text in', () => {
+  /** A Prompt of one line: an <input> holds no line break */
+  const PROMPT = 'Review this:  “café” & <b>naïve</b>, 50%';
+
+  /** Each type by its attribute; null is none. A missing or unknown type is text to the browser */
+  const types: [name: string, attribute: string | null][] = [
+    ['text', 'text'],
+    ['search', 'search'],
+    ['url', 'url'],
+    ['tel', 'tel'],
+    ['email', 'email'],
+    ['no type', null],
+    ['an unknown type', 'composer'],
+    ['an upper-case type', 'SEARCH']
+  ];
+
+  const inputOf = (attribute: string | null): HTMLInputElement => {
+    const input = document.createElement('input');
+    if (attribute !== null) {
+      input.setAttribute('type', attribute);
+    }
+    document.body.appendChild(input);
+    return input;
+  };
+
+  it.each(types)('takes the Prompt Verbatim in an <input> of %s', async (_name, attribute) => {
+    const input = inputOf(attribute);
+
+    const result = await new DefaultStrategy('example.com').insert(input, PROMPT);
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(input.value).toBe(PROMPT);
+    input.remove();
+  });
+
+  it.each(types.filter(([name]) => name !== 'email'))('puts the Prompt where the caret is in an <input> of %s', async (_name, attribute) => {
+    const input = inputOf(attribute);
+    input.value = 'before after';
+    input.setSelectionRange(7, 7);
+
+    const result = await new DefaultStrategy('example.com').insert(input, 'PROMPT ');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before PROMPT after');
+    expect([input.selectionStart, input.selectionEnd]).toEqual([14, 14]);
+    input.remove();
+  });
+
+  it('puts the Prompt after what an email <input> holds: it has no caret to read', async () => {
+    const input = inputOf('email');
+    input.value = 'before after';
+
+    const result = await new DefaultStrategy('example.com').insert(input, ' PROMPT');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before after PROMPT');
+    input.remove();
+  });
+});

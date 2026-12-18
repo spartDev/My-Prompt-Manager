@@ -158,8 +158,12 @@ export class YourPlatformStrategy extends PlatformStrategy {
    */
   insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
-      // A <textarea> or an <input>: through the native value setter, with the page told
+      // A <textarea> or an <input>: through the native value setter, with the page told. One
+      // that takes no Prompt (a button, a password, a disabled field) fails, left as it was
       if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+        if (!PlatformStrategy.takesPrompt(element)) {
+          return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
+        }
         return Promise.resolve(this.insertIntoTextControl(element, content)
           ? { success: true, method: 'yourplatform-textarea' }
           : { success: false, error: 'The input field did not keep the text' });
@@ -201,7 +205,7 @@ createYourPlatformIcon(): HTMLElement {
 }
 ```
 
-**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`.
+**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`. It predates the template's `takesPrompt()` check: it is handed no `<input>`, and does not ask it of its textarea, so a disabled or read-only one still takes the Prompt there (ticket My-Prompt-Manager-guts).
 
 ### Step 4: Register the Strategy
 
@@ -301,6 +305,21 @@ describe('YourPlatformStrategy', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toBeDefined();
+    });
+
+    it('fails on an <input> that takes no Prompt, and leaves its value as it was', async () => {
+      // A Send button: PlatformStrategy.takesPrompt() refuses it, as it does a password field
+      const button = document.createElement('input');
+      button.type = 'submit';
+      button.value = 'Send';
+      document.body.appendChild(button);
+
+      const result = await strategy.insert(button, 'Test content');
+
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(button.value).toBe('Send');
+
+      document.body.removeChild(button);
     });
   });
 
@@ -475,7 +494,7 @@ iconPlacement: {
 
 **Solutions:**
 1. Verify correct element type (textarea vs contenteditable)
-2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
+2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts (ask it first, as Step 3's template does: a button, a password field or a disabled field fails the Insertion), `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
 3. The helpers already tell the page of the change, as typing would; when the Platform still does not see the text, see Pitfall 4, which adds events that carry no content
 4. Wait for platform initialization (50-100ms delay)
 
