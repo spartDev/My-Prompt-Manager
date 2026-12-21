@@ -1,4 +1,13 @@
 {
+  "permissions": {
+    "deny": [
+      "Bash(git stash)",
+      "Bash(git stash -*)",
+      "Bash(git stash pop*)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)"
+    ]
+  },
   "enabledPlugins": {
     "playwright-cli@playwright-cli": true
   },
