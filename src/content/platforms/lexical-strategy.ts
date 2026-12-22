@@ -71,9 +71,8 @@ export abstract class LexicalStrategy extends PlatformStrategy {
       if (!PlatformStrategy.takesPrompt(element)) {
         return { success: false, error: 'The input field holds no editable text' };
       }
-      element.focus();
-      // Asked again: the page's own focus handler can make the field read-only or disable it
-      if (!PlatformStrategy.takesPrompt(element)) {
+      // The page's own focus handler can still lock the field
+      if (!PlatformStrategy.focusForInsertion(element)) {
         return { success: false, error: 'The input field holds no editable text' };
       }
       // An <input> takes no Prompt it would not keep as it is (a line break in it), and a page
@@ -90,6 +89,11 @@ export abstract class LexicalStrategy extends PlatformStrategy {
     // A paste of nothing is no paste, and nothing is what there is to insert
     if (text === '') {
       return this.insertEditableText(element, text, via);
+    }
+
+    // Before the paste, which goes where the selection is: a focus handler of the page can move it
+    if (!PlatformStrategy.focusForInsertion(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
     }
 
     // What the field must hold once the paste is laid out, or null when the text around the

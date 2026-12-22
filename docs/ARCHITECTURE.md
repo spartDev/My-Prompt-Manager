@@ -137,6 +137,8 @@ export declare abstract class PlatformStrategy {
   protected insertEditableText(element: HTMLElement, text: string, via: string): InsertionResult;
   // Asked before insertIntoTextControl(), before the focus moves: false fails the Insertion
   protected static takesPrompt(field: HTMLTextAreaElement | HTMLInputElement): boolean;
+  // The focus, with the user's caret kept whatever the page's focus handler does: false fails the Insertion
+  protected static focusForInsertion(field: HTMLElement): boolean;
 }
 ```
 

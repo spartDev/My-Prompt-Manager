@@ -53,9 +53,8 @@ export class DefaultStrategy extends PlatformStrategy {
           });
           return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
         }
-        element.focus();
-        // Asked again: the page's own focus handler can make the field read-only or disable it
-        if (!PlatformStrategy.takesPrompt(element)) {
+        // The page's own focus handler can still lock the field
+        if (!PlatformStrategy.focusForInsertion(element)) {
           this._warn('The page locked the input field when it took the focus');
           return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
         }
@@ -65,7 +64,6 @@ export class DefaultStrategy extends PlatformStrategy {
           return Promise.resolve({ success: false, error: 'The input field did not keep the text' });
         }
       } else if (element.isContentEditable || element.getAttribute('contenteditable') === 'true') {
-        element.focus();
         // Every editable element, contenteditable="plaintext-only" included, whose contentEditable
         // reads 'plaintext-only', not 'true': the test of the base restore() and of the
         // add-platform skill. Through the editing command, so an editor behind the field keeps the

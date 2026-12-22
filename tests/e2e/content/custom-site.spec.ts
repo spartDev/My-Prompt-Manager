@@ -16,9 +16,9 @@
  * flow around an Insertion runs again, and a Prompt with markup and line breaks arrives Verbatim,
  * with its one use counted (screenshots plaintext-only-inserted-light.png and -dark.png).
  *
- * On a page whose input field is a text <input>, a Prompt of several lines is refused, and so is any
- * Prompt once the page makes the field read-only on focus: the field keeps its text, the failure is
- * said, and no use is counted.
+ * A Prompt of several lines is refused in a text <input>, and so is any Prompt in a field the page
+ * locks on focus: the field keeps its text, the failure is said, and no use is counted. In a field
+ * that selects everything on focus, the Prompt goes where the caret was, and the draft stays.
  *
  * On a page whose only element the extension finds is the Send button the user picked, an
  * <input type="submit"> (My-Prompt-Manager-ikk3), a Prompt chosen from the Prompts button is
@@ -36,8 +36,8 @@ import type { CustomSite } from '../../../src/types';
 import { DEFAULT_CATEGORY } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { expectInsertionFlow, expectKeyboardInsertionFlow, insertionPill, undoButton } from '../fixtures/insertion-flow';
-import { ENTER_COUNTER, enterKeys, promptRow, promptSelector } from '../fixtures/platform-pages';
+import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, undoButton } from '../fixtures/insertion-flow';
+import { choosePrompt, ENTER_COUNTER, enterKeys, promptRow, promptSelector } from '../fixtures/platform-pages';
 import { fillAddress } from '../utils/customSiteAddress';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -393,41 +393,79 @@ test.describe('Content script on a custom site whose input field is contentedita
   }
 });
 
-// Pull request #841: the browser drops the line breaks of an <input>, so a Prompt of several lines
-// left one line in the field while its Insertion was said to have failed. And a page that makes its
-// field read-only when it takes the focus took the Prompt, with a use counted
-test.describe('Content script on a custom site whose input field is a text <input>', () => {
-  const fields = [
-    { name: 'a Prompt of several lines', prompt: verbatim, onfocus: '' },
-    { name: 'a Prompt, once the page makes the field read-only on focus,', prompt: summarize, onfocus: 'this.readOnly = true' },
+// Pull request #841: what the page's own input field does with an Insertion. The browser drops the
+// line breaks of an <input>, so a Prompt of several lines left one line in the field while its
+// Insertion was said to have failed. A page that locked its field on focus took the Prompt, with a
+// use counted. One that selects everything on focus lost the whole draft to the Prompt
+test.describe('Content script on a custom site whose input field has a will of its own', () => {
+  /** The custom site, its input field written as `field`, with the Prompts button in view */
+  const openWithField = async (context: BrowserContext, field: string): Promise<Page> => {
+    const target = await openCustomSite(context);
+    await target.route(CUSTOM_SITE_URL, async (route) => {
+      await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody('light').replace(FIELD_MARKUP.textarea, field) });
+    });
+    await target.reload();
+    await expect(target.locator(ICON)).toBeVisible();
+    return target;
+  };
+
+  const refused = [
+    {
+      name: 'a Prompt of several lines, in a text <input>,',
+      prompt: verbatim,
+      field: '<input id="notes" type="text" value="Draft: " aria-label="Message">',
+    },
+    {
+      name: 'a Prompt in a text <input> made read-only on focus',
+      prompt: summarize,
+      field: '<input id="notes" type="text" value="Draft: " aria-label="Message" onfocus="this.readOnly = true">',
+    },
+    {
+      name: 'a Prompt in a contenteditable that is no longer editable on focus',
+      prompt: summarize,
+      field: '<div id="notes" class="field" contenteditable="true" role="textbox" aria-label="Message" onfocus="this.contentEditable = \'false\'">Draft: </div>',
+    },
   ];
-  for (const { name, prompt, onfocus } of fields) {
+  for (const { name, prompt, field } of refused) {
     test(`${name} is refused: the field keeps its text, the failure is said, and no use is counted`, async ({ context, storage }) => {
       await seedWithCustomSite(storage, 'light');
-      const target = await openCustomSite(context);
-      const input = `<input id="notes" type="text" value="Draft: " aria-label="Message" onfocus="${onfocus}">`;
-      await target.route(CUSTOM_SITE_URL, async (route) => {
-        await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody('light').replace(FIELD_MARKUP.textarea, input) });
-      });
-      await target.reload();
-      const notes = target.locator('input#notes');
-      const icon = target.locator(ICON);
-      await expect(icon).toBeVisible();
+      const target = await openWithField(context, field);
 
-      await icon.click();
-      const selector = promptSelector(target);
-      await expect(selector).toBeVisible();
-      await promptRow(target, prompt.id).click();
+      await choosePrompt(target, prompt.id);
 
-      await expect(selector).toBeHidden();
       const pill = insertionPill(target);
       await expect(pill).toHaveAttribute('data-kind', 'failed');
       await expect(pill).toHaveText(`Couldn't insert “${prompt.title}”`);
       await expect(undoButton(target)).toHaveCount(0);
-      await expect(notes).toHaveValue('Draft: ');
+      expect(await fieldText(target.locator('#notes'))).toBe('Draft: ');
       // A failed Insertion counts no use: the report of one has landed well within this wait
       await target.waitForTimeout(400);
       expect((await storage.getPrompts()).find(({ id }) => id === prompt.id)?.usageCount ?? 0).toBe(0);
+    });
+  }
+
+  const selectsAll = [
+    { name: 'a <textarea>', field: '<textarea id="notes" onfocus="this.select()"></textarea>' },
+    {
+      name: 'a contenteditable',
+      field: '<div id="notes" class="field" contenteditable="true" role="textbox" aria-label="Message" onfocus="getSelection().selectAllChildren(this)"></div>',
+    },
+  ];
+  for (const { name, field } of selectsAll) {
+    test(`a Prompt goes where the caret was in ${name} that selects everything on focus, and the draft stays`, async ({ context, storage }) => {
+      await seedWithCustomSite(storage, 'light');
+      const target = await openWithField(context, field);
+      const notes = target.locator('#notes');
+      await notes.click();
+      await target.keyboard.type('Review this diff');
+      for (let index = 0; index < 'this diff'.length; index++) {
+        await target.keyboard.press('ArrowLeft');
+      }
+
+      await choosePrompt(target, summarize.id);
+
+      await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
+      expect(await fieldText(notes)).toBe(`Review ${summarize.content}this diff`);
     });
   }
 });
