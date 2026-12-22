@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
-import { asChromeStoresIt, valueAsChromeStoresIt } from '../../test/helpers/chrome-stored-text';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
+import { storeAsChrome } from '../../test/helpers/store-as-chrome';
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { AdmissionRefusedError, asStored } from '../promptAdmission';
 import { categoriesToRestore, StorageManager } from '../storage';
@@ -14,10 +15,10 @@ import { categoriesToRestore, StorageManager } from '../storage';
  *   place: categoriesToRestore gives it an id of its own first, by the read's own rule.
  * - Chrome stores a lone surrogate as U+FFFD (tests/e2e/storage/backup-restore-ids.spec.ts), so an id or a
  *   Category name that holds one, which only a hand edit of the Backup leaves, never found its own stored
- *   copy: the restore matches each id and each name as Chrome stores it (asStored). Admission keeps a lone
- *   surrogate in a name (My-Prompt-Manager-imoy waits on that rule). The storage fake keeps one as it is
- *   given, so these tests store a copy as Chrome wrote it, with U+FFFD in its place, or make the fake store
- *   every write as Chrome does (storeAsChrome).
+ *   copy: the restore matches each id and each name as Chrome stores it (asStored). Admission writes a name
+ *   that way too (My-Prompt-Manager-imoy, storage.loneSurrogates.test.ts); ids are not admitted. The storage
+ *   fake keeps a lone surrogate as it is given, so these tests store a copy as Chrome wrote it, with U+FFFD
+ *   in its place, or make the fake store every write as Chrome does (storeAsChrome).
  */
 
 const PINK = '#DB2777';
@@ -34,17 +35,6 @@ const notes: Category = { id: 'notes', name: 'Notes', color: TEAL };
 const LONE_ID = 'restored-\uD800a\uDC00\uD83D\uDE00\uDFFF\uDBFF';
 // The same id as Chrome stores it: each lone half U+FFFD, the pair kept
 const LONE_ID_STORED = 'restored-\uFFFDa\uFFFD\uD83D\uDE00\uFFFD\uFFFD';
-
-/** The storage fake stores every write of the test as Chrome does (valueAsChromeStoresIt) */
-const storeAsChrome = (): void => {
-  const set = vi.mocked(chrome.storage.local.set);
-  const write = set.getMockImplementation();
-  if (!write) {
-    throw new Error('chrome.storage.local.set has no implementation to wrap');
-  }
-  set.mockImplementation(((items: Record<string, unknown>, ...rest: unknown[]) =>
-    (write as (...args: unknown[]) => Promise<void>)(valueAsChromeStoresIt(items), ...rest)) as typeof write);
-};
 
 /** Restores a Backup as Settings' Import does (SettingsView, handleImportData), a refusal of Admission skipped */
 const restoreBackup = async (backup: { categories: Category[]; prompts: Prompt[] }): Promise<void> => {
