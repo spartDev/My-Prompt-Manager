@@ -155,9 +155,16 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
     return result.current.currentTabState.currentTabTitle;
   };
 
+  // As Chromium 158 titles them, measured: "www." dropped, but where the domain starts with it
   it.each([
     ['https://acme.example.com/', 'acme.example.com'],
-    ['https://www.acme.example.com/', 'www.acme.example.com'],
+    ['https://www.acme.example.com/', 'acme.example.com'],
+    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret'],
+    ['http://www.acme.example.com:3000/app', 'acme.example.com:3000/app'],
+    ['https://www.xn--bcher-kva.example/', 'b\u00fccher.example'],
+    ['https://www.xn--bcher-kva.example/x', 'b\u00fccher.example/x'],
+    ['https://www.com/', 'www.com'],
+    ['https://www.com/app', 'www.com/app'],
     ['http://localhost:3000/', 'localhost:3000'],
     ['https://xn--bcher-kva.example/', 'b\u00fccher.example'],
     ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x'],
@@ -181,6 +188,8 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
     ['http://localhost:3000/', 'Localhost:3000'],
     ['https://xn--bcher-kva.example/', 'B\u00fccher.example'],
     ['https://www.acme.example.com/', 'WWW.Acme.example.com'],
+    ['https://www.example.com/', 'Example.com'],
+    ['https://www.example.com/news/today', 'example.com'],
     ['https://example.com/news/today', 'example.com'],
     ['http://localhost:3000/app', 'localhost:3000'],
     ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example'],

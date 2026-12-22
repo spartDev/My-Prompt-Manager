@@ -257,8 +257,12 @@ test.describe('The side panel as the user goes from tab to tab', () => {
     await expectTheForm(section, CHAT);
   });
 
-  for (const { when, late } of [{ when: 'at once', late: false }, { when: 'late', late: true }]) {
-    test(`a tab whose page is still loading, with no address yet, offers nothing; the form open on it is filled once the page has come, its title given ${when}`, async ({ context, page, storage, extensionId }) => {
+  // Two hosts Chrome keeps on this computer. It drops "www." from the address it titles a page with
+  for (const { host, site, when, late } of [
+    { host: 'localhost', site: 'Localhost' },
+    { host: 'www.acme.localhost', site: 'Acme.localhost' }
+  ].flatMap((at) => [{ ...at, when: 'at once', late: false }, { ...at, when: 'late', late: true }])) {
+    test(`a tab whose page is still loading, with no address yet, offers nothing; the form open on it is filled once the page has come, at ${host}, its title given ${when}`, async ({ context, page, storage, extensionId }) => {
       await serveTheSites(context);
       // A server of the test's own, not a route: Playwright routes nothing of a tab the extension opens until it has attached to it
       let answer: () => void = () => undefined;
@@ -276,7 +280,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
       });
       await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
       try {
-        const slowUrl = `http://localhost:${String((server.address() as AddressInfo).port)}/app/c/123?model=x`;
+        const slowUrl = `http://${host}:${String((server.address() as AddressInfo).port)}/app/c/123?model=x`;
         await openTab(context, WIKI_URL);
         const section = await openSettings(page, storage, extensionId, 'sidepanel', 'light');
         await expect(addRow(section)).toBeDisabled();
@@ -291,7 +295,7 @@ test.describe('The side panel as the user goes from tab to tab', () => {
         answer();
         if (late) {
           // Chrome titles the page with its address, "localhost:<port>/app/c/123?model=x", which is no name
-          await expectTheForm(section, { url: slowUrl, title: 'Localhost' });
+          await expectTheForm(section, { url: slowUrl, title: site });
           giveTheTitle();
         }
         await expectTheForm(section, { url: slowUrl, title: 'Slow Example' });
