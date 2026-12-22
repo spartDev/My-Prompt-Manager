@@ -34,7 +34,8 @@ export interface TabBarProps {
   /**
    * Asks the active tab to take the keyboard, then says it is done (onFocusActiveDone): App asks it
    * when a Section other than the Library comes back after Error Loading Data (My-Prompt-Manager-ou48),
-   * and in Analytics or Settings as an Undo of a deleted Category leaves (My-Prompt-Manager-zqfe)
+   * in Settings while it is read, as "Import a backup" opens it (My-Prompt-Manager-brkf), and in
+   * Analytics or Settings as an Undo of a deleted Category leaves (My-Prompt-Manager-zqfe)
    */
   focusActive?: boolean;
   onFocusActiveDone?: () => void;

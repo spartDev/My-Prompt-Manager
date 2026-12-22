@@ -1160,6 +1160,7 @@ Prompt selector / chat input (text stays text)
 | Rule | Behaviour |
 |------|-----------|
 | **Hidden characters** | Removed, and nothing else is removed: control characters other than newline, carriage return and tab; U+200B; bidirectional embeddings, overrides and isolates; U+2060-U+206F; the byte-order mark; Unicode tag characters (U+E0000-U+E007F) except inside the England, Scotland and Wales flag emoji, nested ones included: removing one can join two lone halves into another, so they are removed until none is left, in linear time |
+| **Lone surrogates** | Half of a pair, alone: replaced by U+FFFD, as Chrome stores it (`asStored`), once the Hidden characters are removed, so what Admission returns is what the Library gives back. A pair, such as an emoji, is never touched |
 | **Kept** | U+200C and U+200D (joiners in emoji, Persian and Indic words), U+200E and U+200F (direction marks), variation selectors, and all visible text, including angle-bracket tags such as `<example>` |
 | **Trimming** | Title and Category names are trimmed; content never is. Content that is only whitespace is refused as empty |
 | **Size limits** | `PROMPT_LIMITS`: title 100, content 20,000, Category name 50 characters. Over-limit text is refused, never shortened, on every route but the Undo of a deleted Category, which gives back as it was a name over the limit that the Library held (above). A Backup restore skips and reports refused Prompts and restores the rest |

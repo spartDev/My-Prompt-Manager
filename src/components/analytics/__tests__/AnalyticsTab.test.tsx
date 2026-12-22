@@ -3,13 +3,15 @@
  * used, Tidy up, and Clear history. The computations themselves are tested in usageInsights.test.ts.
  */
 
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useDuplicateGroups } from '../../../hooks/useDuplicateGroups';
 import { useUsageStats } from '../../../hooks/useUsageStats';
 import { buildPrompt } from '../../../test/builders/buildPrompt';
+import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
+import { FILL_EDGE_FORCED_COLORS } from '../../../theme/forcedColors';
 import type { UsageEvent } from '../../../types';
 import type { UsageStats, UseUsageStatsReturn } from '../../../types/hooks';
 import AnalyticsTab from '../AnalyticsTab';
@@ -600,6 +602,148 @@ describe('AnalyticsTab', () => {
 
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(opener).toHaveFocus();
+    });
+
+    // My-Prompt-Manager-dwg7: the Clear history button that opened the dialog goes with the history, and the error
+    // screen of a clear that fails has no control, so useModalFocus had nothing to give the keyboard back to
+    describe('where the keyboard lands as the dialog closes (My-Prompt-Manager-dwg7)', () => {
+      /** No Insertion left once the clear is done: the empty Analytics, with no Clear history */
+      const cleared = (): UseUsageStatsReturn => createMockReturn({ history: [], stats: { totalUses: 0 } as UsageStats });
+      /** The error useUsageStats keeps from a clear that fails: the tab shows it in place of its data */
+      const failed = (): UseUsageStatsReturn => createMockReturn({
+        error: { type: 'STORAGE_UNAVAILABLE', message: 'Storage failed' } as UseUsageStatsReturn['error']
+      });
+
+      /**
+       * The dialog opened by Enter on Clear history, then Tab and Enter on Clear History, the clear left pending
+       * until `end()` ends it as useUsageStats does: its state changed (`cleared` or `failed`), then its promise
+       * settled, the dialog's close rendered with that state in one commit. The keyboard read at each commit from
+       * the press of Clear History on
+       */
+      const clearUntilItEnds = async (outcome: 'done' | 'failed') => {
+        let end = (): void => undefined;
+        const clear = vi.fn(() => new Promise<void>((resolve, reject) => {
+          end = () => {
+            mockUseUsageStats.mockReturnValue(outcome === 'done' ? cleared() : failed());
+            if (outcome === 'done') {
+              resolve();
+            } else {
+              reject(new Error('Storage failed'));
+            }
+          };
+        }));
+        mockUseUsageStats.mockReturnValue(createMockReturn({ clearHistory: clear }));
+        const keyboard = keyboardAtCommits();
+        const user = userEvent.setup();
+        const { rerender } = render(keyboard.wrap(<AnalyticsTab />));
+        const opener = screen.getByRole('button', { name: 'Clear history' });
+        opener.focus();
+        await user.keyboard('{Enter}');
+        const dialog = screen.getByRole('dialog', { name: 'Clear Usage History?' });
+        await user.tab();
+        keyboard.start();
+        await user.keyboard('{Enter}');
+        expect(within(dialog).getByRole('button', { name: 'Clearing...' })).toHaveFocus();
+        return {
+          clear,
+          keyboard,
+          user,
+          dialog,
+          end: () => act(async () => { end(); }),
+          rerender: () => { rerender(keyboard.wrap(<AnalyticsTab />)); }
+        };
+      };
+
+      it.each([
+        ['from the dialog, on Clearing...', false],
+        ['from no element, a click of the backdrop having taken it off Clearing...', true]
+      ])('gives it to the Analytics content once the history is cleared, %s, never to the document', async (_from, clickTheBackdrop) => {
+        const { keyboard, user, dialog, end } = await clearUntilItEnds('done');
+        if (clickTheBackdrop) {
+          await user.click(screen.getByTestId('modal-backdrop'));
+          expect(dialog).toBeInTheDocument();
+          expect(document.activeElement).toBe(document.body);
+        }
+        // From here on: a commit while the backdrop's click has left the keyboard on the document, before the
+        // clear ends, is Chrome's doing, and comes or not with the timing
+        const commitsBefore = keyboard.commits();
+        const onDocumentBefore = keyboard.onDocument().length;
+
+        await end();
+
+        expect(dialog).not.toBeInTheDocument();
+        expect(screen.getByTestId('stats-empty')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Clear history' })).not.toBeInTheDocument();
+        expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+        expect(keyboard.commits()).toBeGreaterThan(commitsBefore);
+        expect(keyboard.onDocument().slice(onDocumentBefore)).toEqual([]);
+        if (!clickTheBackdrop) {
+          expect(keyboard.onDocument()).toEqual([]);
+        }
+      });
+
+      it('closes the dialog on a clear that fails, at once, with no hold, and gives the keyboard to the Analytics content, which shows the error, never to the document', async () => {
+        const { keyboard, dialog, end } = await clearUntilItEnds('failed');
+
+        await end();
+
+        expect(dialog).not.toBeInTheDocument();
+        const content = screen.getByRole('main', { name: 'Analytics' });
+        expect(within(content).getByRole('alert')).toHaveTextContent('Unable to load analyticsStorage failed');
+        expect(content).toHaveFocus();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('stays closed once a read clears the error of a failed clear: the Analytics content, the same element, keeps the keyboard', async () => {
+        const { keyboard, end, rerender } = await clearUntilItEnds('failed');
+        await end();
+        const withTheError = screen.queryByRole('main', { name: 'Analytics' });
+
+        // An Insertion counted meanwhile: useUsageStats reads the history again, and the error goes
+        mockUseUsageStats.mockReturnValue(createMockReturn());
+        rerender();
+
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(screen.getByTestId('stats-hero')).toBeInTheDocument();
+        const content = screen.getByRole('main', { name: 'Analytics' });
+        expect(content).toBe(withTheError);
+        expect(content).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it.each(['Cancel', 'Escape', 'a click of the backdrop'])('gives it back to Clear history on %s, as before: the content does not take it', async (way) => {
+        mockUseUsageStats.mockReturnValue(createMockReturn());
+        const user = userEvent.setup();
+        render(<AnalyticsTab />);
+        const opener = screen.getByRole('button', { name: 'Clear history' });
+        opener.focus();
+        await user.keyboard('{Enter}');
+        const dialog = screen.getByRole('dialog', { name: 'Clear Usage History?' });
+        expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+
+        if (way === 'Cancel') {
+          await user.keyboard('{Enter}');
+        } else if (way === 'Escape') {
+          await user.keyboard('{Escape}');
+        } else {
+          await user.click(screen.getByTestId('modal-backdrop'));
+        }
+
+        expect(dialog).not.toBeInTheDocument();
+        expect(opener).toHaveFocus();
+        expect(screen.getByRole('main', { name: 'Analytics' })).not.toHaveFocus();
+      });
+    });
+
+    // My-Prompt-Manager-dwg7, the owner's decision of 2026-12-17: the panel carries the visible border of the other
+    // dialogs, ConfirmDialog's and StorageWarning's, beside the edge it keeps in forced colors (My-Prompt-Manager-bvm1)
+    it('draws its panel with the border of the other dialogs, border-default, and keeps its forced-colors edge', () => {
+      render(<AnalyticsTab />);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear history' }));
+
+      const panel = screen.getByRole('dialog', { name: 'Clear Usage History?' });
+      expect(panel).toHaveClass('border', 'border-default', ...FILL_EDGE_FORCED_COLORS.split(' '), 'forced-colors:focus:outline-solid');
     });
   });
 });

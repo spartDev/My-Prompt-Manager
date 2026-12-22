@@ -616,6 +616,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // The keyboard of an Undo lands on the Section it was pressed on: another one has its own way in
     setUndoLanding(null);
     setEscapeLanding(false);
+    // Import takes it on the visit "Import a backup" opens alone, not on the next when that one was left first
+    setFocusImport(false);
   }, [currentView, refreshPrompts, refreshCategories]);
 
   // Cmd/Ctrl+K, from any Section: back to the Library if need be, and the keyboard goes into its search
@@ -679,8 +681,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The way out of the Welcome's last step: the Packs selected added, then the Welcome finished, then
   // the Library on All with the Notification of the add; with none, the Library, then the editor
   const addPacksToLibrary = useAddPacks({ refreshPrompts, refreshCategories });
-  // While the Packs are being added, a Pack toggle does nothing: the selection on screen stays the one
-  // being added, so a refusal's Try again is about the Packs on screen (My-Prompt-Manager-5lf, R3)
+  // While the Packs are being added, a Pack toggle or a step change does nothing: the selection on screen
+  // stays the one being added, so a refusal's Try again is about the Packs on screen (My-Prompt-Manager-5lf,
+  // R3), and its Notification shows on the last step, not over the one moved to (My-Prompt-Manager-0sip)
   const [addingPacks, setAddingPacks] = useState(false);
   const addPacks = useCallback(async (packs: Parameters<typeof addPacksToLibrary>[0]) => {
     setAddingPacks(true);
@@ -722,9 +725,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The failure Notification of a refused add goes as the step changes, as it belongs to the last step
   // (My-Prompt-Manager-ojz.20), and as a Pack is toggled, its Try again being about the Packs refused;
   // the primary button, which follows the selection, is the way on. Only that Notification: a toggle
-  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render: a step
-  // change pressed after the refusal, before React renders its Notification, hides it all the same
-  // (My-Prompt-Manager-f39l)
+  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render, for a step
+  // change between the refusal and the render of its Notification (My-Prompt-Manager-f39l), which the lock
+  // above, held until that render, refuses too (My-Prompt-Manager-0sip)
   const hideAddFailure = useCallback(() => {
     const shown = latestToast();
     if (isAddFailure(shown)) {
@@ -746,11 +749,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   }, [context, handleReviewPrompts]);
 
   // "Import a backup" of the empty Library: Settings opens with the keyboard on its Import button,
-  // where the import's report and the storage warning already show
+  // where the import's report and the storage warning already show. The button leaves with the Library, so
+  // the tab of Settings holds the keyboard while Settings is read (My-Prompt-Manager-brkf)
   const [focusImport, setFocusImport] = useState(false);
   const handleImportFocused = useCallback(() => { setFocusImport(false); }, []);
   const handleImportBackup = useCallback(() => {
     handleSelectSection('settings');
+    setFocusSectionTab(true);
     setFocusImport(true);
   }, [handleSelectSection]);
 
@@ -982,8 +987,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // behind it. Its Notification shows in it: a refused add of the Packs keeps the Welcome on screen.
   // That one is read whole (wrapped where the room is short) and takes room under the header, so it
   // covers neither the brand, the close button nor the step's title, at 320px wide too
-  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it, even one pressed
-  // before React has rendered it (My-Prompt-Manager-ojz.20, My-Prompt-Manager-f39l), and so does a Pack toggled
+  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it
+  // (My-Prompt-Manager-ojz.20), and so does a Pack toggled; neither happens while the add runs
   if (launch.screen.kind === 'welcome') {
     return (
       <ThemeProvider>
@@ -1018,8 +1023,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       <ThemeProvider>
         <div className="h-full w-full p-4 bg-app flex items-center justify-center">
           <div className="text-center">
-            <h2 className="text-xl font-semibold text-danger mb-2">Error Loading Data</h2>
-            <p className="text-secondary">{shownLoadError.message}</p>
+            {/* Read out as the screen shows (My-Prompt-Manager-0izf): an alert, as a role=status that enters the
+                page with its text may not be. Once Try again is pressed, the role=status alone says how it went:
+                no alert then, or a read that fails with another message would be read out twice */}
+            <div role={retryBusy || loadStatus !== '' ? undefined : 'alert'}>
+              <h2 className="text-xl font-semibold text-danger mb-2">Error Loading Data</h2>
+              <p className="text-secondary">{shownLoadError.message}</p>
+            </div>
             {/* The Primary Button of docs/DESIGN_GUIDELINES.md, with its Loading State while it reads.
                 Busy, it keeps its fill, label and focus ring at full strength: opacity-50 would take the
                 ring to 2.39:1 in light and 1.83:1 in dark, under the 3:1 of a focus indicator */}

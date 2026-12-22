@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_CATEGORY } from '../../constants';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import type { Prompt } from '../../types';
 import type { AdmittedPrompt, StoredPrompt } from '../promptAdmission';
 import {
@@ -221,6 +222,63 @@ describe('admit', () => {
         ok: false,
         errors: { content: { reason: 'empty' } }
       });
+    });
+  });
+
+  // My-Prompt-Manager-imoy: Chrome stores each lone surrogate as U+FFFD, so Admission writes it that way first
+  describe('a lone surrogate (half of a pair, alone)', () => {
+    it.each([
+      ['a high half', 'a\uD800b', 'a\uFFFDb'],
+      ['a low half', 'a\uDC00b', 'a\uFFFDb'],
+      ['a high half at the end', 'ab\uDBFF', 'ab\uFFFD'],
+      ['a low half at the start', '\uDFFFab', '\uFFFDab'],
+      ['two high halves, then two low ones: the two in the middle are a pair', '\uD83D\uD83D\uDE00\uDE00', '\uFFFD\u{1F600}\uFFFD'],
+      ['a low half, then a high one: no pair in that order', '\uDE00\uD83D', '\uFFFD\uFFFD'],
+      ['a lone U+DB40, beside a low half no tag character has', '\uDB40a\uDC49', '\uFFFDa\uFFFD']
+    ])('writes %s as U+FFFD, in every field, as Chrome stores it', (_name, input, expected) => {
+      expect(asChromeStoresIt(input)).toBe(expected);
+      expect(admit({ title: input, content: input, category: input })).toEqual({
+        ok: true,
+        text: { title: expected, content: expected, category: expected }
+      });
+    });
+
+    it.each([
+      ['an emoji, a pair', '\u{1F600}'],
+      ['emoji joined by U+200D', '\u{1F469}\u200D\u{1F4BB}'],
+      ['the England flag', '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}'],
+      ['U+FFFD the user typed', 'a\uFFFDb']
+    ])('keeps %s as it is', (_name, input) => {
+      expect(admit({ ...valid, content: input })).toEqual({ ok: true, text: { ...valid, content: input } });
+    });
+
+    it('joins an emoji split by a Hidden character: the Hidden character is removed first', () => {
+      expect(admit({ title: '\uD83D\u200B\uDE00', content: 'Hi \uD83D\u{E0041}\uDE00', category: '\uD83D\uFEFF\u202E\uDE00' })).toEqual({
+        ok: true,
+        text: { title: '\u{1F600}', content: 'Hi \u{1F600}', category: '\u{1F600}' }
+      });
+    });
+
+    it('changes nothing in text it has admitted', () => {
+      const admission = admit({ title: ' a\uD800 ', content: '\uDC00\u200B\uD83D \uDE00', category: 'Work\uDBFF' });
+
+      expect(admission.ok && admit(admission.text)).toEqual(admission);
+    });
+
+    it('takes one character of the limit, as the U+FFFD written for it does: admitted at the limit, refused one over', () => {
+      for (const field of ['title', 'content', 'category'] as const) {
+        const max = PROMPT_LIMITS[field];
+
+        expect(admit({ ...valid, [field]: '\uD800'.repeat(max) })).toEqual({ ok: true, text: { ...valid, [field]: '\uFFFD'.repeat(max) } });
+        expect(admit({ ...valid, [field]: `${'x'.repeat(max)}\uD800` })).toMatchObject({
+          ok: false,
+          errors: { [field]: { reason: 'too_long', length: max + 1, max } }
+        });
+      }
+    });
+
+    it('is not a Hidden character: a field that holds nothing else is not empty', () => {
+      expect(admit({ title: '\uD800', content: '\uD800', category: '\uD800' }).ok).toBe(true);
     });
   });
 });
