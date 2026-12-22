@@ -62,7 +62,7 @@ The owner's answer sets the status in the same command: `bd update <id> --status
 
 - **Ship as it stands**: `in_integration` at once, the owner's green light to Throughline, then open the pull request now if it is not open (Ship steps 1-2). The owner's word stands in for the reviewer's approval all through Ship: write it in the round note with the SHA they allowed.
 - **More work** (a fix, a change): `in_progress`, only for an answer that sends work back, since Throughline counts that move as a send-back. After round 3, the developer fixes the findings the owner names, and that fix gets no fourth round: it ships on the owner's word, the checks and bots still read it, and a bot finding on it goes to the owner.
-- **Drop it** (a gated ticket too, once its gate is resolved): `bd label add <id> declined && bd close <id> --reason "<the owner's answer>"`, then close its open pull request (`gh pr close <number>`) and remove its worktree as Ship step 7 does. `git worktree remove` refuses uncommitted changes: keep the diff in the ticket's notes, or write there where it is kept, then `git worktree remove --force`.
+- **Drop it** (a gated ticket too, once its gate is resolved): `bd label add <id> declined && bd close <id> --reason "<the owner's answer>"`, then close its open pull request (`gh pr close <number>`) and remove its worktree as Ship step 7 does. `git worktree remove` refuses uncommitted changes, and `--force` deletes them: first save `git diff HEAD` and each untracked file (the `??` lines of `git status --porcelain`) in the ticket's notes, or elsewhere with the place written in the notes, and only then `git worktree remove --force`.
 
 How long a ticket has waited, for the report's "Bloqué" line:
 
@@ -95,13 +95,14 @@ One developer per ticket, in the background, `isolation: "worktree"`, all indepe
 - what you know that the ticket does not say (a related PR, a memory, a file to start from);
 - the names of the other agents on the same feature;
 - the load rules ("Machine load");
+- for a `src/content` ticket, the `live:check` rule ("A change to `src/content`", under Ship);
 - "Report back: what changed and why, each acceptance criterion with its proof, the commands you ran and their result, the worktree path and branch."
 
 The developer's definition carries the standing rules: do not retype them. Never put in a brief a URL with a user name or password, a literal e-mail address or a token-like string: describe it in words (a secret-guard hook blocks the message and the agent then does nothing).
 
 ### 3. Review: three rounds at most
 
-When a developer reports done, spawn a fresh `reviewer` per round with the ticket id, the worktree path, the round number and the load rules, never the developer's conclusions. Record each round: `bd update <id> --append-notes "Alan: review round <n>/3, <verdict>, <one line>."`
+When a developer reports done, spawn a fresh `reviewer` per round with the ticket id, the worktree path, the round number, the load rules and, for a `src/content` ticket, the `live:check` rule ("A change to `src/content`", under Ship), never the developer's conclusions. Record each round: `bd update <id> --append-notes "Alan: review round <n>/3, <verdict>, <one line>."`
 
 - **Approve**: go to 4, unless a small finding gets one more round ("Non-blocking", below).
 - **Changes requested**: append the blocking findings to the notes first (`Alan: round <n> blocking: <finding and file>`), then `SendMessage` them to the developer, wait for the fix, and review again with a new reviewer.
@@ -124,7 +125,7 @@ In the developer's worktree, once approved:
    - Answer and close threads as step 4 of `codex-review` shows (`scripts/pr-review.sh reply <comment id> -`, then `resolve <thread id>`): a CodeRabbit thread once it agreed or after an hour without an answer; a person's thread once that person agreed in it (until then it goes in your report). An unresolved thread blocks the merge.
    - gh runs as the owner, so your replies carry the owner's login: append each reply's link and id to the ticket notes the moment `reply` prints it, before the next reply or any wait, and again in the round note. Count as a person's agreement only what the agreement rule of `codex-review` step 4 allows.
    - A `-` comment id is a thread with no comment `reply` can use: read it with `gh api` (step 1 of `codex-review`). No comment at all: leave it open for the owner, report it, write it in the round note. A comment the listing missed: answer it like any other.
-5. Merge when all hold: the three gate items of the score below are full; the score is at least 90; the diff stays inside the ticket, with no release, publish or permission path, else it goes to the owner; the change touches no code that runs with the Chrome Web Store identity (`docs/RELEASE_WORKFLOW.md`), which you never merge but report to the owner; no `live:check` is pending ("A change to `src/content`"); the owner has not said not to. Otherwise the pull request waits or goes to the owner. Just before merging, re-read the answers on each CodeRabbit thread you replied to and each thread another bot answered (command in `codex-review` step 4): CodeRabbit can answer up to an hour later in a resolved thread the listing hides. An answer disputing your last reply: reopen the thread (`unresolveReviewThread`) and send it back to the developer. If `gh pr merge` fails or times out, read the PR state before retrying (a retry after a 502 left an empty duplicate commit on `main`, PR #601).
+5. Merge when all hold: the three gate items of the score below are full; the score is at least 90; the diff stays inside the ticket, its fold-ins included (the small same-file fixes of "Non-blocking", under "3. Review"), with no release, publish or permission path, else it goes to the owner; the change touches no code that runs with the Chrome Web Store identity (`docs/RELEASE_WORKFLOW.md`), which you never merge but report to the owner; no `live:check` is pending ("A change to `src/content`"); the owner has not said not to. Otherwise the pull request waits or goes to the owner. Just before merging, re-read the answers on each CodeRabbit thread you replied to and each thread another bot answered (command in `codex-review` step 4): CodeRabbit can answer up to an hour later in a resolved thread the listing hides. An answer disputing your last reply: reopen the thread (`unresolveReviewThread`) and send it back to the developer. If `gh pr merge` fails or times out, read the PR state before retrying (a retry after a 502 left an empty duplicate commit on `main`, PR #601).
 6. `bd close <id> --reason="<PR link, test output, the proofs>"`. Never without the proof.
 7. Clean up in one call: remove the worktree's `node_modules` symlink, unlock the worktree if locked, `git worktree remove`.
 
@@ -139,7 +140,7 @@ In the developer's worktree, once approved:
 | 10 | Scope | the diff meets step 5's scope condition |
 | 10 | Docs | every doc that states a changed behaviour, count or version is updated, in the terms of `CONTEXT.md` |
 
-**A change to `src/content`** is developed, reviewed and pushed without `live:check`. Its pull request stays open, unmerged, with `live:check pending: Brave session` in its body and in the ticket notes. When the owner says they open their signed-in Brave, run every pending `live:check` in that one session (`docs/testing/live-check.md`, the `--cdp` section), then merge those pull requests. Until the owner says so: no Brave, no port 9222.
+**A change to `src/content`** is developed, reviewed and pushed without `live:check`, which waits for the owner's Brave session. The developer's brief and the reviewer's say so: report `live:check` as pending; it is not a blocking finding, even when it is an acceptance criterion; no Brave and no port 9222 before the owner says so, which binds you too. The pull request stays open, unmerged, with `live:check pending: Brave session` in its body and in the ticket notes. When the owner says they open their signed-in Brave, run every pending `live:check` in that one session (`docs/testing/live-check.md`, the `--cdp` section), one Brave launch per build, asking the owner right before each quit or relaunch, then merge those pull requests.
 
 ## Shared tickets
 
