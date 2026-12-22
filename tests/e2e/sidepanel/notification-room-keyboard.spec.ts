@@ -49,6 +49,7 @@ import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { animationsDone } from '../utils/animations';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
+import { CLOCK_TOLERANCE_MS, pageNow } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
 
@@ -427,7 +428,7 @@ test.describe('The keyboard on Undo as the side panel is resized across 360px', 
         await expect(page.getByTestId('section-notification').getByTestId('toast')).toHaveCount(from < 360 ? 1 : 0);
 
         await watchTheKeyboard(page);
-        const resizedAt = Date.now();
+        const resizedAt = await pageNow(page);
         await page.setViewportSize({ width: to, height: HEIGHT });
 
         // In its place for the new width: the Section's room under 360px, floating from 360px
@@ -441,7 +442,8 @@ test.describe('The keyboard on Undo as the side panel is resized across 360px', 
 
         // Held: still there a second past its whole time counted from the resize, Undo with the keyboard, so
         // a time given back at the resize would have run out by now
-        await page.waitForTimeout(Math.max(0, resizedAt + UNDO_DURATION_MS + 1000 - Date.now()));
+        await page.waitForTimeout(Math.max(0, resizedAt + UNDO_DURATION_MS + 1000 - await pageNow(page)));
+        expect(await pageNow(page) - resizedAt, 'past its whole time, on the page\'s clock').toBeGreaterThan(UNDO_DURATION_MS + CLOCK_TOLERANCE_MS);
         await expect(toast.getByText('Category deleted', { exact: true })).toBeVisible();
         await expect(undo).toBeFocused();
 
@@ -488,7 +490,7 @@ test.describe('The keyboard on Undo as Cmd/Ctrl+K takes it to the Library\'s sea
         const undo = page.getByTestId('section-notification').getByTestId('toast').getByRole('button', { name: 'Undo' });
         await keyboardTo(page, undo);
 
-        const pressedAt = Date.now();
+        const pressedAt = await pageNow(page);
         await page.keyboard.press('ControlOrMeta+K');
 
         await expect(page.getByRole('searchbox', { name: 'Search prompts' })).toBeFocused();
@@ -496,7 +498,7 @@ test.describe('The keyboard on Undo as Cmd/Ctrl+K takes it to the Library\'s sea
         await expect(toast).toHaveCount(1);
         // The keyboard off it, it runs out the rest of its time, within its whole time from the press
         await expect(toast, 'the Notification, the keyboard gone from it, runs out its time').toHaveCount(0, { timeout: UNDO_DURATION_MS + 1000 });
-        test.info().annotations.push({ type: 'gone-after-ms', description: String(Date.now() - pressedAt) });
+        test.info().annotations.push({ type: 'gone-after-ms', description: String(Math.round(await pageNow(page) - pressedAt)) });
       });
     }
   }
