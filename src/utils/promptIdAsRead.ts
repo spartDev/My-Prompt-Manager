@@ -8,20 +8,21 @@ import type { Prompt, PromptIdAsRead } from '../types';
 
 /**
  * What the read `prompts` says of `prompt`'s id: how many of its Prompts bear it, and `prompt`'s rank among them.
- * `prompt` is one of `prompts` itself, the object a card of that read shows; a copy of it with other usage fields,
- * as Analytics makes with the counts it reads (withLatestUsage), is found by its other fields. A Prompt not in
- * `prompts` takes no rank (-1): no writer finds it.
+ * `prompt` is one of `prompts` itself, the object a card of that read shows; a copy of it with other usage fields is
+ * found by its other fields, when they are those of one Prompt only: two copies of one Prompt under the id cannot be
+ * told apart by them, and the first was written for the second (My-Prompt-Manager-4vkx). Such a copy, and a Prompt not
+ * in `prompts`, takes no rank (-1), which the writers refuse while two Prompts or more share the id (findAsRead).
  */
 export const promptIdAsRead = (prompts: readonly Prompt[], prompt: Prompt): PromptIdAsRead => {
   const bearers = prompts.filter(candidate => candidate.id === prompt.id);
-  const same = bearers.indexOf(prompt);
-  const rank = same !== -1 ? same : bearers.findIndex(candidate =>
+  const own = bearers.indexOf(prompt);
+  const ranks = own !== -1 ? [own] : bearers.flatMap((candidate, rank) => (
     candidate.createdAt === prompt.createdAt
     && candidate.updatedAt === prompt.updatedAt
     && candidate.title === prompt.title
     && candidate.content === prompt.content
-    && candidate.category === prompt.category);
-  return { bearers: bearers.length, rank, createdAt: prompt.createdAt };
+    && candidate.category === prompt.category ? [rank] : []));
+  return { bearers: bearers.length, rank: ranks.length === 1 ? ranks[0] : -1, createdAt: prompt.createdAt };
 };
 
 /** Where `findAsRead` found the Prompt meant: its index in the list, or why there is none */

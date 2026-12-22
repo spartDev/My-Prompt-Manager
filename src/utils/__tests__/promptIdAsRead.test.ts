@@ -25,6 +25,14 @@ describe('promptIdAsRead: what a read says of a card\'s id (My-Prompt-Manager-id
     expect(promptIdAsRead(read, { ...standup, usageCount: 7, lastUsedAt: 1_700_000_900_000 })).toMatchObject({ bearers: 2, rank: 1 });
   });
 
+  it('a copy that two Prompts under the id match, copies of one Prompt apart in their pin or use alone: no rank, so no writer writes the first for it', () => {
+    const twin = { ...standup, pinned: true };
+
+    expect(promptIdAsRead([standup, twin], { ...twin, usageCount: 7 })).toMatchObject({ bearers: 2, rank: -1 });
+    // The read's own object keeps its rank
+    expect(promptIdAsRead([standup, twin], twin)).toMatchObject({ bearers: 2, rank: 1 });
+  });
+
   it('a Prompt not in the read: no rank', () => {
     expect(promptIdAsRead(read, { ...standup, title: 'Edited since' })).toMatchObject({ bearers: 2, rank: -1 });
   });

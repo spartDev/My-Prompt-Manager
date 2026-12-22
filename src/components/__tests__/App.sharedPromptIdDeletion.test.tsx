@@ -451,13 +451,13 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
      * The Library read with storage full, then storage 20 bytes from the quota, too few for Standup notes' new id, 24
      * bytes more: both cards carry the shared one, and every writer's read keeps it. Room for a Pin, 14 bytes at most
      */
-    const atTheQuota = async (usage: UsageEvent[] = []): Promise<ReturnType<typeof userEvent.setup>> => {
+    const atTheQuota = async (usage: UsageEvent[] = [], prompts: Prompt[] = [weekly, standup, old]): Promise<ReturnType<typeof userEvent.setup>> => {
       window.location.search = '';
-      await chrome.storage.local.set({ categories, prompts: [weekly, standup, old], ...(usage.length > 0 ? { [USAGE_STORAGE_KEY]: usage } : {}) });
+      await chrome.storage.local.set({ categories, prompts, ...(usage.length > 0 ? { [USAGE_STORAGE_KEY]: usage } : {}) });
       const fullToTheByte = refuseGrowthOf('prompts');
       const user = userEvent.setup();
       render(<App />);
-      await screen.findByRole('button', { name: 'Edit Standup notes' });
+      await screen.findByRole('button', { name: 'Edit Old notes' });
       fullToTheByte();
       await leaveRoom(20);
       expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'old']);
@@ -579,6 +579,48 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.keyboard('{Enter}');
       expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument();
       expect((await storedPrompts()).map(({ title }) => title)).toEqual(['Weekly report', 'Old notes']);
+    });
+
+    // Two restores of one Backup left copies of one Prompt under the id, apart in their pin or use alone. The row of
+    // the shared id shows the second, with the uses counted since App read the Library: a copy of the Library's Prompt,
+    // which matched the first as well, so its Save wrote the first and its Delete deleted it
+    // (My-Prompt-Manager-4vkx, Codex 5018032860 and Copilot 5018194458 on PR #920)
+    describe('opened from Analytics\' Most used on the second of two copies of one Prompt, used since App read the Library', () => {
+      const openTheSecondCopy = async (): Promise<ReturnType<typeof userEvent.setup>> => {
+        const use = (): UsageEvent => ({ promptId: SHARED, timestamp: Date.now(), platform: 'claude', categoryId: null });
+        const user = await atTheQuota([use(), use()], [weekly, { ...weekly, pinned: true }, old]);
+        await StorageManager.prototype.incrementUsageCount.call(
+          StorageManager.getInstance(), SHARED, { bearers: 2, rank: 1, createdAt: weekly.createdAt }
+        );
+        await user.click(screen.getByRole('tab', { name: 'Analytics' }));
+        await user.click(await screen.findByRole('button', { name: 'Weekly report, 2 uses. Open' }));
+        return user;
+      };
+
+      it('Save writes the second, the first as stored', async () => {
+        const user = await openTheSecondCopy();
+        const editor = within(await screen.findByTestId('editor-sheet'));
+        await user.clear(editor.getByLabelText('Title'));
+        await user.type(editor.getByLabelText('Title'), 'Weekly');
+
+        await user.click(editor.getByRole('button', { name: 'Save' }));
+
+        expect(await notification()).toEqual({ message: 'Prompt saved', sub: 'Weekly' });
+        const [first, second] = await storedPrompts();
+        expect(first).toEqual(weekly);
+        expect(second).toMatchObject({ id: SHARED, title: 'Weekly', content: weekly.content, pinned: true, usageCount: 1 });
+      });
+
+      it('Delete prompt deletes the second, the first as stored', async () => {
+        const user = await openTheSecondCopy();
+        const editor = within(await screen.findByTestId('editor-sheet'));
+
+        await user.click(editor.getByRole('button', { name: 'Delete prompt' }));
+        await user.click(await screen.findByRole('button', { name: /^delete$/i }));
+
+        expect(await notification()).toEqual({ message: 'Prompt deleted', sub: 'Weekly report' });
+        expect(await storedPrompts()).toEqual([weekly, old]);
+      });
     });
   });
 

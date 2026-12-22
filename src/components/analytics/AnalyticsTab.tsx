@@ -89,6 +89,9 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const category = useMemo(() => topCategory(history, prompts), [history, prompts]);
   const allRanked = useMemo(() => rankByUses(history, prompts, Number.POSITIVE_INFINITY), [history, prompts]);
   const ranked = allRanked.slice(0, MOST_USED_ROWS);
+  // A row opens the Library's own Prompt, not its copy with the latest usage (withLatestUsage, one for each, in their
+  // order): App finds by the object which of two Prompts that share an id it is (promptIdAsRead, My-Prompt-Manager-4vkx)
+  const openPrompt = (prompt: Prompt): void => { onEditPrompt?.(livePrompts?.[prompts.indexOf(prompt)] ?? prompt); };
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
@@ -228,7 +231,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
               <MostUsedCard
                 ranked={ranked}
                 usedCount={usedCount}
-                onOpenPrompt={onEditPrompt}
+                onOpenPrompt={openPrompt}
                 onViewAll={onExpandDashboard}
               />
             )}

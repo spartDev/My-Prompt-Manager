@@ -426,7 +426,8 @@ const pairMoves = (
     if (places.length === moved.length) {
       return moved.flatMap((was, rank) => (was ? [rank] : [])).map((rank, move): [number, Move] => [places[rank], ofId[move]]);
     }
-    return moved[0] && places.length > 0 ? [[places[0], ofId[0]]] : [];
+    // The one it moved bears the time of the move, or a later edit's; one it left in place, an earlier one (matchMoves)
+    return moved[0] && places.length > 0 && prompts[places[0]].updatedAt >= ofId[0].movedAt ? [[places[0], ofId[0]]] : [];
   }
   if (places.length === ofId.length) {
     return places.map((at, rank): [number, Move] => [at, ofId[rank]]);
@@ -452,8 +453,8 @@ const pairMoves = (
  *
  * The moves of an id meet the Prompts under it in the stored order, wherever they are now. While those number as
  * at the deletion, each is the one the deletion found in its place: no route reorders the Prompts, and a Prompt
- * leaves an id only with the others under it, deleted by that id, or the later ones only, given ids of their own
- * by a read (My-Prompt-Manager-3dh7). Each move then goes to the Prompt in the place of the one it moved, so twins
+ * leaves an id only deleted, alone (My-Prompt-Manager-idcm), or given an id of its own by a read, the later ones
+ * only (My-Prompt-Manager-3dh7). Each move then goes to the Prompt in the place of the one it moved, so twins
  * that keep their order each get back their own last edit, an edited one keeping its edit (review round 2 of
  * My-Prompt-Manager-ejjq), and none goes to one the deletion left where it was: found by its last edit, such a
  * twin took the move when that was the time of the move, written in the very millisecond, and the moved one's was
@@ -461,6 +462,8 @@ const pairMoves = (
  * deletion, under an id a Prompt it did not move bore too, only the first can still be one it moved, if it was, a
  * read keeping the id on the first: alone under it, the one left in place, edited since or moved to the default
  * Category by another deletion, took the move and went into a Category it was never in (My-Prompt-Manager-a5tq).
+ * The first deleted since, from another window, the one left in place is first in its turn: its last edit, from
+ * before the move, tells it was not moved, and it stays (My-Prompt-Manager-idcm, CodeRabbit 5018151706 on PR #920).
  * Under an id only Prompts it moved bore (the later ones given ids of their own by a read, a Prompt added under
  * the id since by a hand edit or a restore), the Prompts the deletion stamped take the moves first, then those
  * edited since, then those last edited before the move, each in the stored order, and they take the moves in the
@@ -1401,7 +1404,7 @@ export class StorageManager {
    * deletion found on them, and a twin the deletion left where it was, in the default Category already or in
    * another, never takes a move, whatever its last edit (Codex 4954731404 and Copilot 4954796167 on PR #879).
    * When they do not, under an id a Prompt it did not move bore too, only the first can take one, if the deletion
-   * moved it (My-Prompt-Manager-a5tq); under any other id, the ones it stamped take theirs first, then the ones
+   * moved it (My-Prompt-Manager-a5tq) and its last edit is the move's or a later one (matchMoves); under any other id, the ones it stamped take theirs first, then the ones
    * edited since, then those last edited before the move, such as one edited on a clock set back. Only those in
    * the default Category go back, so a twin moved elsewhere since keeps its move from the other, and only those
    * whose last edit can follow the move: the time of the move, a later one, or one after the last edit the

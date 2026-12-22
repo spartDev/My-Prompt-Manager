@@ -640,6 +640,24 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       expect(await storedCategories()).toEqual([uncategorized, work]);
     });
 
+    it('in Uncategorized, second, alone under the id once another window has deleted the moved one: it stays in Uncategorized, as stored (CodeRabbit 5018151706)', async () => {
+      const moved = prompt(SHARED, 'Moved twin', 'Work', 1_700_000_050_000);
+      // Edited after the moved one, before the deletion
+      const apart = prompt(SHARED, 'Apart', DEFAULT_CATEGORY, 1_700_000_150_000);
+      await chrome.storage.local.set({ categories: [uncategorized, work], prompts: [moved, apart] });
+      refuseNewIds();
+      const storageManager = StorageManager.getInstance();
+      const deleted = await storageManager.deleteCategory('work');
+      expect(deleted.sharedWithUnmoved).toEqual([{ id: SHARED, moved: [true, false] }]);
+      await otherWindow().deletePrompt(SHARED, { bearers: 2, rank: 0, createdAt: moved.createdAt });
+      expect(await storedPrompts()).toEqual([apart]);
+
+      await storageManager.restoreCategory(deleted);
+
+      expect(await storedPrompts()).toEqual([apart]);
+      expect(await storedCategories()).toEqual([uncategorized, work]);
+    });
+
     it('in Docs, first, alone under the id once another window\'s read gave the moved one its own, then Docs deleted: both stay in Uncategorized (My-Prompt-Manager-a5tq, case B)', async () => {
       const weekly = prompt(SHARED, 'Weekly report', 'Docs', 1_700_000_100_000);
       const standup = prompt(SHARED, 'Standup notes', 'Work', 1_700_000_150_000);
