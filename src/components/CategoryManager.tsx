@@ -149,10 +149,13 @@ const CategoryManager: FC<CategoryManagerProps> = ({
     return () => { onSheetOpenChange?.(false); };
   }, [sheet.isOpen, onSheetOpenChange]);
 
-  const currentIds = categories.map(category => category.id);
-  if (currentIds.length !== knownIds.size || currentIds.some(id => !knownIds.has(id))) {
-    const added = knownIds.size > 0 ? currentIds.find(id => !knownIds.has(id)) : undefined;
-    setKnownIds(new Set(currentIds));
+  // Ids compared to ids: two Categories with one id would never number as the set of their ids, and the
+  // Section would render again without end (My-Prompt-Manager-c5p0)
+  const currentIds = new Set(categories.map(category => category.id));
+  const newIds = [...currentIds].filter(id => !knownIds.has(id));
+  if (currentIds.size !== knownIds.size || newIds.length > 0) {
+    const added = knownIds.size > 0 ? newIds[0] : undefined;
+    setKnownIds(currentIds);
     if (added !== undefined) {
       setAppearing({ id: added, waiting: sheet.isMounted });
     }
@@ -267,7 +270,7 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   // The first Category of the user replaces the empty state by the list, and "Add category" takes the
   // keyboard from what had it there (My-Prompt-Manager-4qxy):
   // - "Create a category" or a starter, gone with the empty state, or the Category sheet "Create a category"
-  //   opened, whose own way back, to its opener, then finds nothing: once no sheet is open ('noSheet');
+  //   opened, whose own way back, to its opener, then finds nothing: once no sheet is open ('noSheet', below);
   // - the storage warning a creation refused for a full storage opened, whose way back, to the starter or
   //   "Create a category" that started it, finds nothing either: as it leaves, in the commit that removes it,
   //   if it leaves the keyboard on no element ('dialogClosed'); while it is open, it keeps the keyboard.
@@ -298,14 +301,6 @@ const CategoryManager: FC<CategoryManagerProps> = ({
       }
     }
   });
-  useEffect(() => {
-    if (empty) {
-      focusAddRef.current = false;
-    } else if (!sheet.isOpen && focusAddRef.current === 'noSheet') {
-      focusAddRef.current = false;
-      addButtonRef.current?.focus();
-    }
-  }, [empty, sheet.isOpen]);
 
   // Undo, pressed, has left with its Notification while the Category comes back: the keyboard it had
   // waits on the list of Categories ("Create a category" in the empty Categories), taken in the commit
@@ -318,8 +313,8 @@ const CategoryManager: FC<CategoryManagerProps> = ({
   // it is on no element (Error Loading Data's screen gone) (My-Prompt-Manager-yqhd). The place it waits on
   // can leave with the screen around it, the keyboard still on it: a starter Category created meanwhile
   // arrives first, and the list takes the place of the empty Categories and of "Create a category". The
-  // list waits then, in that commit, and "Add category", which takes the keyboard in a passive effect as
-  // the first Category of the user's replaces the empty Categories, leaves it there. A keyboard the user
+  // list waits then, in that commit, and "Add category", whose turn comes after this one (below) as the
+  // first Category of the user's replaces the empty Categories, leaves it there. A keyboard the user
   // has moved off that place is no longer the wait's: it stays where the user put it, or, removed with a
   // starter pressed, goes to "Add category" as for any first Category (My-Prompt-Manager-b9y9).
   // Read at every commit while it waits, as the rows come back with the Categories
@@ -390,6 +385,21 @@ const CategoryManager: FC<CategoryManagerProps> = ({
     }
     onListFocused?.();
   }, [focusList, onListFocused]);
+
+  // "Add category" takes the keyboard of the control that left with the empty Categories, or of the sheet that
+  // closes ('noSheet', above), in that commit: from a passive effect, which can run after a frame, the keyboard
+  // was on the document meanwhile (My-Prompt-Manager-brkf). After the landings of an Undo, which come first. A
+  // keyboard the user has moved to another element since stays there
+  useLayoutEffect(() => {
+    if (empty) {
+      focusAddRef.current = false;
+    } else if (!sheet.isOpen && focusAddRef.current === 'noSheet') {
+      focusAddRef.current = false;
+      if (keyboardInSheet || !keyboardOnAnElement()) {
+        addButtonRef.current?.focus();
+      }
+    }
+  }, [empty, sheet.isOpen, keyboardInSheet]);
 
   // The starter that was tapped gets the keyboard back if a full storage warning opens: the empty
   // state, and the starter with it, is still there when a creation fails
