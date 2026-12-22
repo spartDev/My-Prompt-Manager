@@ -163,6 +163,7 @@ interface SiteIntegrationSectionProps {
    */
   onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
+  /** Saves the site; rejects when it cannot be saved, which this section says, once (My-Prompt-Manager-2vqm) */
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
   /** The surface Settings is in: the side panel follows the active tab of its window (usePickerWindow) */
   context?: 'popup' | 'sidepanel';
@@ -347,13 +348,29 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // The hostname of the switch the keyboard lands on, or TO_THE_ADD_ROW
   const landOn = useRef<string | null>(null);
 
-  // The view on screen as an add ends. While Add Site waits, an export the clipboard refuses swaps the
-  // form for the import drawer, with the code to copy by hand: the add then closes nothing, and the
-  // drawer, its code and a preview opened from it stay (My-Prompt-Manager-d24h)
-  const viewMode = useRef(viewState.mode);
+  // The view on screen as an add ends, null once Settings is left. While Add Site waits, an export the
+  // clipboard refuses swaps the form for the import drawer, with the code to copy by hand: the add then
+  // closes nothing, and the drawer, its code and a preview opened from it stay (My-Prompt-Manager-d24h)
+  const viewMode = useRef<ViewMode | null>(viewState.mode);
   useLayoutEffect(() => {
     viewMode.current = viewState.mode;
+    return () => { viewMode.current = null; };
   }, [viewState.mode]);
+
+  // Saves the site of the form, or of the import's preview, which opens over the import drawer. A save that
+  // fails is said once, by the view that asked, beside its button; the Notification says it only when that
+  // view has gone while Chrome asked (My-Prompt-Manager-2vqm)
+  const saveSiteFor = useCallback(async (view: ViewMode, siteData: Omit<CustomSite, 'dateAdded'>) => {
+    try {
+      await onAddCustomSite?.(siteData);
+    } catch (error) {
+      if (viewMode.current !== view) {
+        notify("Couldn't save the setting", 'error');
+      }
+      throw error;
+    }
+  }, [onAddCustomSite, notify]);
+  const saveSiteOfForm = useCallback((siteData: Omit<CustomSite, 'dateAdded'>) => saveSiteFor('manual-form', siteData), [saveSiteFor]);
 
   const handleSiteAdded = useCallback((hostname: string) => {
     if (viewMode.current !== 'manual-form') {
@@ -600,9 +617,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       };
 
       importDispatch({ type: 'START_SAVE', payload: replaces });
-      if (onAddCustomSite) {
-        await Promise.resolve(onAddCustomSite(siteData));
-      }
+      await saveSiteFor('import-drawer', siteData);
 
       importDispatch({ type: 'CONFIRM_SUCCESS' });
       // The preview, a modal, has the keyboard, or no element has it after a press on its backdrop: the
@@ -615,7 +630,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       Logger.error('Failed to import configuration', toError(error));
       return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
     }
-  }, [importState, warnedOfReplacing, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
+  }, [importState, warnedOfReplacing, requestSitePermission, saveSiteFor, notify, closeAllForms]);
 
   // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
   // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
@@ -684,7 +699,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                 <AddCustomSiteForm
                   siteConfigs={siteConfigs}
                   customSites={customSites}
-                  onAddCustomSite={onAddCustomSite}
+                  onAddCustomSite={saveSiteOfForm}
                   onAdded={handleSiteAdded}
                   onCancel={() => { closeTheWay(closeAllForms); }}
                   addSite={addSite}

@@ -27,7 +27,7 @@ const createJsonFile = (contents: string): File => {
 const renderSettingsView = (showToastMock = vi.fn(), onStorageRefusedMock = vi.fn(), onToastSettingsChange = vi.fn()) => {
   const mockToastSettings = { enabled: true };
 
-  render(
+  return render(
     <ThemeProvider>
       <SettingsView
         showToast={showToastMock}
@@ -911,12 +911,32 @@ describe('SettingsView', () => {
         const { url, addSite } = await addTheSite();
 
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
-        expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        // Said once, beside Add Site: no Notification with it (My-Prompt-Manager-2vqm)
+        expect(showToastMock).not.toHaveBeenCalled();
         expect(url).toHaveValue('chat.example.com');
         expect(url).not.toHaveAttribute('aria-invalid');
         expect(addSite).toHaveAccessibleName('Add Site');
         expect(addSite).toHaveFocus();
         expect(screen.queryByRole('switch', { name: 'Chat Example' })).not.toBeInTheDocument();
+      });
+
+      // My-Prompt-Manager-2vqm: with no form left to say why, the Notification says it
+      it('cannot be saved once Settings is left while Chrome asked: a Notification says so, once', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let grant: (granted: boolean) => void = () => undefined;
+        (chromeMock.permissions.request as Mock).mockReturnValue(new Promise<boolean>((resolve) => { grant = resolve; }));
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+        const showToastMock = vi.fn();
+        const { unmount } = renderSettingsView(showToastMock);
+        await screen.findByRole('radiogroup', { name: 'Open in' });
+        await addTheSite();
+        await screen.findByRole('button', { name: 'Adding Site...' });
+
+        unmount();
+        grant(true);
+
+        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error', { sub: undefined }); });
+        expect(showToastMock).toHaveBeenCalledTimes(1);
       });
 
       it('saved: the form closes, and the keyboard is on the switch of the site added', async () => {
@@ -983,16 +1003,14 @@ describe('SettingsView', () => {
 
         await replaceWithTheRenamedWiki();
 
-        // The save has failed, and Settings says so in its own Notification
-        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error'); });
-        expect(await storedCustomSites()).toEqual([WIKI]);
-        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
-        // The import's reason is in the preview, not in a Notification of its own (My-Prompt-Manager-xcyv)
+        // The reason is said once, in the preview (My-Prompt-Manager-xcyv): no Notification of the import's, nor
+        // of Settings' for the save, a second alert for a screen reader (My-Prompt-Manager-2vqm)
         const preview = screen.getByRole('dialog', { name: 'Review Configuration' });
         expect(await within(preview).findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
         expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toHaveAccessibleDescription('Failed to import configuration. Please try again.');
-        expect(showToastMock).not.toHaveBeenCalledWith("Couldn't import configuration", expect.anything(), expect.anything());
-        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
+        expect(showToastMock).not.toHaveBeenCalled();
+        expect(await storedCustomSites()).toEqual([WIKI]);
+        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
       });
 
       it('saved: one site for the hostname, the one imported, in one write', async () => {

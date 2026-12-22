@@ -688,6 +688,42 @@ describe('PromptEditor - a new Category being created', () => {
     }
   });
 
+  // My-Prompt-Manager-2vqm: the refusal comes 300 ms after the press, the row then live again under the key
+  it.each(['the name', 'Add'] as const)('asks once for a name that is taken while Enter is held on %s; let go and pressed again, it asks again', async (from) => {
+    const reason = 'Category with name "Work" already exists';
+    const onCreateCategory = vi.fn().mockRejectedValue(new Error(reason));
+    renderEditor({ onCreateCategory });
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'work');
+    if (from === 'Add') {
+      await userEvent.tab();
+    }
+    const readOut = alertsReadOut();
+
+    // The key down well past the refusal: 8 keydowns, one every 100 ms
+    await userEvent.setup({ delay: 100 }).keyboard('{Enter>8/}');
+    expect(readOut()).toEqual([reason]);
+    expect(onCreateCategory).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => { expect(readOut()).toEqual([reason, reason]); });
+    expect(onCreateCategory).toHaveBeenCalledTimes(2);
+  });
+
+  it('an Enter held in the Content as a name is refused adds a line break at each repeat', async () => {
+    const reason = 'Category with name "Work" already exists';
+    renderEditor({ onCreateCategory: vi.fn().mockRejectedValue(new Error(reason)) });
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'work{Enter}');
+    act(() => { content().focus(); });
+
+    // Held from before the refusal until after it
+    await userEvent.setup({ delay: 100 }).keyboard('{Enter>6/}');
+
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(content()).toHaveValue('\n'.repeat(6));
+  });
+
   it.each(['the name', 'Add'] as const)('refuses a blank name once while Enter is held on %s; let go and pressed again, it is a new refusal, a new alert', async (from) => {
     renderEditor();
     await userEvent.click(newCategory());

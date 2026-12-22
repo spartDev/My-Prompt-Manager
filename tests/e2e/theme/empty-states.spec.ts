@@ -4,11 +4,12 @@
  *
  * A Library with no Prompt, Categories with only the Default Category, and Analytics with no Insertion
  * each show their empty state on the color tokens, in light and dark, and give way to the real
- * screen as soon as there is something to show, without a reload. Also captures light/dark
+ * screen as soon as there is something to show, without a reload. An Enter held on a starter Category or
+ * on "Import a backup" presses nothing where the keyboard lands (My-Prompt-Manager-2vqm). Also captures light/dark
  * screenshots as visual proof (test-results/empty-states/).
  */
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
@@ -51,6 +52,17 @@ const openPopup = async (
   await page.setViewportSize(POPUP);
   await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
+};
+
+/** Enter pressed on the button with the keyboard and held until `landing` has it, then for ten repeats more */
+const holdEnterUntilFocused = async (page: Page, landing: Locator) => {
+  await page.keyboard.down('Enter');
+  await expect(landing).toBeFocused();
+  for (let repeat = 0; repeat < 10; repeat += 1) {
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(33);
+  }
+  await page.keyboard.up('Enter');
 };
 
 test.describe('Empty states', () => {
@@ -245,6 +257,35 @@ test.describe('Empty states', () => {
       await expect(page.getByTestId('stats-bar')).toHaveCount(7);
     });
   }
+
+  // My-Prompt-Manager-2vqm: the Enter that pressed a button gone with its empty state stays down as the
+  // keyboard lands on another button, and each repeat pressed that one
+  test('Enter held on a starter creates its Category once and opens no sheet from Add category; a fresh Enter does', async ({ page, storage, extensionId }) => {
+    await openPopup(page, storage, extensionId, 'light');
+    await page.getByTestId('tab-categories').click();
+    await page.getByRole('button', { name: 'Create category Writing' }).focus();
+
+    await holdEnterUntilFocused(page, page.getByRole('button', { name: 'Add category', exact: true }));
+
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect((await storage.getCategories()).map((category) => category.name)).toEqual(['Uncategorized', 'Writing']);
+    await expect(page.getByRole('button', { name: 'Add category', exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'New category', exact: true })).toBeVisible();
+  });
+
+  test('Enter held on "Import a backup" opens no file chooser from Import; a fresh Enter does', async ({ page, storage, extensionId }) => {
+    let choosers = 0;
+    page.on('filechooser', () => { choosers += 1; });
+    await openPopup(page, storage, extensionId, 'light');
+    await page.getByRole('button', { name: 'Import a backup' }).focus();
+
+    await holdEnterUntilFocused(page, page.getByRole('button', { name: 'Import', exact: true }));
+
+    expect(choosers, 'opened by the repeats').toBe(0);
+    await page.keyboard.press('Enter');
+    await expect.poll(() => choosers).toBe(1);
+  });
 
   test('the tiles of the Categories illustration take lighter hues in dark', async ({ page, storage, extensionId }) => {
     for (const theme of ['light', 'dark'] as const) {

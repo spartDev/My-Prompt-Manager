@@ -539,6 +539,33 @@ describe('ConfigurationPreview', () => {
       expect(mockOnClose).toHaveBeenCalledTimes(1);
     });
 
+    // My-Prompt-Manager-2vqm: at full strength, with no spinner, and the busy Add Site hidden under the
+    // preview, the button looked as if it ignored the press
+    it('waiting for another request to Chrome: a status beside Import says why, and describes it; gone once the wait ends', () => {
+      const why = 'Chrome is asking for another permission. Answer it first.';
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} waiting={true} />);
+      const button = screen.getByRole('button', { name: 'Import Configuration' });
+
+      expect(screen.getByRole('status')).toHaveTextContent(why);
+      expect(button).toHaveAccessibleDescription(why);
+      // In the footer, with the buttons, outside the content that scrolls
+      expect(screen.getByRole('status').parentElement).toContainElement(button);
+
+      rerender(<ConfigurationPreview {...defaultProps} waiting={true} error="Permission denied." errorKey={1} />);
+      expect(button).toHaveAccessibleDescription(`Permission denied. ${why}`);
+
+      rerender(<ConfigurationPreview {...defaultProps} waiting={false} />);
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(button).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('busy with its own request: no status, "Importing..." says it', () => {
+      render(<ConfigurationPreview {...defaultProps} isProcessing={true} waiting={true} />);
+
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Importing...' })).not.toHaveAttribute('aria-describedby');
+    });
+
     // Copilot on PR #892: the repeats of an Enter held through the wait would import once it ends
     it('an Enter held on Replace & Import while it waits presses nothing once the wait ends; a fresh Enter does', async () => {
       const user = userEvent.setup();

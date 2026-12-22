@@ -754,6 +754,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [focusImport, setFocusImport] = useState(false);
   const handleImportFocused = useCallback(() => { setFocusImport(false); }, []);
   const handleImportBackup = useCallback(() => {
+    // Held, the Enter would open the file chooser from Import at each repeat (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     handleSelectSection('settings');
     setFocusSectionTab(true);
     setFocusImport(true);

@@ -329,7 +329,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       };
 
       // A save that fails says so and keeps the address, which is not at fault (My-Prompt-Manager-0qbx).
-      // The caller logs it and shows its own Notification
+      // The caller logs it; said here alone, beside Add Site (My-Prompt-Manager-2vqm)
       try {
         if (onAddCustomSite) {
           await Promise.resolve(onAddCustomSite(siteData));

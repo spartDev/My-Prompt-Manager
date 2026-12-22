@@ -16,6 +16,8 @@
  *   Notification still says the Prompts were added. A fresh Enter then copies.
  * - S3, AC2, by keyboard: Enter on "Start empty": the empty Library, then the editor, with the
  *   keyboard in its title field.
+ * - S3 with Enter held: its repeats, on the title now, save nothing, so no "Content is required"
+ *   (My-Prompt-Manager-2vqm). A fresh Enter does.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -236,5 +238,29 @@ test.describe('Where the keyboard lands as the Welcome hands over', () => {
     await expect(title).toBeFocused();
     await page.keyboard.type('My first prompt');
     await expect(title).toHaveValue('My first prompt');
+  });
+
+  // My-Prompt-Manager-2vqm: a repeat that reached the title saved the new Prompt, still empty
+  test('S3 with Enter held: the repeats that reach the editor\'s title refuse nothing; a fresh Enter saves, refused', async ({ page, storage, extensionId }) => {
+    await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2, packs: [] } });
+    await open(page, extensionId, 'popup');
+    await expect(primary(page)).toHaveText('Start empty');
+
+    await primary(page).focus();
+    await page.keyboard.down('Enter');
+    const editor = page.getByTestId('editor-sheet');
+    const title = editor.getByLabel(/title/i);
+    await expect(title).toBeFocused();
+    for (let repeat = 0; repeat < 10; repeat += 1) {
+      await page.keyboard.down('Enter');
+      await page.waitForTimeout(33);
+    }
+    await page.keyboard.up('Enter');
+    await page.waitForTimeout(SETTLE_MS);
+    await expect(editor.getByText('Content is required', { exact: true })).toHaveCount(0);
+    await expect(title).toBeFocused();
+
+    await page.keyboard.press('Enter');
+    await expect(editor.getByText('Content is required', { exact: true })).toBeVisible();
   });
 });

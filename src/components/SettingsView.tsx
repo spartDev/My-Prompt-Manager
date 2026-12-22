@@ -339,16 +339,16 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
-  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
-  // closes only once the site is saved, handing the keyboard to the site's row
-  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
-  // (My-Prompt-Manager-0qbx)
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, logged. Add a
+  // custom site's form waits for it: it closes only once the site is saved, handing the keyboard to the
+  // site's row (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the
+  // reason (My-Prompt-Manager-0qbx); the import's preview too. No Notification here: with that reason, a
+  // screen reader heard two alerts for one failure (My-Prompt-Manager-2vqm)
   const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
-    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+    if ((await saveSiteSettings({ type: 'addCustomSite', site })) === null) {
       throw new Error(`The custom site ${site.hostname} was not saved`);
     }
-  }, [changeSettings]);
+  }, [saveSiteSettings]);
 
   const { run: runDebugModeSwitch } = debugModeSwitch;
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {

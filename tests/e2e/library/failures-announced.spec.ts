@@ -391,6 +391,16 @@ test.describe('A key held on a refused field is one refusal (My-Prompt-Manager-t
       await expectOneRefusalWhileHeld(page, from === 'the field' ? name : sheet.getByRole('button', { name: 'Add', exact: true }), ['Category name is required']);
     });
 
+    // My-Prompt-Manager-2vqm: refused once the create had failed, 300 ms after the press, not at once
+    test(`a name already taken, in the editor's new Category row: Enter held on ${from}`, async ({ page }) => {
+      const sheet = await openEditor(page);
+      await sheet.getByRole('button', { name: 'New category', exact: true }).press('Enter');
+      const name = sheet.getByLabel('New category name', { exact: true });
+      await name.fill('Work');
+
+      await expectOneRefusalWhileHeld(page, from === 'the field' ? name : sheet.getByRole('button', { name: 'Add', exact: true }), ['Category with name "Work" already exists']);
+    });
+
     test(`the Title and the Content, cleared in an edit: Enter held on ${from}`, async ({ page }) => {
       const sheet = await openEditor(page);
       const title = sheet.getByLabel('Title', { exact: true });

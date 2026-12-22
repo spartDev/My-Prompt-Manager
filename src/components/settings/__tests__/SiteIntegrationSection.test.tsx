@@ -756,9 +756,9 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
 
 /**
  * Settings as SettingsView holds them: a site added shows in the list once saved, last, in place of a site
- * of the same hostname, as `siteSettings` writes it; a switch turned as saved
+ * of the same hostname, as `siteSettings` writes it; a switch turned as saved. `overrides` replace its props
  */
-const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
+const SettingsWithItsSites = ({ initial = [] as CustomSite[], overrides = {} as Partial<typeof defaultProps> }) => {
   const [sites, setSites] = useState<CustomSite[]>(initial);
   return (
     <SiteIntegrationSection
@@ -772,6 +772,7 @@ const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
         setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
         return Promise.resolve(false);
       }}
+      {...overrides}
     />
   );
 };
@@ -1000,6 +1001,29 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
 
 // My-Prompt-Manager-uml4: whether the site exists was read once, at Preview. A site of the same hostname saved
 // since, by the other surface or by Add Site's grant, was replaced by "Import Configuration" with no warning
+// My-Prompt-Manager-2vqm
+describe('SiteIntegrationSection - an Enter held on Import Configuration as Chrome refuses', () => {
+  it('asks Chrome once; a fresh Enter asks again', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+    (chrome.permissions.request as unknown as Mock).mockClear().mockResolvedValue(false);
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const { user, preview } = await previewTheCodeOf({ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 });
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    act(() => { button.focus(); });
+
+    await user.keyboard('{Enter>}');
+    expect(await within(preview).findByRole('alert')).toHaveTextContent('Permission denied.');
+    act(() => { enterRepeatOn(button); });
+    act(() => { enterRepeatOn(button); });
+    await user.keyboard('{/Enter}');
+    expect(button).toHaveAccessibleName('Import Configuration');
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(2); });
+  });
+});
+
 describe('SiteIntegrationSection - a site of the same hostname added once its code is previewed', () => {
   const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
   const meanwhile: CustomSite = { ...wiki, displayName: 'Added meanwhile', dateAdded: 2 };
@@ -1228,9 +1252,9 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
   });
 
   /** Add Site pressed and waiting for Chrome, then Notion exported with the clipboard refused, and its code previewed */
-  const previewAnExportWhileAddSiteWaits = async () => {
+  const previewAnExportWhileAddSiteWaits = async (overrides: Partial<typeof defaultProps> = {}) => {
     const answer = holdEachPermission();
-    render(<SettingsWithItsSites initial={[notion]} />);
+    render(<SettingsWithItsSites initial={[notion]} overrides={overrides} />);
     const { user } = await addASiteWithEnter('chat.example.com', 'Chat');
     await screen.findByRole('button', { name: 'Adding Site...' });
 
@@ -1261,6 +1285,8 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
 
     expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
     expect(replace).toHaveFocus();
+    // Add Site, busy, is gone with its form: the preview says what the press waits for (My-Prompt-Manager-2vqm)
+    expect(replace).toHaveAccessibleDescription('Chrome is asking for another permission. Answer it first.');
   });
 
   it('Add Site\'s grant saves its site and leaves the drawer, its code and the preview; Replace & Import is then free, and asks Chrome for its own site', async () => {
@@ -1281,6 +1307,22 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
     expect(chrome.permissions.request).toHaveBeenLastCalledWith({ origins: ['https://notion.so/*', 'http://notion.so/*'] });
     act(() => { answer(false); });
     expect(await within(preview).findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
+  });
+
+  // My-Prompt-Manager-2vqm: the form says a failed save beside Add Site, alone. Gone, it can say nothing
+  it('Add Site\'s site cannot be saved, its form gone: a Notification says so, once, and the preview says nothing', async () => {
+    const onShowToast = vi.fn();
+    const { answer, preview, replace } = await previewAnExportWhileAddSiteWaits({
+      onAddCustomSite: () => Promise.reject(new Error('QUOTA_BYTES quota exceeded')),
+      onShowToast
+    });
+    onShowToast.mockClear();
+
+    act(() => { answer(true); });
+
+    await waitFor(() => { expect(replace).not.toHaveAttribute('aria-disabled'); });
+    expect(onShowToast.mock.calls).toEqual([["Couldn't save the setting", 'error', { sub: undefined }]]);
+    expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
   });
 });
 

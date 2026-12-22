@@ -4,6 +4,7 @@ import type { AddPacksResult } from '../services/storage';
 import { MOTION } from '../theme/motion';
 import type { ShowToast, Toast } from '../types/hooks';
 import { Logger, toError } from '../utils';
+import { ignoreHeldEnter } from '../utils/keyboard';
 import { PACKS } from '../welcome/packs';
 import type { PromptPack } from '../welcome/types';
 
@@ -143,6 +144,9 @@ export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly
 
   const startEmpty = useCallback((): void => {
     const { finishWelcome, showLibrary } = latest.current;
+    // The Enter that pressed Start empty can still be held as the editor's title takes the keyboard: a
+    // repeat there saved the empty Prompt, "Content is required" on a new one (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     finishWelcome();
     showLibrary();
     editorTimer.current = setTimeout(() => {

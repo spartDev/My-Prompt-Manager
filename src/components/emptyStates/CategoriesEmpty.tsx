@@ -3,6 +3,7 @@ import { type FC, type Ref, useState } from 'react';
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
+import { ignoreHeldEnter } from '../../utils/keyboard';
 
 import EmptyState, { EMPTY_PRIMARY_BUTTON } from './EmptyState';
 
@@ -70,6 +71,9 @@ const CategoriesEmpty: FC<CategoriesEmptyProps> = ({ onCreate, onQuickCreate, cr
   const [pending, setPending] = useState<string | null>(null);
 
   const quickCreate = (category: { name: string; color: string }, starter: HTMLElement): void => {
+    // An Enter held creates once: its repeats would open the sheet from "Add category", which takes the
+    // keyboard once the Category shows, or ask again after a failure (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     void run(async (): Promise<BusyResult> => {
       setPending(category.name);
       try {

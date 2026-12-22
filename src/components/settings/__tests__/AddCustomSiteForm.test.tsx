@@ -1468,6 +1468,26 @@ describe('AddCustomSiteForm', () => {
     });
   });
 
+  // My-Prompt-Manager-2vqm: a key held is one refusal, read out once. Each refusal is a new alert
+  it('an Enter held on Add Site with an address the form refuses is one refusal; a fresh Enter is another', async () => {
+    const user = userEvent.setup();
+    renderForm();
+    fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https//chat.example.com' } });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+
+    await user.keyboard('{Enter>}');
+    const refusal = await screen.findByRole('alert');
+    expect(refusal).toHaveTextContent('Please enter a valid URL');
+    act(() => { enterRepeatOn(addSite); });
+    act(() => { enterRepeatOn(addSite); });
+    await user.keyboard('{/Enter}');
+    expect(screen.getByRole('alert')).toBe(refusal);
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('alert')).not.toBe(refusal);
+  });
+
   // My-Prompt-Manager-nzbl: while Pick Element's start waited for Chrome, Add Site and Cancel stayed
   // live, so Add Site could start a second permission request
   describe('While Pick Element starts', () => {

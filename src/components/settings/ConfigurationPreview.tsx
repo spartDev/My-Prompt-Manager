@@ -25,7 +25,8 @@ interface ConfigurationPreviewProps {
   isProcessing?: boolean;
   /**
    * Another request to Chrome is open, Add Site's: Replace & Import waits for it without a spinner, so
-   * Chrome is not asked a second time (My-Prompt-Manager-d24h)
+   * Chrome is not asked a second time (My-Prompt-Manager-d24h), and a status beside it says why
+   * (My-Prompt-Manager-2vqm)
    */
   waiting?: boolean;
   /**
@@ -101,6 +102,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const errorId = useId();
+  const waitingId = useId();
 
   // While the import is busy, the Loading State of docs/DESIGN_GUIDELINES.md: Close, Cancel, the
   // backdrop and Escape wait with Replace & Import, which keeps the keyboard; none is disabled, since
@@ -112,6 +114,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
     }
   };
   const confirmWaits = isProcessing || waiting;
+  const waitsForAnother = waiting && !isProcessing;
 
   // Whether the button said Replace & Import as the press on it began. The site can be added between the
   // pointer or Space going down on Import Configuration and coming up: the click then lands on Replace &
@@ -272,6 +275,13 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
               <p className="text-sm text-danger">{error}</p>
             </div>
           )}
+          {/* Why the button does nothing: the control that asks Chrome, a busy Add Site, is under this modal
+              or gone. One plain line, as the footer never shrinks (My-Prompt-Manager-wy8f) */}
+          {waitsForAnother && (
+            <p id={waitingId} role="status" className="mb-3 text-xs text-secondary">
+              Chrome is asking for another permission. Answer it first.
+            </p>
+          )}
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
             <button
               type="button"
@@ -304,7 +314,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
                 }
               }}
               aria-disabled={confirmWaits ? true : undefined}
-              aria-describedby={error ? errorId : undefined}
+              aria-describedby={[error && errorId, waitsForAnother && waitingId].filter(Boolean).join(' ') || undefined}
               className={`flex items-center justify-center gap-2 px-5 py-2 text-sm font-semibold rounded-lg bg-accent text-on-accent transition-colors focus-primary ${
                 confirmWaits ? 'cursor-wait' : 'hover:bg-accent-hover'
               }`}
