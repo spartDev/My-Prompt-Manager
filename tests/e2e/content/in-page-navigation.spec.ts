@@ -42,9 +42,9 @@ const expectStartedOver = async (page: Page) => {
 
 test.describe('The Prompt selector across an in-page navigation that keeps the composer', () => {
   test('a // typed 0.5 to 2.5 s after it opens the selector, or stays in the field: it is never lost', async ({ context, storage }) => {
+    test.setTimeout(120_000);
     const { page, field } = await openClaude(storage, () => openPlatform(context, 'claude'));
 
-    const ends: Record<string, string> = {};
     for (const after of [500, 900, 1200, 1500, 1800, 2100, 2500]) {
       await field.click();
       await navigate(page, String(after));
@@ -52,19 +52,18 @@ test.describe('The Prompt selector across an in-page navigation that keeps the c
       await page.keyboard.type('//');
       await page.waitForTimeout(RESTART_OVER_MS - after);
 
-      const open = await promptSelector(page).isVisible();
-      const held = (await field.textContent()) ?? '';
-      ends[`${String(after)} ms`] = open ? 'selector open' : held.includes('//') ? '// in the field' : `lost, the field holds "${held}"`;
-
-      if (open) {
+      // The // leaves the field before the Library is read and React loaded: a selector not there yet
+      // may still open on a busy machine. One a restart took away never comes back
+      const opened = await promptSelector(page).waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+      if (opened) {
         await page.keyboard.press('Escape');
         await expect(promptSelector(page)).toBeHidden();
+      } else {
+        expect(await field.textContent(), `a // typed ${String(after)} ms after the navigation opened no selector: it is still in the field`).toContain('//');
       }
       await expectStartedOver(page);
       await field.evaluate((element) => { element.textContent = ''; });
     }
-
-    expect(Object.entries(ends).filter(([, end]) => end.startsWith('lost'))).toEqual([]);
   });
 
   test('a selector already open stays, inserts its Prompt, and the content script starts over after it', async ({ context, storage }) => {

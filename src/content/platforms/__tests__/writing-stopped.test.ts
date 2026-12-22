@@ -60,7 +60,7 @@ describe.each(STRATEGIES)('%s, the site turned off while its editor is waited fo
     strategy.stopWriting();
     await vi.advanceTimersByTimeAsync(1000);
 
-    expect(await inserting).toEqual({ success: false, error: 'The site was turned off' });
+    expect(await inserting).toEqual({ success: false, error: 'The site was turned off or the page was left' });
     expect(editor.innerHTML).toBe(before);
   });
 
@@ -93,7 +93,33 @@ describe('Undo in a Lexical editor, the site turned off while the editor is wait
     strategy.stopWriting();
     await vi.advanceTimersByTimeAsync(1000);
 
-    expect(await restoring).toEqual({ success: false, error: 'The site was turned off' });
+    expect(await restoring).toEqual({ success: false, error: 'The site was turned off or the page was left' });
     expect(editor.textContent).toBe('PROMPT');
+  });
+
+  it('sends no Backspace over what the user typed, when the editor had taken the paste that empties the field', async () => {
+    const editor = document.createElement('div');
+    editor.setAttribute('contenteditable', 'true');
+    editor.textContent = 'PROMPT';
+    document.body.append(editor);
+    // An editor that takes the paste, and is slow to lay it out
+    let pasted = false;
+    editor.addEventListener('paste', (event) => { event.preventDefault(); pasted = true; });
+    editor.addEventListener('keydown', (event) => {
+      if (event.key === 'Backspace') {
+        editor.textContent = (editor.textContent ?? '').slice(0, -1);
+      }
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const strategy = new PerplexityStrategy('www.perplexity.ai');
+
+    const restoring = strategy.restore(editor, '');
+    await vi.waitFor(() => { expect(pasted).toBe(true); });
+    strategy.stopWriting();
+    editor.textContent = 'Newer text';
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(editor.textContent).toBe('Newer text');
+    expect(await restoring).toMatchObject({ success: false });
   });
 });

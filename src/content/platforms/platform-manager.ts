@@ -515,17 +515,17 @@ export class PlatformManager {
 
   /**
    * Cleans up all strategies
-   * @param siteOff - The site was turned off: an Insertion or an Undo still waiting for the
-   *   Platform's editor writes nothing
+   * @param stopWriting - An Insertion or an Undo still waiting for the Platform's editor writes
+   *   nothing: the site was turned off, or the page was left
    */
-  cleanup({ siteOff = false }: { siteOff?: boolean } = {}): void {
+  cleanup({ stopWriting = false }: { stopWriting?: boolean } = {}): void {
     debug('Starting cleanup');
     this.cleanups++;
     this.initializationLock = null;
 
     for (const strategy of this.strategies) {
       try {
-        if (siteOff) {
+        if (stopWriting) {
           strategy.stopWriting();
         }
         strategy.cleanup?.();

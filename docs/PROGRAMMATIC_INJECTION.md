@@ -70,7 +70,8 @@ A clean-up can come while a start still reads storage: `src/content/index.ts` ca
 both clean-ups clear the timers set with `later()` (My-Prompt-Manager-1cwo). An in-page
 navigation cleans up and starts again 1 to 2 s after the address changes (`startOver`), later while the
 user is in the Prompt selector: it waits until the selector, an Insertion and its confirmation are
-done (My-Prompt-Manager-0t9z).
+done (My-Prompt-Manager-0t9z). A page left does not wait: an Insertion not yet written then never is,
+even when the page comes back from the back/forward cache.
 
 Adding a Custom site asks the service worker to inject into its open tabs (`REQUEST_INJECTION` from
 `AddCustomSiteForm`). Importing a site configuration does not, so its open tabs get the script on

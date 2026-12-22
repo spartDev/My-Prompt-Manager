@@ -211,6 +211,29 @@ describe('The content script on a page left while it starts', () => {
     expect(buttons()).toBe(1);
   });
 
+  it('left while a Prompt waits to be written, then shown again with the site turned off meanwhile, it writes nothing', async () => {
+    await import('../index');
+    await vi.advanceTimersByTimeAsync(5000);
+    const field = document.querySelector('.ProseMirror') as HTMLElement;
+    const prompt = { id: 'p1', title: 'Summarize', content: 'Summarize this thread.', category: 'Uncategorized', createdAt: 1, updatedAt: 1 };
+    const { selector } = script().getInstance() as { selector: { insert(...args: unknown[]): Promise<void> } };
+    // Claude's strategy waits 50 ms before it writes
+    const inserting = selector.insert(prompt, { promptId: prompt.id, values: null }, field, null, false);
+    await vi.advanceTimersByTimeAsync(20);
+
+    // In the back/forward cache the page's timers stand still
+    hidden = true;
+    leave();
+    await chrome.storage.local.set({ promptLibrarySettings: { platformChoices: { 'claude.ai': false }, customSites: [], debugMode: false } });
+    hidden = false;
+    await comeBack();
+    await vi.advanceTimersByTimeAsync(5000);
+    await inserting;
+
+    expect(field.textContent).toBe('');
+    expect(buttons()).toBe(0);
+  });
+
   it('left once it has started, then shown again, it starts anew', async () => {
     await import('../index');
     await vi.advanceTimersByTimeAsync(5000);

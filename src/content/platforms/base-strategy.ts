@@ -15,7 +15,7 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
   public readonly priority: number;
   protected config?: PlatformConfig;
   protected hostname: string;
-  /** The site was turned off (stopWriting): a strategy that waits before it writes reads this after the wait */
+  /** The site was turned off, or the page left (stopWriting): a strategy that waits before it writes reads this after the wait */
   protected writingStopped = false;
 
   constructor(name: string, priority: number, config?: PlatformConfig, hostname?: string) {
@@ -338,8 +338,8 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
   }
 
   /**
-   * The site was turned off: an Insertion or an Undo that still waits for the Platform's editor
-   * writes nothing in the field, and fails. The strategies of the next start are new ones.
+   * The site was turned off, or the page left: an Insertion or an Undo that still waits for the
+   * Platform's editor writes nothing in the field, and fails. The strategies of the next start are new ones.
    */
   stopWriting(): void {
     this.writingStopped = true;

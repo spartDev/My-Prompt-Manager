@@ -589,13 +589,13 @@ describe('PlatformManager', () => {
       expect(freshManager.getCustomSiteConfig()).toBeNull();
     });
 
-    it('tells the strategies to write nothing more when the site is turned off, and only then', () => {
+    it('tells the strategies to write nothing more when it is asked to, and only then', () => {
       const strategies = [new TestStrategy(), new TestStrategy()];
       const stopped = strategies.map((strategy) => vi.spyOn(strategy, 'stopWriting'));
       manager.registerStrategy(strategies[0]);
       manager.cleanup();
       manager.registerStrategy(strategies[1]);
-      manager.cleanup({ siteOff: true });
+      manager.cleanup({ stopWriting: true });
 
       expect(stopped.map((spy) => spy.mock.calls.length)).toEqual([0, 1]);
     });

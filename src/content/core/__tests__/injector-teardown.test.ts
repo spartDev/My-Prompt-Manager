@@ -9,7 +9,7 @@
  * src/test/setup.ts. The timers are fake: a queued one runs only when a test says so.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DefaultStrategy } from '../../platforms/default-strategy';
 import { PlatformManager } from '../../platforms/platform-manager';
@@ -139,7 +139,8 @@ const composer = ({ shown = true } = {}): HTMLElement => {
   field.setAttribute('contenteditable', 'true');
   field.setAttribute('role', 'textbox');
   let laidOut = shown;
-  field.getBoundingClientRect = () => (laidOut ? FIELD_BOX : { ...FIELD_BOX, width: 0, height: 0 });
+  // As in Chrome, an element out of the page has no box
+  field.getBoundingClientRect = () => (laidOut && field.isConnected ? FIELD_BOX : { ...FIELD_BOX, width: 0, height: 0 });
   return Object.assign(field, { show: () => { laidOut = true; } });
 };
 
@@ -154,6 +155,9 @@ const start = async (): Promise<void> => {
   await injector.initialize();
   await settle();
 };
+
+// The first opening of the selector loads its React: here, not within a wait of a test on a busy machine
+beforeAll(async () => { await import('../../selector/render'); }, 60_000);
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
@@ -520,7 +524,7 @@ describe('A // typed as the site is turned off', () => {
   });
 });
 
-describe('An Insertion as the site is turned off', () => {
+describe('An Insertion as the site is turned off, or the page left', () => {
   let field: HTMLElement;
 
   /** The user has chosen the Prompt, its selector has closed: Claude's strategy waits 50 ms before it writes */
@@ -567,7 +571,8 @@ describe('An Insertion as the site is turned off', () => {
     expect.soft(usesReported()).toHaveLength(0);
   });
 
-  it('still writes the Prompt when an in-page navigation starts the injector over meanwhile: the user asked for it', async () => {
+  // An in-page navigation waits for the Insertion before it cleans up: see the tests of that restart below
+  it('writes nothing once the page is left either, and counts no use, when it is shown again and starts', async () => {
     const inserting = choosePrompt();
     await vi.advanceTimersByTimeAsync(20);
 
@@ -576,8 +581,8 @@ describe('An Insertion as the site is turned off', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await inserting;
 
-    expect(field.textContent).toBe('Draft Summarize this thread.');
-    expect(usesReported()).toHaveLength(1);
+    expect(field.textContent).toBe('Draft ');
+    expect(usesReported()).toHaveLength(0);
   });
 });
 
@@ -619,6 +624,7 @@ describe('An in-page navigation while the user is in the Prompt selector', () =>
     close(): void;
     undo(feedback: unknown): Promise<void>;
     feedback: { kind: string } | null;
+    store: { dispatch(action: unknown): void };
     insert(...args: unknown[]): Promise<void>;
   };
   const controller = (): Controller => (injector as unknown as { selector: Controller }).selector;
@@ -808,6 +814,39 @@ describe('An in-page navigation while the user is in the Prompt selector', () =>
 
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(controller().isOpen).toBe(false);
+  });
+
+  it('to a page that hides that composer with visibility: hidden, its box kept: the injector starts over at once', async () => {
+    const view = document.createElement('main');
+    field.replaceWith(view);
+    view.append(field);
+    await openByTyping();
+    navigate('1');
+    view.style.visibility = 'hidden';
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(controller().isOpen).toBe(false);
+  });
+
+  it('to a page that replaces the composer as the selector closes on a Prompt: "Couldn\'t insert" is said, and stays its time', async () => {
+    await openByTyping();
+    navigate('1');
+    // The restart is due, and waits
+    await vi.advanceTimersByTimeAsync(1990);
+    expect(cleanup).not.toHaveBeenCalled();
+    controller().store.dispatch({ type: 'choose', index: 0 });
+    // It looks again within the 180 ms the selector takes to close
+    field.replaceWith(composer());
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(controller().feedback?.kind).toBe('failed');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(controller().feedback?.kind).toBe('failed');
+    expect(cleanup).not.toHaveBeenCalled();
+    await comeToRest();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(running()).toEqual(atRest);
   });
 
   it('to a page that removes the selector from its body: the injector starts over at once, and // opens it again', async () => {
