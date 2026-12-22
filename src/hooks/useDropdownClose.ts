@@ -24,7 +24,8 @@ export interface UseDropdownCloseOptions {
 /**
  * Custom hook for handling dropdown close interactions
  * Handles click-outside and optional Escape key closing. The Escape that closes the dropdown goes no
- * further, nor do its repeats while it is held, so a Notification showing keeps its Undo
+ * further, nor do its repeats while it is held, so a Notification showing keeps its Undo; it is
+ * prevented, so the popup stays open
  *
  * @param options - Configuration options for dropdown close behavior
  *
@@ -82,8 +83,9 @@ export const useDropdownClose = ({
     const handleEscapeKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         // One Escape, one layer (My-Prompt-Manager-rwsc): it would go on to the window, where the Notification
-        // closes on Escape, and held, so would its repeats, from the trigger, until it is let go. Not
-        // prevented: the browser still closes a popup
+        // closes on Escape, and held, so would its repeats, from the trigger, until it is let go. Prevented, as a
+        // dialog's is (useModalFocus): the browser would close the popup, the Notification and its Undo with it
+        event.preventDefault();
         event.stopPropagation();
         ignoreHeldEscape();
         onClose();

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { prefersReducedMotion } from '../../theme/motion';
 import { cn } from '../../utils';
+import { ignoreRepeatedEnter } from '../../utils/keyboard';
 import { LAST_STEP, STEP_COUNT, type WelcomeAction, type WelcomeDirection } from '../../welcome/reducer';
 import type { WelcomeStep } from '../../welcome/storage';
 import { LogoIcon } from '../icons/HeaderIcons';
@@ -134,9 +135,9 @@ const StepSlot: FC<{ direction: WelcomeDirection; animated: boolean; children: R
  * Back from the second step and the primary button in ink (the accent in dark) over the rest of the
  * width.
  *
- * Keyboard: Enter presses the primary button unless the keyboard is on another control, which keeps
- * its own Enter; ArrowLeft and ArrowRight change step (ArrowRight never finishes). A step change is
- * announced ("Step 2 of 3") and moves the keyboard to the new step's title.
+ * Keyboard: Enter presses the primary button, once however long it is held, unless the keyboard is on
+ * another control, which keeps its own Enter; ArrowLeft and ArrowRight change step (ArrowRight never
+ * finishes). A step change is announced ("Step 2 of 3") and moves the keyboard to the new step's title.
  *
  * Motion: the screen fades in at the opening; a step slides 26px in from the side it comes from as
  * it fades in; the active dot widens; Back pops in. None of them disables, covers or delays the
@@ -294,6 +295,9 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
             onClick={() => {
               onAction({ type: 'next' });
             }}
+            // An Enter held presses it once: it keeps the keyboard through a refused add, and each repeat
+            // would add again (My-Prompt-Manager-0sip)
+            onKeyDown={ignoreRepeatedEnter}
             // relative: painted, and hit, above Back while Back's pop scales it past its box. Ink in
             // light, the accent in dark, where the dark ink hardly stands out from the frame
             className="relative h-12 min-w-0 flex-1 rounded-full bg-welcome-primary px-4 text-[14.5px] font-bold text-on-welcome-primary shadow-welcome-primary hover:bg-welcome-primary/90 active:scale-97 transition-welcome-press focus-primary"

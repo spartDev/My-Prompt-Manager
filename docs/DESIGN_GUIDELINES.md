@@ -1046,8 +1046,9 @@ held back until the key is let go:
   its button (My-Prompt-Manager-rwsc).
 
 The Notification closes on the next Escape that none of these keeps: once a dialog has closed over the
-editor, the keyboard is back in the editor, whose own Escape comes first. The empty search field and a
-menu do not prevent the default of theirs, so the browser still closes the popup. Escape on Undo itself
+editor, the keyboard is back in the editor, whose own Escape comes first. A dialog and each of these parts
+also prevent the default of the Escape they keep, so the popup stays open, the Notification and its Undo
+with it; the empty search field alone does not, and the browser closes the popup. Escape on Undo itself
 is the Notification's, from outside the dialog under it, which closes with it (see
 [When the control with the keyboard leaves](#when-the-control-with-the-keyboard-leaves)).
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
@@ -1628,12 +1629,14 @@ the editor opens.
 A refused add keeps the Welcome at its last step with the failure Notification "Couldn't add the
 prompts" (see Notification, On the Welcome). Its action is Try again, the same add with the same Packs;
 the primary button also tries again, and with every Pack unselected it reads Start empty. The keyboard
-stays on the primary button, so Enter tries again. A Pack toggled hides the Notification, the keyboard
-staying on that Pack, and moves nothing: the Notification's room stays while the step does. While the
-Packs are being added, a Pack toggle or a step change does nothing: the selection on screen is the one a
-refusal's Try again adds, and the refusal shows on the last step (My-Prompt-Manager-0sip). Back and the
-dots wait as the [Loading State](#loading-state) says, `aria-disabled` at full strength with the busy
-cursor and no hover change, keeping the keyboard; ArrowLeft does nothing.
+stays on the primary button, so Enter tries again: a fresh one, as an Enter held on the button presses it
+once (`ignoreRepeatedEnter`, My-Prompt-Manager-0sip), its repeats leaving the Notification on screen. A
+Pack toggled hides the Notification, the keyboard staying on that Pack, and moves nothing: the
+Notification's room stays while the step does. While the Packs are being added, a Pack toggle or a step
+change does nothing: the selection on screen is the one a refusal's Try again adds, and the refusal shows
+on the last step (My-Prompt-Manager-0sip). Back and the dots wait as the [Loading State](#loading-state)
+says, `aria-disabled` at full strength with the busy cursor and no hover change, keeping the keyboard;
+ArrowLeft does nothing.
 
 Try again, pressed or closed by Escape, gives the keyboard to the primary button as it leaves, where
 Enter tries again; refused again, the new Notification's Try again takes it back from there, and

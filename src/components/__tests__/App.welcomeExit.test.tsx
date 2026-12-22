@@ -942,6 +942,33 @@ describe('App: leaving the Welcome for a ready Library', () => {
       });
     });
 
+    // My-Prompt-Manager-0sip: the primary button keeps the keyboard through a refusal, so each repeat of the
+    // key still down pressed it again, hid the failure Notification and added the Packs once more
+    it('an Enter held on the primary button adds the Packs once: refused, its repeats leave the failure Notification on screen; let go, a fresh Enter adds again', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      // Refused every time: a repeat that presses the button adds again
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      // Room between the repeats for the add to be refused and its Notification to show
+      const user = userEvent.setup({ delay: 30 });
+      act(() => { primary().focus(); });
+
+      await user.keyboard('{Enter>4/}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+      expect(primary()).toHaveFocus();
+
+      await user.keyboard('{Enter}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+    });
+
     it('Start empty stays on the step: the Packs unselected, the primary button, now Start empty, leaves for the Library, then the editor, the failure Notification gone with the Welcome', async () => {
       await openingOver({ welcome: { status: 'pending', step: 2 } });
       await openWelcome(2);

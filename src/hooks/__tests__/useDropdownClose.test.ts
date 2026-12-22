@@ -165,7 +165,7 @@ describe('useDropdownClose', () => {
 
     // My-Prompt-Manager-rwsc: one Escape, one layer. The Escape that closed the menu went on to the window, where
     // the Notification closes on Escape, and so did its repeats, from the trigger, which has the keyboard back
-    it('keeps the Escape that closes the menu from the window, and its repeats while it is held, and leaves it to the browser', () => {
+    it('keeps the Escape that closes the menu from the window, and its repeats while it is held, and from the browser, which would close the popup', () => {
       const onClose = vi.fn();
       const heardByTheWindow = vi.fn();
       const { rerender } = renderHook(({ isOpen }) => {
@@ -184,8 +184,8 @@ describe('useDropdownClose', () => {
       window.addEventListener('keydown', heardByTheWindow);
 
       try {
-        // Not prevented: the browser still closes a popup
-        expect(menuElement.dispatchEvent(escapeKey('keydown'))).toBe(true);
+        // Prevented: a real popup stays open, the Notification with it
+        expect(menuElement.dispatchEvent(escapeKey('keydown'))).toBe(false);
         expect(onClose).toHaveBeenCalledTimes(1);
         rerender({ isOpen: false });
         triggerElement.dispatchEvent(escapeKey('keydown', true));

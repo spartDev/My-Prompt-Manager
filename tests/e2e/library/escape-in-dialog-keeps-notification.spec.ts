@@ -38,9 +38,10 @@
  * One Escape where a layer outside every dialog uses it (My-Prompt-Manager-rwsc): the empty search field, which
  * lets go of the keyboard, and a custom site's ⋯ menu in Settings, which closes, its button taking the keyboard
  * back. The Escape went on to the window, and closed the Notification with its Undo in the same press. Each keeps
- * it, and its repeat when it is held; the next Escape closes the Notification. Neither prevents it, so the browser
- * still closes a real popup: here popup.html is a page in a tab, which no Escape closes, and the test reads that
- * the key was left to the browser (`defaultPrevented` false).
+ * it, and its repeat when it is held; the next Escape closes the Notification. The menu prevents its Escape, so a
+ * real popup stays open, the Notification with it, as with a dialog; the empty field leaves its own to the browser,
+ * which closes a real popup. Here popup.html is a page in a tab, which no Escape closes: the test reads whether
+ * each Escape was prevented (`defaultPrevented`).
  *
  * Popup 400 x 500 and side panel 320 x 600, light and dark. The Notification lasts 6 s: the page's clock is
  * installed before it opens, and its timers stopped from the deletion on (stopPageTimers), let run only for the
@@ -643,7 +644,7 @@ test.describe('One Escape in the empty search field or in a ⋯ menu under the N
         await page.waitForTimeout(500);
         await expect(notification).toContainText('Category deleted');
         await expect(undoButton(page)).toBeVisible();
-        expect(await escapesPrevented(page), 'the Escape, left to the browser').toEqual([false]);
+        expect(await escapesPrevented(page), 'the Escape, kept from the browser').toEqual([true]);
         await shoot(page, `escape-menu-${surface.name}-${String(surface.width)}-${theme}.png`);
 
         // Held: the repeat comes from the ⋯ button, which has the keyboard back
