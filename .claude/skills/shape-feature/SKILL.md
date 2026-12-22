@@ -54,10 +54,10 @@ The slices are the child tickets to come, in order. Each is a vertical slice: at
 
 Show the owner the plan once: the slices in order, the scenarios each one covers, the total against the appetite. Write their yes in the epic's notes (`bd update <epic> --append-notes`), and only then create the tickets, since `bd ready` offers a ticket to any session the moment it exists:
 
-- one per slice, with `--parent=<epic>` and its own `--acceptance`;
-- last, the walk: "Walk the finished journey (step 5 of the shape-feature skill)". `--parent` blocks nothing, so give it `--deps blocked-by:<slice>,blocked-by:<slice>`, one for each slice.
+- one per slice, with `--parent=<epic>` and its own `--acceptance`. Neither `--parent` nor the plan's order blocks anything, so a slice that builds on earlier ones takes `--deps blocked-by:<slice>,blocked-by:<slice>`, one for each;
+- last, the walk: "Walk the finished journey (step 5 of the shape-feature skill)", blocked the same way by every slice.
 
-Done when the owner's yes is in the notes, every scenario belongs to a slice's ticket, the slices fit the appetite, and `bd blocked` lists the walk.
+Done when the owner's yes is in the notes, every scenario belongs to a slice's ticket, the slices fit the appetite, and `bd blocked` lists the walk and each slice that builds on another.
 
 ## 5. Walk the finished journey
 
