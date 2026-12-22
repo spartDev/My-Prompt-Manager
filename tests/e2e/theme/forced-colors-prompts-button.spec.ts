@@ -1,18 +1,19 @@
 /**
- * E2E: the Prompts button on a Platform's page in forced colors (My-Prompt-Manager-te7g), on stand-ins for
- * claude.ai, in Chrome's light and dark palettes (with the extension's theme of the same name).
+ * E2E: the Prompts button on a Platform's page and on a Custom site in forced colors (My-Prompt-Manager-te7g),
+ * on stand-ins, in Chrome's light and dark palettes (with the extension's theme of the same name).
  *
  * The button is styled by the stylesheet the content script adds to the page (getCSS of
  * src/content/utils/styles.ts), which the popup's classes do not reach. It is drawn by its fill alone, which
  * forced colors force to Canvas (Forced Colors in docs/DESIGN_GUIDELINES.md): it lay on the page as a bare
  * label, or a bare glyph, and its fill under the pointer and with the Prompt selector open was lost too.
- * In each placement (PLACEMENTS: the Toolbar, the Toolbar with no room for its label, the Anchored overlay),
- * by computed style and from the pixels:
+ * In each placement (PLACEMENTS: the Toolbar, the Toolbar with no room for its label, the Anchored overlay, and
+ * a Custom site, where its positioning says), by computed style and from the pixels:
  *
  * - at rest, a 1px edge in ButtonText inside its box, on its four sides, as a filled button of the popup;
  * - under the pointer, the same edge 2px wide;
  * - with the keyboard, its focus ring in place of its edge: 2px in Highlight, 2px off its box, whole;
- * - with the selector open, its edge at rest, and its badge filled with Highlight, its glyph in HighlightText.
+ * - with the selector open, its edge at rest, and its badge filled with Highlight, its glyph in HighlightText;
+ * - open and focused at once, both: its focus ring and its badge filled.
  *
  * And the edge stays on a button focused without the keyboard, though the stand-in clears the outline of its
  * buttons then, as Bootstrap does.
@@ -26,8 +27,10 @@ import path from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
 
 import type { IconPlacementRepairs } from '../../../src/services/iconPlacementRepairs';
+import type { CustomSite } from '../../../src/types';
 import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
-import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
+import { DEFAULT_EXTENSION_PATH, type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { expectSelectorOpen, PLATFORM_FIELD, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
@@ -40,14 +43,16 @@ const SCREENSHOTS_DIR = process.env.FORCED_COLORS_BUTTON_SCREENSHOTS ?? 'test-re
 
 type Theme = 'light' | 'dark';
 
-/** The button's states; `keyboard`: focused with Tab */
-const STATES = ['rest', 'hover', 'keyboard', 'open'] as const;
+/** The button's states; `keyboard`: focused with Tab; `open-focused`: the selector open, and the focus back on the button */
+const STATES = ['rest', 'hover', 'keyboard', 'open', 'open-focused'] as const;
 type State = (typeof STATES)[number];
+const isFocused = (state: State): boolean => state === 'keyboard' || state === 'open-focused';
+const isOpen = (state: State): boolean => state === 'open' || state === 'open-focused';
 
 interface Placement {
   name: string;
-  /** Where the content script says it put the button (data-mpm-placement) */
-  placed: 'toolbar' | 'overlay';
+  /** Where the content script says it put the button (data-mpm-placement); on a Custom site, where CUSTOM_SITE's positioning says */
+  placed: 'toolbar' | 'overlay' | 'custom-site';
   /** The Toolbar's width; undefined for an editor alone, with no Toolbar to be found */
   toolbar?: string;
   /** Whether the label "Prompts" shows, or the badge alone, in a round of 32px */
@@ -57,8 +62,18 @@ interface Placement {
 const PLACEMENTS: readonly Placement[] = [
   { name: 'toolbar', placed: 'toolbar', toolbar: 'auto', label: true },
   { name: 'toolbar-compact', placed: 'toolbar', toolbar: '150px', label: false },
-  { name: 'overlay', placed: 'overlay', label: false }
+  { name: 'overlay', placed: 'overlay', label: false },
+  { name: 'custom-site', placed: 'custom-site', toolbar: '200px', label: false }
 ];
+
+/** The Custom site: the button right after the page's toolbar, as the Element picker would have it */
+const CUSTOM_SITE: CustomSite = {
+  hostname: CUSTOM_SITE_HOSTNAME,
+  displayName: 'Team notes',
+  enabled: true,
+  dateAdded: 1_760_000_000_000,
+  positioning: { mode: 'custom', selector: '.toolbar', placement: 'after' }
+};
 
 /** The least ink of a side that is all curve (a pill's round end), read at one point; EDGE_INK elsewhere */
 const CURVE_EDGE_INK = 0.6;
@@ -70,12 +85,12 @@ const THIN_EDGE_INK = 1.25;
 const RING = { width: 2, reach: 4 };
 
 /** The fills of the button outside forced colors, its tokens' (src/theme/tokens.css) */
-const FILLS: Record<Theme, Record<State, string> & { accent: string }> = {
+const FILLS: Record<Theme, Record<Exclude<State, 'open-focused'>, string> & { accent: string }> = {
   light: { rest: 'rgb(241, 235, 253)', hover: 'rgb(237, 229, 255)', keyboard: 'rgb(241, 235, 253)', open: 'rgb(109, 40, 217)', accent: 'rgb(109, 40, 217)' },
   dark: { rest: 'rgb(47, 35, 80)', hover: 'rgb(56, 41, 106)', keyboard: 'rgb(47, 35, 80)', open: 'rgb(132, 75, 242)', accent: 'rgb(132, 75, 242)' }
 };
 
-/** Claude's composer, low enough on the page for the selector to open above it */
+/** Claude's composer, low enough on the page for the selector to open above it; the Custom site's page is the same */
 const pageOf = ({ toolbar }: Placement, theme: Theme): string => /* html */ `
 <!DOCTYPE html>
 <html lang="en" class="${theme}">
@@ -111,7 +126,12 @@ const openWithButton = async (context: BrowserContext, storage: ExtensionStorage
     prompts: [createPromptSeed({ id: 'placed', title: 'Placed Prompt', content: 'Placed content.', category: DEFAULT_CATEGORY })],
     settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup', theme }
   });
-  await context.route('https://claude.ai/**', async (route) => {
+  const onCustomSite = placement.placed === 'custom-site';
+  if (onCustomSite) {
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [CUSTOM_SITE] } });
+  }
+  const url = onCustomSite ? CUSTOM_SITE_URL : 'https://claude.ai/';
+  await context.route(`${url}**`, async (route) => {
     if (route.request().resourceType() === 'document') {
       await route.fulfill({ status: 200, contentType: 'text/html', body: pageOf(placement, theme) });
     } else {
@@ -120,11 +140,16 @@ const openWithButton = async (context: BrowserContext, storage: ExtensionStorage
   });
   const page = await context.newPage();
   await page.setViewportSize({ width: 800, height: 760 });
-  await page.goto('https://claude.ai/', { waitUntil: 'domcontentloaded' });
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
   const button = promptsButton(page);
   await expect(button).toHaveCount(1);
   await expect(button).toHaveClass(theme === 'dark' ? /dark-theme/ : /^(?!.*dark-theme)/);
-  await expect(page.locator('[data-prompt-library-icon]')).toHaveAttribute('data-mpm-placement', placement.placed);
+  if (onCustomSite) {
+    const [icon, toolbar] = await Promise.all([button.boundingBox(), page.locator('.toolbar').boundingBox()]);
+    expect(icon?.x, "the button, past the end of the page's toolbar").toBeGreaterThanOrEqual((toolbar?.x ?? Infinity) + (toolbar?.width ?? 0));
+  } else {
+    await expect(page.locator('[data-prompt-library-icon]')).toHaveAttribute('data-mpm-placement', placement.placed);
+  }
   await expect(button.locator('.prompt-library-pill-label')).toBeVisible({ visible: placement.label });
   return page;
 };
@@ -133,7 +158,11 @@ const openWithButton = async (context: BrowserContext, storage: ExtensionStorage
 const bringTo = async (page: Page, state: State): Promise<void> => {
   const button = promptsButton(page);
   const field = page.locator(PLATFORM_FIELD.claude);
+  const focused = () => button.evaluate((element) => element.matches(':focus-visible'));
+  const search = promptSelector(page).getByRole('combobox', { name: 'Search prompts' });
   if ((await button.getAttribute('aria-expanded')) === 'true') {
+    // The selector hears Escape only with the focus in it
+    await search.focus();
     await page.keyboard.press('Escape');
     await expect(promptSelector(page)).toHaveCount(0);
   }
@@ -141,16 +170,24 @@ const bringTo = async (page: Page, state: State): Promise<void> => {
   await page.mouse.move(1, 1);
   if (state === 'hover') {
     await readWhileHovering(button, () => button.evaluate((element) => element.matches(':hover'))).toBe(true);
-  } else if (state === 'keyboard') {
-    const focused = () => button.evaluate((element) => element.matches(':focus-visible'));
-    for (let tabs = 0; tabs < 3 && !(await focused()); tabs++) {
+  }
+  if (isFocused(state)) {
+    // On a Custom site the button comes after the page's own three
+    for (let tabs = 0; tabs < 4 && !(await focused()); tabs++) {
       await page.keyboard.press('Tab');
     }
     expect(await focused(), 'the button, reached with Tab').toBe(true);
-  } else if (state === 'open') {
-    await button.click();
+  }
+  if (isOpen(state)) {
+    await (state === 'open' ? button.click() : page.keyboard.press('Enter'));
     await expectSelectorOpen(page);
+    await expect(search).toBeFocused();
     await page.mouse.move(1, 1);
+    if (state === 'open-focused') {
+      // Tab stays inside the selector: a script puts the focus back, as assistive technology can
+      await button.focus();
+      expect(await focused(), 'the button, focused with the selector open').toBe(true);
+    }
     await expect(button).toHaveAttribute('aria-expanded', 'true');
   }
   await animationsDone(page);
@@ -222,46 +259,50 @@ test.describe('Forced colors: the Prompts button keeps its shape and its states 
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
   });
 
-  for (const theme of ['light', 'dark'] as const) {
-    for (const placement of PLACEMENTS) {
-      test(`${placement.name}: an edge at rest, wider under the pointer, the focus ring with the keyboard, the badge filled when open (${theme} palette)`, async ({ context, storage }) => {
-        const page = await openWithButton(context, storage, placement, theme);
-        const button = promptsButton(page);
+  for (const placement of PLACEMENTS) {
+    test.describe(placement.name, () => {
+      test.use({ extensionPath: placement.placed === 'custom-site' ? CUSTOM_SITE_EXTENSION_PATH : DEFAULT_EXTENSION_PATH });
 
-        // Outside forced colors: its fills, and no outline but its focus ring
-        await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
-        for (const state of STATES) {
-          await bringTo(page, state);
-          await expect(button, `${state}: its fill`).toHaveCSS('background-color', FILLS[theme][state]);
-          await expect(button.locator('.prompt-library-pill-badge'), `${state}: its badge's fill`).toHaveCSS('background-color', FILLS[theme].accent);
-          expect(await outlineOf(page), `${state}: its outline`).toBe(state === 'keyboard' ? `2px solid ${FILLS[theme].accent} 2px` : 'none');
-          await shoot(page, `${placement.name}-${state}-${theme}`);
-        }
-        await bringTo(page, 'rest');
+      for (const theme of ['light', 'dark'] as const) {
+        test(`an edge at rest, wider under the pointer, the focus ring in its place when focused, the badge filled when open (${theme} palette)`, async ({ context, storage }) => {
+          const page = await openWithButton(context, storage, placement, theme);
+          const button = promptsButton(page);
 
-        await emulateForcedColors(page, theme);
-        const palette = await systemColors(page);
-        for (const state of STATES) {
-          const label = `${placement.name}, ${state} (${theme} palette)`;
-          await bringTo(page, state);
-          await holdForcedColors(page);
-          await shoot(page, `${placement.name}-${state}-forced-colors-${theme}`);
-          if (state === 'keyboard') {
-            await expectRing(page, label, palette);
-          } else {
-            await expectEdge(page, state === 'hover' ? 2 : 1, label, palette);
+          // Outside forced colors: its fills, and no outline but its focus ring
+          await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+          for (const state of STATES) {
+            await bringTo(page, state);
+            await expect(button, `${state}: its fill`).toHaveCSS('background-color', FILLS[theme][state === 'open-focused' ? 'open' : state]);
+            await expect(button.locator('.prompt-library-pill-badge'), `${state}: its badge's fill`).toHaveCSS('background-color', FILLS[theme].accent);
+            expect(await outlineOf(page), `${state}: its outline`).toBe(isFocused(state) ? `2px solid ${FILLS[theme].accent} 2px` : 'none');
+            await shoot(page, `${placement.name}-${state}-${theme}`);
           }
-          await expectBadge(page, state === 'open', label, palette);
-        }
-        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `${placement.name}-page-forced-colors-${theme}.png`) });
+          await bringTo(page, 'rest');
 
-        if (placement.placed === 'overlay') {
-          // The content script reports the overlay once the 5 s a late Toolbar has are over, about when this
-          // test ends: closed while the service worker records it, the context would fail that write
-          await expect.poll(async () => (await storage.get<{ iconPlacementRepairs?: IconPlacementRepairs }>('iconPlacementRepairs')).iconPlacementRepairs?.['claude.ai']?.status).toBe('overlay');
-        }
-      });
-    }
+          await emulateForcedColors(page, theme);
+          const palette = await systemColors(page);
+          for (const state of STATES) {
+            const label = `${placement.name}, ${state} (${theme} palette)`;
+            await bringTo(page, state);
+            await holdForcedColors(page);
+            await shoot(page, `${placement.name}-${state}-forced-colors-${theme}`);
+            if (isFocused(state)) {
+              await expectRing(page, label, palette);
+            } else {
+              await expectEdge(page, state === 'hover' ? 2 : 1, label, palette);
+            }
+            await expectBadge(page, isOpen(state), label, palette);
+          }
+          await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `${placement.name}-page-forced-colors-${theme}.png`) });
+
+          if (placement.placed === 'overlay') {
+            // The content script waits five seconds for a Toolbar rendered late, then reports the overlay: about
+            // when this test ends. Closed while the service worker records it, the context would fail that write
+            await expect.poll(async () => (await storage.get<{ iconPlacementRepairs?: IconPlacementRepairs }>('iconPlacementRepairs')).iconPlacementRepairs?.['claude.ai']?.status).toBe('overlay');
+          }
+        });
+      }
+    });
   }
 
   test("the edge stays on a button focused without the keyboard, on a page that clears that focus's outline", async ({ context, storage }) => {
