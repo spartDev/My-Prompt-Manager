@@ -239,3 +239,48 @@ describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of
     expect(result.current.pickerState.pickerError).toBeNull();
   });
 });
+
+// My-Prompt-Manager-79c8: the page the element was picked on comes with the pick, for Add Site to refuse
+// one made on another site's page
+describe('usePickerWindow: the element picked', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    vi.mocked(chrome.tabs.query).mockResolvedValue([] as never);
+    vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
+  });
+
+  /** Sends the hook's listener ELEMENT_PICKER_RESULT, as the service worker forwards a pick */
+  const pickerResult = (data: Record<string, unknown>) => {
+    const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
+      | ((message: { type: string; data: unknown }) => void)
+      | undefined;
+    expect(listener, 'the hook listens for the pick').toBeDefined();
+    act(() => { listener?.({ type: 'ELEMENT_PICKER_RESULT', data }); });
+  };
+
+  it('comes with the hostname of the page it was picked on, which a reset forgets', () => {
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    expect(result.current.pickerState.pickedHostname).toBeNull();
+
+    pickerResult({ selector: '#notes', elementType: 'textarea', hostname: 'chat.example.com' });
+
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#notes', pickedHostname: 'chat.example.com' });
+
+    act(() => { result.current.resetPickerState(); });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '', elementFingerprint: null, pickedHostname: null });
+  });
+
+  it('a pick that names no page has no hostname, and one picked since takes its own', () => {
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    pickerResult({ selector: '#notes', hostname: 'chat.example.com' });
+
+    pickerResult({ selector: '#composer' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#composer', pickedHostname: null });
+
+    pickerResult({ selector: '#composer', hostname: '' });
+    expect(result.current.pickerState.pickedHostname).toBeNull();
+
+    pickerResult({ selector: '#prompt', hostname: 'www.example.org' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#prompt', pickedHostname: 'www.example.org' });
+  });
+});

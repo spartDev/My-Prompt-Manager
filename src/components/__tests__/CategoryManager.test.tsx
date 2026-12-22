@@ -6,6 +6,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { buildPrompt } from '../../test/builders';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 import type { AppError, Category } from '../../types';
 import CategoryManager from '../CategoryManager';
@@ -19,7 +21,7 @@ const baseCategories: Category[] = [
 
 type Props = React.ComponentProps<typeof CategoryManager>;
 
-const renderManager = (overrides: Partial<Props> = {}) => {
+const renderManager = (overrides: Partial<Props> = {}, wrap: (tree: React.ReactElement) => React.ReactElement = tree => tree) => {
   const props: Props = {
     categories: [...baseCategories],
     prompts: [],
@@ -29,7 +31,7 @@ const renderManager = (overrides: Partial<Props> = {}) => {
     ...overrides
   };
 
-  const utils = render(<CategoryManager {...props} />);
+  const utils = render(wrap(<CategoryManager {...props} />));
   return { props, user: userEvent.setup(), ...utils };
 };
 
@@ -58,6 +60,24 @@ describe('CategoryManager', () => {
     renderManager({ categories: [baseCategories[1]] });
 
     expect(screen.getByText('1 category')).toBeInTheDocument();
+  });
+
+  // My-Prompt-Manager-c5p0: a read gives each Category an id of its own, so two with one id are not expected
+  // here. The check for a Category that appears compared a count of Categories to a count of ids, which never
+  // settled on them: "Too many re-renders" took the whole screen away
+  it('lists two Categories that carry the same id, and one that appears beside them pops in', () => {
+    // React says that two rows share a key
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    onTestFinished(() => { vi.restoreAllMocks(); });
+    const twins: Category[] = [...baseCategories, { id: 'email', name: 'Email copy', color: '#10B981' }];
+    const rows = () => screen.getAllByTestId('category-row').map(row => row.dataset.categoryName);
+
+    const { rerender, props } = renderManager({ categories: twins });
+    expect(rows()).toEqual(['Uncategorized', 'Ideas', 'Email', 'Email copy']);
+
+    rerender(<CategoryManager {...props} categories={[...twins, { id: 'work', name: 'Work', color: '#2563EB' }]} />);
+    expect(rows()).toEqual(['Uncategorized', 'Ideas', 'Email', 'Email copy', 'Work']);
+    expect(screen.getByRole('button', { name: 'Edit category Work' })).toHaveClass('animate-category-pop');
   });
 
   describe('with only the Default Category', () => {
@@ -471,6 +491,68 @@ describe('CategoryManager', () => {
       expect(props.onUpdateCategory).not.toHaveBeenCalled();
     });
 
+    // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, and no color until a swatch is picked
+    describe('a Category with no color', () => {
+      const plain: Category = { id: 'plain', name: 'Plain' };
+      const swatchOf = (name: string): HTMLElement | null =>
+        screen.getByRole('button', { name: `Edit category ${name}` }).querySelector<HTMLElement>('[style*="background-color"]');
+
+      it('shows a grey swatch in its row, the tertiary text token, and keeps a grey border while its sheet is open', async () => {
+        const { user } = renderManager({ categories: [...baseCategories, plain] });
+
+        expect(swatchOf('Plain')?.style.backgroundColor).toBe('var(--text-color-tertiary)');
+        expect(swatchOf('Email')?.style.backgroundColor).toBe('#DB2777');
+        // In forced colors the grey, a token, is forced to an empty square; a Category's own color is kept
+        expect(swatchOf('Plain')).not.toHaveClass('forced-color-adjust-none');
+        expect(swatchOf('Plain')).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+        expect(swatchOf('Email')).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        expect(screen.getByRole('button', { name: 'Edit category Plain' }).style.boxShadow).toBe('inset 0 0 0 2px var(--text-color-tertiary)');
+      });
+
+      it('opens its sheet with no preset chosen and a grey preview', async () => {
+        const { user } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+
+        const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+        expect(within(sheet).queryAllByRole('button', { pressed: true })).toEqual([]);
+        expect(within(sheet).getByTestId('category-sheet-preview').style.backgroundColor).toBe('var(--text-color-tertiary)');
+      });
+
+      it('saves a new name with no color when no swatch is picked', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        await user.keyboard(' 2{Enter}');
+
+        await waitFor(() => { expect(props.onUpdateCategory).toHaveBeenCalledWith('plain', { name: 'Plain 2' }); });
+      });
+
+      it('saves nothing when nothing changed', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        await user.keyboard('{Enter}');
+
+        await sheetGone();
+        expect(props.onUpdateCategory).not.toHaveBeenCalled();
+      });
+
+      it('saves the swatch picked, Ocean Blue included', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+        await user.click(within(sheet).getByRole('button', { name: 'Ocean Blue' }));
+        expect(within(sheet).getByRole('button', { name: 'Ocean Blue' })).toHaveAttribute('aria-pressed', 'true');
+        await user.click(within(sheet).getByRole('button', { name: 'Save' }));
+
+        expect(props.onUpdateCategory).toHaveBeenCalledWith('plain', { color: '#2563EB' });
+      });
+    });
+
     it('keeps a custom color: no swatch is chosen and Save does not change it', async () => {
       const { user, props } = renderManager({ categories: [{ id: 'odd', name: 'Odd', color: '#123456' }] });
 
@@ -691,28 +773,36 @@ describe('CategoryManager', () => {
     const onlyDefault = [baseCategories[0]];
     const withIdeas = [baseCategories[0], baseCategories[1]];
 
-    it('a starter pressed with the keyboard: its Category shown, "Add category" has the keyboard', async () => {
-      const { user, rerender, props } = renderManager({ categories: onlyDefault });
+    // Read at each commit too (My-Prompt-Manager-brkf): a passive effect gave "Add category" the keyboard, which
+    // Chrome can run after a frame, as the commit comes from the write that settles, not from a press
+    it('a starter pressed with the keyboard: "Add category" has the keyboard in the commit that shows its Category', async () => {
+      const keyboard = keyboardAtCommits();
+      const { user, rerender, props } = renderManager({ categories: onlyDefault }, keyboard.wrap);
       act(() => { screen.getByRole('button', { name: 'Create category Work' }).focus(); });
       await user.keyboard('{Enter}');
       expect(props.onCreateCategory).toHaveBeenCalledWith({ name: 'Work', color: '#2563EB' }, expect.anything());
 
-      rerender(<CategoryManager {...props} categories={[...onlyDefault, { id: 'work', name: 'Work', color: '#2563EB' }]} />);
+      keyboard.start();
+      rerender(keyboard.wrap(<CategoryManager {...props} categories={[...onlyDefault, { id: 'work', name: 'Work', color: '#2563EB' }]} />));
 
-      await waitFor(() => { expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus(); });
+      expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
     });
 
     it('"Create a category", then Create in its sheet, the Category shown before the sheet closes: the sheet closed, "Add category" has the keyboard', async () => {
       let created: (category: Category) => void = () => undefined;
       const onCreateCategory = vi.fn(() => new Promise<Category>((resolve) => { created = resolve; }));
-      const { user, rerender, props } = renderManager({ categories: onlyDefault, onCreateCategory });
+      const keyboard = keyboardAtCommits();
+      const { user, rerender, props } = renderManager({ categories: onlyDefault, onCreateCategory }, keyboard.wrap);
       await user.click(screen.getByRole('button', { name: 'Create a category' }));
       const sheet = screen.getByRole('dialog', { name: 'New category' });
       await user.type(within(sheet).getByRole('textbox', { name: 'Category name' }), 'Ideas');
       await user.click(within(sheet).getByRole('button', { name: 'Create' }));
 
       // Stored: the parent shows it while the sheet waits for the creation to resolve, the keyboard in the sheet
-      rerender(<CategoryManager {...props} categories={withIdeas} />);
+      keyboard.start();
+      rerender(keyboard.wrap(<CategoryManager {...props} categories={withIdeas} />));
       expect(sheet).toContainElement(document.activeElement as HTMLElement);
       // The exit runs on the test's clock, as in the vreh tests below: on the machine's, a worker held 280 ms
       // would let the sheet leave before the check that it is still there. setTimeout alone is faked, as the
@@ -724,6 +814,10 @@ describe('CategoryManager', () => {
         // Create, inert, which Chrome would leave for the document at its next frame (read through the sheet's id)
         expect(sheet).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+        // Taken in the commit that closes the sheet: none ends with the keyboard on its Create, inert
+        // (My-Prompt-Manager-brkf)
+        expect(keyboard.commits()).toBeGreaterThan(1);
+        expect([...keyboard.onDocument(), ...keyboard.onInert()]).toEqual([]);
         act(() => { vi.advanceTimersByTime(MOTION.categorySheetOut); });
         expect(sheet).not.toBeInTheDocument();
       } finally {
@@ -731,6 +825,24 @@ describe('CategoryManager', () => {
       }
 
       expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
+    });
+
+    // The Category of a starter arrives behind the sheet "Create a category" opened meanwhile
+    it('the keyboard moved out of the sheet before it closes, the first Category shown behind it: it stays there', async () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      onTestFinished(() => { elsewhere.remove(); });
+      const { user, rerender, props } = renderManager({ categories: onlyDefault });
+      await user.click(screen.getByRole('button', { name: 'Create a category' }));
+      const sheet = screen.getByRole('dialog', { name: 'New category' });
+      rerender(<CategoryManager {...props} categories={withIdeas} />);
+      expect(sheet).toContainElement(document.activeElement as HTMLElement);
+
+      act(() => { elsewhere.focus(); });
+      fireEvent.click(screen.getByTestId('category-sheet-backdrop'));
+
+      expect(sheet).toHaveClass('animate-category-sheet-out');
+      expect(elsewhere).toHaveFocus();
     });
 
     it('the keyboard on a control outside the empty Categories as Categories are read (the Categories tab, after a Backup restored from Settings): it stays there', () => {

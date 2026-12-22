@@ -1,11 +1,13 @@
-@import 'tailwindcss';
+/* Tailwind writes a rule for every class name it finds in the files it scans: it scans src/ alone, its
+   Markdown aside. A class named in docs/, a README, the CHANGELOG, tests/ or scripts/ shipped in the
+   extension (My-Prompt-Manager-7uyq), and the agent prompts of .claude/ emitted invalid CSS. A class
+   built from parts in src/ gets no rule: write its name whole */
+@import 'tailwindcss' source('../src');
 @import './theme/tokens.css';
 
 @config '../tailwind.config.js';
 
-/* Agent prompts in .claude/ (e.g. `[file:line]`) are not markup: scanning them
-   emits invalid CSS and an esbuild warning on every build */
-@source not '../.claude';
+@source not '../src/**/*.md';
 
 /* Applied by useTheme for one style recalc while the theme class changes,
    so colors switch instantly instead of animating (no light flash in dark mode) */

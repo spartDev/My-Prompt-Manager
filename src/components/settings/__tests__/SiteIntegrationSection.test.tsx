@@ -706,7 +706,10 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
   });
 });
 
-/** Settings as SettingsView holds them: a site added shows in the list once saved, a switch turned as saved */
+/**
+ * Settings as SettingsView holds them: a site added shows in the list once saved, last, in place of a site
+ * of the same hostname, as `siteSettings` writes it; a switch turned as saved
+ */
 const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
   const [sites, setSites] = useState<CustomSite[]>(initial);
   return (
@@ -715,7 +718,7 @@ const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
       customSites={sites}
       onAddCustomSite={async (site) => {
         await Promise.resolve();
-        setSites((previous) => [...previous, { ...site, dateAdded: 1_760_000_000_000 }]);
+        setSites((previous) => [...previous.filter((shown) => shown.hostname !== site.hostname), { ...site, dateAdded: 1_760_000_000_000 }]);
       }}
       onCustomSiteToggle={(hostname, enabled) => {
         setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
@@ -800,6 +803,31 @@ describe('SiteIntegrationSection - the keyboard once a custom site is added', ()
 
     await user.keyboard('{Enter}');
     await waitFor(() => { expect(screen.getByRole('switch', { name: 'Chat' })).toHaveAttribute('aria-checked', 'false'); });
+  });
+
+  // A button presses on Space's keyup when a keydown of it, a repeat too, found it and was not prevented:
+  // a Space pressed on the busy "Adding Site..." and held as the form goes would arm the switch of the
+  // site added with its repeats, and the key let go would save the site off, as on a custom site's row
+  // while its removal saves (My-Prompt-Manager-vx3b)
+  it('Space pressed on the busy Adding Site... and still held as the form goes: its repeats arm nothing on the switch of the site added, which stays on', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites />);
+    const { addSite } = await addASiteWithEnter('chat.example.com', 'Chat');
+    await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+    act(() => { addSite.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); });
+
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    const added = await screen.findByRole('switch', { name: 'Chat' });
+    await waitFor(() => { expect(added).toHaveFocus(); });
+    // The key's auto-repeat, on the switch now, then the key let go. happy-dom arms no button with a
+    // dispatched keydown, so the unit proof is defaultPrevented; the e2e test lets the key go in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { added.dispatchEvent(repeat); });
+    act(() => { added.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true })); });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(added).toHaveAttribute('aria-checked', 'true');
+    expect(added).toHaveFocus();
   });
 
   it('a keyboard the user moved out of the form stays where it is', async () => {
@@ -919,6 +947,130 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
     await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' })); });
     expect(chrome.permissions.request).toHaveBeenCalledTimes(2);
     await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+  });
+});
+
+// My-Prompt-Manager-sd84: an import that worked closed the import drawer and its preview, and the keyboard
+// the preview had fell to the document: Preview Configuration, which opened the preview and would take it
+// back, went with the drawer. It goes to the switch of the site imported, as Add Site's form gives it to
+// the switch of the site added (My-Prompt-Manager-hwzy)
+describe('SiteIntegrationSection - the keyboard once a configuration is imported', () => {
+  const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+  // The site a code of wiki.example.com replaces: another name, and off
+  const oldWiki: CustomSite = { ...wiki, displayName: 'Old wiki', enabled: false, dateAdded: 1 };
+  const bravo: CustomSite = { hostname: 'bravo.example.com', displayName: 'Bravo', enabled: true, dateAdded: 2 };
+
+  beforeEach(() => {
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  for (const [confirm, initial] of [['Import Configuration', [bravo]], ['Replace & Import', [oldWiki, bravo]]] as const) {
+    it(`${confirm} pressed with Enter: the drawer and the preview close once the site is saved, and the switch of the site imported takes the keyboard in the commit that closes them, never the document`, async () => {
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<SettingsWithItsSites initial={[...initial]} />));
+      const { user, preview } = await previewTheCodeOf(wiki);
+      const button = within(preview).getByRole('button', { name: confirm });
+      act(() => { button.focus(); });
+      keyboard.start();
+
+      await user.keyboard('{Enter}');
+
+      await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+      expect(screen.queryByLabelText('Encoded configuration string')).not.toBeInTheDocument();
+      const imported = screen.getByRole('switch', { name: 'Wiki' });
+      expect(imported).toHaveAttribute('aria-checked', 'true');
+      expect(imported).toHaveFocus();
+      expect(screen.queryByRole('switch', { name: 'Old wiki' })).not.toBeInTheDocument();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+  }
+
+  // A press on the backdrop while the import runs closes nothing, and leaves the keyboard on no element
+  it('the keyboard on no element as the import ends, after a press on the backdrop while it ran: the switch of the site imported takes it', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    act(() => { within(preview).getByRole('button', { name: 'Import Configuration' }).focus(); });
+    await user.keyboard('{Enter}');
+    await within(preview).findByRole('button', { name: 'Importing...' });
+    const backdrop = preview.querySelector('[aria-hidden="true"]');
+    expect(backdrop).not.toBeNull();
+    if (backdrop) {
+      await user.click(backdrop);
+    }
+    expect(preview).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+    expect(screen.getByRole('switch', { name: 'Wiki' })).toHaveFocus();
+  });
+
+  it('the site imported is the one of the current tab: Add a custom site turns off, and the switch of the site imported takes the keyboard', async () => {
+    (chrome.tabs.query as unknown as Mock).mockImplementation(async (query: chrome.tabs.QueryInfo) =>
+      (query.active ? [{ id: 1, url: 'https://wiki.example.com/home', title: 'Wiki' }] : []));
+    render(<SettingsWithItsSites />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    const { user, preview } = await previewTheCodeOf(wiki);
+    act(() => { within(preview).getByRole('button', { name: 'Import Configuration' }).focus(); });
+
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => { expect(getAddButton()).toBeDisabled(); });
+    expect(preview).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Wiki' })).toHaveFocus();
+  });
+
+  // An Enter held on the import would press the switch with its repeats once it has the keyboard, and
+  // save the site off, as on Add Site (pull request #815, review)
+  it('Enter held on Import Configuration: its repeats that reach the switch of the site imported press nothing, the site stays on and the switch keeps the keyboard; a fresh Enter goes through', async () => {
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    act(() => { within(preview).getByRole('button', { name: 'Import Configuration' }).focus(); });
+
+    await user.keyboard('{Enter>}');
+    const imported = await screen.findByRole('switch', { name: 'Wiki' });
+    await waitFor(() => { expect(imported).toHaveFocus(); });
+
+    // The key's auto-repeat, on the switch now, then the key let go. happy-dom makes no click of a
+    // dispatched keydown, so the unit proof is defaultPrevented; the e2e test presses it in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { imported.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+
+    expect(imported).toHaveAttribute('aria-checked', 'true');
+    expect(imported).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(screen.getByRole('switch', { name: 'Wiki' })).toHaveAttribute('aria-checked', 'false'); });
+  });
+
+  // A button presses on Space's keyup when a keydown of it, a repeat too, found it and was not prevented:
+  // a Space pressed on the busy "Importing..." and held as the preview goes would arm the switch, and the
+  // key let go would save the site off, as on a custom site's row while its removal saves (2pfa)
+  it('Space pressed on the busy Importing... and still held as the preview goes: its repeats arm nothing on the switch of the site imported', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    act(() => { button.focus(); });
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(button).toHaveAccessibleName('Importing...'); });
+    act(() => { button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); });
+
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    const imported = await screen.findByRole('switch', { name: 'Wiki' });
+    await waitFor(() => { expect(imported).toHaveFocus(); });
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { imported.dispatchEvent(repeat); });
+    act(() => { imported.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true })); });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(imported).toHaveAttribute('aria-checked', 'true');
   });
 });
 

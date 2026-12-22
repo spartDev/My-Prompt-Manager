@@ -75,7 +75,12 @@ export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, c
           >
             <span className="mpm-row-title">{prompt.title}</span>
             <span className="mpm-row-meta">
-              <span className="mpm-dot" style={color === undefined ? undefined : { background: color }} aria-hidden="true" />
+              <span
+                className="mpm-dot"
+                data-category-color={color !== undefined}
+                style={color === undefined ? undefined : { background: color }}
+                aria-hidden="true"
+              />
               <span className="mpm-row-category">{prompt.category}</span>
               {variables > 0 && <span className="mpm-row-variables">{variablesLabel(variables)}</span>}
             </span>

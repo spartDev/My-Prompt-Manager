@@ -9,6 +9,7 @@ import {
   type DeletedCategory,
   type ErrorType,
   type Prompt,
+  type PromptIdAsRead,
   type Settings,
   type StorageData
 } from '../types';
@@ -75,11 +76,13 @@ class StorageError extends Error implements AppError {
 const refusal = (message: string): StorageError => new StorageError({ type: 'VALIDATION_ERROR', message });
 
 /**
- * A deletion refused because the id it was given named two Prompts or more until its own read gave each later
- * one an id of its own (deletePrompt, My-Prompt-Manager-ejjq): the list that gave the id was read before, while
- * storage was too full for the new ids, and which of those Prompts was meant cannot be told. Nothing is
- * deleted; the caller reads the Prompts again, each now with an id of its own, and the user chooses again.
- * Typed, so App tells it from a failure: the Prompt was not deleted, and the Library is read again.
+ * A deletion or an edit refused because the id it was given named two Prompts or more in the read it came from,
+ * made while storage was too full for the new ids, and names one only now, each later one given an id of its
+ * own since: by the writer's own read (deletePrompt, My-Prompt-Manager-ejjq), or by an earlier one, of an
+ * earlier write of the same window or of another window (splitSinceRead, My-Prompt-Manager-2jk9). The id names
+ * the first of them, and which one was meant cannot be told. Nothing is written; the caller reads the Prompts
+ * again, each now with an id of its own, and the user chooses again. Typed, so App tells it from a failure: the
+ * Prompt was not deleted or not saved, and the Library is read again.
  */
 export class PromptChangedError extends StorageError {
   constructor(id: string) {
@@ -87,6 +90,16 @@ export class PromptChangedError extends StorageError {
     this.name = 'PromptChangedError';
   }
 }
+
+/**
+ * The id was shared in the read it came from (`asRead`) and names one Prompt only among `prompts`, as a writer
+ * reads them under the PROMPTS lock: the later Prompts that bore it were given ids of their own since, and the id
+ * names the first, which may not be the one chosen (PromptChangedError, My-Prompt-Manager-2jk9). An id still
+ * shared in storage, its new ids refused again, is not: the writer finds the Prompts under it as it did before
+ * the repair. An id under no Prompt is not either: the writer says it is not found.
+ */
+const splitSinceRead = (prompts: readonly StoredPrompt[], id: string, asRead: PromptIdAsRead | undefined): boolean =>
+  asRead?.sharedWhenRead === true && prompts.filter(prompt => prompt.id === id).length === 1;
 
 /** The `chrome.storage.local` keys of the Library and the settings; the Library's Prompts are under PROMPTS */
 export const STORAGE_KEYS = {
@@ -221,11 +234,22 @@ const categoriesSharingAnId = (entries: readonly unknown[]): PlacedCategory[] =>
 /**
  * The entries with a new id given to each Category that carries the id of a Category before it
  * (categoriesSharingAnId), every other field of it and every other entry as it is, in its place: the first
- * keeps the id. The one rule of the read (readCategoriesWithDefault, My-Prompt-Manager-szi4) and of a
- * restore (categoriesToRestore, My-Prompt-Manager-86zn), so the two agree on which Category keeps an id.
+ * keeps the id. The one rule of the read (mendedCategories, My-Prompt-Manager-szi4) and of a restore
+ * (categoriesToRestore, My-Prompt-Manager-86zn), so the two agree on which Category keeps an id. The new id is
+ * `makeId`'s, asked again, the attempt counted from 1, while a Category of the entries bears the one it gives.
  */
-const withOwnIds = <T>(entries: readonly T[]): (T | Category)[] => {
-  const renewed = new Map(categoriesSharingAnId(entries).map(({ index, category }) => [index, { ...category, id: uuidv4() }]));
+const withOwnIds = <T>(entries: readonly T[], makeId: (category: Category, attempt: number) => string): (T | Category)[] => {
+  const taken = new Set<unknown>(entries.flatMap(entry => (isCategory(entry) ? [entry.id] : [])));
+  const renewed = new Map(categoriesSharingAnId(entries).map(({ index, category }) => {
+    let attempt = 1;
+    let id = makeId(category, attempt);
+    while (taken.has(id)) {
+      attempt += 1;
+      id = makeId(category, attempt);
+    }
+    taken.add(id);
+    return [index, { ...category, id }];
+  }));
   return entries.map((entry, index) => renewed.get(index) ?? entry);
 };
 
@@ -272,6 +296,18 @@ const withoutRepeatedNames = <T>(entries: readonly T[]): readonly T[] => {
 };
 
 /**
+ * The stored entries as the read of the Categories mends them, but for the default Category it adds: each
+ * Category that bears the very name of one before it merged into it (withoutRepeatedNames), then an id of its
+ * own given to each that still carries the id of one before it (withOwnIds). That id is made from the id they
+ * share and the Category's name (a UUID of version 5), which no other Category left bears, so the same entries
+ * always give the same ids: the list getCategories returns when storage refuses to write this one shows each
+ * Category under the id the write leaves it, whichever surface writes it, and whenever
+ * (My-Prompt-Manager-c5p0). Not from its rank, which an entry gone from before it would change.
+ */
+const mendedCategories = <T>(entries: readonly T[]): (T | Category)[] =>
+  withOwnIds(withoutRepeatedNames(entries), ({ id, name }, attempt) => uuidv5(JSON.stringify([id, name, attempt]), SHARED_ID_NAMESPACE));
+
+/**
  * A Backup's Categories as its restore takes them, in their order, before importCategory takes each one
  * (SettingsView, handleImportData). First, each Category that bears the very name of one before it, names
  * compared as Chrome stores them (asStored), is dropped, as the read merges it into that one
@@ -305,10 +341,13 @@ export const categoriesToRestore = (backup: readonly Category[]): Category[] => 
     }
     const id = asStored(category.id);
     return id === category.id ? category : { ...category, id };
-  }));
+  }), () => uuidv4());
 };
 
-/** The namespace of the ids a restore makes for the later Prompts of a Backup stored under one id (promptIdsToRestore) */
+/**
+ * The namespace of the ids made from a shared one: a restore's for the later Prompts of a Backup stored under
+ * one id (promptIdsToRestore), and the read's for the later Categories (mendedCategories)
+ */
 const SHARED_ID_NAMESPACE = '6f1c2d9e-3b4a-4e57-9c8d-2a7f5e1b0c43';
 
 /**
@@ -379,52 +418,114 @@ const categoryStoredAs = (entries: readonly unknown[], name: string, except?: nu
 type Move = DeletedCategory['movedPrompts'][number];
 
 /**
+ * Whether a Prompt found where a move left it goes back with that move: its last edit is the time of the move
+ * (the deletion stamped it), a later one (edited since), or one between the last edit the deletion found on it
+ * and the move (edited since on a clock set back, Copilot 4953890748 on PR #871). One last edited at or before
+ * that one may be an older copy restored since under its id, from a Backup, which the restore put where the
+ * Backup had it: taken for one edited on a clock set back, it went into the deleted Category over the Backup's
+ * (Copilot 4954796127 on PR #879). It stays, as one edited on a clock set back that far does.
+ */
+const goesBack = (updatedAt: number, move: Move): boolean => updatedAt >= move.movedAt || updatedAt > move.updatedAt;
+
+/**
+ * The Prompt each move of one id goes to, by its place in `prompts`, from `places`, those of the Prompts under the
+ * id in the stored order, wherever they are now, and `moved`, when a Prompt the deletion did not move bore the id
+ * too, whether it moved each Prompt that bore it at the deletion, in the stored order (matchMoves).
+ */
+const pairMoves = (
+  ofId: readonly Move[],
+  places: readonly number[],
+  prompts: readonly { updatedAt: number }[],
+  moved: ReadonlyArray<boolean> | undefined
+): [number, Move][] => {
+  if (moved !== undefined) {
+    if (places.length === moved.length) {
+      return moved.flatMap((was, rank) => (was ? [rank] : [])).map((rank, move): [number, Move] => [places[rank], ofId[move]]);
+    }
+    return moved[0] && places.length > 0 ? [[places[0], ofId[0]]] : [];
+  }
+  if (places.length === ofId.length) {
+    return places.map((at, rank): [number, Move] => [at, ofId[rank]]);
+  }
+  // One deletion stamps every Prompt it moves with the same time
+  const movedAt = ofId[0].movedAt;
+  const stamped = places.filter(at => prompts[at].updatedAt === movedAt);
+  const edited = places.filter(at => prompts[at].updatedAt > movedAt).slice(0, Math.max(0, ofId.length - stamped.length));
+  const earlier = places.filter(at => prompts[at].updatedAt < movedAt).slice(0, Math.max(0, ofId.length - stamped.length - edited.length));
+  // As many as the moves: in the stored order; else the stamped ones first, then the edited, then the earlier
+  const taking = [...stamped, ...edited, ...earlier];
+  const chosen = taking.length === ofId.length ? taking.sort((a, b) => a - b) : taking.slice(0, ofId.length);
+  return chosen.map((at, rank): [number, Move] => [at, ofId[rank]]);
+};
+
+/**
  * Which Prompt each move of a Category deletion goes back to, by the Prompt's place in `prompts` (the Prompts at
  * the Undo, each with the id it had before the Undo's read gave it a new one, its last edit, and whether it is in
- * the default Category), for restoreCategory. Two Prompts can share an id (My-Prompt-Manager-3dh7), one the
- * deletion moved and one it did not, such as a twin that was in the default Category already, or both moved, and
- * since edited. For each id, the moves go to Prompts of the default Category under it, never to one last edited
- * before the move, which was not moved and stays where it is (My-Prompt-Manager-ejjq): where the first in the
- * stored order took the move, the moved one was left behind. Each Prompt the deletion stamped (its last edit the
- * time of the move) takes one, and each move left one edited since the move (a later last edit), the first in the
- * stored order. When they number as many as the moves, they take the moves in the stored order, each the last
- * edit the deletion found on the Prompt in its place, so twins that keep their order each get back their own,
- * an edited one keeping its edit: matched by its stamp first, the stamped twin took the edited one's move, and
- * with it the other's last edit (review round 2 of My-Prompt-Manager-ejjq). Otherwise (a moved one deleted since,
- * or more stamped Prompts than moves), the stamped ones take the moves first, then the edited ones, in the stored
- * order.
+ * the default Category), for restoreCategory: Prompts of the default Category only, each once. Two Prompts can
+ * share an id (My-Prompt-Manager-3dh7): both moved, or one moved and one the deletion left where it was, in another
+ * Category or in the default Category already. `sharedWithUnmoved` holds, for each id of the second kind, whether
+ * the deletion moved each Prompt that bore it, in the stored order (DeletedCategory).
+ *
+ * The moves of an id meet the Prompts under it in the stored order, wherever they are now. While those number as
+ * at the deletion, each is the one the deletion found in its place: no route reorders the Prompts, and a Prompt
+ * leaves an id only with the others under it, deleted by that id, or the later ones only, given ids of their own
+ * by a read (My-Prompt-Manager-3dh7). Each move then goes to the Prompt in the place of the one it moved, so twins
+ * that keep their order each get back their own last edit, an edited one keeping its edit (review round 2 of
+ * My-Prompt-Manager-ejjq), and none goes to one the deletion left where it was: found by its last edit, such a
+ * twin took the move when that was the time of the move, written in the very millisecond, and the moved one's was
+ * not, or came first (Codex 4954731404 and Copilot 4954796167 on PR #879). When they do not number as at the
+ * deletion, under an id a Prompt it did not move bore too, only the first can still be one it moved, if it was, a
+ * read keeping the id on the first: alone under it, the one left in place, edited since or moved to the default
+ * Category by another deletion, took the move and went into a Category it was never in (My-Prompt-Manager-a5tq).
+ * Under an id only Prompts it moved bore (the later ones given ids of their own by a read, a Prompt added under
+ * the id since by a hand edit or a restore), the Prompts the deletion stamped take the moves first, then those
+ * edited since, then those last edited before the move, each in the stored order, and they take the moves in the
+ * stored order when they number as the moves.
+ *
+ * A Prompt goes back only from the default Category, and only when its last edit can follow the move (goesBack):
+ * one moved elsewhere since, from another window, keeps its move, which goes to no other (review round 3 of
+ * My-Prompt-Manager-ejjq, My-Prompt-Manager-37g7).
+ *
+ * One pass over `prompts` finds the Prompts under each id moved, and each id's moves meet only those: a pass over
+ * the Library for each id made the Undo of a Category of 10,000 Prompts take over a second, synchronously in the
+ * popup, both storage locks held (Codex 4953753629 and Copilot 4953890695 on PR #871). Exported for its tests,
+ * which time it.
  */
-const matchMoves = (
+export const matchMoves = (
   moves: readonly Move[],
-  prompts: readonly { id: string; updatedAt: number; inDefault: boolean }[]
+  prompts: readonly { id: string; updatedAt: number; inDefault: boolean }[],
+  sharedWithUnmoved: DeletedCategory['sharedWithUnmoved']
 ): Map<number, Move> => {
   const movesOf = new Map<string, Move[]>();
   for (const move of moves) {
-    movesOf.set(move.id, [...(movesOf.get(move.id) ?? []), move]);
+    const ofId = movesOf.get(move.id);
+    if (ofId === undefined) {
+      movesOf.set(move.id, [move]);
+    } else {
+      ofId.push(move);
+    }
   }
+  // The places of the Prompts under each id moved, in the stored order
+  const placesOf = new Map<string, number[]>();
+  prompts.forEach(({ id }, at) => {
+    if (!movesOf.has(id)) {
+      return;
+    }
+    const places = placesOf.get(id);
+    if (places === undefined) {
+      placesOf.set(id, [at]);
+    } else {
+      places.push(at);
+    }
+  });
+  const movedOf = new Map(sharedWithUnmoved.map(({ id, moved }) => [id, moved]));
   const matched = new Map<number, Move>();
   for (const [id, ofId] of movesOf) {
-    // One deletion stamps every Prompt it moves with the same time
-    const movedAt = ofId[0].movedAt;
-    const candidates = prompts.flatMap((prompt, at) => (prompt.inDefault && prompt.id === id && prompt.updatedAt >= movedAt ? [at] : []));
-    const stamped = candidates.filter(at => prompts[at].updatedAt === movedAt);
-    const edited = new Set(candidates.filter(at => prompts[at].updatedAt > movedAt).slice(0, Math.max(0, ofId.length - stamped.length)));
-    const chosen = candidates.filter(at => prompts[at].updatedAt === movedAt || edited.has(at));
-    if (chosen.length === ofId.length) {
-      chosen.forEach((at, rank) => matched.set(at, ofId[rank]));
-      continue;
-    }
-    const left = [...ofId];
-    const take = (fits: (updatedAt: number, move: Move) => boolean): void => {
-      for (const at of chosen) {
-        const index = matched.has(at) ? -1 : left.findIndex(move => fits(prompts[at].updatedAt, move));
-        if (index !== -1) {
-          matched.set(at, left.splice(index, 1)[0]);
-        }
+    for (const [at, move] of pairMoves(ofId, placesOf.get(id) ?? [], prompts, movedOf.get(id))) {
+      if (prompts[at].inDefault && goesBack(prompts[at].updatedAt, move)) {
+        matched.set(at, move);
       }
-    };
-    take((updatedAt, move) => updatedAt === move.movedAt);
-    take((updatedAt, move) => updatedAt > move.movedAt);
+    }
   }
   return matched;
 };
@@ -438,6 +539,7 @@ const mintDeleted = (fields: {
   category: Category;
   index: number;
   movedPrompts: DeletedCategory['movedPrompts'];
+  sharedWithUnmoved: DeletedCategory['sharedWithUnmoved'];
   namesakes: DeletedCategory['namesakes'];
   renewedIds: DeletedCategory['renewedIds'];
 }): DeletedCategory => fields as unknown as DeletedCategory;
@@ -667,10 +769,20 @@ export class StorageManager {
     }
   }
 
-  updatePrompt(id: string, updates: PromptTextPatch): Promise<Prompt> {
+  /**
+   * Edits the Prompt with this id. Refused, nothing written, when the id was shared in the read the caller took
+   * it from (`asRead`) and names one Prompt only once this call has read the Prompts (PromptChangedError,
+   * My-Prompt-Manager-2jk9): the later ones were given ids of their own since, by this read or an earlier one,
+   * and the id names the first, whose title and text the edit of another card wrote over. Without `asRead`, or
+   * while storage still refuses the new ids, the id names them all, and the first is edited, as before the repair.
+   */
+  updatePrompt(id: string, updates: PromptTextPatch, asRead?: PromptIdAsRead): Promise<Prompt> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const { prompts: existingPrompts, readBack } = await this.readPromptsToWrite();
+        if (splitSinceRead(existingPrompts, id, asRead)) {
+          throw new PromptChangedError(id);
+        }
         const promptIndex = existingPrompts.findIndex(p => p.id === id);
 
         if (promptIndex === -1) {
@@ -711,17 +823,20 @@ export class StorageManager {
    * this call's own read gave each later one an id of its own (PromptChangedError, My-Prompt-Manager-ejjq):
    * the list that gave the id was read while storage refused the new ids, and either Prompt could be the one
    * meant. Before, the first was deleted, even when the user had chosen the other, which was then hidden
-   * until the next read (CodeRabbit 4948034938). The caller reads again and the user chooses again. While
-   * storage still refuses the new ids, the id names them all, and all are deleted, as before the repair.
+   * until the next read (CodeRabbit 4948034938). Refused too when the id was shared in the read the caller took
+   * it from (`asRead`) and an earlier read gave the later ones their ids, of an earlier write of the same window
+   * or of another window (My-Prompt-Manager-2jk9): the id names the first alone, which was deleted, with no
+   * Undo. The caller reads again and the user chooses again. While storage still refuses the new ids, the id
+   * names them all, and all are deleted, as before the repair.
    */
-  deletePrompt(id: string): Promise<void> {
+  deletePrompt(id: string, asRead?: PromptIdAsRead): Promise<void> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const read = await this.readPromptsRepairing();
-        if (read.split.has(id)) {
+        const existingPrompts = readPrompts(read.entries);
+        if (read.split.has(id) || splitSinceRead(existingPrompts, id, asRead)) {
           throw new PromptChangedError(id);
         }
-        const existingPrompts = readPrompts(read.entries);
         const filteredPrompts = existingPrompts.filter(p => p.id !== id);
         
         if (filteredPrompts.length === existingPrompts.length) {
@@ -1043,11 +1158,13 @@ export class StorageManager {
    * one before it (categoriesSharingAnId), or bears the very name of one before it
    * (categoriesNamedAsOneBefore), the list is written as readCategoriesWithDefault()
    * mends it, under the CATEGORIES lock, after reading the list again inside it, so the write cannot
-   * put back a list read before another context's Category write. When Chrome refuses that write at
-   * QUOTA_BYTES, the read returns the Categories as stored, without the default Category, or with two of one
-   * name, which render as they are, and does not fail; but two Categories that share an id, which a screen
-   * keys by id, make it refused, as before the repair. A writer, which reads through
-   * readCategoriesWithDefault(), is refused, as the list it would write follows a repair that is not stored.
+   * put back a list read before another context's Category write. When Chrome refuses that write, as at
+   * QUOTA_BYTES, the read does not fail: it returns the Categories as that write would leave them
+   * (mendedCategories), but without the default Category when it is not stored. So each has the id the repair
+   * leaves it once it is stored, by this surface or another, and a write to it then changes that Category, never
+   * another (My-Prompt-Manager-c5p0). A Category merged away hides no Prompt: its Prompts name the one that
+   * stays. Until then a writer, which reads through readCategoriesWithDefault(), is refused, as the list it
+   * would write follows a repair that is not stored.
    * Never call it while holding CATEGORIES (the locks are not reentrant): a locked writer reads through
    * readCategoriesWithDefault().
    */
@@ -1066,19 +1183,13 @@ export class StorageManager {
         try {
           return readCategories(await this.readCategoriesWithDefault());
         } catch (error) {
-          // Chrome can refuse the repair at QUOTA_BYTES (the default Category and a new id add bytes). Without
-          // the default Category, or with two of one name, the Categories render as stored: the read returns
-          // them. Two that share an id do not (a screen keys them by id), so the read is refused, as before
-          // the repair (review round 2 of My-Prompt-Manager-3dh7)
-          const categories = readCategories(stored);
-          if (categoriesSharingAnId(categories).length > 0) {
-            throw error;
-          }
-          Logger.warn('Categories read as stored: storage refused their repair', {
+          // Chrome can refuse the repair at QUOTA_BYTES (the default Category and a new id add bytes). The read
+          // returns what it would have stored, but for the default Category
+          Logger.warn('Categories read without storing their repair: storage refused it', {
             component: 'StorageManager',
             reason: toError(error).message
           });
-          return categories;
+          return mendedCategories(readCategories(stored));
         }
       });
     } catch (error) {
@@ -1092,7 +1203,8 @@ export class StorageManager {
    * (withoutRepeatedNames, My-Prompt-Manager-3dh7: the first keeps its id, its color and its place, the
    * later one goes, and no Prompt changes, as each names the first already), and a new id to each
    * Category that carries the id of one before it, which only a hand edit leaves (withOwnIds,
-   * My-Prompt-Manager-szi4), as a restore gives a Backup's Categories one (categoriesToRestore).
+   * My-Prompt-Manager-szi4), as a restore gives a Backup's Categories one (categoriesToRestore), both by
+   * mendedCategories, which getCategories returns when this write is refused.
    * All of it in one write. Caller holds CATEGORIES. They are returned and written as they are, in
    * their order, with the default Category before them: an entry that is not a Category is kept, as
    * the upgrade pass, addPacks and importPrompts keep one; a stored value that is not a list holds
@@ -1108,12 +1220,10 @@ export class StorageManager {
     const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
     const entries: unknown[] = Array.isArray(stored) ? stored : [];
     const hasDefault = entries.some(entry => isCategory(entry) && entry.name === DEFAULT_CATEGORY);
-    // Two Categories of the very same name are one: the first stays (My-Prompt-Manager-3dh7)
-    const merged = withoutRepeatedNames(entries);
-    if (hasDefault && merged === entries && categoriesSharingAnId(entries).length === 0) {
+    if (hasDefault && categoriesNamedAsOneBefore(entries).size === 0 && categoriesSharingAnId(entries).length === 0) {
       return entries;
     }
-    const mended = withOwnIds(merged);
+    const mended = mendedCategories(entries);
     const written = hasDefault ? mended : [{ id: uuidv4(), name: DEFAULT_CATEGORY } satisfies Category, ...mended];
     await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, written);
     return written;
@@ -1192,7 +1302,10 @@ export class StorageManager {
    * it moved by the id it moved it under (My-Prompt-Manager-ejjq). Before, the read that followed gave the
    * later of two Prompts moved under one id its own, and the Undo, which finds them by id, left it in the
    * default Category. When Chrome refuses that write too, the deletion frees fewer bytes than the new ids
-   * add: it is written without them, as before, and no read after it can write them either.
+   * add: it is written without them, as before, and no read after it can write them either. It records
+   * which ids of the Prompts it moved a Prompt it did not move bore too, as it wrote them, each with whether it
+   * moved each Prompt that bore it, in the stored order (sharedWithUnmoved): the Undo gives a move under such an
+   * id only to the Prompt in the place of one it moved (matchMoves, My-Prompt-Manager-37g7).
    */
   deleteCategory(id: string): Promise<DeletedCategory> {
     // Lock CATEGORIES first (always modified), then PROMPTS
@@ -1237,13 +1350,21 @@ export class StorageManager {
             const movedPrompts = library.flatMap((prompt, at) => (prompt.category === categoryToDelete.name
               ? [{ id: prompt.id, updatedAt: prompt.updatedAt, movedAt: updatedPrompts[at].updatedAt }]
               : []));
+            const movedIds = new Set(movedPrompts.map(({ id }) => id));
+            // For each id of one it moved that one it did not move bore too, whether it moved each that bore it
+            const movedOf = new Map(library.flatMap((prompt): [string, boolean[]][] =>
+              (prompt.category !== categoryToDelete.name && movedIds.has(prompt.id) ? [[prompt.id, []]] : [])));
+            for (const prompt of library) {
+              movedOf.get(prompt.id)?.push(prompt.category === categoryToDelete.name);
+            }
+            const sharedWithUnmoved = [...movedOf].map(([of, moved]) => ({ id: of, moved }));
             if (movedPrompts.length === 0 && renewedIds.length === 0) {
               await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, filteredCategories);
             } else {
               // Update both categories and prompts atomically with both locks held
               await this.writeCategoriesAndPrompts(filteredCategories, updatedPrompts);
             }
-            return mintDeleted({ category: categoryToDelete, index, movedPrompts, namesakes, renewedIds });
+            return mintDeleted({ category: categoryToDelete, index, movedPrompts, sharedWithUnmoved, namesakes, renewedIds });
           };
 
           if (read.unwritten !== undefined) {
@@ -1288,13 +1409,21 @@ export class StorageManager {
    * deleted one's own pair included, is refused. Only the Categories in the Library at the Undo count: a
    * namesake deleted since, from another window, does not.
    *
-   * The Prompts it moved are found by the id it moved them under, each Prompt once (matchMoves): the ones the
-   * deletion stamped and, for the moves left, ones edited since, never one last edited before the move, so two
-   * moved under one id both come back, and a twin that was in the default Category already stays there. The
-   * moves of an id go to those Prompts in the stored order, so twins that keep their order each get back the last
-   * edit the deletion found on them; when the moves and the Prompts do not number the same (a moved one deleted
-   * since), the stamped ones take theirs first. A Prompt to which the Undo's own read just gave an id of its own
-   * is found by the one it had (My-Prompt-Manager-ejjq). The new ids the
+   * The Prompts it moved are found by the id it moved them under, each Prompt once (matchMoves), wherever they
+   * are now, in the stored order. While the Prompts under an id number as at the deletion, each move goes to the
+   * Prompt in the place of the one it moved, so twins that keep their order each get back the last edit the
+   * deletion found on them, and a twin the deletion left where it was, in the default Category already or in
+   * another, never takes a move, whatever its last edit (Codex 4954731404 and Copilot 4954796167 on PR #879).
+   * When they do not, under an id a Prompt it did not move bore too, only the first can take one, if the deletion
+   * moved it (My-Prompt-Manager-a5tq); under any other id, the ones it stamped take theirs first, then the ones
+   * edited since, then those last edited before the move, such as one edited on a clock set back. Only those in
+   * the default Category go back, so a twin moved elsewhere since keeps its move from the other, and only those
+   * whose last edit can follow the move: the time of the move, a later one, or one after the last edit the
+   * deletion found on the Prompt, so an older copy restored since under its id, from a Backup, stays where the
+   * restore put it (Copilot 4954796127 on PR #879). A Prompt to which the Undo's own read just gave an id of its
+   * own is found by the one it had (My-Prompt-Manager-ejjq); one to which a read before the Undo gave it, from
+   * another window, when the deletion was written with the id it shared, is not: nothing stored ties its new id,
+   * a random one, to that id, so it stays in the default Category (My-Prompt-Manager-37g7). The new ids the
    * deletion wrote (renewedIds), and those the Undo's read just wrote, take bytes the Library did not hold
    * before the deletion: when Chrome refuses the Undo at QUOTA_BYTES, it is written again with each of those
    * Prompts under the id it shared, the Library then as it was before the deletion, which storage held. The
@@ -1332,7 +1461,7 @@ export class StorageManager {
           id: foundAs[at],
           updatedAt: prompt.updatedAt,
           inDefault: prompt.category === DEFAULT_CATEGORY
-        })));
+        })), deleted.sharedWithUnmoved);
         let returned = 0;
         const updatedPrompts = prompts.map((prompt, at) => {
           const move = moveOf.get(at);

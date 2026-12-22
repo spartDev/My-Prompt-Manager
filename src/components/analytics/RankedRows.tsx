@@ -1,6 +1,12 @@
 import type { FC } from 'react';
 
-import { CATEGORY_COLOR_FORCED_COLORS, CHART_BAR_FORCED_COLORS, CHART_TRACK_FORCED_COLORS } from '../../theme/forcedColors';
+import {
+  CHART_BAR_FORCED_COLORS,
+  CHART_TRACK_FORCED_COLORS,
+  categoryColorForcedColors,
+  FILL_EDGE_FORCED_COLORS,
+  TOP_RANK_FORCED_COLORS
+} from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 /** The columns of a ranked row: the rank round, the label over its bar, the count */
@@ -13,7 +19,7 @@ export interface RankRowContentProps {
   count: number;
   /** The count of the first row: the bar is sized against it */
   top: number;
-  /** A Category's own color, shown as a dot before the label */
+  /** The color a Category is drawn in (categoryColorOf), shown as a dot before the label */
   dotColor?: string;
   /** A second piece of text at the right of the label, from the sm width up */
   meta?: string;
@@ -22,12 +28,13 @@ export interface RankRowContentProps {
 /**
  * What a ranked row of Analytics shows (Atelier 1C): the rank in a round, the label over a bar that
  * fills from the left with a spring, the count at the right. The round, the bar and the count are
- * hidden from assistive technology: the row that holds them names itself.
+ * hidden from assistive technology: the row that holds them names itself. In forced colors every round
+ * keeps an edge, the first's twice as wide, as its fill tells it apart outside them.
  */
 export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, top, dotColor, meta }) => {
   const title = (
     <span className="min-w-0 flex items-center gap-1.5">
-      {dotColor && <span aria-hidden="true" className={`w-2 h-2 shrink-0 rounded-full ${CATEGORY_COLOR_FORCED_COLORS}`} style={{ backgroundColor: dotColor }} />}
+      {dotColor && <span aria-hidden="true" className={`w-2 h-2 shrink-0 rounded-full ${categoryColorForcedColors(dotColor)}`} style={{ backgroundColor: dotColor }} />}
       <span className="text-[13px] font-semibold text-primary truncate">{label}</span>
     </span>
   );
@@ -36,7 +43,8 @@ export const RankRowContent: FC<RankRowContentProps> = ({ index, label, count, t
     <>
       <span
         aria-hidden="true"
-        className={`w-7 h-7 grid place-items-center rounded-full text-xs font-extrabold text-accent ${index === 0 ? 'bg-accent-selected' : 'bg-subtle'}`}
+        data-testid="rank-round"
+        className={`w-7 h-7 grid place-items-center rounded-full text-xs font-extrabold text-accent ${index === 0 ? `bg-accent-selected ${TOP_RANK_FORCED_COLORS}` : `bg-subtle ${FILL_EDGE_FORCED_COLORS}`}`}
       >
         {index + 1}
       </span>

@@ -296,7 +296,11 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // the site added, in the commit that closes the form, as the new Category row of the Prompt editor
   // gives it to the chip of the Category it created (When the control with the keyboard leaves,
   // My-Prompt-Manager-hwzy). Not to 'Add a custom site': adding the current tab's site turns that row
-  // off. With no switch to take it, it goes to that row if it can; moved out of the form, it stays
+  // off. With no switch to take it, it goes to that row if it can; moved out of the form, it stays.
+  // A configuration imported closes the import drawer and its preview the same way, the keyboard on
+  // Import Configuration or Replace & Import, and Preview Configuration, which opened the preview and
+  // would take it back, goes with the drawer: the switch of the site imported takes it, a site replaced
+  // keeping its row (My-Prompt-Manager-sd84)
   const customSiteSwitches = useRef(new Map<string, HTMLButtonElement>());
   const switchRefOf = useCallback((hostname: string): RefCallback<HTMLButtonElement> => (element) => {
     if (element) {
@@ -332,16 +336,19 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       return;
     }
     landOn.current = null;
-    const active = document.activeElement;
-    if (active !== null && active !== document.body && active.isConnected) {
+    if (keyboardOnAnElement()) {
       return;
     }
     const landing = [customSiteSwitches.current.get(hostname), addRowRef.current]
       .find((control) => control?.isConnected && !control.disabled);
     if (landing) {
-      // An Enter held on Add Site through a quick save would press the landing with its repeats: the
-      // switch would save the site off (PR #815 review)
+      // A key held on Add Site or on the import presses nothing where the keyboard lands. An Enter held
+      // through a quick save would press the switch with its repeats, saving the site off (PR #815
+      // review); so would a Space pressed on the busy "Adding Site..." or "Importing..." and still held,
+      // whose repeats arm the switch for the key let go, as on a custom site's row while its removal
+      // saves (My-Prompt-Manager-vx3b)
       ignoreHeldEnter();
+      ignoreHeldSpace();
       landing.focus();
     }
   });
@@ -501,6 +508,9 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       }
 
       importDispatch({ type: 'CONFIRM_SUCCESS' });
+      // The preview, a modal, has the keyboard, or no element has it after a press on its backdrop: the
+      // switch of the site imported takes it as the preview goes (My-Prompt-Manager-sd84)
+      landOn.current = pendingImport.config.hostname;
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
       return undefined;

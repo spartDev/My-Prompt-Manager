@@ -1,7 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_CATEGORY_COLOR } from '../../constants/colors';
 import { MOTION } from '../../theme/motion';
 import { useCategorySheet } from '../useCategorySheet';
 
@@ -39,8 +38,21 @@ describe('useCategorySheet', () => {
     act(() => { result.current.openEdit(work); });
     expect(result.current).toMatchObject({ mode: 'edit', category: work, name: 'Work', color: '#DB2777' });
 
-    act(() => { result.current.openEdit({ id: 'plain', name: 'Plain' }); });
-    expect(result.current.color).toBe(DEFAULT_CATEGORY_COLOR);
+  });
+
+  // My-Prompt-Manager-pvb5: no color until a swatch is picked, so no preset is chosen and Save writes none
+  it.each([
+    ['stored without a color', { id: 'plain', name: 'Plain' }],
+    ['stored with an empty color', { id: 'plain', name: 'Plain', color: '' }]
+  ])('opens on a Category %s with no color, until one is picked', (_case, plain) => {
+    const { result } = renderHook(() => useCategorySheet());
+
+    act(() => { result.current.openEdit(plain); });
+    expect(result.current).toMatchObject({ mode: 'edit', category: plain, name: 'Plain' });
+    expect(result.current.color).toBeUndefined();
+
+    act(() => { result.current.setColor('#2563EB'); });
+    expect(result.current.color).toBe('#2563EB');
   });
 
   it('keeps the draft name and color', () => {

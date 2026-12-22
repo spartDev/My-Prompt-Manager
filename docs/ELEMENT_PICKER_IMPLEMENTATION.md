@@ -33,7 +33,7 @@ Chrome closes the action popup when it loses focus, so the popup cannot stay ope
 
 ### Settings (`src/hooks/usePickerWindow.ts`)
 
-Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint.
+Reads the picker mode and the original tab from the URL parameters, starts the pick as above, and listens for `ELEMENT_PICKER_RESULT` to fill in the form's selector and fingerprint, with the hostname of the page picked on (`pickedHostname`). The picker runs on the active tab, or the picker window's original tab, while the form's address is a field of its own: Add Site refuses a pick whose page's hostname is not the address's, before Chrome is asked, and saves nothing (My-Prompt-Manager-79c8, Loading State in [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md)).
 
 ## Message flow
 

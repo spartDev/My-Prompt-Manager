@@ -10,6 +10,19 @@ export interface Prompt {
   pinned?: boolean; // Pinned Prompts always appear first in the Library (absent = unpinned)
 }
 
+/**
+ * What the read of the Library a screen shows said of the id it gives a writer of one Prompt (deletePrompt,
+ * updatePrompt of StorageManager), so the writer finds the Prompt by more than its id (My-Prompt-Manager-2jk9)
+ */
+export interface PromptIdAsRead {
+  /**
+   * Another Prompt of that read bore the id too: storage refused the read's new ids (My-Prompt-Manager-3dh7).
+   * Once storage holds the id under one Prompt only, given ids of their own since by any read, the id names the
+   * first of them, which may not be the one chosen, and the writer refuses it
+   */
+  readonly sharedWhenRead: boolean;
+}
+
 // Usage Analytics types
 // Known platform IDs with autocomplete support
 export type KnownPlatformType = 'claude' | 'chatgpt' | 'gemini' | 'perplexity' | 'copilot' | 'mistral' | 'm365copilot' | 'custom';
@@ -60,6 +73,15 @@ export declare class DeletedCategory {
   readonly index: number;
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
   readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
+  /**
+   * The ids of the Prompts it moved that a Prompt it did not move bore too, as the deletion wrote them: two
+   * Prompts can share an id (My-Prompt-Manager-3dh7), and the deletion writes the one they share when storage
+   * refuses their new ids. Each comes with, for every Prompt that bore it, in the stored order, whether the
+   * deletion moved it: the Undo gives a move under such an id only to the Prompt in the place of one it moved,
+   * never to one it left where it was, whatever its last edit (matchMoves, restoreCategory,
+   * My-Prompt-Manager-37g7). Only in memory, from the deletion to its Undo: never stored nor exported
+   */
+  readonly sharedWithUnmoved: ReadonlyArray<{ readonly id: string; readonly moved: ReadonlyArray<boolean> }>;
   /**
    * The Prompts the deletion gave an id of their own, each with the id it shared with a Prompt before it: the
    * new ids the read could not write, storage being too full, which the deletion wrote with its own change,

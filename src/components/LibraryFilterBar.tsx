@@ -1,10 +1,10 @@
 import type { FC } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-import { DEFAULT_CATEGORY_COLOR } from '../constants/colors';
+import { categoryColorOf } from '../constants/colors';
 import { useRadioGroup } from '../hooks/useRadioGroup';
 import { ALL_PROMPTS } from '../services/libraryFilter';
-import { CATEGORY_COLOR_FORCED_COLORS, CHOSEN_FORCED_COLORS_MARK } from '../theme/forcedColors';
+import { CHOSEN_FORCED_COLORS_MARK, categoryColorForcedColors } from '../theme/forcedColors';
 import type { Category, LibraryFilter } from '../types';
 import { keyboardOnAnElement } from '../utils/keyboard';
 
@@ -86,7 +86,8 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
       key: `category:${category.id}`,
       label: category.name,
       filter: { kind: 'category', categoryId: category.id } as const,
-      color: category.color || DEFAULT_CATEGORY_COLOR
+      // Grey for a Category with no color (My-Prompt-Manager-pvb5)
+      color: categoryColorOf(category.color)
     }))
   ];
   const activeKey = filterKey(activeFilter);
@@ -228,7 +229,7 @@ const LibraryFilterBar: FC<LibraryFilterBarProps> = ({
               {option.color && (
                 <span
                   data-testid="category-dot"
-                  className={`w-2 h-2 rounded-full shrink-0 ${CATEGORY_COLOR_FORCED_COLORS}`}
+                  className={`w-2 h-2 rounded-full shrink-0 ${categoryColorForcedColors(option.color)}`}
                   style={{ backgroundColor: option.color }}
                   aria-hidden="true"
                 />

@@ -3,6 +3,7 @@ import type { BrowserContext, Worker } from '@playwright/test';
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { fillAddress } from '../utils/customSiteAddress';
 import { seedLibrary } from '../utils/storage';
 
 /** The site Pick Element starts on: no Platform, so "Add a custom site" is open on it */
@@ -80,7 +81,7 @@ test.describe('Element picker integration', () => {
     await page.getByRole('button', { name: /Add a custom site/ }).click();
     await page.getByRole('button', { name: /Manual Configuration/i }).click();
 
-    await page.getByLabel('Website URL').fill(SITE_URL);
+    await fillAddress(page.getByLabel('Website URL'), SITE_URL);
 
     const pickElementButton = page.getByRole('button', { name: 'Pick Element' });
     await pickElementButton.scrollIntoViewIfNeeded();

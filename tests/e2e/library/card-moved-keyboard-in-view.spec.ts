@@ -1,8 +1,9 @@
 /**
  * E2E: a card moved within the Library's list keeps its control with the keyboard in view
  * (My-Prompt-Manager-5pz8), on the built extension. Under All, pinned Prompts come first: Enter on a card's
- * Pin moves the card, and React gives the keyboard back to the moved Pin but keeps the list's scroll, which
- * left it out of view, a keyboard user seeing no focus (WCAG 2.4.11). Six Prompts, so the list scrolls.
+ * Pin moves the card. React reorders the nodes, the card's own or those around it; the Pin keeps the keyboard
+ * or gets it back, and the list's scroll stays where it was, which left it out of view, a keyboard user seeing
+ * no focus (WCAG 2.4.11). Six Prompts, so the list scrolls.
  * The Pin's ring is its focus-interactive outline, read from its computed style (2px, 1px out): "in view"
  * means that ring's box lies whole inside the list's box (the scroller's), from top to bottom.
  *
@@ -14,8 +15,10 @@
  *   put and the Pin was out of view.
  * - AC2, no scroll when the control stays in view: on one-line cards, the list scrolled to the first card's
  *   top, the top card unpinned from the keyboard goes second, below the other pinned card, its Pin's ring
- *   still in view, and the list's scroll never moves. Under reduced motion the list jumps to the Pin in one
- *   step: one position.
+ *   still in view, and the list's scroll never moves; nor with the list at 2px, red in the popup while the
+ *   card moved down replayed its rise (My-Prompt-Manager-gdfa): measured 12px low, mid-rise, its Pin's ring
+ *   seemed cut by the list's bottom, and the list scrolled from 2 to 118. Under reduced motion the list jumps
+ *   to the Pin in one step: one position.
  * - A card taller than the list, in a side panel 320 x 420 and 320 x 380: the top card unpinned, or the
  *   bottom card pinned, from the keyboard; the list moves the Pin alone, its ring whole inside the list.
  * - The rule is :focus-visible, Chrome's mark of a keyboard focus, not whether a ring shows: a click on a Pin
@@ -307,6 +310,30 @@ test.describe('A card moved within the list keeps its control with the keyboard 
       const seen = await scrollSeen(page);
       test.info().annotations.push({ type: 'scroll', description: JSON.stringify({ surface: surface.name, before, seen, ring }) });
       expect(movedFrom(before, seen)).toEqual([]);
+      expect(movedFrom(before, [await scrollTop(page)])).toEqual([]);
+    });
+
+    test(`AC2, a card moved down is measured where it lies (${surface.name}): Bravo and Alpha pinned, one-line cards, the list at 2px, Enter on Bravo's Unpin puts it second, its Pin's ring in view; the list's scroll never moves`, async ({ page, storage, extensionId }) => {
+      await seedLibrary(storage, { categories: CATEGORIES, prompts: sixPrompts(['Bravo', 'Alpha'], 'short.'), settings: { ...DEFAULT_SETTINGS, theme: 'light' } });
+      await openSurface(page, extensionId, surface, 'light');
+      const pin = await mark(page.getByRole('button', { name: 'Unpin Bravo', exact: true }));
+      await tabTo(page, pin);
+      await scroller(page).evaluate((element) => { element.scrollTop = 2; });
+      await scrollSettled(page);
+      const before = await watchTheScroll(page);
+      expect(before).toBe(2);
+
+      await page.keyboard.press('Enter');
+
+      await expect.poll(() => cardTitles(page)).toEqual(['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot']);
+      await expect(pin).toHaveAttribute('aria-label', 'Pin Bravo');
+      await expect(pin).toBeFocused();
+      await scrollSettled(page);
+      const ring = await ringInTheList(pin);
+      const seen = await scrollSeen(page);
+      test.info().annotations.push({ type: 'scroll', description: JSON.stringify({ surface: surface.name, before, seen, ring }) });
+      expect(ringInView(ring), JSON.stringify(ring)).toBe(true);
+      expect(movedFrom(before, seen), `from ${String(before)}`).toEqual([]);
       expect(movedFrom(before, [await scrollTop(page)])).toEqual([]);
     });
 

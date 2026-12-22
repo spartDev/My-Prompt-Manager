@@ -1,7 +1,8 @@
 import type { FC } from 'react';
-import { memo, useCallback, useContext, useEffect, useRef } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef } from 'react';
 
 import { useNarrowSidePanel } from '../hooks/useNarrowSidePanel';
+import { NOTIFICATION_FORCED_COLORS } from '../theme/forcedColors';
 import type { Toast } from '../types/hooks';
 import { cn } from '../utils';
 import { ignoreHeldEnter } from '../utils/keyboard';
@@ -119,8 +120,11 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
 
   // Once, as each Notification shows (a Try again refused twice in a row shows two that ask it): its
   // action takes the keyboard, unless the user has put it on an element: on no element, or still on the
-  // landing the last one gave it to, it takes it
-  useEffect(() => {
+  // landing the last one gave it to, it takes it. In the commit that shows it, as Escape is heard from
+  // there (below): moved by a passive effect, it went to the action after an Escape pressed in between
+  // had closed the Notification, as React runs that effect before it takes the pill away, and left with
+  // it onto the document (My-Prompt-Manager-qu0d)
+  useLayoutEffect(() => {
     if (toastId === undefined || !focusAction) {return;}
     const active = document.activeElement;
     if (active === null || active === document.body || active === handedTo.current) {
@@ -178,7 +182,10 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
     };
   }, [toastId, onPause, onResume]);
 
-  useEffect(() => {
+  // Escape closes the Notification from the commit that shows it. A commit React makes off the Sync lane
+  // (an add refused, a read landing) runs its passive effects in a later task, after the browser has had
+  // its turn: a listener put on there missed an Escape pressed in between (My-Prompt-Manager-qu0d)
+  useLayoutEffect(() => {
     if (!toast) {return;}
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') {return;}
@@ -223,6 +230,9 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       className={cn(
         'animate-toast-in left-1/2 [transform:translateX(-50%)] z-50 flex items-center gap-[9px] pl-3.5 pr-1.5',
         'bg-inverse text-on-inverse-strong shadow-toast leading-[1.4] antialiased',
+        // In forced colors, which force its fill to Canvas and drop its shadow, a 1px edge in CanvasText
+        // inside its box, so its text does not lie bare over the text under it (My-Prompt-Manager-3l5a)
+        NOTIFICATION_FORCED_COLORS,
         // In the flow, it is as wide as its text, as a floating pill is, and centered in its parent as
         // toast-in centers it on the screen: half its room to the right, then half its own width back
         inFlow ? 'relative w-max max-w-full' : 'fixed top-3 max-w-[calc(100%-32px)]',
