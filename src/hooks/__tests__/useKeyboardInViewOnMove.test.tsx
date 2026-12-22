@@ -52,6 +52,8 @@ let view = 250;
 let scrollTop = 0;
 let itemHeight = ITEM - 10;
 let itemMargin = 0;
+/** The height of each Pin: PIN_HEIGHT, or more than the scroller shows */
+let pinHeight = PIN_HEIGHT;
 let focusVisible = true;
 let reducedMotion = false;
 const scrolled: { target: string; options: ScrollIntoViewOptions | ScrollToOptions | boolean | undefined }[] = [];
@@ -61,6 +63,7 @@ beforeEach(() => {
   scrollTop = 0;
   itemHeight = ITEM - 10;
   itemMargin = 0;
+  pinHeight = PIN_HEIGHT;
   focusVisible = true;
   reducedMotion = false;
   scrolled.length = 0;
@@ -71,7 +74,7 @@ beforeEach(() => {
     const item = this.closest('[data-key]');
     if (item === null || item.parentElement === null) { return rect(0, 0); }
     const top = Array.from(item.parentElement.children).indexOf(item) * ITEM - scrollTop;
-    return this === item ? rect(top, itemHeight) : rect(top + PIN_TOP, PIN_HEIGHT);
+    return this === item ? rect(top, itemHeight) : rect(top + PIN_TOP, pinHeight);
   });
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return this.getAttribute('data-testid') === 'scroller' ? view : 0;
@@ -275,45 +278,113 @@ describe('useKeyboardInViewOnMove (My-Prompt-Manager-5pz8)', () => {
   });
 });
 
-// My-Prompt-Manager-og9g: the same rule for content moved from outside the scroller, a Notification's room
-// opening above it (NotificationSlot): only the ring of the control with the keyboard, the nearest way
+// My-Prompt-Manager-og9g: the same rule for content pushed down from outside the scroller, a Notification's
+// room opening above it (NotificationSlot): only the ring of the control with the keyboard, and only what the
+// push sent past the bottom. The boxes below are read once the push is made, as the slot's commit reads them
 describe('bringKeyboardRingIntoView (My-Prompt-Manager-og9g)', () => {
   const scroller = (): HTMLElement => screen.getByTestId('scroller');
 
-  it('moves the scroller down by what the ring runs past its bottom, smoothly', () => {
-    // The fourth's Pin at 310 to 330, its ring down to 334, under the 250px shown
+  it('moves the scroller down by what the push sent the ring past its bottom, smoothly', () => {
+    // The fourth's Pin at 310 to 330, its ring down to 334, under the 250px shown; 84px less, whole inside
     render(<List keys={SIX} />);
     pin('d').focus();
 
-    expect(bringKeyboardRingIntoView(scroller())).toBe(true);
+    expect(bringKeyboardRingIntoView(scroller(), 100)).toBe(true);
 
     expect(scrolled).toEqual([{ target: 'scroller', options: { top: 330 + RING_ROOM - 250, behavior: 'smooth' } }]);
   });
 
-  it('moves it up by what the ring runs past its top, a fraction rounded away from the scroller, at once under reduced motion', () => {
+  it('rounds up to the whole pixel, never past the push itself, and goes at once under reduced motion', () => {
     reducedMotion = true;
+    scrollTop = 0.5;
+    render(<List keys={SIX} />);
+    pin('d').focus();
+
+    // The ring 83.5px past the bottom
+    expect(bringKeyboardRingIntoView(scroller(), 100)).toBe(true);
+    expect(bringKeyboardRingIntoView(scroller(), 83.75)).toBe(true);
+
+    expect(scrolled).toEqual([
+      { target: 'scroller', options: { top: 84, behavior: 'instant' } },
+      { target: 'scroller', options: { top: 83.75, behavior: 'instant' } }
+    ]);
+  });
+
+  it('a ring already cut at the bottom before the push: by the push alone, the cut the user left stays', () => {
+    // 84px past the bottom after a push of 60: 24 of its 28px were past it before
+    render(<List keys={SIX} />);
+    pin('d').focus();
+
+    expect(bringKeyboardRingIntoView(scroller(), 60)).toBe(true);
+
+    expect(scrolled).toEqual([{ target: 'scroller', options: { top: 60, behavior: 'smooth' } }]);
+  });
+
+  it('a ring wholly under the bottom before the push, as the user scrolled away from it: nothing moves', () => {
+    render(<List keys={SIX} />);
+    pin('d').focus();
+
+    expect(bringKeyboardRingIntoView(scroller(), 56)).toBe(false);
+
+    expect(scrolled).toEqual([]);
+  });
+
+  it('a control already cut at the top, which no push down did: never up', () => {
+    // Its Pin at -10.5 to 9.5
     scrollTop = 20.5;
     render(<List keys={SIX} />);
-    // Its Pin at -10.5 to 9.5, its ring from -14.5
     pin('a').focus();
 
-    expect(bringKeyboardRingIntoView(scroller())).toBe(true);
+    expect(bringKeyboardRingIntoView(scroller(), 100)).toBe(false);
 
-    expect(scrolled).toEqual([{ target: 'scroller', options: { top: -15, behavior: 'instant' } }]);
+    expect(scrolled).toEqual([]);
+  });
+
+  it('a control taller than the scroller, cut at both ends: nothing moves, neither up to its top nor down', () => {
+    // The first's Pin at -140 to 260, its ring from -144 to 264, around the 250px shown
+    scrollTop = 150;
+    pinHeight = 400;
+    render(<List keys={SIX} />);
+    pin('a').focus();
+
+    expect(bringKeyboardRingIntoView(scroller(), 35)).toBe(false);
+
+    expect(scrolled).toEqual([]);
+  });
+
+  it('a control taller than the scroller, its top in view: down to its ring\'s top at most, which the room did not cut', () => {
+    // The first's Pin at 10 to 410, its ring from 6
+    pinHeight = 400;
+    render(<List keys={SIX} />);
+    pin('a').focus();
+
+    expect(bringKeyboardRingIntoView(scroller(), 200)).toBe(true);
+
+    expect(scrolled).toEqual([{ target: 'scroller', options: { top: PIN_TOP - RING_ROOM, behavior: 'smooth' } }]);
+  });
+
+  it('no push, or a room that shrinks: nothing moves', () => {
+    render(<List keys={SIX} />);
+    pin('d').focus();
+
+    expect(bringKeyboardRingIntoView(scroller(), 0)).toBe(false);
+    expect(bringKeyboardRingIntoView(scroller(), -35)).toBe(false);
+
+    expect(scrolled).toEqual([]);
   });
 
   it('moves nothing with the ring whole inside, for a control a click gave the keyboard to, or with the keyboard outside the scroller', () => {
     render(<List keys={SIX} />);
     pin('a').focus();
-    expect(bringKeyboardRingIntoView(scroller())).toBe(false);
+    expect(bringKeyboardRingIntoView(scroller(), 100)).toBe(false);
 
     focusVisible = false;
     pin('d').focus();
-    expect(bringKeyboardRingIntoView(scroller())).toBe(false);
+    expect(bringKeyboardRingIntoView(scroller(), 100)).toBe(false);
 
     focusVisible = true;
     screen.getByRole('button', { name: 'Outside' }).focus();
-    expect(bringKeyboardRingIntoView(scroller())).toBe(false);
+    expect(bringKeyboardRingIntoView(scroller(), 100)).toBe(false);
 
     expect(scrolled).toEqual([]);
   });

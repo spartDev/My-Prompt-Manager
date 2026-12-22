@@ -30,8 +30,8 @@ export interface NotificationSlotProps {
   landing?: RefObject<HTMLElement | null>;
   /**
    * The screen's content scrolls under the slot (its `[data-scroll-container]`, after the slot): as the
-   * room opens or grows it moves that content down, and the control with the keyboard there, its ring
-   * past the scroller, is brought back into view (bringKeyboardRingIntoView; My-Prompt-Manager-og9g).
+   * room opens or grows it moves that content down, and the scroller follows by what that sent the ring
+   * of the control with the keyboard there past its bottom (bringKeyboardRingIntoView; My-Prompt-Manager-og9g).
    * A Section's room. Left out, the room moves the content and nothing follows the keyboard
    */
   keyboardInView?: boolean;
@@ -65,16 +65,16 @@ const scrollerBelow = (slot: HTMLElement): Element | undefined => {
 };
 
 /**
- * The control with the keyboard in the scroller under the slot, its ring past it as the room has moved the
- * scroller's content down, is brought back into view (My-Prompt-Manager-og9g): Enter on the lowest Copy of
- * a 340px side panel showed "Prompt copied" in the Library's room, and the Copy went 28px past the list,
- * its centre on the tab bar. The keyboard elsewhere (the tab bar, the slot's own action, the leaving
+ * The control with the keyboard in the scroller under the slot, its ring sent past it as the room has pushed
+ * the scroller's content down by `pushed` px, is brought back into view (My-Prompt-Manager-og9g): Enter on the
+ * lowest Copy of a 340px side panel showed "Prompt copied" in the Library's room, and the Copy went 28px past
+ * the list, its centre on the tab bar. The keyboard elsewhere (the tab bar, the slot's own action, the leaving
  * editor) moves nothing
  */
-const keyboardBelowInView = (slot: HTMLElement): void => {
+const keyboardBelowInView = (slot: HTMLElement, pushed: number): void => {
   const scroller = scrollerBelow(slot);
   if (scroller) {
-    bringKeyboardRingIntoView(scroller);
+    bringKeyboardRingIntoView(scroller, pushed);
   }
 };
 
@@ -98,22 +98,26 @@ const keyboardBelowInView = (slot: HTMLElement): void => {
 const NotificationSlot: FC<NotificationSlotProps> = ({ children, testId, className, landing, keyboardInView = false }) => {
   const slotRef = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState<number | null>(null);
-  // The slot's height as last laid out with a Notification in it: 0 before the first. Empty, it is that
-  // room kept, or none, so it is not read then: reading it can force a layout at every commit
-  const heightRef = useRef(0);
+  // What the slot pushed the screen under it down by, as last laid out with a Notification in it: its height,
+  // and its margin above (the Library's `-mt-3` takes 12px of it back from the title's own room); 0 before the
+  // first. Empty, it is that room kept, or none, so it is not read then: reading it can force a layout at
+  // every commit
+  const pushRef = useRef(0);
 
   // The slot's height while a Notification is in it, the tallest kept. Grown, it has moved the screen's
-  // content down, before the paint: the keyboard's control under it is brought back into view
+  // content down, before the paint: the keyboard's control under it is brought back into view, by that growth
+  // at most
   const keep = useCallback((): void => {
     const slot = slotRef.current;
     if (!slot || slot.childElementCount === 0) {
       return;
     }
     const height = laidOutHeight(slot) || 0;
-    const grew = height > heightRef.current;
-    heightRef.current = height;
-    if (grew && keyboardInView) {
-      keyboardBelowInView(slot);
+    const push = height + (Number.parseFloat(getComputedStyle(slot).marginTop) || 0);
+    const growth = push - pushRef.current;
+    pushRef.current = push;
+    if (growth > 0 && keyboardInView) {
+      keyboardBelowInView(slot, growth);
     }
     if (height > 0) {
       setRoom((kept) => (kept !== null && kept >= height ? kept : height));

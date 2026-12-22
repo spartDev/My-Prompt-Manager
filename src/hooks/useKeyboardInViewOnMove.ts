@@ -18,21 +18,31 @@ const ringPast = (control: Element, view: Element): number => {
 };
 
 /**
- * Brings back into `scroller` the ring of the control with the keyboard in it, when something above the
- * scroller moved its content down or up: a Notification's room opening under a Section's header
- * (NotificationSlot, My-Prompt-Manager-og9g). Only when the keyboard is on a control inside `scroller`, the
- * control matches `:focus-visible` (the keyboard reached it, not a click: a pointer user's list stays where
- * they left it; but a text field matches it however it took the caret, and is kept in view on purpose, the
- * caret being where the user types) and its ring (RING_ROOM around its box) is not whole inside it. Then
- * `scroller` moves by what the ring runs past, the nearest way, to the whole pixel: smoothly, but at once
- * under `prefers-reduced-motion`. Returns whether it scrolled
+ * Moves `scroller` down after something above it pushed its content down by `pushed` px, so that the ring of
+ * the control with the keyboard in it is not lost past its bottom: a Notification's room opening or growing
+ * under a Section's header (NotificationSlot, My-Prompt-Manager-og9g). Only when the keyboard is on a control
+ * inside `scroller` that matches `:focus-visible`: the keyboard reached it, not a click, so a pointer user's
+ * list stays where they left it. A text field and a `<select>` match it after a click too, and are kept in
+ * view on purpose: the next key goes to them.
+ *
+ * It takes back what the push did, no more: `scroller` moves by what the ring (RING_ROOM around the control's
+ * box) runs past its bottom, up to the whole pixel, and by `pushed` at most, so a ring the user had left cut
+ * at the bottom stays as cut, and one they had left wholly under it moves nothing. Never up, and never the
+ * ring's top out of view: a control already cut at the top, or taller than `scroller`, does not send the list
+ * to its top. Smoothly, but at once under `prefers-reduced-motion`. Returns whether it scrolled
  */
-export const bringKeyboardRingIntoView = (scroller: Element): boolean => {
+export const bringKeyboardRingIntoView = (scroller: Element, pushed: number): boolean => {
   const control = document.activeElement;
   if (control === null || control === scroller || !scroller.contains(control) || !control.matches(':focus-visible')) { return false; }
-  const past = ringPast(control, scroller);
-  if (past === 0) { return false; }
-  scroller.scrollBy({ top: past > 0 ? Math.ceil(past) : Math.floor(past), behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+  const box = control.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const ringTop = box.top - RING_ROOM;
+  // Under the bottom before the push already
+  if (ringTop - pushed >= view.bottom) { return false; }
+  const past = box.bottom + RING_ROOM - view.bottom;
+  const top = Math.min(Math.ceil(past), pushed, ringTop - view.top);
+  if (top <= 0) { return false; }
+  scroller.scrollBy({ top, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
   return true;
 };
 

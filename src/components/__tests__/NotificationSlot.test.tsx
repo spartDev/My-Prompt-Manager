@@ -89,6 +89,7 @@ const Section = ({ notification, keyboardInView = true }: { notification: string
     </NotificationSlot>
     <main data-testid="scroller" data-scroll-container>
       <button type="button">Copy</button>
+      <section tabIndex={-1} aria-label="Your Categories" />
     </main>
   </>
 );
@@ -131,6 +132,11 @@ describe('NotificationSlot: the keyboard in view as the room opens', () => {
 
   /** The height the pill in the slot takes, room and spacing: "Prompt copied" at 340px, as laid out */
   let pillRoom = 59.6875;
+  /** The slot's own margin above it, once it shows: the Library's `-mt-3` */
+  let slotMarginTop = 0;
+  /** The list of Categories, a card taller than the scroller: from its top on screen, with no room taken, to 20px above BOTTOM */
+  let cardTop = 0;
+  const CARD_BOTTOM = 480;
   let focusVisible = true;
   let reducedMotion = false;
   /** How far the scroller has scrolled, by the scrolls asked of it */
@@ -141,15 +147,19 @@ describe('NotificationSlot: the keyboard in view as the room opens', () => {
     const kept = Number.parseFloat(slot.style.minHeight) || 0;
     return slot.childElementCount > 0 ? Math.max(kept, pillRoom) : kept;
   };
+  /** What the slot pushes the scroller down by: its height and its margin, none of either while hidden */
   const roomTaken = (): number => {
     const slot = document.querySelector<HTMLElement>('[data-testid="room"]');
-    return slot ? slotHeight(slot) : 0;
+    const height = slot ? slotHeight(slot) : 0;
+    return height > 0 ? height + slotMarginTop : 0;
   };
   const rect = (top: number, height: number): DOMRect =>
     ({ x: 0, y: top, left: 0, top, width: 300, height, right: 300, bottom: top + height, toJSON: () => ({}) }) as DOMRect;
 
   beforeEach(() => {
     pillRoom = 59.6875;
+    slotMarginTop = 0;
+    cardTop = 0;
     focusVisible = true;
     reducedMotion = false;
     scrolled = 0;
@@ -168,6 +178,9 @@ describe('NotificationSlot: the keyboard in view as the room opens', () => {
           if (property === 'height') {
             return height > 0 ? `${String(height)}px` : 'auto';
           }
+          if (property === 'marginTop') {
+            return `${String(slotMarginTop)}px`;
+          }
           const value: unknown = Reflect.get(target, property, target);
           return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
         }
@@ -180,6 +193,9 @@ describe('NotificationSlot: the keyboard in view as the room opens', () => {
       }
       if (this.textContent === 'Copy') {
         return rect(COPY_TOP + roomTaken() - scrolled, COPY_HEIGHT);
+      }
+      if (this.getAttribute('aria-label') === 'Your Categories') {
+        return rect(cardTop + roomTaken() - scrolled, CARD_BOTTOM - cardTop);
       }
       // The editor's scroller, from 60 to 360, and its Content, cut 24px at its bottom
       if (this.getAttribute('data-testid') === 'editor-scroller') {
@@ -337,5 +353,52 @@ describe('NotificationSlot: the keyboard in view as the room opens', () => {
     rerender(<Section notification="Category deleted" />);
     expect(scrolls).toHaveLength(2);
     expect(scrolls[1]).toEqual({ target: 'scroller', options: { top: 20, behavior: 'smooth' } });
+  });
+
+  // Review og9g r3: the room moved the list to any part of the ring out of the scroller, up too. The last of
+  // ten Categories deleted from the keyboard, the list at its end, then Undo refused at the quota: the
+  // keyboard is on the list's card, taller than the scroller, its top scrolled out of it, and as the room grew
+  // from 59.7 to 94.7px for the refusal the list jumped to the top of the card (151 to 12)
+  it('a taller Notification, the keyboard on a card taller than the scroller, its top scrolled out: the list stays where it is', () => {
+    cardTop = -39;
+    const { rerender } = render(<Section notification={null} />);
+    rerender(<Section notification="Category deleted" />);
+    act(() => { screen.getByRole('region', { name: 'Your Categories' }).focus(); });
+
+    pillRoom = 94.6875;
+    rerender(<Section notification="Couldn't restore Category" />);
+
+    expect(scrolls).toEqual([]);
+  });
+
+  it('the Copy already cut at the bottom before the room opens: the list moves by the room alone, the Library\'s margin off it', () => {
+    // The Copy at 470 to 510, its ring 14px past the bottom before; the room pushes by its height less the 12px it takes from the title's own room
+    slotMarginTop = -12;
+    scrolled = COPY_TOP - 470;
+    const { rerender } = render(<Section notification={null} />);
+    act(() => { copy().focus(); });
+
+    rerender(<Section notification="Prompt copied" />);
+
+    expect(scrolls).toEqual([{ target: 'scroller', options: { top: pillRoom - 12, behavior: 'smooth' } }]);
+  });
+
+  it('a shorter Notification in the room kept, and a slot that shrinks: nothing moves', () => {
+    const { rerender } = render(<Section notification={null} />);
+    act(() => { copy().focus(); });
+    pillRoom = 94.6875;
+    rerender(<Section notification="Couldn't copy Prompt" />);
+    expect(scrolls).toHaveLength(1);
+
+    // Back past the bottom, as the user scrolled the list; then a Notification shorter by 35px
+    scrolled = 0;
+    pillRoom = 59.6875;
+    rerender(<Section notification="Prompt copied" />);
+    expect(scrolls).toHaveLength(1);
+
+    // The room kept given up by the slot itself: its height goes down with the pill's
+    screen.getByTestId('room').style.minHeight = '';
+    rerender(<Section notification="Prompt saved" />);
+    expect(scrolls).toHaveLength(1);
   });
 });

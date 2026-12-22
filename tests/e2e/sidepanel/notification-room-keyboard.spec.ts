@@ -16,6 +16,10 @@
  * - AC3: under reduced motion, the list goes there in one step (one position).
  * - The Category row that takes a deleted Category's place, the deletion made from the keyboard, at 320px:
  *   its ring whole inside the list once the room has opened.
+ * - Review og9g r3, side panel 320 x 600, light and dark: ten Categories, their list scrolled to its end, the
+ *   last deleted from the keyboard, Enter on Undo, the restore refused, the storage being full: the room grows for the
+ *   refusal, the keyboard on the list's card, taller than the scroller, and the list stays where it is. Red in
+ *   round 3, where it scrolled up to the top of the card, as main never did.
  * - AC5, side panel, light and dark: the keyboard on the Undo of "Category deleted", the side panel resized
  *   from 340 to 400px, from 400 to 340px, and from 400 to 320px: the Notification moves to its place for the new width, and
  *   Undo, in it, has the keyboard (:focus-visible), never the document in between; its time stays held:
@@ -32,7 +36,7 @@
  *
  * Screenshots in NOTIFICATION_ROOM_KEYBOARD_SCREENSHOTS (test-results/notification-room-keyboard when
  * unset): copy-<width>-<theme>.png, the Copy with the keyboard once the list has scrolled, the pill in its
- * room; category-row-320-<theme>.png; undo-<from>-to-<to>-<theme>.png, Undo with the keyboard after the
+ * room; category-row-320-<theme>.png; undo-refused-320-<theme>.png, the list still at its end under the refusal; undo-<from>-to-<to>-<theme>.png, Undo with the keyboard after the
  * resize; save-from-content-320x400-<theme>.png, Edit Alpha with the keyboard, "Prompt saved" in the room.
  */
 import fs from 'node:fs/promises';
@@ -46,6 +50,7 @@ import { animationsDone } from '../utils/animations';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.NOTIFICATION_ROOM_KEYBOARD_SCREENSHOTS ?? 'test-results/notification-room-keyboard';
 
@@ -324,6 +329,64 @@ test.describe('The control with the keyboard as the Notification room opens (sid
       test.info().annotations.push({ type: 'ring', description: JSON.stringify({ deleted, next, where }) });
       expectRingInView(where, `the row of ${next ?? ''} once the room has opened`);
       await shoot(page, `category-row-320-${theme}.png`, pill);
+    });
+  }
+
+  for (const theme of THEMES) {
+    test(`Undo of the last Category refused, the list at its end: the room grows and the list stays where it is (sidepanel 320 x ${String(HEIGHT)}, ${theme})`, async ({ page, context, storage, extensionId }) => {
+      await seedLibrary(storage, { prompts: [createPromptSeed({ id: 'one', title: 'One', category: 'Uncategorized' })], categories: CATEGORIES, settings: { theme } });
+      await openSidePanel(page, extensionId, 320, theme);
+      const categories = new CategoryManagerPage(page);
+      await categories.openFromLibrary();
+      await animationsDone(page);
+      // The pointer far from the Notification, whose time it would hold
+      await page.mouse.move(2, HEIGHT / 2);
+
+      // The last Category deleted from the keyboard, the list at its end
+      await keyboardTo(page, categories.getCategoryRow(CATEGORY_NAMES[CATEGORY_NAMES.length - 1]));
+      await page.keyboard.press('Enter');
+      await expect(categories.getEditSheet()).toBeVisible();
+      await keyboardTo(page, categories.getSheetDeleteButton());
+      await page.keyboard.press('Enter');
+      const pill = page.getByTestId('section-notification').getByTestId('toast');
+      await expect(pill.getByText('Category deleted', { exact: true })).toBeVisible();
+      await categories.expectSheetClosed();
+
+      // Undo, which holds its Notification's time while it has the keyboard. No byte left in the storage for the
+      // Category to come back: Chrome refuses the write, which the extension does not check (restoreCategory)
+      const undo = pill.getByRole('button', { name: 'Undo' });
+      await keyboardTo(page, undo, 'Shift+Tab');
+      const free = await (await backgroundWorker(context)).evaluate(async (key) => {
+        const local = chrome.storage.local;
+        await local.set({ [key]: 'x'.repeat(local.QUOTA_BYTES - (await local.getBytesInUse(null)) - key.length - 2) });
+        return local.QUOTA_BYTES - (await local.getBytesInUse(null));
+      }, FILLER_KEY);
+      expect(free, 'the storage, full to the byte').toBe(0);
+      await scroller(page).evaluate((view) => { view.scrollTop = view.scrollHeight; });
+      await scrollSettled(page);
+      const room = page.getByTestId('section-notification');
+      const roomBefore = await room.evaluate((slot) => slot.getBoundingClientRect().height);
+      const start = await watchTheScroll(page);
+      expect(start, 'the list, scrolled to its end').toBeGreaterThan(0);
+      await page.keyboard.press('Enter');
+
+      await expect(pill.getByText("Couldn't restore Category", { exact: true })).toBeVisible();
+      // The keyboard on the list's card, taller than the scroller, its top scrolled out of it
+      const card = page.getByRole('region', { name: 'Your Categories' });
+      await expect(card).toBeFocused();
+      expect(await isFocusVisible(card), 'the card, :focus-visible').toBe(true);
+      const cut = await ringInTheScroller(card);
+      // Long enough for a smooth scroll to have started and ended
+      await page.waitForTimeout(800);
+
+      const roomAfter = await room.evaluate((slot) => slot.getBoundingClientRect().height);
+      const seen = await scrollSeen(page);
+      test.info().annotations.push({ type: 'scroll', description: JSON.stringify({ start, seen, roomBefore, roomAfter, cut }) });
+      expect(roomAfter, 'the room, grown for the refusal').toBeGreaterThan(roomBefore);
+      expect(cut.top, 'the top of the card, out of the scroller').toBeLessThan(0);
+      expect(seen, 'no scroll of the list').toEqual([]);
+      expect(await scroller(page).evaluate((view) => view.scrollTop), 'the list, where the user left it').toBe(start);
+      await shoot(page, `undo-refused-320-${theme}.png`, pill);
     });
   }
 });
