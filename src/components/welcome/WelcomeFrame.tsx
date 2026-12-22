@@ -101,7 +101,8 @@ const StepSlot: FC<{ direction: WelcomeDirection; animated: boolean; children: R
   // Decided once, as the step mounts
   const [stepChanged] = useState(direction !== 'none');
 
-  useEffect(() => {
+  // In the commit that shows the step: what had the keyboard, Back or the title before, can leave with it
+  useLayoutEffect(() => {
     if (stepChanged) {
       slotRef.current?.querySelector<HTMLElement>('[data-welcome-title]')?.focus({ preventScroll: true });
     }

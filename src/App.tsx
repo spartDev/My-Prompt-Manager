@@ -616,6 +616,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // The keyboard of an Undo lands on the Section it was pressed on: another one has its own way in
     setUndoLanding(null);
     setEscapeLanding(false);
+    // Import takes it on the visit "Import a backup" opens alone, not on the next when that one was left first
+    setFocusImport(false);
   }, [currentView, refreshPrompts, refreshCategories]);
 
   // Cmd/Ctrl+K, from any Section: back to the Library if need be, and the keyboard goes into its search
@@ -746,11 +748,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   }, [context, handleReviewPrompts]);
 
   // "Import a backup" of the empty Library: Settings opens with the keyboard on its Import button,
-  // where the import's report and the storage warning already show
+  // where the import's report and the storage warning already show. The button leaves with the Library, so
+  // the tab of Settings holds the keyboard while Settings is read (My-Prompt-Manager-brkf)
   const [focusImport, setFocusImport] = useState(false);
   const handleImportFocused = useCallback(() => { setFocusImport(false); }, []);
   const handleImportBackup = useCallback(() => {
     handleSelectSection('settings');
+    setFocusSectionTab(true);
     setFocusImport(true);
   }, [handleSelectSection]);
 

@@ -118,8 +118,14 @@ const LibraryView: FC<LibraryViewProps> = ({
   }, [writeFirstTakesKeyboard]);
 
   // The search shortcut moves the keyboard into the field, also when it has just brought the Library
-  // back. An empty Library has no field: the shortcut then only brings the Library back
+  // back, then in the commit that shows the field, the control that had it being gone with its Section
+  // (My-Prompt-Manager-brkf). An empty Library has no field: the shortcut then only brings the Library back
   const searchRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (focusSearch) { searchRef.current?.focus(); }
+  }, [focusSearch]);
+  // And again in a passive effect: the search tile of What's new closes its sheet in that same commit, and a
+  // sheet gives the keyboard back to what had it before (useModalFocus) after the layout effects
   useEffect(() => {
     if (focusSearch) {
       searchRef.current?.focus();

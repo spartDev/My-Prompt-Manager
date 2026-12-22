@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildPrompt } from '../../test/builders';
 import { refuseGrowthOf } from '../../test/helpers/full-storage';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
-import { type Category, DEFAULT_CATEGORY } from '../../types';
+import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { categoriesToRestore, StorageManager } from '../storage';
 
 /**
@@ -237,33 +237,111 @@ describe('StorageManager: two Categories of the very same stored name (My-Prompt
   });
 
   // The default Category and a new id add bytes, so Chrome can refuse the read's write at QUOTA_BYTES (review
-  // round 1): without the default Category, or with two of one name, the read returns the Categories as
-  // stored, which render as they are, and does not fail. Two that share an id do not render (a screen keys
-  // them by id: the Categories Section re-rendered without end), so the read is refused, as before the repair
-  // (review round 2)
-  describe('when storage is full and refuses their repair', () => {
-    it('without the default Category, two of one name: getCategories reads them as stored, and a writer of the Categories is refused, nothing written', async () => {
-      // No default Category and a namesake to merge: the write adds the default Category's bytes
-      const stored = [work, workAgain, notes];
+  // round 1). The read does not fail: it returns the Categories as that write would leave them, but for the
+  // default Category (My-Prompt-Manager-c5p0). With two that share an id it was refused, and Error Loading Data
+  // took the Library's place
+  describe('when storage refuses their repair', () => {
+    it.each([
+      { library: 'without the default Category, two of one name', stored: [work, workAgain, notes], read: [work, notes] },
+      { library: 'with it, two that share an id', stored: [uncategorized, work, { ...notes, id: 'work' }], read: [uncategorized, work, { ...notes, id: expect.not.stringMatching(/^work$/) as string }] },
+      { library: 'without it, two of one name and one that shares their id', stored: [work, workAgain, { ...notes, id: 'work' }], read: [work, { ...notes, id: expect.not.stringMatching(/^work$/) as string }] }
+    ])('$library: getCategories returns them mended, the same at each read, nothing written, and a writer of the Categories is refused', async ({ stored, read }) => {
       await seed({ categories: stored, prompts: inWork });
       refuseGrowthOf('categories');
 
-      await expect(storageManager.getCategories()).resolves.toEqual(stored);
-      await expect(storageManager.updateCategory('work', { color: GREEN })).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+      const categories = await storageManager.getCategories();
 
+      expect(categories).toEqual(read);
+      expect(await storageManager.getCategories()).toEqual(categories);
+      for (const { id } of categories.filter(({ name }) => name !== DEFAULT_CATEGORY)) {
+        await expect(storageManager.updateCategory(id, { color: GREEN })).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+        await expect(storageManager.deleteCategory(id)).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+      }
       expect(await storedCategories()).toEqual(stored);
     });
 
-    it.each([
-      { library: 'with the default Category', stored: [uncategorized, work, { id: 'work', name: 'Notes', color: TEAL }] },
-      { library: 'without it, beside two of one name', stored: [work, workAgain, { id: 'work', name: 'Notes', color: TEAL }] }
-    ])('two that share an id, $library: getCategories is refused, as before the repair, nothing written', async ({ stored }) => {
-      await seed({ categories: stored, prompts: inWork });
-      refuseGrowthOf('categories');
+    // Review round 1 of My-Prompt-Manager-c5p0: the list returned gave Notes a new id and left the second Work the
+    // one they share, which the repair, dropping that Work first, leaves to Notes: a write to that Work, once
+    // storage took the repair, changed Notes, and its Prompts moved with it
+    describe('the ids it returns are the ones the repair stores, for each Category', () => {
+      const first: Category = { id: 'a', name: 'Work', color: PINK };
+      const namesake = { id: 'b', name: 'Work' } as Category;
+      const sharing: Category = { id: 'b', name: 'Notes', color: TEAL };
+      const prompts = [
+        buildPrompt({ id: 'weekly', title: 'Weekly report', category: 'Work' }),
+        buildPrompt({ id: 'standup', title: 'Standup notes', category: 'Work' }),
+        buildPrompt({ id: 'ideas', title: 'Ideas', category: 'Notes' })
+      ];
 
-      await expect(storageManager.getCategories()).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+      /** Refuses the read's write, resolves to the list the read returns, then lets the writes through */
+      const readRefused = async (refusal: 'quota' | 'another'): Promise<Category[]> => {
+        if (refusal === 'another') {
+          vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('An unexpected error occurred'));
+          return storageManager.getCategories();
+        }
+        const giveRoomBack = refuseGrowthOf('categories');
+        const categories = await storageManager.getCategories();
+        giveRoomBack();
+        return categories;
+      };
 
-      expect(await storedCategories()).toEqual(stored);
+      const WRITES = {
+        delete: { write: (id: string) => storageManager.deleteCategory(id), category: () => [], prompts: DEFAULT_CATEGORY },
+        rename: { write: (id: string) => storageManager.updateCategory(id, { name: 'Renamed' }), category: (it: Category) => [{ ...it, name: 'Renamed' }], prompts: 'Renamed' },
+        recolor: { write: (id: string) => storageManager.updateCategory(id, { color: GREEN }), category: (it: Category) => [{ ...it, color: GREEN }], prompts: null }
+      };
+
+      const ORDERS = [
+        [first, namesake, sharing], [first, sharing, namesake], [namesake, first, sharing],
+        [namesake, sharing, first], [sharing, first, namesake], [sharing, namesake, first]
+      ].map(stored => ({ order: stored.map(({ id, name }) => `${name} (${id})`).join(', '), stored }));
+      const REPAIRS = [
+        { repair: 'the write itself', refusal: 'quota', repairElsewhere: false },
+        { repair: 'another surface first', refusal: 'quota', repairElsewhere: true },
+        { repair: 'the write itself, the read refused for another reason than the quota', refusal: 'another', repairElsewhere: false }
+      ] as const;
+
+      it.each(ORDERS.flatMap(order => REPAIRS.map(repair => ({ ...order, ...repair }))))('$order, repaired by $repair: a deletion, a rename and a new color change the Category chosen, never the other', async ({ stored, refusal, repairElsewhere }) => {
+        for (const [name, { write, category, prompts: movedTo }] of Object.entries(WRITES)) {
+          let shown: Category[] = [];
+          let row = 0;
+          do {
+            await seed({ categories: stored, prompts });
+            shown = await readRefused(refusal);
+            if (repairElsewhere) {
+              await context().getCategories();
+            }
+            const chosen = shown[row];
+
+            await write(chosen.id);
+
+            const which = `${name}, row ${String(row + 1)}, ${chosen.name}`;
+            expect((await storedPrompts() as Prompt[]).map(it => it.category), which)
+              .toEqual(prompts.map(it => (it.category === chosen.name && movedTo !== null ? movedTo : it.category)));
+            expect(await storedCategories(), which).toEqual([
+              { id: expect.any(String) as string, name: DEFAULT_CATEGORY },
+              ...shown.flatMap(it => (it === chosen ? category(it) : [it]))
+            ]);
+            row += 1;
+          } while (row < shown.length);
+          // The namesake merged away hides no Prompt: each one's Category is on screen
+          expect(shown.map(it => it.name).sort()).toEqual(['Notes', 'Work']);
+        }
+      });
+    });
+
+    it('a derived id another Category already bears is not given twice', async () => {
+      const sharing: Category = { id: 'work', name: 'Notes', color: TEAL };
+      await seed({ categories: [uncategorized, work, sharing] });
+      const derived = (await storageManager.getCategories())[2]?.id ?? '';
+      // Renamed since, its id kept, then another Notes copied by hand from Work
+      const renamed: Category = { id: derived, name: 'Ideas', color: GREEN };
+      await seed({ categories: [uncategorized, work, sharing, renamed] });
+
+      const categories = await storageManager.getCategories();
+
+      expect(categories).toEqual([uncategorized, work, { ...sharing, id: expect.any(String) as string }, renamed]);
+      expect(new Set(categories.map(({ id }) => id)).size).toBe(4);
     });
   });
 });
