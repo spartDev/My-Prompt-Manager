@@ -4,8 +4,10 @@ import { type ReactElement, useState } from 'react';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../../constants/ui';
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
+import { CustomSiteExistsError } from '../../../services/siteSettings';
 import { followedTabs } from '../../../test/helpers/followed-tabs';
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
@@ -536,7 +538,7 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
 
     await waitFor(() => {
-      expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'ollama.lan', enabled: true }));
+      expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'ollama.lan', enabled: true }), { replace: false });
     });
     expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
     expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['https://ollama.lan/*', 'http://ollama.lan/*'] });
@@ -993,15 +995,13 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
     // The retry the preview was kept for: Chrome is asked again, and the site imported
     (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
     await user.keyboard('{Enter}');
-    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' })); });
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' }), { replace: false }); });
     expect(chrome.permissions.request).toHaveBeenCalledTimes(2);
     await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
   });
 });
 
-// My-Prompt-Manager-uml4: whether the site exists was read once, at Preview. A site of the same hostname saved
-// since, by the other surface or by Add Site's grant, was replaced by "Import Configuration" with no warning
-// My-Prompt-Manager-2vqm
+// My-Prompt-Manager-2vqm: a key held is one press, and Chrome is asked once for it
 describe('SiteIntegrationSection - an Enter held on Import Configuration as Chrome refuses', () => {
   it('asks Chrome once; a fresh Enter asks again', async () => {
     (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
@@ -1024,6 +1024,8 @@ describe('SiteIntegrationSection - an Enter held on Import Configuration as Chro
   });
 });
 
+// My-Prompt-Manager-uml4: whether the site exists was read once, at Preview. A site of the same hostname saved
+// since, by the other surface or by Add Site's grant, was replaced by "Import Configuration" with no warning
 describe('SiteIntegrationSection - a site of the same hostname added once its code is previewed', () => {
   const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
   const meanwhile: CustomSite = { ...wiki, displayName: 'Added meanwhile', dateAdded: 2 };
@@ -1048,29 +1050,41 @@ describe('SiteIntegrationSection - a site of the same hostname added once its co
     expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
   });
 
-  it('added while Chrome asks for Import Configuration: the grant replaces nothing and says so, the keyboard on Replace & Import, which then replaces it', async () => {
+  // The one check that counts is the save's own, made on what storage holds: Settings may not show the site yet
+  it.each([
+    ['shown by Settings before the grant', true],
+    ['not shown by Settings yet', false]
+  ])('added while Chrome asks for Import Configuration, %s: the grant replaces nothing and says so, the keyboard on Replace & Import, which then replaces it', async (_case, shownBefore) => {
     const answer = holdEachPermission();
-    const onAddCustomSite = vi.fn(noopAsync);
+    const showTheSite: { now?: () => void } = {};
+    // As SettingsView's: what storage holds is shown as the add is refused
+    const onAddCustomSite = vi.fn((_site: unknown, { replace }: { replace: boolean }) => {
+      showTheSite.now?.();
+      return replace ? Promise.resolve() : Promise.reject(new CustomSiteExistsError(wiki.hostname));
+    });
     const { rerender } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+    showTheSite.now = () => { rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />); };
     const { user, preview } = await previewTheCodeOf(wiki);
     const button = within(preview).getByRole('button', { name: 'Import Configuration' });
     act(() => { button.focus(); });
     await user.keyboard('{Enter}');
     await waitFor(() => { expect(button).toHaveAccessibleName('Importing...'); });
 
-    rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />);
+    if (shownBefore) {
+      showTheSite.now();
+    }
     act(() => { answer(true); });
 
     await waitFor(() => { expect(button).toHaveAccessibleName('Replace & Import'); });
-    expect(onAddCustomSite).not.toHaveBeenCalled();
-    expect(button).toHaveAccessibleDescription('A custom site for this hostname was added meanwhile. Nothing was imported.');
+    expect(onAddCustomSite.mock.calls).toEqual([[expect.objectContaining({ hostname: 'wiki.example.com', displayName: 'Wiki' }), { replace: false }]]);
+    expect(button).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
     expect(within(preview).getByText('Existing Configuration')).toBeInTheDocument();
     expect(button).toHaveFocus();
 
     await user.keyboard('{Enter}');
     act(() => { answer(true); });
-    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(1); });
-    expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com', displayName: 'Wiki' }));
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(2); });
+    expect(onAddCustomSite).toHaveBeenLastCalledWith(expect.objectContaining({ hostname: 'wiki.example.com', displayName: 'Wiki' }), { replace: true });
     await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
   });
 
@@ -1112,7 +1126,7 @@ describe('SiteIntegrationSection - a site of the same hostname added once its co
     rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />);
     act(() => { answer(true); });
 
-    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(1); });
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Wiki' }), { replace: true }); });
   });
 });
 
@@ -1310,10 +1324,13 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
   });
 
   // My-Prompt-Manager-2vqm: the form says a failed save beside Add Site, alone. Gone, it can say nothing
-  it('Add Site\'s site cannot be saved, its form gone: a Notification says so, once, and the preview says nothing', async () => {
+  it.each([
+    ['storage refuses it', new Error('QUOTA_BYTES quota exceeded'), undefined],
+    ['the other surface added one of its hostname', new CustomSiteExistsError('chat.example.com'), CUSTOM_SITE_ADDED_MEANWHILE]
+  ])('Add Site\'s site cannot be saved, %s, its form gone: a Notification says so, once, and the preview says nothing', async (_case, reason, sub) => {
     const onShowToast = vi.fn();
     const { answer, preview, replace } = await previewAnExportWhileAddSiteWaits({
-      onAddCustomSite: () => Promise.reject(new Error('QUOTA_BYTES quota exceeded')),
+      onAddCustomSite: () => Promise.reject(reason),
       onShowToast
     });
     onShowToast.mockClear();
@@ -1321,7 +1338,7 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
     act(() => { answer(true); });
 
     await waitFor(() => { expect(replace).not.toHaveAttribute('aria-disabled'); });
-    expect(onShowToast.mock.calls).toEqual([["Couldn't save the setting", 'error', { sub: undefined }]]);
+    expect(onShowToast.mock.calls).toEqual([["Couldn't save the setting", 'error', { sub }]]);
     expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
   });
 });

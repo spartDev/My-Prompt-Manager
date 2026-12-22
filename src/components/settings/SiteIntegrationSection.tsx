@@ -1,6 +1,7 @@
 import { type FC, type RefCallback, useCallback, useId, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../constants/ui';
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
 import { useIconPlacementRepairs } from '../../hooks/useIconPlacementRepairs';
@@ -8,6 +9,7 @@ import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUn
 import { usePickerWindow } from '../../hooks/usePickerWindow';
 import { useSitePermissions } from '../../hooks/useSitePermissions';
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../../services/configurationEncoder';
+import { CustomSiteExistsError } from '../../services/siteSettings';
 import type { CustomSite, CustomSiteConfiguration, SecurityWarning } from '../../types';
 import type { ToastType } from '../../types/components';
 import type { ShowToast } from '../../types/hooks';
@@ -163,8 +165,11 @@ interface SiteIntegrationSectionProps {
    */
   onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
-  /** Saves the site; rejects when it cannot be saved, which this section says, once (My-Prompt-Manager-2vqm) */
-  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
+  /**
+   * Saves the site; rejects when it cannot be saved, which this section says, once (My-Prompt-Manager-2vqm).
+   * Without `replace`, rejects with CustomSiteExistsError when storage holds a site of its hostname by then
+   */
+  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'>, options: { replace: boolean }) => Promise<void> | void;
   /** The surface Settings is in: the side panel follows the active tab of its window (usePickerWindow) */
   context?: 'popup' | 'sidepanel';
   interfaceMode?: 'popup' | 'sidepanel';
@@ -360,17 +365,17 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // Saves the site of the form, or of the import's preview, which opens over the import drawer. A save that
   // fails is said once, by the view that asked, beside its button; the Notification says it only when that
   // view has gone while Chrome asked (My-Prompt-Manager-2vqm)
-  const saveSiteFor = useCallback(async (view: ViewMode, siteData: Omit<CustomSite, 'dateAdded'>) => {
+  const saveSiteFor = useCallback(async (view: ViewMode, siteData: Omit<CustomSite, 'dateAdded'>, replace: boolean) => {
     try {
-      await onAddCustomSite?.(siteData);
+      await onAddCustomSite?.(siteData, { replace });
     } catch (error) {
       if (viewMode.current !== view) {
-        notify("Couldn't save the setting", 'error');
+        notify("Couldn't save the setting", 'error', error instanceof CustomSiteExistsError ? CUSTOM_SITE_ADDED_MEANWHILE : undefined);
       }
       throw error;
     }
   }, [onAddCustomSite, notify]);
-  const saveSiteOfForm = useCallback((siteData: Omit<CustomSite, 'dateAdded'>) => saveSiteFor('manual-form', siteData), [saveSiteFor]);
+  const saveSiteOfForm = useCallback((siteData: Omit<CustomSite, 'dateAdded'>) => saveSiteFor('manual-form', siteData, false), [saveSiteFor]);
 
   const handleSiteAdded = useCallback((hostname: string) => {
     if (viewMode.current !== 'manual-form') {
@@ -598,15 +603,6 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: message }); };
       }
 
-      // Pressed as Import Configuration, and a site of this hostname added while Chrome asked: the user was
-      // not warned that the import replaces it. Nothing is saved; the preview now warns, and Replace &
-      // Import replaces it (My-Prompt-Manager-uml4)
-      const replaces = customSitesShown.current.find((site) => site.hostname === pendingImport.config.hostname);
-      if (replaces && !warnedOfReplacing) {
-        const message = 'A custom site for this hostname was added meanwhile. Nothing was imported.';
-        return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: message }); };
-      }
-
       // One write: the add replaces the site of the same hostname, so a save that fails leaves the
       // user's previous site as it was. Removed first, it was lost (My-Prompt-Manager-kgro)
       const siteData: Omit<CustomSite, 'dateAdded'> = {
@@ -616,8 +612,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         ...(pendingImport.config.positioning ? { positioning: pendingImport.config.positioning } : {}),
       };
 
-      importDispatch({ type: 'START_SAVE', payload: replaces });
-      await saveSiteFor('import-drawer', siteData);
+      importDispatch({ type: 'START_SAVE', payload: customSitesShown.current.find((site) => site.hostname === siteData.hostname) });
+      await saveSiteFor('import-drawer', siteData, warnedOfReplacing);
 
       importDispatch({ type: 'CONFIRM_SUCCESS' });
       // The preview, a modal, has the keyboard, or no element has it after a press on its backdrop: the
@@ -627,6 +623,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       notify('Configuration imported', 'success', pendingImport.config.hostname);
       return undefined;
     } catch (error) {
+      // Pressed as Import Configuration, and a site of this hostname added while Chrome asked: the user was
+      // not warned that the import replaces it. The preview warns by now, and Replace & Import replaces it
+      // (My-Prompt-Manager-uml4)
+      if (error instanceof CustomSiteExistsError) {
+        return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: CUSTOM_SITE_ADDED_MEANWHILE }); };
+      }
       Logger.error('Failed to import configuration', toError(error));
       return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
     }

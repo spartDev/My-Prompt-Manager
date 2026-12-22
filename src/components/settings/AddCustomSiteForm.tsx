@@ -1,17 +1,19 @@
 import { type FC, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../constants/ui';
 import type { BusyButton, BusyResult } from '../../hooks/useBusyButton';
 import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUnderWay } from '../../hooks/usePermissionRequest';
 import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
+import { CustomSiteExistsError } from '../../services/siteSettings';
 import type { CustomSite, ElementFingerprint } from '../../types';
 import { ignoreKeysHeldThroughWait } from '../../utils/keyboard';
 
 interface AddCustomSiteFormProps {
   siteConfigs: Record<string, unknown>;
   customSites: CustomSite[];
-  /** Saves the site; rejects when it cannot be saved */
-  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
+  /** Saves the site; rejects when it cannot be saved, with CustomSiteExistsError when storage holds one of its hostname by then */
+  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'>) => Promise<void> | void;
   /** The site is saved: the form is done, and the keyboard it has goes to the site's row */
   onAdded: (hostname: string) => void;
   onCancel: () => void;
@@ -334,7 +336,12 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         if (onAddCustomSite) {
           await Promise.resolve(onAddCustomSite(siteData));
         }
-      } catch {
+      } catch (error) {
+        // The other surface added a site of this hostname while Chrome asked: that one is kept, its picked
+        // place included, and the address is at fault, as for a site already added (My-Prompt-Manager-uml4)
+        if (error instanceof CustomSiteExistsError) {
+          return () => { refuse('address', CUSTOM_SITE_ADDED_MEANWHILE); };
+        }
         return () => { refuse('save', "Couldn't save the site. Please try again."); };
       }
 

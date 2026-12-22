@@ -1504,7 +1504,7 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect(warning).toBeVisible();
         await answerPermission(page, true);
 
-        const added = 'A custom site for this hostname was added meanwhile. Nothing was imported.';
+        const added = 'A custom site for this hostname was added meanwhile. Nothing was saved.';
         const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
         await expect(replace).toHaveAccessibleDescription(added);
         await expect(replace).toBeFocused();
@@ -1522,6 +1522,39 @@ test.describe('Site integration Settings on the tokens', () => {
         await answerPermission(page, true);
         await expect(dialog).toHaveCount(0);
         expect(await names()).toEqual(['Tom & Jerry <3']);
+      });
+
+      // My-Prompt-Manager-uml4, review round 1: Add Site's grant replaced the site the other surface had added
+      // while Chrome asked, its picked place included, and said nothing
+      test(`a site of the same hostname added while Chrome asks for Add Site: the grant leaves it as it was, its picked place too, and says so beside Add Site, which keeps the keyboard, the address marked (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Mine');
+        const addSite = section.getByRole('button', { name: /^(Add Site|Adding Site\.\.\.)$/ });
+        await addSite.focus();
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+
+        const theirs = { hostname: 'chat.example.com', displayName: 'Added meanwhile', enabled: true, dateAdded: 1_760_000_000_000, positioning: { mode: 'custom', selector: '#composer', placement: 'after' } };
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [theirs] } });
+        await answerPermission(page, true);
+
+        const added = 'A custom site for this hostname was added meanwhile. Nothing was saved.';
+        const reason = section.getByRole('alert');
+        await expect(reason).toHaveText(added);
+        await expect(addSite).toHaveAccessibleName('Add Site');
+        await expect(addSite).toHaveAccessibleDescription(added);
+        await expect(addSite).toBeFocused();
+        await expect(url).toHaveAttribute('aria-invalid', 'true');
+        expect(await seenOnScreen(reason), 'the reason').toEqual({ onTop: true, inView: true });
+        expect((await storage.get<{ promptLibrarySettings: { customSites: unknown[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).toEqual([theirs]);
+        await expect(section.getByRole('switch', { name: 'Added meanwhile', exact: true })).toHaveCount(1);
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-added-meanwhile-${surface}-${theme}.png` });
       });
 
       // My-Prompt-Manager-13zv: a configuration code gave its text back as HTML, "Tom &amp; Jerry &lt;3",
@@ -1916,6 +1949,55 @@ test.describe('Site integration Settings on the tokens', () => {
       await expect(dialog.getByRole('alert')).toHaveText('Permission denied. Please allow access to the site and try again.');
     });
   }
+
+  // My-Prompt-Manager-uml4, review round 1: a press that ended with no click was taken for the one a later
+  // click made, so that click, on Replace & Import, did nothing. element.click(), as assistive technology
+  // presses a button: Chrome hears no key and no pointer before it
+  for (const [ended, before] of [
+    ['Tab past the button and back', async (page: Page) => { await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab'); }],
+    ['the pointer pressed on the button and let go outside', async (page: Page, button: Locator) => {
+      const box = await button.boundingBox();
+      if (!box) { throw new Error('The button is not on the screen'); }
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(2, 2);
+      await page.mouse.up();
+    }]
+  ] as const) {
+    test(`${ended}, then a site of the same hostname added: the first click with no press asks Chrome`, async ({ page, storage, extensionId }) => {
+      await holdPermissionRequests(page);
+      const section = await openSiteIntegration(page, storage, extensionId, 'light');
+      const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+      const button = dialog.getByRole('button', { name: /^(Import Configuration|Replace & Import)$/ });
+      await button.focus();
+      await before(page, button);
+      expect(await permissionRequests(page)).toEqual([]);
+
+      await addTheirSiteElsewhere(storage);
+      await expect(button).toHaveAccessibleName('Replace & Import');
+      await button.evaluate((element) => { (element as HTMLElement).click(); });
+
+      await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+    });
+  }
+
+  test('Space down on Import Configuration, a site of the same hostname added, Space let go on Replace & Import: Chrome is asked nothing; a fresh Space asks', async ({ page, storage, extensionId }) => {
+    await holdPermissionRequests(page);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+    const button = dialog.getByRole('button', { name: /^(Import Configuration|Replace & Import)$/ });
+    await button.focus();
+    await page.keyboard.down(' ');
+    await addTheirSiteElsewhere(storage);
+    await expect(button).toHaveAccessibleName('Replace & Import');
+    await page.keyboard.down(' ');
+    await page.keyboard.up(' ');
+    await afterTwoFrames(page);
+    expect(await permissionRequests(page)).toEqual([]);
+
+    await page.keyboard.press(' ');
+    await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+  });
 
   test('in a 320 px side panel, a custom site row and the Add Custom Site form stay inside their cards', async ({ page, storage, extensionId }) => {
     const section = await openSiteIntegration(page, storage, extensionId, 'light', { customSites }, 'sidepanel');

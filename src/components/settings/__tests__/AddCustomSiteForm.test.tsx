@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
+import { CUSTOM_SITE_ADDED_MEANWHILE, RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { useBusyButton } from '../../../hooks/useBusyButton';
 import { runPermissionRequest } from '../../../hooks/usePermissionRequest';
+import { CustomSiteExistsError } from '../../../services/siteSettings';
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
@@ -1466,6 +1467,28 @@ describe('AddCustomSiteForm', () => {
       expect(screen.getAllByRole('alert')).toHaveLength(1);
       expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
     });
+  });
+
+  // My-Prompt-Manager-uml4: the form checks the sites Settings shows as Add Site is pressed. The other surface can
+  // add one of the same hostname while Chrome asks, which the save then refuses to replace
+  it('a site of the same hostname added while Chrome asks: says so beside Add Site, marks the address, and is done with nothing', async () => {
+    const user = userEvent.setup();
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const { props } = renderForm({ onAddCustomSite: vi.fn(() => Promise.reject(new CustomSiteExistsError('chat.example.com'))) });
+    const url = screen.getByLabelText('Website URL *');
+    fireEvent.change(url, { target: { value: 'chat.example.com' } });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A custom site for this hostname was added meanwhile. Nothing was saved.');
+    expect(addSite).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
+    expect(addSite).toHaveFocus();
+    expect(url).toHaveValue('chat.example.com');
+    expect(url).toHaveAttribute('aria-invalid', 'true');
+    expect(props.onAdded).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'REQUEST_INJECTION' }));
   });
 
   // My-Prompt-Manager-2vqm: a key held is one refusal, read out once. Each refusal is a new alert

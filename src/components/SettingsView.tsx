@@ -7,6 +7,7 @@ import { useThemeContext } from '../contexts/ThemeContext';
 import { type BusyResult, useBusyButton, useBusyButtons } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
+  CustomSiteExistsError,
   changeSiteSettings,
   defaultSiteSettings,
   enabledCustomSite,
@@ -240,12 +241,19 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       showSiteSettingsSince(revision, saved);
       return saved;
     } catch (error) {
-      Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
+      // Refused, with nothing wrong in storage: the site stored is shown, and what asked for the add says why
+      const refused = error instanceof CustomSiteExistsError;
+      if (!refused) {
+        Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
+      }
       try {
         const revisionAtRead = siteSettingsRevision.current;
         showSiteSettingsSince(revisionAtRead, await readSiteSettings());
       } catch {
         // Storage cannot be read either: what is shown stays
+      }
+      if (refused) {
+        throw error;
       }
       return null;
     }
@@ -343,9 +351,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   // custom site's form waits for it: it closes only once the site is saved, handing the keyboard to the
   // site's row (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the
   // reason (My-Prompt-Manager-0qbx); the import's preview too. No Notification here: with that reason, a
-  // screen reader heard two alerts for one failure (My-Prompt-Manager-2vqm)
-  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
-    if ((await saveSiteSettings({ type: 'addCustomSite', site })) === null) {
+  // screen reader heard two alerts for one failure (My-Prompt-Manager-2vqm). A site of the same hostname
+  // storage holds by then is replaced only when told to: rejects with CustomSiteExistsError otherwise
+  // (My-Prompt-Manager-uml4)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>, { replace }: { replace: boolean }) => {
+    if ((await saveSiteSettings({ type: 'addCustomSite', site, replace })) === null) {
       throw new Error(`The custom site ${site.hostname} was not saved`);
     }
   }, [saveSiteSettings]);

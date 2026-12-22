@@ -920,6 +920,27 @@ describe('SettingsView', () => {
         expect(screen.queryByRole('switch', { name: 'Chat Example' })).not.toBeInTheDocument();
       });
 
+      // My-Prompt-Manager-uml4: the grant replaced the site the other surface had added while Chrome asked, its
+      // picked place included, and said nothing
+      it('a site of its hostname stored while Chrome asks, not shown here yet: kept as it is, the reason beside Add Site, and it is shown', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let grant: (granted: boolean) => void = () => undefined;
+        (chromeMock.permissions.request as Mock).mockReturnValue(new Promise<boolean>((resolve) => { grant = resolve; }));
+        const { showToastMock } = await renderSettings();
+        const { addSite } = await addTheSite();
+        await screen.findByRole('button', { name: 'Adding Site...' });
+
+        const theirs = { hostname: 'chat.example.com', displayName: 'Added meanwhile', enabled: true, dateAdded: 1, positioning: { mode: 'custom', selector: '#picked', placement: 'after' } };
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({ ...STORED, promptLibrarySettings: { ...STORED.promptLibrarySettings, customSites: [theirs] } });
+        grant(true);
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('A custom site for this hostname was added meanwhile. Nothing was saved.');
+        expect(siteSettingsWrites()).toEqual([]);
+        expect(showToastMock).not.toHaveBeenCalled();
+        expect(addSite).toHaveFocus();
+        expect(screen.getByRole('switch', { name: 'Added meanwhile' })).toHaveAttribute('aria-checked', 'true');
+      });
+
       // My-Prompt-Manager-2vqm: with no form left to say why, the Notification says it
       it('cannot be saved once Settings is left while Chrome asked: a Notification says so, once', async () => {
         const chromeMock = getChromeMockFunctions();

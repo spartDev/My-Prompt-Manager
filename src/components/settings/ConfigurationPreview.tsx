@@ -116,11 +116,18 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   const confirmWaits = isProcessing || waiting;
   const waitsForAnother = waiting && !isProcessing;
 
-  // Whether the button said Replace & Import as the press on it began. The site can be added between the
-  // pointer or Space going down on Import Configuration and coming up: the click then lands on Replace &
-  // Import, a replacement the user was not warned of, and does nothing. The next press does
-  // (My-Prompt-Manager-uml4)
-  const warnedAtPress = useRef<boolean | null>(null);
+  // The press begun while the button said Import Configuration, the pointer or Space down on it. The site can
+  // be added before it comes up: the click then lands on Replace & Import, a replacement the user was not
+  // warned of, and does nothing. The next one does (My-Prompt-Manager-uml4). An Enter clicks as it goes down.
+  // A press that ends with no click leaves nothing that a later click could take for its own: a pointer's
+  // click always comes after its own pointer down, and Space's record goes with the keyboard (blur) or the
+  // preview
+  const unwarnedPress = useRef<'pointer' | 'Space' | null>(null);
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      unwarnedPress.current = null;
+    }
+  }, [isOpen]);
 
   // Close, the safe choice, takes the focus first; Tab and Shift+Tab wrap inside, Escape closes,
   // and the focus goes back to Preview Configuration when the dialog closes
@@ -298,18 +305,25 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
                 nothing once it ends (ignoreKeysHeldThroughWait): a fresh press does */}
             <button
               type="button"
-              onPointerDown={() => { warnedAtPress.current = duplicate; }}
+              onPointerDown={() => { unwarnedPress.current = duplicate ? null : 'pointer'; }}
               onKeyDown={(event) => {
                 // A Space held goes on with the press it began
-                if (!event.repeat) {
-                  warnedAtPress.current = duplicate;
+                if (event.key === ' ' && !event.repeat) {
+                  unwarnedPress.current = duplicate ? null : 'Space';
                 }
                 ignoreKeysHeldThroughWait(event, confirmWaits);
               }}
-              onClick={() => {
-                const warned = warnedAtPress.current ?? duplicate;
-                warnedAtPress.current = null;
-                if (!confirmWaits && (warned || !duplicate)) {
+              onBlur={() => {
+                if (unwarnedPress.current === 'Space') {
+                  unwarnedPress.current = null;
+                }
+              }}
+              onClick={(event) => {
+                // `detail` counts the pointer's clicks: 0 for a key's click, and for assistive technology's
+                const press = event.detail > 0 ? 'pointer' : 'Space';
+                const unwarned = duplicate && unwarnedPress.current === press;
+                unwarnedPress.current = null;
+                if (!confirmWaits && !unwarned) {
                   onConfirm();
                 }
               }}

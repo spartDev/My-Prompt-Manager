@@ -343,9 +343,6 @@ describe('ConfigurationPreview', () => {
     });
   });
 
-  // My-Prompt-Manager-d24h: Replace & Import and Cancel were disabled while Chrome asked, and Chrome
-  // takes the keyboard from a disabled button: it fell to the page. The Loading State of
-  // docs/DESIGN_GUIDELINES.md instead: aria-disabled, at full strength, the keyboard kept
   // My-Prompt-Manager-uml4: the site can be added while the preview is open, by the other surface or by Add
   // Site's grant. The warning then comes late, in the content that scrolls: read out as it enters, and
   // scrolled into view; and a press begun on Import Configuration does not replace that site
@@ -420,6 +417,46 @@ describe('ConfigurationPreview', () => {
       expect(mockOnConfirm).toHaveBeenCalledTimes(1);
     });
 
+    // A click with no key and no pointer before it, as assistive technology presses a button: whatever the
+    // button heard earlier, a press that made no click has ended, and this one is made on Replace & Import
+    it.each([
+      ['Tab went past the button', async (user: ReturnType<typeof userEvent.setup>) => { await user.keyboard('{Tab}{Shift>}{Tab}{/Shift}'); }],
+      ['the pointer went down on it and was let go outside', async (user: ReturnType<typeof userEvent.setup>, button: HTMLElement) => {
+        await user.pointer([{ keys: '[MouseLeft>]', target: button }, { keys: '[/MouseLeft]', target: document.body }]);
+      }],
+      ['Space went down on it and Tab left it', async (user: ReturnType<typeof userEvent.setup>) => { await user.keyboard('[Space>]{Tab}[/Space]'); }]
+    ])('%s, then a site was added: the first click with no press heard confirms', async (_case, before) => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} />);
+      const button = screen.getByRole('button', { name: 'Import Configuration' });
+      act(() => { button.focus(); });
+      await before(user, button);
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+
+      rerender(<ConfigurationPreview {...added} />);
+      fireEvent.click(button);
+
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['the pointer', async (user: ReturnType<typeof userEvent.setup>, button: HTMLElement) => { await user.pointer({ keys: '[MouseLeft>]', target: button }); }],
+      ['Space', async (user: ReturnType<typeof userEvent.setup>) => { await user.keyboard('[Space>]'); }]
+    ])('%s down on Import Configuration as its preview closes: in the next preview, the first click with no press heard confirms', async (_case, press) => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} />);
+      const button = screen.getByRole('button', { name: 'Import Configuration' });
+      act(() => { button.focus(); });
+      await press(user, button);
+      rerender(<ConfigurationPreview {...defaultProps} isOpen={false} />);
+
+      rerender(<ConfigurationPreview {...defaultProps} />);
+      rerender(<ConfigurationPreview {...added} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Replace & Import' }));
+
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
+
     it('a press begun on Replace & Import and let go once that site is removed imports: the user was warned of more', async () => {
       const user = userEvent.setup();
       const { rerender } = render(<ConfigurationPreview {...added} />);
@@ -433,6 +470,9 @@ describe('ConfigurationPreview', () => {
     });
   });
 
+  // My-Prompt-Manager-d24h: Replace & Import and Cancel were disabled while Chrome asked, and Chrome
+  // takes the keyboard from a disabled button: it fell to the page. The Loading State of
+  // docs/DESIGN_GUIDELINES.md instead: aria-disabled, at full strength, the keyboard kept
   describe('Processing State', () => {
     it('shows "Importing..." with the spinner of the Loading State, not read out', () => {
       render(<ConfigurationPreview {...defaultProps} isProcessing={true} />);

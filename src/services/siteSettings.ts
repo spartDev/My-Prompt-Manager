@@ -329,15 +329,29 @@ function storedShape(settings: SiteSettings): SiteSettings & { enabledSites: str
 export type SiteSettingsChange =
   /** Turn a Platform on or off, with the Platforms linked to it */
   | { type: 'setPlatformEnabled'; hostname: string; enabled: boolean }
-  /** Add a Custom site, or replace the one of the same hostname */
-  | { type: 'addCustomSite'; site: Omit<CustomSite, 'dateAdded'> }
+  /** Add a Custom site. One of the same hostname is replaced only when told to (`CustomSiteExistsError`) */
+  | { type: 'addCustomSite'; site: Omit<CustomSite, 'dateAdded'>; replace?: boolean }
   | { type: 'removeCustomSite'; hostname: string }
   | { type: 'setCustomSiteEnabled'; hostname: string; enabled: boolean }
   | { type: 'setDebugMode'; enabled: boolean }
   /** Back to the defaults: nothing is left stored */
   | { type: 'reset' };
 
-/** The Site settings once a change is applied to them. `now` dates a Custom site that is added. */
+/**
+ * A Custom site not added, as one of its hostname is stored, which the change was not told to replace:
+ * another surface can add it while Chrome asks for the site here (ticket My-Prompt-Manager-uml4)
+ */
+export class CustomSiteExistsError extends Error {
+  constructor(hostname: string) {
+    super(`A Custom site is already stored for ${hostname}`);
+    this.name = 'CustomSiteExistsError';
+  }
+}
+
+/**
+ * The Site settings once a change is applied to them. `now` dates a Custom site that is added. Throws
+ * CustomSiteExistsError for one that would replace another without being told to.
+ */
 export function applySiteSettingsChange(settings: SiteSettings, change: SiteSettingsChange, now: number): SiteSettings {
   switch (change.type) {
     case 'setPlatformEnabled': {
@@ -354,6 +368,9 @@ export function applySiteSettingsChange(settings: SiteSettings, change: SiteSett
       return { ...settings, platformChoices };
     }
     case 'addCustomSite':
+      if (!change.replace && settings.customSites.some((site) => site.hostname === change.site.hostname)) {
+        throw new CustomSiteExistsError(change.site.hostname);
+      }
       return {
         ...settings,
         customSites: [
@@ -405,7 +422,8 @@ export function withSiteSettingsLock<T>(operation: () => Promise<T>): Promise<T>
  * message is sent to them.
  *
  * Rejects, with storage untouched, when storage cannot be read or written: a change is never
- * applied to the defaults in place of what is stored. A change that changes nothing writes
+ * applied to the defaults in place of what is stored. Rejects so with CustomSiteExistsError too, for a
+ * Custom site whose hostname storage holds one for by then. A change that changes nothing writes
  * nothing. A reset reads nothing, so it works on a store that cannot be read.
  */
 export function changeSiteSettings(change: SiteSettingsChange): Promise<SiteSettings> {
