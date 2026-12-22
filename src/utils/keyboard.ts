@@ -131,8 +131,9 @@ export const ignoreRepeatedEnter = (event: Pick<KeyboardEvent, 'key' | 'repeat' 
  * its Escape from the Notification, whose repeats would otherwise reach it from the control the keyboard
  * goes to: a modal dialog, on an Escape from inside it (`useModalFocus`, My-Prompt-Manager-lvsq); the
  * editor's own Escape, which asks "Discard changes?", whose Keep editing the repeats would press Escape
- * on, or closes the editor; and a filled search field, which the Escape clears (PromptEditor and
- * SearchBar, My-Prompt-Manager-yvip).
+ * on, or closes the editor; the search field, which the Escape clears, or, empty, lets go of the keyboard
+ * (PromptEditor and SearchBar, My-Prompt-Manager-yvip, My-Prompt-Manager-rwsc); and an open menu, which the
+ * Escape closes (`useDropdownClose`, My-Prompt-Manager-rwsc).
  * Other keys pressed while it is held leave it on; a fresh Escape ends it and goes through. With Escape
  * not heard down, it waits for the next keydown (`waiting`)
  */

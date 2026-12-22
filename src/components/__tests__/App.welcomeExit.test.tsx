@@ -570,11 +570,12 @@ describe('App: leaving the Welcome for a ready Library', () => {
     });
 
     // My-Prompt-Manager-f39l: the step change hid the Notification of the render on screen, which had
-    // none yet, and React then rendered the failure Notification over the step the Welcome moved to
+    // none yet, and React then rendered the failure Notification over the step the Welcome moved to. The
+    // step stays locked until that render (My-Prompt-Manager-0sip)
     it.each([
       ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
       ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }]
-    ])('%s after the add is refused, before React renders the failure Notification, moves back a step with no Notification, and none comes back at the last step', async (_how, press) => {
+    ])('%s after the add is refused, before React renders the failure Notification, does nothing: it shows on the last step, and the same press then moves back a step and hides it', async (_how, press) => {
       await openingOver({ welcome: { status: 'pending', step: 2 } });
       await openWelcome(2);
       refuseOnce();
@@ -601,6 +602,10 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(alertAtPress, 'the press landed after React rendered the failure Notification: this test no longer presses in the window it guards').toBe(false);
       // Every render and effect the refusal and the press brought has run
       await settle();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+
+      press();
       expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
@@ -679,6 +684,47 @@ describe('App: leaving the Welcome for a ready Library', () => {
       // The add refused, the Packs answer again, and the toggle hides the failure
       fireEvent.click(product());
       expect(product()).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    // My-Prompt-Manager-0sip: the step changed during the add, and its refusal then showed the failure
+    // Notification over the step the Welcome had moved to
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }],
+      ['the first dot', () => { fireEvent.click(screen.getByRole('button', { name: 'Step 1 of 3' })); }]
+    ])('%s pressed while the Packs are being added does nothing: the refusal shows on the last step with its Try again; once refused, it changes the step and hides it', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      let refuse = (): void => undefined;
+      vi.mocked(getMockStorageManager().addPacks).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        refuse = () => { reject(Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' })); };
+      }));
+      const waiting = [screen.getByRole('button', { name: 'Back' }), ...within(screen.getByRole('group', { name: 'Steps' })).getAllByRole('button')];
+      expect(waiting).toHaveLength(4);
+
+      fireEvent.click(primary());
+      press();
+
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).toBeInTheDocument();
+        expect(control).toHaveAttribute('aria-disabled', 'true');
+        expect(control).not.toBeDisabled();
+      }
+      act(() => { refuse(); });
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent("Couldn't add the prompts");
+      expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).not.toHaveAttribute('aria-disabled');
+      }
+      await settle();
+      expect(await stored(WELCOME_KEY)).toEqual({ status: 'pending', step: 2 });
+
+      press();
+      expect(screen.getByTestId('welcome')).not.toHaveAttribute('data-welcome-step', '2');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 

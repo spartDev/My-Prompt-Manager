@@ -333,6 +333,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
               onKeyDown={handleEscape}
               aria-disabled={rowWaits ? true : undefined}
               aria-label="Cancel new category"
+              aria-keyshortcuts="Escape"
               title="Cancel"
               className={cn(
                 'w-8 h-8 shrink-0 grid place-items-center rounded-full text-tertiary focus-interactive',

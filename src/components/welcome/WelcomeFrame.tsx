@@ -23,6 +23,12 @@ export interface WelcomeFrameProps {
   onAction: (action: WelcomeAction) => void;
   /** The round close button: closes the popup or the side panel, the Welcome left unfinished */
   onClose: () => void;
+  /**
+   * While true, the step does not change (WelcomeHost ignores onAction while the Packs are being added):
+   * Back and the dots wait as the Loading State of docs/DESIGN_GUIDELINES.md says, `aria-disabled` at
+   * full strength with the busy cursor, keeping the keyboard (My-Prompt-Manager-0sip)
+   */
+  stepLocked?: boolean;
   context?: 'popup' | 'sidepanel';
   /**
    * The Notification over the Welcome (App's ToastContainer, in the flow): it takes room under the
@@ -72,16 +78,17 @@ export const WelcomeText: FC<{ children: ReactNode }> = ({ children }) => (
  * Back, from the second step. It pops in when a step change brings it; when the Welcome opens on a
  * step that has it, or a step change keeps it, it is simply there
  */
-const BackButton: FC<{ pop: boolean; onClick: () => void }> = ({ pop, onClick }) => {
+const BackButton: FC<{ pop: boolean; locked: boolean; onClick: () => void }> = ({ pop, locked, onClick }) => {
   // Decided once, as Back appears
   const [pops] = useState(pop);
   return (
     <button
       type="button"
       onClick={onClick}
+      aria-disabled={locked ? true : undefined}
       className={cn(
         // Outlined in the field border color, 3:1 on the frame in both themes
-        'h-12 flex-none rounded-full border-[1.5px] border-input px-5 text-[14.5px] font-bold text-primary hover:bg-card transition-welcome-press focus-secondary',
+        'h-12 flex-none rounded-full border-[1.5px] border-input px-5 text-[14.5px] font-bold text-primary hover:bg-card transition-welcome-press focus-secondary aria-disabled:cursor-wait aria-disabled:hover:bg-transparent',
         pops && 'animate-welcome-back-pop'
       )}
     >
@@ -137,7 +144,7 @@ const StepSlot: FC<{ direction: WelcomeDirection; animated: boolean; children: R
  *
  * Presentation and keyboard only: the state, its recording and the finish are WelcomeHost's.
  */
-const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, onAction, onClose, context = 'popup', notification, children }) => {
+const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, onAction, onClose, stepLocked = false, context = 'popup', notification, children }) => {
   // Read once: a setting changed while the Welcome is open never starts the opening fade late
   const [animated] = useState(() => !prefersReducedMotion());
   const closeName = context === 'sidepanel' ? 'Close side panel' : 'Close';
@@ -253,13 +260,14 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
               type="button"
               aria-label={stepName(dot)}
               aria-current={dot === step ? 'step' : undefined}
+              aria-disabled={stepLocked ? true : undefined}
               onClick={() => {
                 onAction({ type: 'goTo', step: dot });
               }}
               // A target of 24 x 24px at least for the pointer and the finger (WCAG 2.5.8), the pill
               // centered in it: the pills stand 24px apart or more, center to center. The mockup's 6px
               // gap left 13px-wide targets too close together
-              className="flex h-6 min-w-6 items-center justify-center rounded-full px-[3px] focus-interactive"
+              className="flex h-6 min-w-6 items-center justify-center rounded-full px-[3px] focus-interactive aria-disabled:cursor-wait"
             >
               <span
                 aria-hidden="true"
@@ -273,6 +281,7 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
           {step !== 0 && (
             <BackButton
               pop={animated && direction !== 'none'}
+              locked={stepLocked}
               onClick={() => {
                 onAction({ type: 'back' });
               }}

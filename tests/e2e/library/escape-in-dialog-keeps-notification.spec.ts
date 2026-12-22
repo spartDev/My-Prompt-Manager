@@ -35,6 +35,13 @@
  *   and the release, and the Notification stays; the repeat found the field empty and let go of the keyboard,
  *   then went on to the window.
  *
+ * One Escape where a layer outside every dialog uses it (My-Prompt-Manager-rwsc): the empty search field, which
+ * lets go of the keyboard, and a custom site's ⋯ menu in Settings, which closes, its button taking the keyboard
+ * back. The Escape went on to the window, and closed the Notification with its Undo in the same press. Each keeps
+ * it, and its repeat when it is held; the next Escape closes the Notification. Neither prevents it, so the browser
+ * still closes a real popup: here popup.html is a page in a tab, which no Escape closes, and the test reads that
+ * the key was left to the browser (`defaultPrevented` false).
+ *
  * Popup 400 x 500 and side panel 320 x 600, light and dark. The Notification lasts 6 s: the page's clock is
  * installed before it opens, and its timers stopped from the deletion on (stopPageTimers), let run only for the
  * exit of a sheet or of the editor. Screenshots in ESCAPE_LAYERS_SCREENSHOTS (test-results/escape-layers when
@@ -45,7 +52,9 @@
  * held-discard-<surface>-<width>-<theme>.png ("Discard changes?" still open, Keep editing with the keyboard),
  * held-close-<surface>-<width>-<theme>.png (the Library, Summarize's Edit with the keyboard, the Notification
  * showing) and held-search-<surface>-<width>-<theme>.png (the search field empty with the keyboard, the
- * Notification showing).
+ * Notification showing). For rwsc, escape-search-<surface>-<width>-<theme>.png (the empty search field without the
+ * keyboard, the Notification showing) and escape-menu-<surface>-<width>-<theme>.png (the menu closed, its ⋯ button
+ * with the keyboard, the Notification showing).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -541,6 +550,118 @@ test.describe('An Escape held where the editor or the search field keeps it, und
         await expect(undoButton(page)).toBeVisible();
         await expectNeverMissing(page, `Escape held in the search field (${where})`);
         await shoot(page, `held-search-${surface.name}-${String(surface.width)}-${theme}.png`);
+      });
+    }
+  }
+});
+
+/** In the page, from now on: every Escape pressed, its repeats left out, noted before any listener of the page's own handles it */
+const noteTheEscapes = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const escapes: KeyboardEvent[] = [];
+    (window as Window & { __escapes?: KeyboardEvent[] }).__escapes = escapes;
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !event.repeat) {
+        escapes.push(event);
+      }
+    }, true);
+  });
+
+/** For each Escape noted since noteTheEscapes, whether the page prevented it: false leaves it to the browser, which closes a real popup */
+const escapesPrevented = (page: Page): Promise<boolean[]> =>
+  page.evaluate(() => ((window as Window & { __escapes?: KeyboardEvent[] }).__escapes ?? []).map((event) => event.defaultPrevented));
+
+const keyboardOnTheDocument = (page: Page): Promise<boolean> => page.evaluate(() => document.activeElement === document.body);
+
+test.describe('One Escape in the empty search field or in a ⋯ menu under the Notification of a deleted Category (My-Prompt-Manager-rwsc)', () => {
+  for (const surface of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      const where = `${surface.name} ${String(surface.width)}px, ${theme}`;
+
+      test(`in the empty search field (${where}): the field lets go of the keyboard and "Category deleted" stays with its Undo, pressed or held; the next Escape closes it`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+        await openSurface(page, extensionId, theme, surface);
+        await deleteOperationsFromTheKeyboard(page);
+        await toTheLibraryFromTheKeyboard(page);
+        const search = page.getByRole('searchbox', { name: 'Search prompts', exact: true });
+        const notification = page.getByTestId('toast');
+        await search.focus();
+        await expect(search).toHaveValue('');
+        await expect(notification).toContainText('Category deleted');
+        await noteTheEscapes(page);
+
+        await page.keyboard.press('Escape');
+
+        await expect(search).not.toBeFocused();
+        // Long enough for a Notification the Escape had closed to leave
+        await page.waitForTimeout(500);
+        await expect(notification).toContainText('Category deleted');
+        await expect(undoButton(page)).toBeVisible();
+        expect(await escapesPrevented(page), 'the Escape, left to the browser').toEqual([false]);
+        await shoot(page, `escape-search-${surface.name}-${String(surface.width)}-${theme}.png`);
+
+        // Held: the repeat comes from the document, where the field let go of the keyboard
+        await search.focus();
+        await holdEscape(page, async () => {
+          await expect(search).not.toBeFocused();
+        });
+        await page.waitForTimeout(500);
+        expect(await keyboardOnTheDocument(page)).toBe(true);
+        await expect(notification).toContainText('Category deleted');
+        await expect(undoButton(page)).toBeVisible();
+
+        // The keyboard outside every layer that keeps it, the next Escape closes the Notification
+        await page.keyboard.press('Escape');
+
+        await expect(notification).toHaveCount(0);
+      });
+
+      test(`in a custom site's ⋯ menu (${where}): the menu closes alone, its button has the keyboard, and "Category deleted" stays with its Undo, pressed or held; the next Escape closes it`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+        await storage.seed({
+          promptLibrarySettings: {
+            enabledSites: ['chatgpt.com'],
+            customSites: [{ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: Date.UTC(2026, 0, 10, 9) }]
+          }
+        });
+        await openSurface(page, extensionId, theme, surface);
+        await deleteOperationsFromTheKeyboard(page);
+        await page.getByTestId('tab-settings').press('Enter');
+        const button = page.getByRole('button', { name: 'More actions for Wiki', exact: true });
+        const menu = page.getByRole('menu', { name: 'Wiki actions' });
+        const notification = page.getByTestId('toast');
+        await button.press('Enter');
+        await expect(menu.getByRole('menuitem', { name: 'Export configuration' })).toBeFocused();
+        await expect(notification).toContainText('Category deleted');
+        await noteTheEscapes(page);
+
+        await page.keyboard.press('Escape');
+
+        await expect(menu).toHaveCount(0);
+        await expect(button).toBeFocused();
+        // Long enough for a Notification the Escape had closed to leave
+        await page.waitForTimeout(500);
+        await expect(notification).toContainText('Category deleted');
+        await expect(undoButton(page)).toBeVisible();
+        expect(await escapesPrevented(page), 'the Escape, left to the browser').toEqual([false]);
+        await shoot(page, `escape-menu-${surface.name}-${String(surface.width)}-${theme}.png`);
+
+        // Held: the repeat comes from the ⋯ button, which has the keyboard back
+        await page.keyboard.press('Enter');
+        await expect(menu.getByRole('menuitem', { name: 'Export configuration' })).toBeFocused();
+        await holdEscape(page, async () => {
+          await expect(button).toBeFocused();
+        });
+        await page.waitForTimeout(500);
+        await expect(menu).toHaveCount(0);
+        await expect(notification).toContainText('Category deleted');
+        await expect(undoButton(page)).toBeVisible();
+
+        // The menu closed, the next Escape, from its button, closes the Notification
+        await page.keyboard.press('Escape');
+
+        await expect(notification).toHaveCount(0);
+        await expect(button).toBeFocused();
       });
     }
   }
