@@ -23,7 +23,7 @@ import {
 } from "../services/siteSettings";
 import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
-import type { ElementFingerprint, PlatformType } from "../types";
+import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
 import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
@@ -1189,7 +1189,8 @@ async function handleRequestPermission(
  * of those that share it: Analytics counts an event on the Prompt its id names, and the later one takes an id of
  * its own once storage has room, so its use under the shared id would count on the first. A later one's use is
  * counted on the Prompt alone. A use whose Prompt the id and `asRead` no longer name, its read out of date
- * (PromptChangedError), counts nowhere.
+ * (PromptChangedError), counts nowhere, and so does one whose Prompt is no longer in the Library, deleted or cleared
+ * since the Prompt selector opened: neither records an event (My-Prompt-Manager-j89d).
  */
 async function handlePromptUsageIncrement(
   data: { promptId?: string; platform?: PlatformType; categoryId?: string | null; asRead?: unknown } | undefined,
@@ -1218,13 +1219,15 @@ async function handlePromptUsageIncrement(
 
   try {
     const usageTracker = UsageTracker.getInstance();
-    // The event waits for the count: a use refused because its read is out of date records none, and one whose
-    // count failed for another reason (storage full) still records its event
+    // The event waits for the count, which tells whether the Prompt is there. Counted, or refused by storage for lack
+    // of room, the Prompt found and inserted: recorded. Any other failure records none
     const counted = storageManager.incrementUsageCount(promptId, asRead);
     const recorded = platform && !laterUnderItsId
       ? counted.then(
         () => usageTracker.record(promptId, platform, categoryId),
-        (error: unknown) => (error instanceof PromptChangedError ? undefined : usageTracker.record(promptId, platform, categoryId))
+        (error: unknown) => ((error as Partial<AppError> | null)?.type === "STORAGE_QUOTA_EXCEEDED"
+          ? usageTracker.record(promptId, platform, categoryId)
+          : undefined)
       )
       : Promise.resolve();
     await Promise.all([counted, recorded]);

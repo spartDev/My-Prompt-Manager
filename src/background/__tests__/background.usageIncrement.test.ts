@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StorageManager } from '../../services/storage';
 import { getChromeMock } from '../../test/mocks';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
-import { pauseRead, settle, settledWithin } from '../../test/utils/storageGates';
+import { pauseRead, pauseWrite, settle, settledWithin } from '../../test/utils/storageGates';
 import { DEFAULT_CATEGORY, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
 
 vi.mock('../../utils/logger', () => ({
@@ -71,8 +71,8 @@ const insertion = (promptId: string): UsageEvent => ({
 });
 
 /**
- * The service worker counts an Insertion on its Prompt (the Prompt lock) beside its usage event
- * (the usage history lock), never one inside the other: Clear All Data takes the Prompt lock
+ * The service worker counts an Insertion on its Prompt (the Prompt lock), then records its usage event
+ * (the usage history lock), never one lock inside the other: Clear All Data takes the Prompt lock
  * before the usage history lock (docs/SERVICES_AND_HOOKS.md, locks), so a count asked for under
  * the usage history lock would wait for a clear that waits for it. The Insertions go through the
  * service worker's own runtime.onMessage listener, as the content script sends them, so a nesting
@@ -130,6 +130,105 @@ describe('background: an Insertion counted while Clear All Data runs', () => {
     // Both Insertions landed before the clear and are gone; the Packs asked for while it ran landed after it
     expect(await chrome.storage.local.get(USAGE_STORAGE_KEY)).toEqual({});
     expect((await chrome.storage.local.get('prompts')).prompts).toEqual([expect.objectContaining({ title: 'User story' })]);
+  });
+});
+
+/**
+ * A usage event is recorded for a use counted on its Prompt, or one whose count storage refused for lack of room: the
+ * Prompt is there and was inserted. A Prompt no longer in the Library, deleted between the opening of the Prompt
+ * selector and the Insertion, or cleared, has no use to record: its event stayed in Analytics, for a Prompt that no
+ * longer exists (My-Prompt-Manager-j89d).
+ */
+describe('background: the usage event of an Insertion follows its count (My-Prompt-Manager-j89d)', () => {
+  let uninstall: () => void;
+
+  beforeEach(async () => {
+    uninstall = installNavigatorLocks(new FakeLockManager());
+    await chrome.storage.local.set({
+      prompts: [prompt('p1')],
+      categories: [{ id: 'default', name: DEFAULT_CATEGORY }],
+      settings: { defaultCategory: DEFAULT_CATEGORY, sortOrder: 'updatedAt' }
+    });
+  });
+
+  afterEach(() => {
+    uninstall();
+  });
+
+  const stored = async (key: string): Promise<unknown> => (await chrome.storage.local.get(key))[key];
+
+  it('a Prompt no longer in the Library: refused, no event recorded', async () => {
+    const worker = await startServiceWorker();
+
+    expect(await insert(worker, 'gone')).toEqual({ success: false, error: expect.any(String) });
+    await settle();
+
+    expect(await stored(USAGE_STORAGE_KEY)).toBeUndefined();
+    expect(await stored('prompts')).toEqual([prompt('p1')]);
+  });
+
+  it('a Prompt of the Library: its use counted and its event recorded', async () => {
+    const worker = await startServiceWorker();
+
+    expect(await insert(worker, 'p1')).toEqual({ success: true });
+
+    expect(await stored('prompts')).toEqual([expect.objectContaining({ id: 'p1', usageCount: 1 })]);
+    expect(await stored(USAGE_STORAGE_KEY)).toEqual([expect.objectContaining({ promptId: 'p1', platform: 'claude' })]);
+  });
+
+  it('a count storage refuses for lack of room: refused, the event of the use recorded all the same', async () => {
+    const worker = await startServiceWorker();
+    const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as (items: Record<string, unknown>) => Promise<void>;
+    vi.mocked(chrome.storage.local.set).mockImplementation((async (items: Record<string, unknown>) => {
+      if ('prompts' in items) {
+        throw new Error('Resource::kQuotaBytes quota exceeded');
+      }
+      await write(items);
+    }) as never);
+
+    expect(await insert(worker, 'p1')).toEqual({ success: false, error: expect.any(String) });
+    await settle();
+
+    expect(await stored('prompts')).toEqual([prompt('p1')]);
+    expect(await stored(USAGE_STORAGE_KEY)).toEqual([expect.objectContaining({ promptId: 'p1', platform: 'claude' })]);
+  });
+
+  it('reported while Clear All Data holds the Prompts and waits for the settings: no event left after the clear', async () => {
+    const worker = await startServiceWorker();
+    const popup = context();
+    // Another window is writing a setting, so the clear, which has the Prompts, waits for the settings lock
+    const { reached, resume } = pauseWrite('settings');
+    const saved = context().updateSettings({ sortOrder: 'title' });
+    await reached;
+    const cleared = popup.clearAllData();
+    await settle();
+    const used = insert(worker, 'p1');
+    await settle();
+    resume();
+
+    expect(await settledWithin(3000, Promise.all([used, cleared, saved]))).toEqual([
+      { success: false, error: expect.any(String) }, undefined, expect.objectContaining({ sortOrder: 'title' })
+    ]);
+    await settle();
+
+    expect(await stored('prompts')).toBeUndefined();
+    expect(await stored(USAGE_STORAGE_KEY)).toBeUndefined();
+  });
+
+  it('being counted as Clear All Data is asked for: counted and recorded before the clear, nothing left after it', async () => {
+    const worker = await startServiceWorker();
+    const { reached, resume } = pauseWrite('prompts');
+    const used = insert(worker, 'p1');
+    await reached;
+    const cleared = context().clearAllData();
+    await settle();
+    resume();
+
+    expect(await settledWithin(3000, Promise.all([used, cleared]))).toEqual([{ success: true }, undefined]);
+    await settle();
+
+    expect(await stored('prompts')).toBeUndefined();
+    expect(await stored(USAGE_STORAGE_KEY)).toBeUndefined();
   });
 });
 
