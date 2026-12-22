@@ -400,11 +400,12 @@ test.describe('Content script on a custom site whose input field is contentedita
 test.describe('Content script on a custom site whose input field has a will of its own', () => {
   /** The custom site, its input field written as `field`, with the Prompts button in view */
   const openWithField = async (context: BrowserContext, field: string): Promise<Page> => {
-    const target = await openCustomSite(context);
+    const target = await context.newPage();
+    await target.setViewportSize({ width: 800, height: 760 });
     await target.route(CUSTOM_SITE_URL, async (route) => {
       await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody('light').replace(FIELD_MARKUP.textarea, field) });
     });
-    await target.reload();
+    await target.goto(CUSTOM_SITE_URL);
     await expect(target.locator(ICON)).toBeVisible();
     return target;
   };
