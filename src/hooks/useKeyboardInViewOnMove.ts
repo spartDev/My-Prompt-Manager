@@ -17,6 +17,25 @@ const ringPast = (control: Element, view: Element): number => {
   return Math.max(0, box.bottom + RING_ROOM - area.bottom);
 };
 
+/**
+ * Brings back into `scroller` the ring of the control with the keyboard in it, when something above the
+ * scroller moved its content down or up: a Notification's room opening under a Section's header
+ * (NotificationSlot, My-Prompt-Manager-og9g). Only when the keyboard is on a control inside `scroller`, the
+ * control matches `:focus-visible` (the keyboard reached it, not a click: a pointer user's list stays where
+ * they left it; but a text field matches it however it took the caret, and is kept in view on purpose, the
+ * caret being where the user types) and its ring (RING_ROOM around its box) is not whole inside it. Then
+ * `scroller` moves by what the ring runs past, the nearest way, to the whole pixel: smoothly, but at once
+ * under `prefers-reduced-motion`. Returns whether it scrolled
+ */
+export const bringKeyboardRingIntoView = (scroller: Element): boolean => {
+  const control = document.activeElement;
+  if (control === null || control === scroller || !scroller.contains(control) || !control.matches(':focus-visible')) { return false; }
+  const past = ringPast(control, scroller);
+  if (past === 0) { return false; }
+  scroller.scrollBy({ top: past > 0 ? Math.ceil(past) : Math.floor(past), behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
+  return true;
+};
+
 /** The height of `item` with its scroll margin above and below, which a scroll into view keeps clear */
 const heightWithMargins = (item: Element): number => {
   const style = window.getComputedStyle(item);

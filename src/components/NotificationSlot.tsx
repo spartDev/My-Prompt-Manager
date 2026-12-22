@@ -1,6 +1,7 @@
 import type { FC, ReactNode, RefObject } from 'react';
 import { createContext, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
+import { bringKeyboardRingIntoView } from '../hooks/useKeyboardInViewOnMove';
 import { cn } from '../utils';
 
 /** Marks the slot: what is in it belongs to the Notification, not to the screen around it */
@@ -27,6 +28,13 @@ export interface NotificationSlotProps {
    * editor's room, where App gives Undo's keyboard its place
    */
   landing?: RefObject<HTMLElement | null>;
+  /**
+   * The screen's content scrolls under the slot (its `[data-scroll-container]`, after the slot): as the
+   * room opens or grows it moves that content down, and the control with the keyboard there, its ring
+   * past the scroller, is brought back into view (bringKeyboardRingIntoView; My-Prompt-Manager-og9g).
+   * A Section's room. Left out, the room moves the content and nothing follows the keyboard
+   */
+  keyboardInView?: boolean;
 }
 
 /**
@@ -37,6 +45,38 @@ export interface NotificationSlotProps {
  * pixels: a room of 59.4px kept as 59px moves the screen 0.4px all the same
  */
 const laidOutHeight = (slot: HTMLElement): number => Number.parseFloat(getComputedStyle(slot).height);
+
+/**
+ * The scroller of the slot's own screen, which the room moves down: the first `[data-scroll-container]`
+ * after the slot (not around it: an ancestor precedes it) under the slot's nearest ancestor that holds one.
+ * Not any scroller after it in the document: the Prompt editor's, rendered after the Section, still holds
+ * the keyboard as Cmd/Ctrl+S from its Content closes it and the Section's room opens, App giving the
+ * keyboard back in a layout effect that runs after the slot's
+ */
+const scrollerBelow = (slot: HTMLElement): Element | undefined => {
+  for (let box = slot.parentElement; box !== null; box = box.parentElement) {
+    const below = Array.from(box.querySelectorAll('[data-scroll-container]'))
+      .find((scroller) => (slot.compareDocumentPosition(scroller) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+    if (below) {
+      return below;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * The control with the keyboard in the scroller under the slot, its ring past it as the room has moved the
+ * scroller's content down, is brought back into view (My-Prompt-Manager-og9g): Enter on the lowest Copy of
+ * a 340px side panel showed "Prompt copied" in the Library's room, and the Copy went 28px past the list,
+ * its centre on the tab bar. The keyboard elsewhere (the tab bar, the slot's own action, the leaving
+ * editor) moves nothing
+ */
+const keyboardBelowInView = (slot: HTMLElement): void => {
+  const scroller = scrollerBelow(slot);
+  if (scroller) {
+    bringKeyboardRingIntoView(scroller);
+  }
+};
 
 /**
  * The room a screen makes for the Notification in its own layout, under its header, where the header has
@@ -55,21 +95,30 @@ const laidOutHeight = (slot: HTMLElement): number => Number.parseFloat(getComput
  * A screen can name the control that takes the keyboard when the Notification leaves with it
  * (`landing`, given to the Notification through NotificationLanding)
  */
-const NotificationSlot: FC<NotificationSlotProps> = ({ children, testId, className, landing }) => {
+const NotificationSlot: FC<NotificationSlotProps> = ({ children, testId, className, landing, keyboardInView = false }) => {
   const slotRef = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState<number | null>(null);
+  // The slot's height as last laid out with a Notification in it: 0 before the first. Empty, it is that
+  // room kept, or none, so it is not read then: reading it can force a layout at every commit
+  const heightRef = useRef(0);
 
-  // The slot's height while a Notification is in it, the tallest kept
+  // The slot's height while a Notification is in it, the tallest kept. Grown, it has moved the screen's
+  // content down, before the paint: the keyboard's control under it is brought back into view
   const keep = useCallback((): void => {
     const slot = slotRef.current;
     if (!slot || slot.childElementCount === 0) {
       return;
     }
-    const height = laidOutHeight(slot);
+    const height = laidOutHeight(slot) || 0;
+    const grew = height > heightRef.current;
+    heightRef.current = height;
+    if (grew && keyboardInView) {
+      keyboardBelowInView(slot);
+    }
     if (height > 0) {
       setRoom((kept) => (kept !== null && kept >= height ? kept : height));
     }
-  }, []);
+  }, [keyboardInView]);
 
   // After each render, before the paint: the one that brings a Notification records its room
   useLayoutEffect(keep);

@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { type FC, useEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useKeyboardInViewOnMove } from '../useKeyboardInViewOnMove';
+import { bringKeyboardRingIntoView, useKeyboardInViewOnMove } from '../useKeyboardInViewOnMove';
 
 /** The layout the tests give the list: each item ITEM px from the next, its Pin PIN_TOP px down it */
 const ITEM = 100;
@@ -272,5 +272,49 @@ describe('useKeyboardInViewOnMove (My-Prompt-Manager-5pz8)', () => {
 
       expect(scrolled).toEqual([{ target: 'scroller', options: { top: 530 + RING_ROOM - 250, behavior: 'smooth' } }]);
     });
+  });
+});
+
+// My-Prompt-Manager-og9g: the same rule for content moved from outside the scroller, a Notification's room
+// opening above it (NotificationSlot): only the ring of the control with the keyboard, the nearest way
+describe('bringKeyboardRingIntoView (My-Prompt-Manager-og9g)', () => {
+  const scroller = (): HTMLElement => screen.getByTestId('scroller');
+
+  it('moves the scroller down by what the ring runs past its bottom, smoothly', () => {
+    // The fourth's Pin at 310 to 330, its ring down to 334, under the 250px shown
+    render(<List keys={SIX} />);
+    pin('d').focus();
+
+    expect(bringKeyboardRingIntoView(scroller())).toBe(true);
+
+    expect(scrolled).toEqual([{ target: 'scroller', options: { top: 330 + RING_ROOM - 250, behavior: 'smooth' } }]);
+  });
+
+  it('moves it up by what the ring runs past its top, a fraction rounded away from the scroller, at once under reduced motion', () => {
+    reducedMotion = true;
+    scrollTop = 20.5;
+    render(<List keys={SIX} />);
+    // Its Pin at -10.5 to 9.5, its ring from -14.5
+    pin('a').focus();
+
+    expect(bringKeyboardRingIntoView(scroller())).toBe(true);
+
+    expect(scrolled).toEqual([{ target: 'scroller', options: { top: -15, behavior: 'instant' } }]);
+  });
+
+  it('moves nothing with the ring whole inside, for a control a click gave the keyboard to, or with the keyboard outside the scroller', () => {
+    render(<List keys={SIX} />);
+    pin('a').focus();
+    expect(bringKeyboardRingIntoView(scroller())).toBe(false);
+
+    focusVisible = false;
+    pin('d').focus();
+    expect(bringKeyboardRingIntoView(scroller())).toBe(false);
+
+    focusVisible = true;
+    screen.getByRole('button', { name: 'Outside' }).focus();
+    expect(bringKeyboardRingIntoView(scroller())).toBe(false);
+
+    expect(scrolled).toEqual([]);
   });
 });
