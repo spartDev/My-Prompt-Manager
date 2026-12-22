@@ -158,9 +158,11 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
    * after `text`. A field that has no caret (an <input> of a type without a text selection)
    * takes the text at its end. The value goes through the native setter, so a framework that
    * tracks it on the element (React) sees the change, and the page is told as typing would.
+   * An <input> that would not keep the text as it is (keepsValue) is left as it was: nothing is
+   * written, and the page is told nothing.
    * @param element - The input field
    * @param text - The text to insert, exactly as given
-   * @returns Whether the field holds the text afterwards: a page whose own handler rewrote the value did not take it
+   * @returns Whether the field holds the text afterwards: an <input> that would not keep it, or a page whose own handler rewrote the value, did not take it
    * @protected
    */
   protected insertIntoTextControl(element: HTMLTextAreaElement | HTMLInputElement, text: string): boolean {
@@ -178,6 +180,9 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
       // An <input> of a type without a text selection: the text goes at the end
     }
     const expected = held.slice(0, start) + text + held.slice(end);
+    if (element instanceof HTMLInputElement && !PlatformStrategy.keepsValue(element, expected)) {
+      return false;
+    }
 
     element.focus();
     if (native?.set) {
@@ -193,6 +198,20 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
     element.dispatchEvent(new Event('input', { bubbles: true }));
     element.dispatchEvent(new Event('change', { bubbles: true }));
     return (native?.get ? native.get.call(element) : element.value) === expected;
+  }
+
+  /**
+   * Whether `input` would hold `value` as it is. The browser drops the line breaks of a value set
+   * on an <input>, and, for url and email, the spaces around it: a Prompt put there would not
+   * arrive Verbatim. A second <input> of the same type, out of the page, is asked, so the page's
+   * own field is written only when it keeps the whole text.
+   */
+  private static keepsValue(input: HTMLInputElement, value: string): boolean {
+    const probe = input.ownerDocument.createElement('input');
+    probe.type = input.type;
+    probe.multiple = input.multiple;
+    probe.value = value;
+    return probe.value === value;
   }
 
   /**

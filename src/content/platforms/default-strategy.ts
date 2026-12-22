@@ -54,7 +54,13 @@ export class DefaultStrategy extends PlatformStrategy {
           return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
         }
         element.focus();
-        // A page whose own handler rewrote the value did not take the text
+        // Asked again: the page's own focus handler can make the field read-only or disable it
+        if (!PlatformStrategy.takesPrompt(element)) {
+          this._warn('The page locked the input field when it took the focus');
+          return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
+        }
+        // An <input> takes no Prompt it would not keep as it is (a line break in it), and a page
+        // whose own handler rewrote the value did not take the text
         if (!this.insertIntoTextControl(element, content)) {
           return Promise.resolve({ success: false, error: 'The input field did not keep the text' });
         }

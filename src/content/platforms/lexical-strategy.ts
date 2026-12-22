@@ -71,7 +71,13 @@ export abstract class LexicalStrategy extends PlatformStrategy {
       if (!PlatformStrategy.takesPrompt(element)) {
         return { success: false, error: 'The input field holds no editable text' };
       }
-      // A page whose own handler rewrote the value did not take the text
+      element.focus();
+      // Asked again: the page's own focus handler can make the field read-only or disable it
+      if (!PlatformStrategy.takesPrompt(element)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
+      // An <input> takes no Prompt it would not keep as it is (a line break in it), and a page
+      // whose own handler rewrote the value did not take the text
       return this.insertIntoTextControl(element, text)
         ? { success: true, method: `${via}-value` }
         : { success: false, error: 'The input field did not keep the text' };

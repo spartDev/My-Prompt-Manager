@@ -16,6 +16,10 @@
  * flow around an Insertion runs again, and a Prompt with markup and line breaks arrives Verbatim,
  * with its one use counted (screenshots plaintext-only-inserted-light.png and -dark.png).
  *
+ * On a page whose input field is a text <input>, a Prompt of several lines is refused, and so is any
+ * Prompt once the page makes the field read-only on focus: the field keeps its text, the failure is
+ * said, and no use is counted.
+ *
  * On a page whose only element the extension finds is the Send button the user picked, an
  * <input type="submit"> (My-Prompt-Manager-ikk3), a Prompt chosen from the Prompts button is
  * refused: the button keeps its label, the failure is said, and no use is counted (screenshots
@@ -385,6 +389,45 @@ test.describe('Content script on a custom site whose input field is contentedita
       await expect(pill).toContainText(`Inserted “${verbatim.title}”`);
       await target.screenshot({ path: `${SCREENSHOT_DIR}/plaintext-only-inserted-${theme}.png`, animations: 'disabled' });
       await expect.poll(usesOf(storage, verbatim.id)).toBe(1);
+    });
+  }
+});
+
+// Pull request #841: the browser drops the line breaks of an <input>, so a Prompt of several lines
+// left one line in the field while its Insertion was said to have failed. And a page that makes its
+// field read-only when it takes the focus took the Prompt, with a use counted
+test.describe('Content script on a custom site whose input field is a text <input>', () => {
+  const fields = [
+    { name: 'a Prompt of several lines', prompt: verbatim, onfocus: '' },
+    { name: 'a Prompt, once the page makes the field read-only on focus,', prompt: summarize, onfocus: 'this.readOnly = true' },
+  ];
+  for (const { name, prompt, onfocus } of fields) {
+    test(`${name} is refused: the field keeps its text, the failure is said, and no use is counted`, async ({ context, storage }) => {
+      await seedWithCustomSite(storage, 'light');
+      const target = await openCustomSite(context);
+      const input = `<input id="notes" type="text" value="Draft: " aria-label="Message" onfocus="${onfocus}">`;
+      await target.route(CUSTOM_SITE_URL, async (route) => {
+        await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody('light').replace(FIELD_MARKUP.textarea, input) });
+      });
+      await target.reload();
+      const notes = target.locator('input#notes');
+      const icon = target.locator(ICON);
+      await expect(icon).toBeVisible();
+
+      await icon.click();
+      const selector = promptSelector(target);
+      await expect(selector).toBeVisible();
+      await promptRow(target, prompt.id).click();
+
+      await expect(selector).toBeHidden();
+      const pill = insertionPill(target);
+      await expect(pill).toHaveAttribute('data-kind', 'failed');
+      await expect(pill).toHaveText(`Couldn't insert “${prompt.title}”`);
+      await expect(undoButton(target)).toHaveCount(0);
+      await expect(notes).toHaveValue('Draft: ');
+      // A failed Insertion counts no use: the report of one has landed well within this wait
+      await target.waitForTimeout(400);
+      expect((await storage.getPrompts()).find(({ id }) => id === prompt.id)?.usageCount ?? 0).toBe(0);
     });
   }
 });
