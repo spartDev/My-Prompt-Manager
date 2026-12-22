@@ -413,3 +413,98 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
     button.remove();
   });
 });
+
+// The highlight is placed in an overlay fixed to the window, not in the page (My-Prompt-Manager-uydl). Where
+// it lands on a real page: tests/e2e/content/picker-highlight.spec.ts
+describe('ElementPicker: its highlight as the page scrolls', () => {
+  let picker: ElementPicker;
+  let elementFromPoint: MockInstance<typeof document.elementFromPoint>;
+  const highlight = () => document.getElementById('mpm-element-highlight')?.style;
+  const box = () => [highlight()?.left, highlight()?.top, highlight()?.width, highlight()?.height];
+
+  /** An element at this place in the window */
+  const at = (left: number, top: number, id: string) => {
+    const element = document.body.appendChild(document.createElement('button'));
+    element.id = id;
+    const place = { left, top };
+    element.getBoundingClientRect = () => new DOMRect(place.left, place.top, 120, 40);
+    return { element, place };
+  };
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(null);
+    picker = new ElementPicker();
+    picker.activate();
+  });
+
+  afterEach(() => {
+    picker.deactivate();
+    elementFromPoint.mockRestore();
+    document.body.replaceChildren();
+  });
+
+  it('is on the element where the window shows it, whatever the window has scrolled', () => {
+    const { element } = at(30, 200, 'send');
+    elementFromPoint.mockReturnValue(element);
+    const scrolled = vi.spyOn(window, 'scrollX', 'get').mockReturnValue(70);
+    const scrolledDown = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(1000);
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+
+    expect(box()).toEqual(['30px', '200px', '120px', '40px']);
+    scrolled.mockRestore();
+    scrolledDown.mockRestore();
+  });
+
+  it('follows its element at once as a container scrolls under a still pointer, then glides again on a move', () => {
+    const { element, place } = at(30, 200, 'send');
+    const other = at(30, 300, 'stop').element;
+    const container = document.body.appendChild(document.createElement('div'));
+    elementFromPoint.mockReturnValue(element);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+
+    place.top = 185;
+    container.dispatchEvent(new Event('scroll'));
+
+    expect(elementFromPoint).toHaveBeenLastCalledWith(40, 210);
+    expect(box()).toEqual(['30px', '185px', '120px', '40px']);
+    expect(highlight()?.transition).toBe('none');
+
+    elementFromPoint.mockReturnValue(other);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 310 }));
+    expect(highlight()?.transition).toContain('0.1s');
+  });
+
+  it('takes what comes under a still pointer: the highlight, its color and the click are for that element', () => {
+    const { element } = at(30, 200, 'send');
+    const password = document.body.appendChild(document.createElement('input'));
+    password.type = 'password';
+    password.getBoundingClientRect = () => new DOMRect(10, 205, 200, 30);
+    elementFromPoint.mockReturnValue(element);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+    const allowed = highlight()?.borderColor;
+
+    elementFromPoint.mockReturnValue(password);
+    document.dispatchEvent(new Event('scroll'));
+
+    expect(box()).toEqual(['10px', '205px', '200px', '30px']);
+    expect(highlight()?.borderColor).not.toBe(allowed);
+    password.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(vi.mocked(chrome.runtime.sendMessage)).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'ELEMENT_SELECTED' }));
+  });
+
+  it('reads nothing on a scroll before the pointer has moved, nor once the pick has ended', () => {
+    document.dispatchEvent(new Event('scroll'));
+    expect(elementFromPoint).not.toHaveBeenCalled();
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+    const removed = vi.spyOn(document, 'removeEventListener');
+    picker.deactivate();
+    elementFromPoint.mockClear();
+    document.dispatchEvent(new Event('scroll'));
+    expect(elementFromPoint).not.toHaveBeenCalled();
+    expect(removed.mock.calls.map(([type]) => type)).toContain('scroll');
+    removed.mockRestore();
+  });
+});

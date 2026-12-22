@@ -86,6 +86,7 @@ type ElementPickerMessage = { source?: string; type?: string; attempt?: string; 
 
 interface ElementPickerListeners {
   mousemove?: EventListener;
+  scroll?: EventListener;
   click?: EventListener;
   keydown?: EventListener;
   pagehide?: EventListener;
@@ -105,6 +106,8 @@ export class ElementPicker {
   private highlightBox: HTMLDivElement | null = null;
   private infoBox: HTMLDivElement | null = null;
   private currentElement: Element | null = null;
+  /** Where the pointer last moved to, in the window */
+  private pointer: { x: number; y: number } | null = null;
   private originalCursor: string = '';
   private listeners: ElementPickerListeners = {};
   private auditLog: Array<{
@@ -443,6 +446,7 @@ export class ElementPicker {
     
     // Clear current element
     this.currentElement = null;
+    this.pointer = null;
   }
 
   /**
@@ -526,10 +530,10 @@ export class ElementPicker {
     this.highlightBox.id = 'mpm-element-highlight';
     this.highlightBox.style.cssText = `
       position: absolute;
+      box-sizing: border-box;
       border: 2px solid #7c3aed;
       background: rgba(124, 58, 237, 0.1);
       pointer-events: none;
-      transition: all 0.1s ease;
       z-index: 2147483647;
       box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.3);
     `;
@@ -597,6 +601,9 @@ export class ElementPicker {
     const boundHandleMouseMove: EventListener = (event: Event) => {
       this.handleMouseMove(event as MouseEvent);
     };
+    const boundHandleScroll: EventListener = () => {
+      this.pointAt({ scrolled: true });
+    };
     const boundHandleClick: EventListener = (event: Event) => {
       this.handleClick(event as MouseEvent);
     };
@@ -609,12 +616,15 @@ export class ElementPicker {
     };
     
     document.addEventListener('mousemove', boundHandleMouseMove, true);
+    // Captured on the document, it hears the window scroll and every container of the page
+    document.addEventListener('scroll', boundHandleScroll, { capture: true, passive: true });
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
     window.addEventListener('pagehide', boundHandlePageHide);
     
     // Store listeners for cleanup
     this.listeners.mousemove = boundHandleMouseMove;
+    this.listeners.scroll = boundHandleScroll;
     this.listeners.click = boundHandleClick;
     this.listeners.keydown = boundHandleKeyDown;
     this.listeners.pagehide = boundHandlePageHide;
@@ -624,10 +634,13 @@ export class ElementPicker {
    * Detach event listeners
    */
   private detachEventListeners(): void {
-    const { mousemove, click, keydown, pagehide } = this.listeners;
+    const { mousemove, scroll, click, keydown, pagehide } = this.listeners;
 
     if (mousemove) {
       document.removeEventListener('mousemove', mousemove, true);
+    }
+    if (scroll) {
+      document.removeEventListener('scroll', scroll, true);
     }
     if (click) {
       document.removeEventListener('click', click, true);
@@ -651,9 +664,20 @@ export class ElementPicker {
     // Prevent default to avoid interference
     event.stopPropagation();
     
-    const element = document.elementFromPoint(event.clientX, event.clientY);
-    
-    if (element && element !== this.currentElement) {
+    this.pointer = { x: event.clientX, y: event.clientY };
+    this.pointAt({ scrolled: false });
+  }
+
+  /**
+   * Takes the element under the pointer, which a click then picks, and draws the highlight on it: as the
+   * pointer moves, and as the page scrolls under a pointer that stays still
+   */
+  private pointAt({ scrolled }: { scrolled: boolean }): void {
+    if (!this.pointer) {return;}
+    const element = document.elementFromPoint(this.pointer.x, this.pointer.y);
+    if (!element) {return;}
+
+    if (element !== this.currentElement) {
       this.currentElement = element;
       
       // Check if element is blocked for visual feedback
@@ -661,6 +685,9 @@ export class ElementPicker {
       
       this.highlightElement(element, blockCheck.blocked);
       this.updateInfoBox(element, blockCheck);
+    }
+    if (scrolled) {
+      this.placeHighlight(element, { glide: false });
     }
   }
 
@@ -775,17 +802,31 @@ export class ElementPicker {
   }
 
   /**
-   * Highlight the given element
+   * Places the highlight on the element. It glides to what the pointer moves onto; as the page scrolls it
+   * would trail behind, so it is there at once
    */
-  private highlightElement(element: Element, isBlocked = false): void {
-    if (!this.highlightBox) {return;}
+  private placeHighlight(element: Element, { glide }: { glide: boolean }): void {
+    if (!this.highlightBox || !this.overlay) {return;}
     
     const rect = element.getBoundingClientRect();
+    // From the overlay's own corner: the window's, unless the page's body has a transform or a filter,
+    // which its fixed descendants are then placed in, and scroll with (My-Prompt-Manager-uydl)
+    const origin = this.overlay.getBoundingClientRect();
     
-    this.highlightBox.style.left = `${String(rect.left + window.scrollX)}px`;
-    this.highlightBox.style.top = `${String(rect.top + window.scrollY)}px`;
+    this.highlightBox.style.transition = glide ? 'all 0.1s ease' : 'none';
+    this.highlightBox.style.left = `${String(rect.left - origin.left)}px`;
+    this.highlightBox.style.top = `${String(rect.top - origin.top)}px`;
     this.highlightBox.style.width = `${String(rect.width)}px`;
     this.highlightBox.style.height = `${String(rect.height)}px`;
+  }
+
+  /**
+   * Highlight the given element: red when the picker would refuse it, purple otherwise
+   */
+  private highlightElement(element: Element, isBlocked: boolean): void {
+    if (!this.highlightBox) {return;}
+    
+    this.placeHighlight(element, { glide: true });
     
     // Update highlight style based on block status
     if (isBlocked) {
