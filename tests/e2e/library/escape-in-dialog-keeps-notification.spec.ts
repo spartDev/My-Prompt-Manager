@@ -21,13 +21,31 @@
  *   keyboard back on Delete prompt, and the Notification stays; asked again, an Escape held on Cancel closes it
  *   the same, and its repeat, from Delete prompt, does not close the editor.
  *
+ * An Escape held where the editor or the search field keeps it (My-Prompt-Manager-yvip), outside every dialog:
+ * the layer that keeps the Escape holds its repeats back too, until it is let go. They reached the control the
+ * Escape gave the keyboard to, or the window, where the Notification closes:
+ *
+ * - AC1: "Discard changes?" on a new Prompt, Escape held in the title, a title typed: the keydown asks, and the
+ *   repeat, from Keep editing, leaves the confirmation open with the keyboard there until the key is let go; it
+ *   closed it, the keyboard back in the title. The next Escape closes it alone.
+ * - The editor of Summarize, nothing changed, Escape held in its title: the editor closes, the keyboard on
+ *   Summarize's Edit, and neither the repeat from there nor the release closes the Notification; the next
+ *   Escape does.
+ * - AC2: "Draft" in the search field, Escape held: the field clears and keeps the keyboard through the repeat
+ *   and the release, and the Notification stays; the repeat found the field empty and let go of the keyboard,
+ *   then went on to the window.
+ *
  * Popup 400 x 500 and side panel 320 x 600, light and dark. The Notification lasts 6 s: the page's clock is
  * installed before it opens, and its timers stopped from the deletion on (stopPageTimers), let run only for the
- * sheet's exit. Screenshots in ESCAPE_LAYERS_SCREENSHOTS (test-results/escape-layers when unset):
- * escape-sheet-<surface>-<width>-<theme>.png (Research's row with the keyboard, the sheet gone, the Notification
- * still showing), escape-discard-<surface>-<width>-<theme>.png (the editor, its title with the keyboard, the
- * Notification in its room) and escape-delete-<surface>-<width>-<theme>.png (the editor of Summarize, Delete
- * prompt with the keyboard, the Notification in its room).
+ * exit of a sheet or of the editor. Screenshots in ESCAPE_LAYERS_SCREENSHOTS (test-results/escape-layers when
+ * unset): escape-sheet-<surface>-<width>-<theme>.png (Research's row with the keyboard, the sheet gone, the
+ * Notification still showing), escape-discard-<surface>-<width>-<theme>.png (the editor, its title with the
+ * keyboard, the Notification in its room), escape-delete-<surface>-<width>-<theme>.png (the editor of Summarize,
+ * Delete prompt with the keyboard, the Notification in its room), and for an Escape held,
+ * held-discard-<surface>-<width>-<theme>.png ("Discard changes?" still open, Keep editing with the keyboard),
+ * held-close-<surface>-<width>-<theme>.png (the Library, Summarize's Edit with the keyboard, the Notification
+ * showing) and held-search-<surface>-<width>-<theme>.png (the search field empty with the keyboard, the
+ * Notification showing).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -201,6 +219,53 @@ const holdEscape = async (page: Page, betweenFirstAndRepeat: () => Promise<void>
   await page.keyboard.up('Escape');
 };
 
+/** What the probe of a confirmation saw: each time it showed, or left once shown, in order */
+interface ConfirmationProbe {
+  seen: string[];
+  stop?: () => void;
+}
+
+/**
+ * In the page, from now on, read after every change of the document: each time the confirmation titled `title`
+ * shows, or leaves once shown
+ */
+const watchTheConfirmation = (page: Page, title: string): Promise<void> =>
+  page.evaluate((text) => {
+    const probe: ConfirmationProbe = { seen: [] };
+    (window as Window & { __confirmationProbe?: ConfirmationProbe }).__confirmationProbe = probe;
+    let shown = false;
+    const look = (): void => {
+      const now = [...document.querySelectorAll('[role="dialog"]')]
+        .some((dialog) => document.getElementById(dialog.getAttribute('aria-labelledby') ?? '')?.textContent.trim() === text);
+      if (now !== shown) {
+        probe.seen.push(`"${text}" ${now ? 'shown' : 'gone'}`);
+        shown = now;
+      }
+    };
+    look();
+    const observer = new MutationObserver(look);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+    probe.stop = () => { observer.disconnect(); };
+  }, title);
+
+/** Stops the probe of the confirmation, and returns what it saw; in the test's `confirmation` annotation */
+const confirmationSeen = async (page: Page, label: string): Promise<string[] | undefined> => {
+  const seen = await page.evaluate(() => {
+    const probe = (window as Window & { __confirmationProbe?: ConfirmationProbe }).__confirmationProbe;
+    probe?.stop?.();
+    return probe?.seen;
+  });
+  test.info().annotations.push({ type: 'confirmation', description: JSON.stringify({ label, seen }) });
+  return seen;
+};
+
+/** To the Library from the keyboard, from Categories: the tab bar, then its Library tab, the arrow keys selecting */
+const toTheLibraryFromTheKeyboard = async (page: Page): Promise<void> => {
+  await page.getByTestId('tab-categories').focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByTestId('tab-library')).toHaveAttribute('aria-selected', 'true');
+};
+
 const shoot = async (page: Page, name: string): Promise<void> => {
   await animationsDone(page);
   await page.mouse.move(2, (page.viewportSize()?.height ?? 500) - 2);
@@ -363,6 +428,119 @@ test.describe('Escape in a dialog under the Notification of a deleted Category: 
         await expect(room.getByTestId('toast')).toContainText('Category deleted');
         await expectNeverMissing(page, `Escape held in "Delete Prompt" (${where})`);
         expect((await storage.getPrompts()).map((prompt) => prompt.title)).toContain('Summarize');
+      });
+    }
+  }
+});
+
+test.describe('An Escape held where the editor or the search field keeps it, under the Notification of a deleted Category: its repeats reach nothing until it is let go (My-Prompt-Manager-yvip)', () => {
+  for (const surface of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      const where = `${surface.name} ${String(surface.width)}px, ${theme}`;
+
+      test(`AC1: held in the title of a new Prompt, a title typed (${where}): "Discard changes?" shows once and stays, Keep editing with the keyboard, until the key is let go; the next Escape closes it alone, and "Category deleted" stays`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+        await openSurface(page, extensionId, theme, surface);
+        await deleteOperationsFromTheKeyboard(page);
+        await toTheLibraryFromTheKeyboard(page);
+        await page.getByRole('button', { name: 'Add new prompt' }).press('Enter');
+        const title = page.getByLabel('Title', { exact: true });
+        await expect(title).toBeFocused();
+        await page.keyboard.type('My draft');
+        const room = page.getByTestId('editor-notification');
+        await expect(room.getByTestId('toast')).toContainText('Category deleted');
+        const confirmation = page.getByRole('dialog', { name: 'Discard changes?' });
+        const keepEditing = confirmation.getByRole('button', { name: 'Keep editing', exact: true });
+        await watchTheNotification(page, 'Category deleted');
+        await watchTheConfirmation(page, 'Discard changes?');
+
+        // The keydown asks; the repeat, from Keep editing, would close the confirmation, the keyboard back in the title
+        await holdEscape(page, async () => {
+          await expect(keepEditing).toBeFocused();
+        });
+
+        // Long enough for the confirmation the repeat would close to leave
+        await page.waitForTimeout(500);
+        expect(await confirmationSeen(page, `Escape held in the title (${where})`), 'what the confirmation did while Escape was held').toEqual(['"Discard changes?" shown']);
+        await expect(confirmation).toHaveCount(1);
+        await expect(keepEditing).toBeFocused();
+        await expect(room.getByTestId('toast')).toContainText('Category deleted');
+        await shoot(page, `held-discard-${surface.name}-${String(surface.width)}-${theme}.png`);
+
+        // Let go, the next Escape is the confirmation's: it closes alone, and the title has the keyboard back
+        await page.keyboard.press('Escape');
+
+        await expect(confirmation).toHaveCount(0);
+        await expect(title).toBeFocused();
+        await expect(title).toHaveValue('My draft');
+        await expect(page.getByTestId('editor-sheet')).toHaveCount(1);
+        await expect(room.getByTestId('toast').getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+        await expectNeverMissing(page, `Escape held in the title, then Escape in "Discard changes?" (${where})`);
+      });
+
+      test(`held in the title of Summarize's editor, nothing changed (${where}): the editor closes, Summarize's Edit has the keyboard, and "Category deleted" stays with its Undo through the repeat and the release; the next Escape closes it`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+        await openSurface(page, extensionId, theme, surface);
+        await deleteOperationsFromTheKeyboard(page);
+        await toTheLibraryFromTheKeyboard(page);
+        const edit = page.getByRole('button', { name: 'Edit Summarize', exact: true });
+        await edit.press('Enter');
+        const title = page.getByLabel('Title', { exact: true });
+        await expect(title).toHaveValue('Summarize');
+        await expect(page.getByTestId('editor-notification').getByTestId('toast')).toContainText('Category deleted');
+        await title.focus();
+        await watchTheNotification(page, 'Category deleted');
+
+        // The keydown closes the editor, and the Library gives Summarize's Edit the keyboard; the repeat goes from there
+        await holdEscape(page, async () => {
+          await expect(edit).toBeFocused();
+        });
+
+        // The editor's exit runs on the page's timers
+        await page.clock.resume();
+        await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
+        await stopPageTimers(page);
+        const notification = page.getByTestId('toast');
+        await expect(notification).toContainText('Category deleted');
+        await expect(undoButton(page)).toBeVisible();
+        await expect(edit).toBeFocused();
+        await expectNeverMissing(page, `Escape held in Summarize's editor (${where})`);
+        await shoot(page, `held-close-${surface.name}-${String(surface.width)}-${theme}.png`);
+
+        // Let go, the next Escape, the keyboard outside every layer that keeps it, closes the Notification
+        await page.keyboard.press('Escape');
+
+        await expect(notification).toHaveCount(0);
+        await expect(edit).toBeFocused();
+      });
+
+      test(`AC2: held in the search field, "Draft" typed (${where}): the field clears and keeps the keyboard through the repeat and the release, and "Category deleted" stays with its Undo`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+        await openSurface(page, extensionId, theme, surface);
+        await deleteOperationsFromTheKeyboard(page);
+        await toTheLibraryFromTheKeyboard(page);
+        const search = page.getByRole('searchbox', { name: 'Search prompts', exact: true });
+        await search.focus();
+        await page.keyboard.type('Draft');
+        await expect(search).toHaveValue('Draft');
+        const notification = page.getByTestId('toast');
+        await expect(notification).toContainText('Category deleted');
+        await watchTheNotification(page, 'Category deleted');
+
+        // The keydown clears the field; the repeat would find it empty, let go of the keyboard and reach the window
+        await holdEscape(page, async () => {
+          await expect(search).toHaveValue('');
+          await expect(search).toBeFocused();
+        });
+
+        // Long enough for what the repeat would do to show
+        await page.waitForTimeout(500);
+        await expect(search).toHaveValue('');
+        await expect(search).toBeFocused();
+        await expect(notification).toContainText('Category deleted');
+        await expect(undoButton(page)).toBeVisible();
+        await expectNeverMissing(page, `Escape held in the search field (${where})`);
+        await shoot(page, `held-search-${surface.name}-${String(surface.width)}-${theme}.png`);
       });
     }
   }

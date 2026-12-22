@@ -127,7 +127,12 @@ export const ignoreRepeatedEnter = (event: Pick<KeyboardEvent, 'key' | 'repeat' 
  * then hands the keyboard to the chip chosen. The repeats would otherwise reach the editor's own
  * Escape from that control and ask "Discard changes?" or close the editor (My-Prompt-Manager-oaa2).
  * Escape on Undo, which closes its Notification and gives the keyboard a landing, the editor's control
- * that had it among them, does the same (App, My-Prompt-Manager-3k82).
+ * that had it among them, does the same (App, My-Prompt-Manager-3k82), as does every layer that keeps
+ * its Escape from the Notification, whose repeats would otherwise reach it from the control the keyboard
+ * goes to: a modal dialog, on an Escape from inside it (`useModalFocus`, My-Prompt-Manager-lvsq); the
+ * editor's own Escape, which asks "Discard changes?", whose Keep editing the repeats would press Escape
+ * on, or closes the editor; and a filled search field, which the Escape clears (PromptEditor and
+ * SearchBar, My-Prompt-Manager-yvip).
  * Other keys pressed while it is held leave it on; a fresh Escape ends it and goes through. With Escape
  * not heard down, it waits for the next keydown (`waiting`)
  */

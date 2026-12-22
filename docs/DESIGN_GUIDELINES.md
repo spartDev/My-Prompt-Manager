@@ -728,7 +728,7 @@ The Library search (`src/components/SearchBar.tsx`, Atelier 1C) is a pill on `bg
 
 - **Focus** shows on the pill, not on the field: the border turns `border-focus` and the pill takes `shadow-search-focus`, a 4px halo of the accent at 12% (`--shadow-tint-accent`, lighter violet in dark). The two stand for the outline of the field, so neither may be removed. In forced colors, which drop the halo and force the border's color, the pill draws a 2px outline in `Highlight` in their place (`forced-colors:has-[input:focus]:outline-2 forced-colors:has-[input:focus]:outline-[Highlight]`, [Forced Colors](#forced-colors)).
 - **Exception to `border-input`:** at rest the pill takes `border-default`, 1.09:1 on `bg-app`, as the mockup draws it. The field is found by its magnifier and its placeholder (`text-tertiary`, 5.3:1 on `bg-card`), not by its border. Other fields keep `border-input`.
-- **Escape** in the field clears it when filled and keeps the keyboard there; in an empty field it lets go of the keyboard.
+- **Escape** in the field clears it when filled and keeps the keyboard there; in an empty field it lets go of the keyboard. Held in a filled field, its repeats reach nothing until the key is let go (`ignoreHeldEscape`, My-Prompt-Manager-yvip): the field stays empty with the keyboard, and a Notification showing stays. The repeats would otherwise find the field emptied, let go of the keyboard, and go on to the window, where the Notification closes on Escape ([Notification](#notification)).
 - **New** ends the row of the pill, 8px after it (`src/components/NewPromptButton.tsx`): a round button as high as the pill, `size-11 rounded-full bg-accent hover:bg-accent-hover text-on-accent shadow-sm focus-primary`, a 20px plus, named "Add new prompt". It is the main action of the Library and opens the editor on a new Prompt. It is not in the Section header, where it sat against the close button of the side panel and broke the title onto two lines. The keyboard reaches the field, then New, then the Library filter. The `role="search"` landmark ("Search prompts") wraps the pill alone: New creates a Prompt, so it stays outside it, and the Library filter is a `radiogroup` with its own name.
 
 #### Search results
@@ -1025,14 +1025,18 @@ so an Escape pressed as it lands, before React runs that commit's passive effect
 only an Escape that no layer under the keyboard has kept. A dialog or sheet (`useModalFocus`: a Category
 sheet, What's new, a confirmation, the storage warning, Analytics' Clear history, the import's preview)
 keeps an Escape from inside it: the dialog closes alone, or does nothing while it waits
-([Loading State](#loading-state): a Category sheet creating, saving or deleting), and the Notification
-stays, its Undo with it. Held, the Escape's repeats reach nothing until the key is let go, as those of
-Escape on Undo: from the control the dialog gives the keyboard back to, they would close the
-Notification, or, in the editor, ask "Discard changes?" again or close it. The next Escape, the keyboard
-outside every dialog, closes the Notification. The Prompt editor keeps its own the same way (its Escape asks
-"Discard changes?" or closes it), as do its new Category row and a filled search field, which the Escape
-clears. Escape on Undo itself is the Notification's, from outside the dialog under it, which closes with
-it (see [When the control with the keyboard leaves](#when-the-control-with-the-keyboard-leaves)).
+([Loading State](#loading-state): a Category sheet creating, saving or deleting, Analytics' Clear history
+while it clears, the import's preview while it imports), and the Notification stays, its Undo with it.
+Held, the Escape's repeats reach nothing until the key is let go, as those of Escape on Undo: from the
+control the dialog gives the keyboard back to, they would close the Notification, or, in the editor, ask
+"Discard changes?" again or close it. The next Escape, the keyboard outside every dialog, closes the
+Notification. Outside any dialog, three parts keep their own Escape the same way, its repeats held back
+until the key is let go (My-Prompt-Manager-yvip): the Prompt editor, whose Escape asks "Discard
+changes?", which then stays open with the keyboard on Keep editing, or closes the editor, the keyboard
+back on the control that opened it; its new Category row, whose Escape closes the row; and a filled
+search field, whose Escape clears it and leaves it the keyboard ([Search Input](#search-input)). Escape
+on Undo itself is the Notification's, from outside the dialog under it, which closes with it (see
+[When the control with the keyboard leaves](#when-the-control-with-the-keyboard-leaves)).
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
 Category) can be reached and read; it runs out the rest once neither is. Pressed, Undo leaves with its
 Notification at once, and the keyboard it had goes to the landing of the screen on display, in the
