@@ -299,6 +299,10 @@ InMemoryStorage is extremely fast:
 
 This makes it ideal for unit tests where performance matters.
 
+## alertsReadOut
+
+`alertsReadOut()` notes the text of each `role="alert"` element that enters the page from then to the end of the test, as a screen reader reads it out; the function it returns gives the texts so far. A failure shown again must be a new element (Text Input with Error, `docs/DESIGN_GUIDELINES.md`), so two refusals of the same field are its reason twice, and one refusal once. `src/components/__tests__/PromptEditor.test.tsx` holds a key down with it.
+
 ## keyboardAtCommits
 
 `keyboardAtCommits()` reads where the keyboard is at the end of each commit of a tree: wrap the tree with its `wrap`, call `start()` before the action, then expect `onDocument()` to be empty. It is a React Profiler: `onRender` runs in the layout phase of each commit, after the layout effects of the components under it and before any passive effect. A focus moved by a layout effect is in place there; one moved by a passive effect is not, and the keyboard is still on the body or on an element the commit removed. No timing is involved, so happy-dom sees what Chrome would. The tests of the keyboard after Try again on Error Loading Data use it (My-Prompt-Manager-ou48), and those of the keyboard after Review in `App.analytics.test.tsx`, and as the Library filter's pill or x with the keyboard leaves in `LibraryFilterBar.test.tsx` and, Uncategorized's pill leaving as an Undo's read takes a deleted Category's Prompts back, in `App.undo.test.tsx` (My-Prompt-Manager-xhtx), and as a Prompt deleted from the editor leaves while its write runs in `App.promptDeletion.test.tsx`, beside a Profiler of its own that reads what of the Prompt each commit shows (My-Prompt-Manager-y1k1), and those of the keyboard after the Undo of a deleted Category in `App.undo.test.tsx` (My-Prompt-Manager-zqfe).
