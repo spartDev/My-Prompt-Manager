@@ -14,15 +14,45 @@ export const HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-
 /** Script in a selector: a javascript: or vbscript: url, the expression() of old Internet Explorer, a backtick */
 const SCRIPT_PATTERNS: readonly RegExp[] = [/javascript\s*:/i, /vbscript\s*:/i, /expression\s*\(/i, /`/];
 /**
- * The behavior: property of old Internet Explorer (behaviour: too). Chrome never reads it; it is refused
- * outside a quoted value only, where a placeholder can hold the word
+ * The behavior: property of old Internet Explorer (behaviour: too), by each name Internet Explorer read it
+ * under: behavior:, -ms-behavior: (IE8's own) and the hacks of IE6 that put a "_" or a "-" first
+ * (`_behavior:`, `-behavior:`; a run of them too, `__behavior:`, the safe side). The name whole: not right
+ * after a code point of a name (a letter, a digit, "-", "_", or one from U+0080 on), which makes it the end
+ * of a longer name, such as a custom element's that the Element picker writes in a path
+ * (`x-behavior:nth-of-type(2) > textarea`, `x-ms-behavior`, My-Prompt-Manager-t917). Chrome never reads the
+ * property; it is refused outside a quoted value only, where a placeholder can hold the word
  * (`[placeholder="Expected behavior: it works"]`)
  */
-const IE_BEHAVIOR = /behaviou?r\s*:/i;
+const IE_BEHAVIOR = /(?<![-\w\u0080-\u{10FFFF}])(?:-ms-|[-_])*behaviou?r\s*:/iu;
+/**
+ * The pseudo-classes the browser knows that are written as a name alone (`:hover`), taken from Selectors
+ * Level 4, HTML, CSS Scoping, Fullscreen and Picture-in-Picture, none with a vendor prefix; Chromium 158
+ * reads each, which tests/e2e/storage/custom-site-selector.spec.ts checks. Chromium reads some the lists
+ * lack (`:active-view-transition`, `:target-current`): after behavior: those are refused, the safe side,
+ * as any name the list lacks is. After the colon that follows behavior, one makes a selector of the name
+ * before it, never the property (`.behavior:hover`, My-Prompt-Manager-t917)
+ */
+export const PSEUDO_CLASSES: ReadonlySet<string> = new Set([
+  'active', 'any-link', 'autofill', 'buffering', 'checked', 'current', 'default', 'defined', 'disabled', 'empty',
+  'enabled', 'first-child', 'first-of-type', 'focus', 'focus-visible', 'focus-within', 'fullscreen', 'future', 'host',
+  'hover', 'in-range', 'indeterminate', 'invalid', 'last-child', 'last-of-type', 'link', 'modal', 'muted',
+  'only-child', 'only-of-type', 'open', 'optional', 'out-of-range', 'past', 'paused', 'picture-in-picture',
+  'placeholder-shown', 'playing', 'popover-open', 'read-only', 'read-write', 'required', 'root', 'scope', 'seeking',
+  'stalled', 'target', 'user-invalid', 'user-valid', 'valid', 'visited', 'volume-locked'
+]);
+/** The pseudo-classes the browser knows that are written as a function (`:nth-of-type(2)`), chosen as `PSEUDO_CLASSES` */
+export const FUNCTIONAL_PSEUDO_CLASSES: ReadonlySet<string> = new Set([
+  'dir', 'has', 'host', 'host-context', 'is', 'lang', 'not', 'nth-child', 'nth-last-child', 'nth-last-of-type',
+  'nth-of-type', 'state', 'where'
+]);
 /** A tab or a line break, which the browser's URL parser drops wherever they are in a url */
 const URL_DROPPED_CHARACTERS = /[\t\n\r]/g;
-/** An event handler written as markup: a "<", then "on", letters and "=" */
-const EVENT_HANDLER_MARKUP = /<[\s\S]*on[a-z]+\s*=/i;
+/**
+ * An event handler written as markup: a "<", then "on" where a name starts, letters and "=". Not "on" right
+ * after a letter, which makes it part of a longer word, no event handler's name (`month=12`,
+ * My-Prompt-Manager-t917), unless that letter ends an escape (`\0000aonclick=`, a line feed then onclick=)
+ */
+const EVENT_HANDLER_MARKUP = /<[\s\S]*(?<!(?<!\\[\da-f]{0,5})[a-z])on[a-z]+\s*=/i;
 /** The name of an event handler attribute: "on" then letters, the whole name */
 const EVENT_HANDLER_NAME = /^on[a-z]+$/i;
 /** What comes before the "=" of an attribute matcher other than "=" itself: ~=, |=, ^=, $= and *= */
@@ -136,8 +166,9 @@ const startsMatcher = (first: CssToken | undefined, second: CssToken | undefined
  * whitespace and comments between them read as nothing; or an event handler written as markup, after a
  * "<", inside a value or a comment (`[title="<img src=x onerror=alert(1)>"]`). Without a "<" such text is
  * no markup, and a selector goes to `querySelector` and to React text, never to HTML: the Element picker
- * wrote `[data-href="/c?conversation=1"]` before My-Prompt-Manager-je37. A name that only holds "on" (`[data-content="composer"]`,
- * `[aria-controls="chat"]`) names no event handler.
+ * wrote `[data-href="/c?conversation=1"]` before My-Prompt-Manager-je37, and after a "<" "on" inside a word
+ * starts no event handler's name (`[placeholder="Use < 1 and month=12"]`). A name that only holds "on"
+ * (`[data-content="composer"]`, `[aria-controls="chat"]`) names no event handler.
  */
 const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
   if (tokens.some((token) => EVENT_HANDLER_MARKUP.test(textOf(token) ?? ''))) {
@@ -159,6 +190,37 @@ const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
  */
 const sanitizeText = (value: unknown, maxLength = Number.POSITIVE_INFINITY): string =>
   typeof value === 'string' ? value.trim().slice(0, maxLength).trimEnd() : '';
+
+/** The whitespace of CSS: a space, a tab, a line feed, a carriage return or a form feed */
+const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
+
+/**
+ * The text without the CSS whitespace at either end, found by one scan from each end, so the time grows
+ * with the text's length. A regular expression for the end (`[ \t\n\r\f]+$`) retries from each space of a
+ * run that something follows: its time grew with the square of the length, 10.7 s for "a", 80,000 spaces
+ * and "b", which an imported configuration code reaches before the selector's length is checked
+ */
+const trimCssWhitespace = (text: string): string => {
+  let start = 0;
+  let end = text.length;
+  while (start < end && CSS_WHITESPACE.has(text.charAt(start))) {
+    start += 1;
+  }
+  while (end > start && CSS_WHITESPACE.has(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(start, end);
+};
+
+/**
+ * The selector as typed, trimmed of CSS whitespace only (My-Prompt-Manager-t917): the browser reads U+00A0,
+ * and any other space of Unicode, as part of a name, so an id that ends with one keeps it (`#curl\(1\)` then
+ * U+00A0, the Element picker's selector of the id `curl(1)` then U+00A0), where trimming it would name
+ * another element. A selector of spaces alone, of any kind, is empty, as `isSelectorSafe` and the encoder
+ * find it.
+ */
+const sanitizeSelector = (value: unknown): string =>
+  typeof value === 'string' && value.trim() !== '' ? trimCssWhitespace(value) : '';
 
 const sanitizeTextValue = (value: unknown, maxLength = 200): string | undefined => {
   const sanitized = sanitizeText(value, maxLength);
@@ -402,7 +464,7 @@ const withoutCommentsAndUrls = (selector: string): string =>
     .join('');
 
 const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePositioning => {
-  const typed = sanitizeText(positioning.selector);
+  const typed = sanitizeSelector(positioning.selector);
   // A selector a pick stored before ticket My-Prompt-Manager-je37 can name a value of the page (an id
   // that is a token, a draft copied into an attribute): it is left out, and only the fingerprint can
   // place the button. With no fingerprint either, the configuration has no element and is refused.
@@ -442,9 +504,92 @@ const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePosi
   return sanitized;
 };
 
-/** A quoted value as nothing but its quotes, for a check that reads only outside quoted values */
-const withoutQuotedValue = (read: (token: CssToken) => string) => (token: CssToken): string =>
-  token.type === 'string' || token.type === 'bad-string' ? '""' : read(token);
+/** Only the ASCII letters in lower case, as the browser compares the name of a pseudo-class */
+const asciiLowerCase = (text: string): string => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
+/** Whether the token, right after a colon, is a pseudo-class the browser knows: its name, escapes read, in any case */
+const startsPseudoClass = (token: CssToken | undefined): boolean =>
+  (token?.type === 'ident' && PSEUDO_CLASSES.has(asciiLowerCase(token.value))) ||
+  (token?.type === 'function' && FUNCTIONAL_PSEUDO_CLASSES.has(asciiLowerCase(token.value)));
+
+/**
+ * Whether the token, after `previous`, is one a declaration holds and no selector does: a brace; a ";"; a "!"
+ * (`!important`); a "(" that opens no function (`url (a.htc)`, `url/**\/(a.htc)`); a function after anything
+ * but a colon, where a selector has only a pseudo-class's (`u/**\/rl(a.htc)`, `x(a)`). A url is found in a
+ * reading instead (`URL_OPENING`). A quoted value or a comment is a token of its own, none of these
+ */
+const isDeclarationToken = (token: CssToken, previous: CssToken | undefined): boolean => {
+  switch (token.type) {
+    case '{':
+    case '}':
+    case 'semicolon':
+    case '(':
+      return true;
+    case 'function':
+      return previous?.type !== 'colon';
+    case 'delim':
+      return token.value === '!';
+    default:
+      return false;
+  }
+};
+
+/**
+ * A url's opening: "url" where a name starts, then "(", spaces between them too, in any case. It is looked for
+ * in the reading (`readingOf`) with a comment as a line break and the tabs and line breaks an escape writes
+ * kept: each is nothing inside "url" and ends the name before it, so one test finds a url after a comment and
+ * split by another (`a/**\/u/**\/rl\28 `), which neither a comment as nothing nor one as a space shows. A url
+ * token reads so (`url(a.htc)`, broken too), and so do `url(` before a quoted value, escapes read (`u\72l(`,
+ * `\75rl(`), and a url split by a comment, a space, an escaped space or "(", or a tab an escape writes
+ * (`u/**\/rl(`, `url (`, `url\ (`, `url\28 `, `ur\9 l(`). Not "url" right after a code point of a name: the end
+ * of a longer name, a class's or a value's (`.curl\(1\)`, `[data-x=curl\(1\)]`), which the browser reads as no
+ * url. Internet Explorer read names as CSS 2.1 does, where U+0080 to U+009F are part of none, so "url" after
+ * one of those is a url
+ */
+const URL_OPENING = /(?<![-\w\u00A0-\u{10FFFF}])u[\t\n\r]*r[\t\n\r]*l\s*\(/iu;
+
+/**
+ * The selector's text for the behavior: check, each token from `read`, but a quoted value as nothing but its
+ * quotes and, when `pseudoClasses`, the colon of a pseudo-class the browser knows as nothing:
+ * `.behavior:hover` or `behavior:nth-of-type(2)` is a name and a pseudo-class, a selector, where
+ * `behavior: url(a.htc)` and `div behaviou\72:x` are not
+ */
+const behaviorText = (tokens: readonly CssToken[], read: (token: CssToken) => string, pseudoClasses: boolean): string =>
+  tokens
+    .map((token, index) => {
+      if (token.type === 'string' || token.type === 'bad-string') {
+        return '""';
+      }
+      return pseudoClasses && token.type === 'colon' && startsPseudoClass(tokens[index + 1]) ? '' : read(token);
+    })
+    .join('');
+
+/**
+ * Whether the selector holds behavior: (`IE_BEHAVIOR`) outside a quoted value, but before a pseudo-class the
+ * browser knows (My-Prompt-Manager-t917): in its text as typed, a comment's text included, or as the browser
+ * reads it, escapes read (`behaviou\72:`), a comment read as nothing (`behavi/**\/our:`, `behaviour/**\/:`)
+ * and as a space, which ends the name before it (`a/**\/behaviou\72:`). As read, the tabs and line breaks an
+ * escape writes are left out, as `SCRIPT_PATTERNS` reads them, so what My-Prompt-Manager-b9sb refused that
+ * way stays refused (`div behavio\9 r:url(a.htc)`). A pseudo-class makes a selector only of a selector's
+ * text: in one that holds a declaration's, behavior: is refused before any name (`behavior:hover url(a.htc)`,
+ * `div{behavior:active}`), in each text read. A declaration's text is a token of one (`isDeclarationToken`),
+ * or a url's opening (`URL_OPENING`) outside a quoted value, split by a comment, a space or an escape, or after
+ * a comment that ends a name, too (`behavior:hover u/**\/rl(a.htc)`, `behavior:hover url\28 a.htc)`,
+ * `behavior:hover a/**\/url(a.htc)`). A comment's own text, which no browser reads, is none
+ * (`behavior:hover /* url(a.htc) *\/`)
+ */
+const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
+  const readingWithComment = (comment: string) => (token: CssToken): string => (token.type === 'comment' ? comment : readingOf(token));
+  const texts = (pseudoClasses: boolean): string[] => [
+    behaviorText(tokens, (token) => token.source, pseudoClasses),
+    behaviorText(tokens, readingWithComment(''), pseudoClasses).replace(URL_DROPPED_CHARACTERS, ''),
+    behaviorText(tokens, readingWithComment(' '), pseudoClasses).replace(URL_DROPPED_CHARACTERS, '')
+  ];
+  const holdsDeclaration =
+    tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) ||
+    URL_OPENING.test(behaviorText(tokens, readingWithComment('\n'), false));
+  return texts(!holdsDeclaration).some((text) => IE_BEHAVIOR.test(text));
+};
 
 /**
  * Whether a Custom site's selector may be stored and shared: refused, never rewritten. A selector is used
@@ -452,19 +597,24 @@ const withoutQuotedValue = (read: (token: CssToken) => string) => (token: CssTok
  * sink. They keep out of a selector what no selector needs: a "<" the browser reads as markup, an event
  * handler written after a "<", an event handler attribute compared with a value, and script words. A
  * "<" escaped or inside a quoted value, a url() or a comment that closes stays, as a character the
- * browser matches, and so does a script word in an id, or behavior: in a quoted value.
+ * browser matches, and so does a script word in an id, behavior: in a quoted value, at the end of a longer
+ * name or before a pseudo-class in a selector's text, and "on…=" inside a word after a "<" (`month=`).
  *
  * A selector that is empty, over 300 characters, or holds a line break, a tab or a NUL character is
  * refused. Any other is read as the browser reads it, as CSS tokens (`tokenizeCss`,
  * My-Prompt-Manager-b9sb), and refused when it holds:
  *
  * - a "<" that is markup (`holdsMarkup`);
- * - "on", letters and "=" after a "<" in its text as typed (`EVENT_HANDLER_MARKUP`), which catches markup
- *   spread over two values or a value and a comment (`[title="<details "] /* open ontoggle=x *\/`);
+ * - "on" where a name starts, letters and "=" after a "<" in its text as typed (`EVENT_HANDLER_MARKUP`),
+ *   which catches markup spread over two values or a value and a comment
+ *   (`[title="<details "] /* open ontoggle=x *\/`);
  * - a script pattern (`SCRIPT_PATTERNS`) in its text as typed or as the browser reads it (`readingOf`:
  *   escapes read, an id as typed, comments left out, and the tabs and line breaks an escape writes left
  *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`);
- * - behavior: (`IE_BEHAVIOR`) read the same two ways, outside a quoted value;
+ * - behavior: as a whole name (-ms-behavior:, _behavior: and -behavior: too), outside a quoted value and
+ *   not before a pseudo-class the browser knows in a selector that holds none of a declaration's text: a
+ *   url (split by a comment or a space, or spelled with escapes, too), a "(" that opens no function, a
+ *   function after anything but a colon, a brace, ";" or "!" (`holdsIeBehavior`);
  * - an event handler (`namesEventHandler`).
  *
  * A comment or a url() is no fault in itself: the tokens say where each starts and ends, and that a quote
@@ -489,14 +639,11 @@ export const isSelectorSafe = (selector: string): boolean => {
 
   const tokens = tokenizeCss(selector);
   const reading = tokens.map(readingOf).join('').replace(URL_DROPPED_CHARACTERS, '');
-  const typedOutsideQuotes = tokens.map(withoutQuotedValue((token) => token.source)).join('');
-  const readingOutsideQuotes = tokens.map(withoutQuotedValue(readingOf)).join('').replace(URL_DROPPED_CHARACTERS, '');
   return (
     !tokens.some(holdsMarkup) &&
     !EVENT_HANDLER_MARKUP.test(selector) &&
     !SCRIPT_PATTERNS.some((pattern) => pattern.test(selector) || pattern.test(reading)) &&
-    !IE_BEHAVIOR.test(typedOutsideQuotes) &&
-    !IE_BEHAVIOR.test(readingOutsideQuotes) &&
+    !holdsIeBehavior(tokens) &&
     !namesEventHandler(tokens)
   );
 };
