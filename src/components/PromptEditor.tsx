@@ -143,7 +143,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
       : title !== initialTitle || content !== '' || category !== initialCategory;
 
   const [refusal, submitAction, isPending] = useActionState(
-    async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
+    async (previous: Refusal | null): Promise<Refusal | null> => {
       const refuse = (errors: FieldErrors): Refusal => {
         // An Enter still held is this refusal, not one more at each repeat, each read out again
         // (My-Prompt-Manager-tsvu). An Enter pressed afterwards, in the Content too, repeats as usual
@@ -159,9 +159,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
         }
         data = { title: shareCode.decoded.title, content: shareCode.decoded.content, category: importCategory };
       } else {
+        // The fields' own text, not the form's FormData, in which the browser writes each lone surrogate as
+        // U+FFFD: an emoji split by a Hidden character, which Admission joins, came as two of them
+        // (My-Prompt-Manager-imoy). Both fields are there whenever this runs; the text as typed otherwise
         data = {
-          title: formData.get('title') as string,
-          content: formData.get('content') as string,
+          title: titleRef.current?.value ?? title,
+          content: contentRef.current?.value ?? content,
           category
         };
         const fieldErrors = validatePromptFields(data.title, data.content, {

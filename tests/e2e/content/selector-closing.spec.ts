@@ -81,6 +81,14 @@ const notePresses = (page: Page) => page.evaluate(() => {
 /** The presses noted since the last call */
 const pressesNoted = (page: Page) => page.evaluate(() => (window as unknown as { notedPresses: string[] }).notedPresses.splice(0));
 
+/** The selector a `//` opened again: it stays once the first one's animation is over, and what is typed is a search in it */
+const expectOpenedAgain = async (page: Page, message?: string): Promise<void> => {
+  await expectSelectorOpen(page);
+  await page.waitForTimeout(CLOSING_OVER_MS);
+  await expect(promptSelector(page), message).toHaveAttribute('data-closing', 'false');
+  await expect(promptSelector(page).getByRole('combobox', { name: 'Search prompts' }), message).toBeFocused();
+};
+
 /** One field of each kind: plain ones, and the editors of ChatGPT, Mistral, Perplexity and Microsoft 365 Copilot */
 const FIELDS: readonly (PlatformFixture | EditorFixture)[] = ['claude', 'copilot', 'chatgpt-editor', 'mistral-editor', 'perplexity-editor', 'm365copilot-editor'];
 
@@ -90,9 +98,7 @@ test.describe('Typing while the Prompt selector closes', () => {
       const { page } = await openOverADraft(storage, () => openPlatform(context, platform), platform);
 
       await Promise.all([page.keyboard.press('Escape'), page.keyboard.type('//')]);
-      await expectSelectorOpen(page);
-      await page.waitForTimeout(CLOSING_OVER_MS);
-      await expect(promptSelector(page)).toHaveAttribute('data-closing', 'false');
+      await expectOpenedAgain(page);
       await expectText(page, platform, 'My draft');
     });
 
@@ -122,9 +128,7 @@ test.describe('Typing while the Prompt selector closes', () => {
       ] as const) {
         await close();
         await page.keyboard.type('//');
-        await expectSelectorOpen(page);
-        await page.waitForTimeout(CLOSING_OVER_MS);
-        await expect(promptSelector(page), closing).toHaveAttribute('data-closing', 'false');
+        await expectOpenedAgain(page, closing);
         await expectText(page, 'claude', 'My draft');
         await page.screenshot({ path: `${SCREENSHOT_DIR}/${theme}-after-${closing}.png`, animations: 'disabled' });
       }
@@ -141,9 +145,7 @@ test.describe('Typing while the Prompt selector closes', () => {
       page.mouse.click(box.x + box.width - 5, box.y + 10),
       page.keyboard.type('//'),
     ]);
-    await expectSelectorOpen(page);
-    await page.waitForTimeout(CLOSING_OVER_MS);
-    await expect(promptSelector(page)).toHaveAttribute('data-closing', 'false');
+    await expectOpenedAgain(page);
     await expectText(page, 'claude', 'My draft');
   });
 
