@@ -85,7 +85,8 @@ export const isAddFailure = (toast: Toast | null): toast is Toast => toast?.type
  * the Welcome with a Try again that would do nothing any more (My-Prompt-Manager-ojz.20). A Pack
  * toggled hides it too (`isAddFailure`, which App's onPacksChange checks), its Try again being about
  * the Packs refused; and a Try again refused again gives the keyboard to the new Notification's Try
- * again, its own having left with the old one (My-Prompt-Manager-5lf). A press
+ * again (My-Prompt-Manager-5lf), taking it back from the primary button, where its own Try again had
+ * put it as it left with the old one (WelcomeFrame's landing, My-Prompt-Manager-o9ro). A press
  * while an exit is under way (a double click, Enter then a click) does nothing, so the Packs are
  * added once and the Welcome finished once. A refused exit is under way until React has committed
  * the render that shows its failure Notification: a press before then does nothing either, as it
@@ -165,7 +166,8 @@ export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly
   }, []);
 
   // The exit the primary button calls, for the Try again of a failure Notification to call it the same
-  // way, saying so: its button leaves with the Notification, so a refusal hands the keyboard back
+  // way, saying so: its button leaves with the Notification, the keyboard going to the primary button,
+  // so a refusal hands the keyboard back to the new Try again
   const exitRef = useRef<(packIds: readonly string[], fromTryAgain?: boolean) => void>(() => undefined);
 
   const addThenLeave = useCallback(async (packIds: readonly string[], packs: readonly PromptPack[], fromTryAgain: boolean): Promise<void> => {
@@ -184,9 +186,9 @@ export const useWelcomeExit = (options: WelcomeExitOptions): ((packIds: readonly
       setRefusals((count) => count + 1);
       // No time of its own (duration 0): it stays until the user acts, so it is read whole and the
       // retry stays within reach. Try again is the primary button's exit, with the same Packs. After a
-      // Try again, whose button left with its Notification, the new Try again takes the keyboard the
-      // pressed one had, rather than leave it on the body (My-Prompt-Manager-5lf); useToast keeps the
-      // flag only when it is true
+      // Try again, whose button left with its Notification and gave the keyboard to the primary button
+      // (My-Prompt-Manager-o9ro), the new Try again takes the keyboard back from there
+      // (My-Prompt-Manager-5lf); useToast keeps the flag only when it is true
       latest.current.showToast(ADD_FAILED, 'error', {
         duration: 0,
         action: {

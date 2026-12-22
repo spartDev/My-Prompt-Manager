@@ -176,7 +176,10 @@ export class ClaudeStrategy extends PlatformStrategy {
       return { success: false, error: 'The input field holds no editable text' };
     }
     try {
-      targetEl.focus();
+      // Not focus() alone: the page's own focus handler can move the caret or lock the field
+      if (!PlatformStrategy.focusForInsertion(targetEl)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
 
       // For Claude, we need to ensure the editor is ready
       targetEl.click();

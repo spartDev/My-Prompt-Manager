@@ -103,7 +103,7 @@ src/content/platforms/
 └── platform-manager.ts         # Strategy orchestration
 ```
 
-**Key Interfaces**: the members of `PlatformStrategy` a strategy implements, and the two insertion helpers it calls, without their bodies (hence `declare`). Left out: the protected `insertionRange()`, and `replaceEditableText()`, which `LexicalStrategy` calls; the logging helpers `_debug()`, `_warn()` and `_error()`, and the private members.
+**Key Interfaces**: the members of `PlatformStrategy` a strategy implements, the two insertion helpers it calls, and the two checks it asks before `insertIntoTextControl()`, without their bodies (hence `declare`). Left out: the protected `insertionRange()`, and `replaceEditableText()`, which `LexicalStrategy` calls; the logging helpers `_debug()`, `_warn()` and `_error()`, and the private members.
 
 ```typescript
 // base-strategy.ts
@@ -137,6 +137,8 @@ export declare abstract class PlatformStrategy {
   protected insertEditableText(element: HTMLElement, text: string, via: string): InsertionResult;
   // Asked before insertIntoTextControl(), before the focus moves: false fails the Insertion
   protected static takesPrompt(field: HTMLTextAreaElement | HTMLInputElement): boolean;
+  // The focus, with the user's caret kept whatever the page's focus handler does: false fails the Insertion
+  protected static focusForInsertion(field: HTMLElement): boolean;
 }
 ```
 
@@ -180,7 +182,7 @@ Where the icon goes is not a strategy's business: `PlatformManager.getIconPlacem
 
 **Implementation**: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) extends `PlatformStrategy` and implements `insert()` and `restore()`:
 
-1. **Insertion**: a `paste` event whose `DataTransfer` carries only `text/plain`, where the caret is; Lexical lays the lines out itself. When nothing on the page takes the paste, the base strategy's `insertEditableText()` inserts instead; once the editor took it, the text is never written again by another path. A `<textarea>`, or an `<input>`, that `takesPrompt()` accepts takes the text through `insertIntoTextControl()`; any other `<input>`, and a disabled or read-only field, fails the Insertion.
+1. **Insertion**: a `paste` event whose `DataTransfer` carries only `text/plain`, where the caret is; Lexical lays the lines out itself. When nothing on the page takes the paste, the base strategy's `insertEditableText()` inserts instead; once the editor took it, the text is never written again by another path. A `<textarea>`, or an `<input>`, that `takesPrompt()` accepts takes the text through `insertIntoTextControl()`; any other `<input>`, and a field that is disabled or read-only, or that the page locks as it takes the focus, fails the Insertion.
 2. **Undo**: `restore()` pastes the whole draft over everything a contenteditable field holds, so its line breaks come back too; any other field goes to the base strategy's `restore()`.
 
 A subclass gives only its constructor (name, priority, selectors), `canHandle()`, `getSelectors()` and `createIcon()`: `perplexity-strategy.ts` and `m365copilot-strategy.ts` are the two.
@@ -329,7 +331,7 @@ describe('ClaudeStrategy', () => {
 **Applied Throughout**:
 - `PlatformStrategy` accepts optional `hostname`
 
-**Not injected**: `StorageManager` and `PromptManager` are singletons whose private constructors take no argument; `StorageManager` reads the global `chrome`, and `PromptManager` gets its `StorageManager` from `StorageManager.getInstance()`. Tests fake them instead of injecting: `src/test/setup.ts` replaces the global `chrome` with a fake whose storage is in memory and emptied before each test, and spies on both `getInstance()` so that each returns, in each test, a fresh instance whose methods are `vi.fn()` calling the real ones. A test runs the real logic on the fake storage and can still mock one method; the `PromptManager` instance reaches the faked `StorageManager` through that spy. `docs/TESTING.md` ("What `src/test/setup.ts` gives every test") has the details.
+**Not injected**: `StorageManager` and `PromptManager` are singletons whose private constructors take no argument; `StorageManager` reads the global `chrome`, and `PromptManager` gets its `StorageManager` from `StorageManager.getInstance()`. Tests fake them instead of injecting: `src/test/setup.ts` replaces the global `chrome` with a fake whose storage is in memory and emptied before each test, and spies on both `getInstance()` so that each returns, in each test, a fresh instance whose methods are `vi.fn()` calling the real ones. A test runs the real logic on the fake storage and can still mock one method; the `PromptManager` instance reaches the faked `StorageManager` through that spy. `docs/testing/unit.md` ("What `src/test/setup.ts` gives every test") has the details.
 
 ---
 
@@ -356,11 +358,20 @@ export class StorageManager {
     return StorageManager.instance;
   }
 
-  // Reads take no lock; writes run under the mutex (see below)
+  // Writes run under the mutex (see below). A read takes no lock but to repair: getPrompts takes PROMPTS to
+  // give a new id to a Prompt that shares one, getCategories takes CATEGORIES to merge two Categories of the
+  // very same name, to give a new id to one that shares one, or to write the default Category. The locks are
+  // not reentrant: a writer reads through readPromptsWithOwnIds() (readPromptsRepairing() for deletePrompt,
+  // deleteCategory and restoreCategory) and readCategoriesWithDefault(), never through getPrompts() or
+  // getCategories() (docs/SERVICES_AND_HOOKS.md, StorageManager: locks)
   async getPrompts(): Promise<StoredPrompt[]> {
-    const raw = await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS);
-    // Reading never writes and never changes text (see Security Architecture)
-    return readPrompts(raw);
+    const prompts = readPrompts(await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS));
+    // Reading never changes text (see Security Architecture), and writes only a new id to a Prompt
+    // that carries the id of one before it, under the lock, read again inside it (My-Prompt-Manager-3dh7)
+    if (new Set(prompts.map(prompt => prompt.id)).size === prompts.length) {
+      return prompts;
+    }
+    return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => readPrompts(await this.readPromptsWithOwnIds()));
   }
 
   // AsyncMutex (src/utils/asyncMutex.ts): navigator.locks.request('StorageManager:' + key, operation),
@@ -371,7 +382,7 @@ export class StorageManager {
 **Benefits**:
 - Prevents race conditions on storage operations, within a context and across contexts
 - One write path: Prompt text is admitted (Hidden characters removed, limits enforced) inside the text-writing methods, so no route can skip it
-- Tested without injection: `src/test/setup.ts` replaces the global `chrome` with an in-memory fake and spies on `getInstance()`, so each test gets a fresh instance running the real logic (see Dependency Injection above, and `docs/TESTING.md`)
+- Tested without injection: `src/test/setup.ts` replaces the global `chrome` with an in-memory fake and spies on `getInstance()`, so each test gets a fresh instance running the real logic (see Dependency Injection above, and `docs/testing/unit.md`)
 
 ---
 
@@ -662,8 +673,8 @@ For a field that is neither a Lexical editor nor a React textarea, extend `Platf
 
 - It implements `canHandle()`, `insert()` and `getSelectors()`, the three abstract methods of `PlatformStrategy` (see Key Interfaces under [Strategy Pattern](#1-strategy-pattern)), and may give `createIcon(uiFactory)`.
 - Content is Verbatim: insert it exactly as given. Do not sanitize, trim or shorten it here; it was admitted once, when the Prompt was saved.
-- It goes where the caret of the field is, in place of the text selected there: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts (any other fails the Insertion), `insertEditableText()` for a contenteditable editor. Never set the whole value of the field or clear it, or the user loses the text around the caret. An editor with an API of its own can take the text first, at its own selection, as `GeminiStrategy` does with Quill (Pattern 3 of [PLATFORM_INTEGRATION.md](./PLATFORM_INTEGRATION.md)).
-- Both helpers tell the page of the change, as typing would. `insertIntoTextControl()` sends `input` and `change`. `insertEditableText()` runs the editing command, which sends its own `input` event; when the command is refused, or the field does not read as expected after it, `insertEditableText()` goes on to write the whole text itself (`writeEditableText()`) and sends one more `input` event, carrying the inserted text alone. The two paths are not exclusive: a field whose command ran but read differently hears both events. That second path needs the text around the caret, which `insertEditableText()` reads before the command (`textAround()`): when it cannot be read, the command's own result stands, and a refused command returns `{ success: false }` with nothing written and no event sent.
+- It goes where the caret of the field is, in place of the text selected there: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts and that `PlatformStrategy.focusForInsertion()` gives the focus (any other fails the Insertion), `insertEditableText()`, which calls `focusForInsertion()` itself, for a contenteditable editor. Do not call `focus()` before either: the page's own focus handler can move the caret, and `focusForInsertion()` is what puts it back. Never set the whole value of the field or clear it, or the user loses the text around the caret. An editor with an API of its own can take the text first, at its own selection, as `GeminiStrategy` does with Quill (Pattern 3 of [PLATFORM_INTEGRATION.md](./PLATFORM_INTEGRATION.md)).
+- Both helpers tell the page of the change, as typing would. `insertIntoTextControl()` sends `input` and `change`; when an `<input>` would not keep the text as it is (the browser drops the line breaks of its value), it writes and sends nothing, and returns false. `insertEditableText()` runs the editing command, which sends its own `input` event; when the command is refused, or the field does not read as expected after it, `insertEditableText()` goes on to write the whole text itself (`writeEditableText()`) and sends one more `input` event, carrying the inserted text alone. The two paths are not exclusive: a field whose command ran but read differently hears both events. That second path needs the text around the caret, which `insertEditableText()` reads before the command (`textAround()`): when it cannot be read, the command's own result stands, and a refused command returns `{ success: false }` with nothing written and no event sent.
 - Dispatch no other `input` event carrying the content: on Perplexity, such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`). `GeminiStrategy` and `ClaudeStrategy` still send one after their Insertion (`_dispatchAngularEvents()` in `gemini-strategy.ts`, and after the editing command in `claude-strategy.ts`); their editors, Quill and ProseMirror, do not take its `data` as text.
 
 ---
@@ -780,7 +791,7 @@ const siteConfigs: Record<string, SiteConfig> = useMemo(() => ({
 
 **File**: `src/content/platforms/__tests__/newplatform-strategy.test.ts`
 
-Start from the `add-platform` skill's Step 6: `canHandle()` on the Platform's host and on another, the Insertion into a textarea and into a contenteditable field, an element no Insertion takes, `getSelectors()`. The skill says which of those tests change for a `LexicalStrategy` subclass (its Step 3) and for a `ReactPlatformStrategy` (its Pattern 1). Then add the tests Step 6 leaves out: the content arrives exactly as given (Verbatim, `CONTEXT.md`), hostile-looking text stays plain text, and the page is told of the change. They hold whatever the base class, since each of the three puts a textarea's text in through `insertIntoTextControl()`:
+Start from the `add-platform` skill's Step 6: `canHandle()` on the Platform's host and on another, the Insertion into a textarea and into a contenteditable field, an element no Insertion takes, an `<input>` that takes no Prompt, a textarea the page locks as it takes the focus, `getSelectors()`. The skill says which of those tests change for a `LexicalStrategy` subclass (its Step 3) and for a `ReactPlatformStrategy` (its Pattern 1). Then add the tests Step 6 leaves out: the content arrives exactly as given (Verbatim, `CONTEXT.md`), hostile-looking text stays plain text, and the page is told of the change. They hold whatever the base class, since each of the three puts a textarea's text in through `insertIntoTextControl()`:
 
 ```typescript
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -840,7 +851,7 @@ That the text around the caret stays is tested for every Platform at once: add y
 
 **Test Coverage Goals**:
 - `canHandle()`: the Platform's host, and another host (Step 6): 2 tests
-- Insertion into each kind of field the strategy takes, and into an element it refuses (Step 6): 3 tests
+- Insertion into each kind of field the strategy takes, and into each it refuses: an element that is no field, an `<input>` that takes no Prompt, a textarea locked on focus (Step 6): 5 tests
 - `getSelectors()` (Step 6): 1 test
 - Verbatim: the content exactly as given, the page told of the change, and one test per entry of `HOSTILE_TEXTS` (the block above)
 - **Minimum**: 15-20 tests per platform strategy
@@ -900,7 +911,7 @@ That the text around the caret stays is tested for every Platform at once: add y
 # The gates of AGENTS.md ("Done means green")
 npm test && npm run lint && npm run lint:changed && npm run typecheck
 
-# And, for a change to src/content, on the live Platforms (docs/TESTING.md)
+# And, for a change to src/content, on the live Platforms (docs/testing/live-check.md)
 npm run live:check
 
 # Build extension
@@ -1129,7 +1140,7 @@ Stored Verbatim
     ↓
 ┌─────────────────────────────────────┐
 │ Layer 2: Verbatim delivery          │
-│ - Reading never writes              │
+│ - Reading never writes text         │
 │ - No sanitizing, trimming or        │
 │   truncating on read or insertion   │
 └─────────────────────────────────────┘
@@ -1164,12 +1175,12 @@ Prompt selector / chat input (text stays text)
 - Only `readPrompt()` / `readPrompts()` make a `StoredPrompt`, and only `admitNew()`, `admitEdit()` and `admitRestored()` make an `AdmittedPrompt`.
 - `DeletedCategory` (`src/types/index.ts`), which `StorageManager.deleteCategory()` resolves to and `restoreCategory()` takes, is nominal the same way, with a private constructor besides, and only `deleteCategory()` makes one: the Undo of a deletion gives back the name it carries past refusals Admission makes on every other route (My-Prompt-Manager-uqrd).
 - `StorageManager.writePrompts()` is the only way to write the `prompts` key and accepts only those types, so a route that skips Admission does not compile. It writes the stored entries that are not readable Prompts back after them, as they are, so an ordinary write never drops what it could not read (`writeCategoriesAndPrompts()` does the same).
-- The one documented exception is `StorageManager.writeScrubbed()`, used only by `upgradeStoredData()`. The upgrade pass works on raw stored entries and must keep ones that are malformed or already over the limits rather than drop them, so it cannot go through the typed writer. It writes only the keys it is given, in one atomic `set`.
+- The one documented exception is `StorageManager.writeScrubbed()`, used only by `upgradeStoredData()` and by `readPromptsRepairing()`, through which `readPromptsWithOwnIds()` reads, the read's new id for a Prompt that carries the id of one before it (My-Prompt-Manager-3dh7). Both work on raw stored entries, change no Prompt's text, and must keep ones that are malformed or already over the limits rather than drop them, so they cannot go through the typed writer. It writes only the keys it is given, in one atomic `set`.
 - The guarantee covers the write method, not raw `chrome.storage.local` calls, and `as unknown as` casts still compile. The types do not survive JSON or messaging, so a receiver re-parses with `readPrompts()`.
 
 ### Existing data (upgrade pass)
 
-On extension update (`chrome.runtime.onInstalled`, reason `update`) and at every browser startup (`chrome.runtime.onStartup`), the service worker calls `StorageManager.upgradeStoredData()`, which cleans stored Prompts, Category names and the default Category of Hidden characters, and gives an id to a stored Prompt that has a title and content but none. It works on raw stored values, never refuses, shortens or deletes a Prompt (including one already over the limits), never trims Prompt text (it trims only the labels Admission trims: Category names, a Prompt's category and the default Category), writes nothing when there is nothing to clean, writes every key that changed in one atomic `set`, and is safe to run any number of times. If cleaning makes Category names the same ignoring case, one is kept (names that already had a partner ignoring case are never merged by the pass) and the others are merged into it; their Prompts and the default Category are re-pointed to the kept name in the same write, and a name that cleaning empties goes to the default Category. A run that fails, or a service worker stopped before the write, is retried at the next browser startup; on a clean Library that run only reads. It runs under the same locks as the Prompt and Category writes it competes with, shared across contexts.
+On extension update (`chrome.runtime.onInstalled`, reason `update`) and at every browser startup (`chrome.runtime.onStartup`), the service worker calls `StorageManager.upgradeStoredData()`, which cleans stored Prompts, Category names and the default Category of Hidden characters, gives an id to a stored Prompt that has a title and content but none, and a new one to a stored Prompt that carries the id of one before it (My-Prompt-Manager-3dh7), which, when Chrome refuses the write at its quota, it writes again without (My-Prompt-Manager-i495). It works on raw stored values, never refuses, shortens or deletes a Prompt (including one already over the limits), never trims Prompt text (it trims only the labels Admission trims: Category names, a Prompt's category and the default Category), writes nothing when there is nothing to clean, writes every key that changed in one atomic `set`, and is safe to run any number of times. If cleaning makes Category names the same ignoring case, one is kept (names that already had a partner ignoring case are never merged by the pass) and the others are merged into it; their Prompts and the default Category are re-pointed to the kept name in the same write, and a name that cleaning empties goes to the default Category. Two Categories of the very same name, case included, are merged into the first, as the read of the Categories merges them: their Prompts name it already (My-Prompt-Manager-3dh7). The pass merges them before the cleaning, so it keeps the Category a read would have kept, and again after it. A run that fails, or a service worker stopped before the write, is retried at the next browser startup; on a clean Library that run only reads. It runs under the same locks as the Prompt and Category writes it competes with, shared across contexts.
 
 At the same two moments the service worker calls `upgradeStoredSiteSettings()` (`src/services/siteSettings.ts`), under the Site settings lock. Site settings stored by a release that kept the list of the Platforms that were on are written back as the Platform choices that list stands for, and so are Site settings whose list such a release changed after a rollback (it saves the whole object back, so its switches win over the Platform choices it carried), so a Platform added later takes its default (on) for every user. Site settings with a Platform choice or a list entry at a Custom site's host are written back too: 2.0.0 and 2.0.1 stored them, and a release before the Platform choices leaves them when, after a rollback, it adds a Custom site at a hostname of its list that is no Platform's. Every store it writes is written as a change writes it, without a Platform choice for a Custom site's hostname and without that hostname on the list written for a rollback: the Custom site's switch decides at its host, a release before the Platform choices turns on a hostname of its list whatever the Custom site's switch, and such a release removes a Custom site saving the Platform choices back as they were, so a choice written beside the site would turn the host on once updated again. It writes nothing on any other store and is retried at the next startup when it fails; until it runs, every reader already reads the old list as the Platform choices it stands for, and the extension works on the same hosts before and after it.
 
@@ -1180,11 +1191,11 @@ At the same two moments the service worker calls `upgradeStoredSiteSettings()` (
 - **Insertion**: strategies only set text, through `value`, `textContent` or text nodes, `document.execCommand('insertText')`, a `paste` event whose `DataTransfer` carries only `text/plain` (`LexicalStrategy`), or the editor's own text API (ProseMirror `insertText`, Quill `insertText`). Nothing is parsed as markup.
 - **No HTML sink**: the only `innerHTML` assignment in the extension source sets a static help banner in the element picker, with no interpolated text.
 
-### Where DOMPurify is still used
+### No HTML sanitizing, Prompt text or not
 
-DOMPurify is not applied to Prompt text on write, on read, on insertion or on display (the search highlight in `PromptCard` splits the stored title around matches and React renders every part as text). One narrow role remains:
+No text of the extension goes through DOMPurify. Prompt text is never sanitized on write, on read, on insertion or on display (the search highlight in `PromptCard` splits the stored title around matches and React renders every part as text), and neither is the text of a custom site configuration (My-Prompt-Manager-13zv):
 
-- **Configuration security** (`src/utils/configurationSecurity.ts`): text fields of custom site configurations, which can arrive through shared configuration codes, are sanitized with no tags or attributes allowed, trimmed, cut to the field's length (80 characters for the display name, 160 for the description) and trimmed again, and a description that comes out empty is none. Cleaning text twice gives what cleaning it once gave, so a configuration code gives back the configuration it carried, which its decoding cleans again (My-Prompt-Manager-aac8).
+- **Configuration security** (`src/utils/configurationSecurity.ts`): text fields of custom site configurations, which can arrive through shared configuration codes, are kept as typed: trimmed, cut to the field's length (80 characters for the display name, 160 for the description) and trimmed again, nothing escaped or removed, so "Tom & Jerry <3" stays so. A text field that is not text, or a description that comes out empty, is none. The popup shows these texts as React text; the content script compares a fingerprint's texts with the page's own and uses the selector only in `querySelector` and `matches`: none reaches an HTML sink. What guards the content script and storage are the checks: a hostname must have the form of a domain name (`HOSTNAME_PATTERN`): two labels or more of letters, digits and hyphens, a hyphen at neither end of one, the last label of two letters or more; it checks the form only, so `intranet.local` and `example.invalid` pass and `localhost` does not. A selector is refused, never rewritten (`isSelectorSafe`), when it is over 300 characters (never cut) or holds a line break, a tab or a NUL character, and otherwise read as the browser reads it, as the tokens of CSS Syntax Level 3 (`tokenizeCss`, `src/utils/cssTokenizer.ts`, My-Prompt-Manager-b9sb). It is refused when it holds a `<` that is markup: a `<` or a `<!--` the browser reads as a token of its own, or a `<` inside a quoted value, a `url()` or a comment that the end of the selector closes, or that the browser reads as broken (a form feed ends the quoted value, a quote spoils the `url()`); a `<` escaped (`#a\<b`) or inside a quoted value, a `url()` or a comment closed (`[data-placeholder="Ask <anything>"]`) is a character of it. It is refused when a backtick, `javascript:`, `vbscript:` or `expression(` is in its text as typed or as the browser reads it: escapes read, comments left out, and the tabs and line breaks an escape writes left out too, as the browser's URL parser drops them (`a[href="java\73 cript:x"]`, `a[href="java\9 script:x"]`); and when `behavior:` (`behaviour:` too), a property only old Internet Explorer read, is so outside a quoted value. Inside one it is text an attribute is compared with, which a placeholder the Element picker writes can hold (`[data-placeholder="Expected behavior: it works"]`). An id is read as typed: it names an element and runs nothing, and the Element picker escapes the punctuation of one (`#javascript\:void\(0\)` for the id `javascript:void(0)`). It is refused when it names an event handler: an attribute whose whole name is `on` then letters, compared with a value (`[onclick=run()]`, `[onclick~=run]`, `[o\6e click=run]`, `[onclick/**/=run]`), or `on…=` after a `<`: inside a value, quoted or not, a `url()` or a comment as the browser reads it (`[title="<img src=x onerror=alert(1)>"]`, `[title=\<img\ onerror\=x\>]`), or anywhere in its text as typed, across values and comments (`[title="<details "] /* open ontoggle=alert(1) */ > p`); without a `<` such text is no markup (`[data-href="/c?conversation=1"]`). A comment or a `url()` is no fault in itself: the tokens say where each starts and ends, and that a quote inside either opens no quoted value, so `p/*"*/<img src=x>/*"*/` is refused for its bare `<`, while the Element picker's `textarea[data-placeholder="/api/*"]`, `textarea[data-placeholder="url(x)"]`, `#curl\(1\)`, `#javascript\:void\(0\)`, `div[data-content="composer"]` and `div[data-href="/c?conversation=1"]` are taken. Between My-Prompt-Manager-13zv and My-Prompt-Manager-b9sb any `/*` or `url(` was refused, and up to My-Prompt-Manager-b9sb any `on…=`, the one inside `data-content=` or a value's `conversation=` too, so such a site's code could not be exported or imported. Chromium checks the tokenizer, the `<` rule and where a `url(` starts and ends (`tests/e2e/storage/custom-site-selector.spec.ts`). Each text of a fingerprint is cut to its length, its attributes and classes to 20 each, and a fingerprint over 10,000 characters is refused; offsets stay within 500 pixels and the z-index is a whole number from 0 to 2147483647; and a code whose checksum does not match is refused. Cleaning text twice gives what cleaning it once gave, so a configuration code gives back the configuration it carried, which its decoding cleans again (My-Prompt-Manager-aac8). Up to My-Prompt-Manager-13zv these text fields, the selector included, went through DOMPurify before they were checked, which returned them as HTML: "Tom & Jerry <3" became "Tom &amp; Jerry &lt;3", the selector `main > [data-x="<b>"] > textarea` became `main &gt; [data-x=""] &gt; textarea`, and `#a\<b` became `#a\`. Nothing upgrades what that left: a name, description, selector or fingerprint text stored from a configuration code by an earlier Release keeps what DOMPurify made of it, and so does what a code exported by an earlier Release carries, since that code decodes as before, but for a selector in which the browser reads script that its text as typed hides, which Release 2.0.1 took and this Release refuses: a script word spelled with an escape, or split by a comment or by a tab or a line break an escape writes (`java\73 cript:`, `expression/**/(`, `java\9 script:`); `behavior:` outside a quoted value; a backtick spelled with an escape outside an id (`[title="a\60 b"]`); or an event handler compared by another matcher than `=`, spelled with an escape, or with a comment before its `=` (`[onclick~=run]`, `[o\6e click=run]`, `[onclick/**/=run]`). Only a code exported by this Release carries the text as typed. A code of the escaped site exported from this Release carries what the site holds, entities included, since nothing turns them back into text. The remedy is a code exported from this Release by someone whose copy has the text as typed, imported over the escaped site with Replace & Import, or the site removed and added again (Add Site, Pick Element), since a stored Custom site is only added, removed or turned on and off, never edited.
 
 ### Security Best Practices
 

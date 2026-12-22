@@ -273,7 +273,7 @@ test.describe('Analytics Tab', () => {
   });
 
   test.describe('Full Dashboard button Visibility', () => {
-    test('shows Full Dashboard button "View Full Dashboard" button in sidepanel with usage data', async ({
+    test('shows the Full Dashboard button in sidepanel with usage data', async ({
       context,
       storage,
       extensionId,

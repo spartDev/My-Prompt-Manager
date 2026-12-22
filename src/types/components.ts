@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import type { ShowToast, UseSearchWithDebounceReturn } from './hooks';
 
@@ -44,7 +44,11 @@ export interface SearchEmptyStateProps {
 }
 
 export interface PromptEditorProps {
-  /** The Prompt to edit; omit to write a new one (or open a Share code) */
+  /**
+   * The Prompt to edit; omit to write a new one (or open a Share code). Its Category and its `updatedAt`
+   * (shown as "Edited") are the ones the Library holds now: when a read changes the Category, the Category
+   * chip follows, unless the user picked one (My-Prompt-Manager-nvfi)
+   */
   prompt?: Prompt;
   /** A new Prompt starts with this title (Create it, from a search that found nothing) */
   initialTitle?: string;
@@ -61,6 +65,12 @@ export interface PromptEditorProps {
   onDelete?: (id: string) => void;
   /** Creates a Category from the editor and resolves to it as stored */
   onCreateCategory?: (category: { name: string; color: string }) => Promise<Category>;
+  /**
+   * The Notification over the editor (App's ToastContainer, in the flow), or null while none shows
+   * there: the editor makes room for it under its bar, where a floating pill lay over Cancel, the
+   * heading or Save (My-Prompt-Manager-apyz), and its form gives way below. Left out, no room
+   */
+  notification?: ReactNode;
 }
 
 export interface LibraryViewProps {
@@ -92,6 +102,12 @@ export interface LibraryViewProps {
   onFirstPromptFocused?: () => void;
   loading?: boolean;
   context?: 'popup' | 'sidepanel';
+  /**
+   * The Notification in the room the Library makes for it under its title, above the search, or null
+   * while it has none: App gives it under 360px, where the pill, laid out whole, grew onto the search
+   * field (ViewHeader's `notification`, My-Prompt-Manager-dmoc). Left out, it floats over the title
+   */
+  notification?: ReactNode;
 }
 
 export interface ModalProps {

@@ -1,12 +1,16 @@
 import type { FC, ReactNode } from 'react';
 import { createContext, useContext } from 'react';
 
-import { type Theme, useTheme } from '../hooks/useTheme';
+import { applyThemeCopy, type Theme, useTheme } from '../hooks/useTheme';
 
 export type { Theme };
+// Each page's entry calls it before createRoot (My-Prompt-Manager-q813)
+export { applyThemeCopy };
 
 interface ThemeContextType {
-  theme: Theme;
+  /** The theme stored; null until it is read (useTheme), which Settings waits for */
+  theme: Theme | null;
+  /** The theme the page is drawn in: the copy's, or the system's, until the stored theme is read (useTheme) */
   resolvedTheme: 'light' | 'dark';
   setTheme: (theme: Theme) => Promise<void>;
   toggleTheme: () => Promise<void>;

@@ -24,6 +24,8 @@ interface AddCustomSiteFormProps {
     pickerError: string | null;
     customSelector: string;
     elementFingerprint: ElementFingerprint | null;
+    /** The hostname of the page the element was picked on; null when the pick names none */
+    pickedHostname: string | null;
   };
   onStartElementPicker: () => Promise<void>;
   // Picker window context
@@ -75,12 +77,15 @@ const HOSTNAME_CHARACTERS = /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/;
  * Why Add Site was refused. `address`: the form refuses the address before Chrome is asked, and says so
  * under it. `permission`, Chrome refusing the site, and `save`, the site not saved, come back from Add
  * Site's wait: they show beside Add Site, which keeps the keyboard, so they are in view with it (in the
- * popup the address is scrolled out of view, My-Prompt-Manager-rifi). The address is marked invalid for
- * its own refusal and for Chrome's, the site Chrome refuses (My-Prompt-Manager-phat asks the owner
- * whether it should be for Chrome's), never for a save that fails, which says nothing against it
- * (My-Prompt-Manager-0qbx)
+ * popup the address is scrolled out of view, My-Prompt-Manager-rifi). `pickedElsewhere`, an element
+ * picked on another site's page, is refused before Chrome is asked, and shows beside Add Site too: the
+ * positioning fields of the pick stand between it and the address (My-Prompt-Manager-79c8). The address
+ * is marked invalid for its own refusal and for Chrome's, the site Chrome refuses (My-Prompt-Manager-phat
+ * asks the owner whether it should be for Chrome's), never for a save that fails, which says nothing
+ * against it (My-Prompt-Manager-0qbx), nor for a pick made elsewhere: the address and the pick are each
+ * valid, and either can change
  */
-type RefusalKind = 'address' | 'permission' | 'save';
+type RefusalKind = 'address' | 'permission' | 'save' | 'pickedElsewhere';
 
 interface Refusal {
   kind: RefusalKind;
@@ -124,11 +129,12 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     setRefusals((count) => count + 1);
   }, []);
 
-  const marksAddress = refusal !== null && refusal.kind !== 'save';
+  const marksAddress = refusal !== null && (refusal.kind === 'address' || refusal.kind === 'permission');
   const besideAddSite = refusal !== null && refusal.kind !== 'address';
 
-  // What comes back from Add Site's wait shows beside it and is scrolled into view with it, in the
-  // commit that shows it: in the popup, Add Site can be at the bottom edge of the view
+  // What comes back from Add Site's wait, or an element picked on another site's page, shows beside it
+  // and is scrolled into view with it, in the commit that shows it: in the popup, Add Site can be at the
+  // bottom edge of the view
   const actionsRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (refusal !== null && refusal.kind !== 'address') {
@@ -140,7 +146,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
   const { isPickerWindow, originalUrl, originalHostname } = pickerWindowState;
   const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = currentTabState;
-  const { pickingElement, pickerError, customSelector, elementFingerprint } = pickerState;
+  const { pickingElement, pickerError, customSelector, elementFingerprint, pickedHostname } = pickerState;
 
   // Auto-populate URL field in picker window mode
   useEffect(() => {
@@ -231,6 +237,19 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       return;
     }
 
+    // An element picked on another site's page, or on a page the pick does not name, is refused before
+    // Chrome is asked, rather than saved with a warning: saved, the site would hold that page's selector,
+    // which finds nothing on its own pages, and its fingerprint, which holds that page's whole address,
+    // and its configuration code would carry both (My-Prompt-Manager-79c8). Compared as the site is
+    // matched to a page, on the exact hostname: any scheme, port or page of the site picks for it
+    if (customSelector && pickedHostname !== hostname) {
+      refuse(
+        'pickedElsewhere',
+        `The element was picked on ${pickedHostname ?? 'another site'}, not on ${hostname}. Pick it again on ${hostname}, or change the URL.`
+      );
+      return;
+    }
+
     // The address's own scheme: an http address granted https only gets no Prompts button
     // (My-Prompt-Manager-v3hk). Every port: see originPatternOf
     const origin = originPatternOf(url);
@@ -297,6 +316,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     customSites,
     customSelector,
     elementFingerprint,
+    pickedHostname,
     placement,
     offsetX,
     offsetY,
@@ -446,6 +466,9 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 if (adding || pickingElement) {
                   return;
                 }
+                // Picking again is a way past an element picked on another site's page: its reason goes,
+                // as it goes when the address is edited
+                setRefusal((current) => (current?.kind === 'pickedElsewhere' ? null : current));
                 void onStartElementPicker();
               }}
               aria-disabled={adding || pickingElement ? true : undefined}
@@ -624,11 +647,12 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
         {/* Action Buttons */}
         <div ref={actionsRef} className="flex flex-col gap-3 pt-2">
-          {/* Chrome's refusal or a save that failed: an alert beside Add Site, which it describes and which
-              keeps the keyboard (My-Prompt-Manager-rifi) */}
+          {/* Chrome's refusal, a save that failed or an element picked on another site's page: an alert
+              beside Add Site, which it describes and which keeps the keyboard (My-Prompt-Manager-rifi). A
+              hostname with no break point wraps where it must */}
           {refusal !== null && refusal.kind !== 'address' && (
             <div key={refusals} id={refusalId} role="alert" className="p-3 bg-danger-subtle border border-danger rounded-lg">
-              <p className="text-sm text-danger">{refusal.message}</p>
+              <p className="text-sm text-danger break-words">{refusal.message}</p>
             </div>
           )}
           {/* Busy, it keeps the keyboard at full strength, with no hover change, and a press does nothing */}

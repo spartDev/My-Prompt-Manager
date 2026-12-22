@@ -1,8 +1,11 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
+import { alertsReadOut } from '../../test/utils/alertsReadOut';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import CategoryManager from '../CategoryManager';
 import CategorySheet from '../CategorySheet';
@@ -86,6 +89,31 @@ const expectDismissalsIdle = (): void => {
   expectIdle(button('Close'));
   expect(backdrop()).not.toHaveClass('cursor-wait');
 };
+
+describe('CategorySheet colors', () => {
+  const preview = (): HTMLElement => screen.getByTestId('category-sheet-preview');
+
+  it('shows the color of the draft: its swatch chosen, the preview in it', () => {
+    render(<CategorySheet {...sheetProps({ mode: 'edit', color: '#0F766E' })} />);
+
+    expect(screen.getAllByRole('button', { pressed: true })).toEqual([button('Teal')]);
+    expect(preview().style.backgroundColor).toBe('#0F766E');
+    expect(preview()).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
+  });
+
+  // My-Prompt-Manager-pvb5: a Category with no color is grey, as the Prompt selector draws it
+  it('shows a draft with no color grey: no preset chosen, the preview in the tertiary, its initial in the card\'s color', () => {
+    render(<CategorySheet {...sheetProps({ mode: 'edit', color: undefined })} />);
+
+    expect(screen.queryAllByRole('button', { pressed: true })).toEqual([]);
+    expect(preview()).toHaveTextContent('R');
+    expect(preview().style.backgroundColor).toBe('var(--text-color-tertiary)');
+    expect(preview().style.color).toBe('var(--background-color-card)');
+    // In forced colors the grey, a token, is forced: Canvas in a CanvasText edge, the initial in CanvasText
+    expect(preview()).not.toHaveClass('forced-color-adjust-none');
+    expect(preview()).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+  });
+});
 
 // My-Prompt-Manager-f4r4: Delete and Create/Save keep the keyboard while their write runs, and follow
 // the Loading State of docs/DESIGN_GUIDELINES.md, as Import and the starter Categories do (tg6l)
@@ -213,6 +241,52 @@ describe('CategorySheet while its write runs', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Category with name "Research" already exists');
     expect(primary).toHaveFocus();
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  // My-Prompt-Manager-tsvu: a screen reader reads an alert out as it enters the page, not the same one left in
+  // place, so each refusal puts a new one there (Text Input with Error, docs/DESIGN_GUIDELINES.md)
+  it('puts a new alert in the page at each refusal of the same name, the name described by it once, the keyboard still on Create', async () => {
+    vi.useFakeTimers();
+    const reason = 'Category with name "Research" already exists';
+    render(<CategorySheet {...sheetProps({ onSubmit: vi.fn(() => Promise.reject(new Error(reason))) })} />);
+    const primary = button('Create');
+    act(() => { primary.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      act(() => { primary.click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(reason);
+      expect(seen).not.toContain(alert);
+      seen.push(alert);
+      expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveAccessibleDescription(reason);
+      expect(primary).toHaveAccessibleName('Create');
+      expect(primary).toHaveFocus();
+    }
+  });
+
+  // My-Prompt-Manager-tsvu: a key held is one refusal, not one per repeat. The key is held past the end of the
+  // first refusal's busy state, when its repeats would press Create again
+  it.each([
+    { from: 'Create', control: () => button('Create') },
+    { from: 'the name', control: () => screen.getByRole('textbox', { name: 'Category name' }) }
+  ])('refuses the name once while Enter is held on $from; let go and pressed again, it is a new refusal, a new alert', async ({ control }) => {
+    const reason = 'Category with name "Research" already exists';
+    const onSubmit = vi.fn(() => Promise.reject(new Error(reason)));
+    render(<CategorySheet {...sheetProps({ onSubmit })} />);
+    const readOut = alertsReadOut();
+    act(() => { control().focus(); });
+
+    await userEvent.setup({ delay: 50 }).keyboard(`{Enter>${String((3 * RETRY_FAILURE_HOLD_MS) / 50)}/}`);
+    await waitFor(() => { expect(button('Create')).toHaveAccessibleName('Create'); }, { timeout: 3000 });
+    expect(readOut()).toEqual([reason]);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => { expect(readOut()).toEqual([reason, reason]); }, { timeout: 3000 });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(control()).toHaveFocus();
   });
 
   it('ends the busy state of a create that works at once: a success is not held', async () => {

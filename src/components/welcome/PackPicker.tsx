@@ -1,5 +1,6 @@
 import { type CSSProperties, type FC, useId } from 'react';
 
+import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { cn } from '../../utils';
 import { packColors } from '../../welcome/packColors';
 import { PACKS } from '../../welcome/packs';
@@ -26,8 +27,11 @@ const packStyle = (color: string): CSSProperties => {
   } as CSSProperties;
 };
 
-/** The Pack's color as a fill: as is in light, lifted toward white in dark */
-const MARK_FILL = 'bg-[var(--pack-mark)] dark:bg-[var(--pack-mark-dark)]';
+/**
+ * The Pack's color as a fill: as is in light, lifted toward white in dark. Kept in forced colors, with an
+ * edge in CanvasText, as a Category's (My-Prompt-Manager-6iww)
+ */
+const MARK_FILL = `bg-[var(--pack-mark)] dark:bg-[var(--pack-mark-dark)] ${CATEGORY_COLOR_FORCED_COLORS}`;
 
 const CheckIcon: FC = () => (
   <svg viewBox="0 0 24 24" className="size-[11px]" fill="none" stroke="currentColor" strokeWidth={3.4} strokeLinecap="round" strokeLinejoin="round">

@@ -559,6 +559,92 @@ describe('PromptSelectorController', () => {
 
       expect(atInsertion).toBe(0);
     });
+
+    describe('the fields the user was in, noted while it follows the focus (My-Prompt-Manager-9rq3)', () => {
+      /** Puts the caret at the start of the field's draft, then takes the focus to the Prompts button */
+      const leaveAtStart = (): void => {
+        field.value = 'draft';
+        field.focus();
+        field.setSelectionRange(0, 0);
+        button.focus();
+      };
+      /** Where in the field the Prompt chosen from `selector` goes */
+      const insertedAt = async (selector: PromptSelectorController): Promise<number | null> => {
+        let at: number | null = null;
+        callbacks.insert.mockImplementation(() => {
+          at = field.selectionStart;
+          return Promise.resolve(true);
+        });
+        await selector.open(field, button);
+        await opened();
+        row('p1')?.click();
+        await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+        return at;
+      };
+
+      it('a textarea the user left with the caret at its start takes the Prompt there', async () => {
+        controller.followFocus();
+        leaveAtStart();
+
+        expect(await insertedAt(controller)).toBe(0);
+      });
+
+      it('the field that has the focus when it starts following counts as one the user was in', async () => {
+        field.value = 'draft';
+        field.focus();
+        field.setSelectionRange(0, 0);
+        controller.followFocus();
+        button.focus();
+
+        expect(await insertedAt(controller)).toBe(0);
+      });
+
+      it('has no listener of the focus until it follows it: the injector of a site turned off never asks it to', async () => {
+        const addListener = vi.spyOn(document, 'addEventListener');
+        const idle = new PromptSelectorController(callbacks as unknown as SelectorCallbacks);
+        const types = addListener.mock.calls.map(([type]) => type);
+        addListener.mockRestore();
+        leaveAtStart();
+
+        expect(types).toEqual([]);
+        // A caret at the start of a field it did not see the user in is no caret of theirs
+        expect(await insertedAt(idle)).toBe(5);
+        idle.destroy();
+      });
+
+      it('destroyed, it stops following the focus: a field the user goes in meanwhile is not noted', async () => {
+        controller.followFocus();
+        const removeListener = vi.spyOn(document, 'removeEventListener');
+        controller.destroy();
+        const removed = removeListener.mock.calls.map(([type, , options]) => [type, options]);
+        removeListener.mockRestore();
+        // In the field while it is destroyed, then followed again with the focus elsewhere
+        leaveAtStart();
+        controller.followFocus();
+
+        expect(removed).toContainEqual(['focusin', true]);
+        expect(await insertedAt(controller)).toBe(5);
+      });
+
+      it('destroyed then followed again, as the injector starts over on an in-page navigation, it still knows the fields the user was in', async () => {
+        controller.followFocus();
+        leaveAtStart();
+        controller.destroy();
+        controller.followFocus();
+
+        expect(await insertedAt(controller)).toBe(0);
+      });
+
+      it('forgetFocus forgets the fields the user was in, as the injector does when the site is turned off', async () => {
+        controller.followFocus();
+        leaveAtStart();
+        controller.destroy();
+        controller.forgetFocus();
+        controller.followFocus();
+
+        expect(await insertedAt(controller)).toBe(5);
+      });
+    });
   });
 
   // My-Prompt-Manager-zhye: a Send button picked on a Custom site took the keyboard back after a

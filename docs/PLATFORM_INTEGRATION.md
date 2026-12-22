@@ -86,7 +86,7 @@ Written by hand: the Platform's row in Settings, with its logo (`siteConfigs` in
 | `iconPlacement` | `IconPlacement` | ✅ (optional in the type, required by the test "Icon placement selectors") | Where the icon goes: `composer`, a selector found with `editor.closest()`, and `anchors`, each `{ find, relation }` with `relation` one of `before`, `after`, `inside-start`, `inside-end`, tried in order inside the composer; the first found wins. The one source: `PlatformManager.getIconPlacement()` reads it, no strategy keeps a copy. When no anchor is found, the icon is anchored inside the editor's bottom-end corner by `src/content/core/anchored-overlay.ts`, and goes into the toolbar if the Platform renders it within `IconPlacementController.TOOLBAR_GRACE_MS` (`awaitToolbar`: a toolbar may render after its editor; the same holds for an icon at the element the user picked, which only the chain's first anchor takes the icon from, since a later one may show only at times, like a send button). Still not found by then, a warning is logged and the overlay is reported, so Settings offers to place the icon; the icon keeps looking for the chain's first anchor, or for the element the user picked, at most once a second (`LATE_TOOLBAR_CHECK_MS`), and goes there if it shows later, which replaces the overlay report. A later anchor does not count then: it may show only once the draft holds text (a send button), and would move the icon as the user types. A composer whose usual anchor is a later one (Fluent's `.fai-ChatInput__actions` on m365.cloud.microsoft) therefore keeps the icon on the overlay when its toolbar comes late. The picked element is looked for then by its selector only, not its fingerprint, which scores every element of its tag: a pick whose selector no longer matches is not found late |
 | `strategyClass` | string | ✅ | The strategy's key in `STRATEGY_CONSTRUCTORS` (`src/content/platforms/strategy-constructors.ts`), from which `PlatformManager` builds its registry. An unknown name gives the Platform only `DefaultStrategy`; no type check catches it, and it is warned about in Debug mode only ([ARCHITECTURE.md](./ARCHITECTURE.md), Factory Pattern with Strategy Registry, Limits) |
 | `hostnamePatterns` | string[] | ❌ | Read only by `getAllHostnamePatterns()` and `isHostnameSupported()`, which no detection code calls: a Platform is detected by `hostname` and `otherHostnames` |
-| `brandColors` | `{ enabled: string }` | ❌ | Tailwind classes of the logo square when the site is on; the accent (`bg-accent-subtle text-accent`) when omitted. Every site shares one disabled state (`bg-muted text-tertiary`, `src/constants/brandColors.ts`), so its logo component takes `disabled` and draws in `currentColor` |
+| `brandColors` | `{ enabled: string }` | ❌ | Tailwind classes of the round the logo is drawn on in Settings, the site on or off; the accent (`bg-accent-subtle text-accent`) when omitted. Off, the row draws the same logo on the same round (`config.icon(true)` in `src/components/settings/SupportedSitesList.tsx`) and greys and dims the two (`grayscale opacity-50`, `src/components/settings/SiteRow.tsx`), so that state needs no class. A brand color is kept in forced colors, inside an edge in `CanvasText`, an off logo greyed there and not dimmed, with no class to add (`getBrandColors`, My-Prompt-Manager-nrxd); the accent is forced |
 | `iconMethod` | PlatformIconMethod | ❌ | The UIElementFactory method that renders the icon. When omitted, each strategy's `createIcon()` is asked, highest priority first, and `createFloatingIcon()` is the last fallback |
 | `linkedPlatforms` | string[] | ❌ | Platform ids shown as one with this one (Copilot and M365 Copilot): the Welcome names the group once, and the Settings row lists the hosts of the group (`getLinkedPlatformHostnames()`). Each id must exist, checked when the module loads |
 
@@ -235,9 +235,10 @@ export class YourPlatformStrategy extends PlatformStrategy {
   async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
       // A <textarea> or an <input>: through the native value setter, then input and change.
-      // One that takes no Prompt (a button, a password, a disabled field) fails, left as it was
+      // One that takes no Prompt (a button, a password, a disabled field) fails, left as it was.
+      // So does one the page's own focus handler locks: focusForInsertion() gives the focus
       if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
-        if (!PlatformStrategy.takesPrompt(element)) {
+        if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
           return { success: false, error: 'The input field holds no editable text' };
         }
         return this.insertIntoTextControl(element, content)
@@ -320,10 +321,18 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
         });
       }
 
+      // canHandle() takes a textarea alone. One that is disabled or read-only, or that the page's
+      // own focus handler locks, takes no Prompt. CopilotStrategy does not ask yet (ticket
+      // My-Prompt-Manager-guts)
+      const textarea = element as HTMLTextAreaElement;
+      if (!ReactPlatformStrategy.takesPrompt(textarea) || !ReactPlatformStrategy.focusForInsertion(textarea)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
+
       // Insert the content exactly as given, where the caret is, in place of the text
       // selected there, using base class React-compatible method
       return await this.insertIntoReactTextarea(
-        element as HTMLTextAreaElement,
+        textarea,
         content,
         'YourReactPlatform',
         'yourplatform-textarea'
@@ -421,7 +430,7 @@ The API also has `reinitialize()`, `cleanup()` and `getLogger()` (`src/content/i
 
 ## Platform Strategy Patterns
 
-**The rule every pattern follows:** an Insertion puts the Prompt where the caret of the input field is, in place of the text selected there. The text before and after stays, and a field with no caret takes the Prompt at its end (see `CONTEXT.md`, Insertion). A strategy never sets the whole value of the field and never clears it: it calls `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, or `insertIntoReactTextarea()` in a `ReactPlatformStrategy`. A strategy that can be handed an `<input>` asks `PlatformStrategy.takesPrompt()` first, before it moves the focus, as `DefaultStrategy`, `LexicalStrategy` and the template below do. It fails the Insertion, leaving the field as it was, on an `<input>` the user types no text in (a button, a checkbox), on a password field, whose value is masked and a credential, and on a field the user cannot type in, disabled or read-only. Some strategies first take the editor's own path, at the editor's selection, and fall back on those helpers: `LexicalStrategy` pastes, `GeminiStrategy` goes through its Quill instance, and `ClaudeStrategy` through ProseMirror. The selector controller selects the caret again right before it calls the strategy, so a strategy inserts at the field's current selection and does not look for the caret itself. Only `restore()`, which Undo calls, replaces the whole field. When you add a Platform, add it to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and to the stand-in pages that `tests/e2e/content/caret-insertion.spec.ts` runs on (`tests/e2e/fixtures/platform-pages.ts`).
+**The rule every pattern follows:** an Insertion puts the Prompt where the caret of the input field is, in place of the text selected there. The text before and after stays, and a field with no caret takes the Prompt at its end (see `CONTEXT.md`, Insertion). A strategy never sets the whole value of the field and never clears it: it calls `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, or `insertIntoReactTextarea()` in a `ReactPlatformStrategy`. A strategy that can be handed an `<input>` asks `PlatformStrategy.takesPrompt()` first, before it moves the focus, as `DefaultStrategy`, `LexicalStrategy` and the templates of this guide do. It fails the Insertion, leaving the field as it was, on an `<input>` the user types no text in (a button, a checkbox), on a password field, whose value is masked and a credential, and on a field the user cannot type in, disabled or read-only. The strategy then gives the field the focus through `focusForInsertion()`, which `insertEditableText()` calls itself for a contenteditable editor: when the page's own focus handler selects everything or moves the caret, it puts the user's caret or selection back, and when that handler locks the field, it returns false and the Insertion fails. Call it in place of `focus()`: after a `focus()` of the strategy's own, the Prompt goes where the page's handler left the caret. `insertIntoTextControl()` writes nothing and returns false when an `<input>` would not keep the text as it is: the browser drops the line breaks of its value and, for url and email, the spaces around it. Some strategies first take the editor's own path, at the editor's selection, and fall back on those helpers: `LexicalStrategy` pastes, `GeminiStrategy` goes through its Quill instance, and `ClaudeStrategy` through ProseMirror. The selector controller selects the caret again right before it calls the strategy, so a strategy inserts at the field's current selection and does not look for the caret itself. Only `restore()`, which Undo calls, replaces the whole field. When you add a Platform, add it to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and to the stand-in pages that `tests/e2e/content/caret-insertion.spec.ts` runs on (`tests/e2e/fixtures/platform-pages.ts`).
 
 ### Pattern 1: Simple Textarea Platform
 
@@ -430,6 +439,10 @@ For platforms with standard textarea inputs:
 ```typescript
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   if (element instanceof HTMLTextAreaElement) {
+    // A disabled or read-only one, or one the page locks as it takes the focus, takes no Prompt
+    if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
+    }
     // At the caret, through the native value setter, then input and change
     return this.insertIntoTextControl(element, content)
       ? { success: true, method: 'textarea' }
@@ -590,8 +603,11 @@ Handle timing issues properly:
 
 ```typescript
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
-  // Focus and wait for initialization
-  element.focus();
+  // Focus and wait for initialization. Not element.focus(): the page's own focus handler can
+  // move the caret, which this puts back, or lock the field, which then takes no Prompt
+  if (!PlatformStrategy.focusForInsertion(element)) {
+    return { success: false, error: 'The input field holds no editable text' };
+  }
   element.click();
   await new Promise(resolve => setTimeout(resolve, 50));
 
@@ -699,9 +715,10 @@ Until a release fixes the chain, a user can repair it: the Platform's row in Set
 // Call the base helper that matches the field. Both insert where the caret is:
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   // A <textarea> or an <input>: native value setter, then input and change. One that takes no
-  // Prompt (a button, a password, a disabled field) fails, left as it was
+  // Prompt (a button, a password, a disabled field) fails, left as it was. So does one the
+  // page's own focus handler locks: focusForInsertion() gives the focus
   if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
-    if (!PlatformStrategy.takesPrompt(element)) {
+    if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
       return { success: false, error: 'The input field holds no editable text' };
     }
     return this.insertIntoTextControl(element, content)

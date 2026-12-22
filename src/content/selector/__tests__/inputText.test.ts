@@ -1274,6 +1274,32 @@ describe('insertionPointOf and selectInsertionPoint', () => {
     expect(document.getSelection()?.toString()).toBe('selected');
   });
 
+  // Pull request #841: Chromium gives a contenteditable the focus when the selection goes in it, and
+  // the page's focus handler selected the whole draft, which the Prompt then replaced
+  it.each([
+    ['selects everything', (field: HTMLElement) => { document.getSelection()?.selectAllChildren(field); }],
+    ['changes the range that is selected', (field: HTMLElement) => { document.getSelection()?.getRangeAt(0).selectNodeContents(field); }]
+  ])('give a contenteditable its caret back when the page, as the field takes the focus, %s', (_name, onFocus) => {
+    const field = editable('before after');
+    document.getSelection()?.collapse(field.firstChild, 7);
+    const point = insertionPointOf(field);
+    (document.activeElement as HTMLElement | null)?.blur();
+    const heard = vi.fn(() => { onFocus(field); });
+    field.addEventListener('focus', heard);
+    const selection = document.getSelection() as Selection;
+    const addRange = selection.addRange.bind(selection);
+    const spy = vi.spyOn(selection, 'addRange').mockImplementation((range) => {
+      addRange(range);
+      field.focus();
+    });
+
+    selectInsertionPoint(field, point);
+    spy.mockRestore();
+
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(textBeforeCaret(field)).toBe('before ');
+  });
+
   it('read no point in a contenteditable the selection is not in, and then select its end', () => {
     const field = editable('draft');
     const other = editable('elsewhere');

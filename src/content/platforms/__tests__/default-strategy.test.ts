@@ -788,6 +788,70 @@ describe('DefaultStrategy: an <input> or a <textarea> that takes no Prompt', () 
   });
 });
 
+/** `field` in the page, holding `value`, and the names of the events the page hears from it */
+const inPage = <T extends HTMLInputElement | HTMLTextAreaElement>(field: T, value: string): { field: T; heard: string[] } => {
+  document.body.appendChild(field);
+  field.value = value;
+  const heard: string[] = [];
+  field.addEventListener('input', () => heard.push('input'));
+  field.addEventListener('change', () => heard.push('change'));
+  return { field, heard };
+};
+
+// Pull request #841, CodeRabbit: the browser dropped the line breaks of a Prompt put in an <input>.
+// The Insertion was said to have failed, and the field held the rest of the Prompt all the same
+describe('DefaultStrategy: a Prompt an <input> cannot hold as it is', () => {
+  it.each([
+    ['a line break in a text <input>', { type: 'text' }, 'First line\nSecond line'],
+    ['a line break at the end of a search <input>', { type: 'search' }, 'PROMPT\n'],
+    ['a Windows line break in a tel <input>', { type: 'tel' }, 'First line\r\nSecond line'],
+    ['a line break in a url <input>', { type: 'url' }, 'First line\nSecond line'],
+    ['a space at the end of a url <input>', { type: 'url' }, 'PROMPT '],
+    ['a space at the end of an email <input>', { type: 'email' }, 'PROMPT '],
+    ['a space after a comma in an <input type="email" multiple>', { type: 'email', multiple: true }, 'First, second']
+  ])('fails on %s, and leaves the field as it was', async (_name, kind, prompt) => {
+    const { field, heard } = inPage(Object.assign(document.createElement('input'), kind), 'held');
+
+    const result = await new DefaultStrategy('example.com').insert(field, prompt);
+
+    expect(result).toEqual({ success: false, error: 'The input field did not keep the text' });
+    expect(field.value).toBe('held');
+    expect(heard).toEqual([]);
+    field.remove();
+  });
+
+  it('still takes a Prompt of several lines in a <textarea>', async () => {
+    const { field, heard } = inPage(document.createElement('textarea'), '');
+
+    const result = await new DefaultStrategy('example.com').insert(field, MULTILINE_PROMPT);
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(field.value).toBe(MULTILINE_PROMPT);
+    expect(heard).toEqual(['input', 'change']);
+    field.remove();
+  });
+});
+
+// Pull request #841, CodeRabbit: takesPrompt was asked before the focus alone, so a field the page
+// locks as it takes the focus took the Prompt, and a use was counted
+describe('DefaultStrategy: a field the page locks when it takes the focus', () => {
+  it.each([
+    ['a text <input> made read-only', () => document.createElement('input'), { readOnly: true }],
+    ['a text <input> disabled', () => document.createElement('input'), { disabled: true }],
+    ['a <textarea> made read-only', () => document.createElement('textarea'), { readOnly: true }]
+  ])('fails on %s, and leaves its value as it was', async (_name, make: () => HTMLInputElement | HTMLTextAreaElement, lock) => {
+    const { field, heard } = inPage(make(), 'held');
+    field.addEventListener('focus', () => Object.assign(field, lock));
+
+    const result = await new DefaultStrategy('example.com').insert(field, 'PROMPT');
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(field.value).toBe('held');
+    expect(heard).toEqual([]);
+    field.remove();
+  });
+});
+
 describe('DefaultStrategy: an <input> the user types text in', () => {
   /** A Prompt of one line: an <input> holds no line break */
   const PROMPT = 'Review this:  “café” & <b>naïve</b>, 50%';

@@ -406,6 +406,35 @@ describe('PerplexityStrategy', () => {
       expect(input.value).toBe('PROMPT');
     });
 
+    it('fails on a Prompt of several lines in an <input>, and leaves it as it was', async () => {
+      const input = document.createElement('input');
+      input.type = 'search';
+      input.value = 'held';
+      document.body.appendChild(input);
+      const heard = vi.fn();
+      input.addEventListener('input', heard);
+      input.addEventListener('change', heard);
+
+      const result = await strategy.insert(input, 'First line\nSecond line');
+
+      expect(result).toEqual({ success: false, error: 'The input field did not keep the text' });
+      expect(input.value).toBe('held');
+      expect(heard).not.toHaveBeenCalled();
+      input.remove();
+    });
+
+    it('fails on a <textarea> the page makes read-only when it takes the focus', async () => {
+      const textarea = Object.assign(document.createElement('textarea'), { value: 'held' });
+      document.body.appendChild(textarea);
+      textarea.addEventListener('focus', () => { textarea.readOnly = true; });
+
+      const result = await strategy.insert(textarea, 'PROMPT');
+
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(textarea.value).toBe('held');
+      textarea.remove();
+    });
+
     it('fails without throwing when the page throws', async () => {
       const plain = document.createElement('div');
       plain.setAttribute('contenteditable', 'true');

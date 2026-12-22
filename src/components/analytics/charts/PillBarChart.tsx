@@ -1,5 +1,6 @@
 import { type FC, useState } from 'react';
 
+import { CHART_BAND_FORCED_COLORS, CHART_BAR_FORCED_COLORS } from '../../../theme/forcedColors';
 import { MOTION } from '../../../theme/motion';
 import { CHART_HEIGHT } from '../constants';
 
@@ -45,8 +46,9 @@ const tooltipAlign = (index: number, count: number): string => {
 
 /**
  * The bar charts of the full-page Analytics view: a pill bar per entry, in the accent, sized against the
- * busiest, growing from the bottom like the hero's. Hovering a bar's column shows a muted band behind it and the
- * tooltip above it, with its label and Insertions. A list hidden on screen gives every entry to assistive technology.
+ * busiest, growing from the bottom like the hero's. Hovering a bar's column shows a muted band behind it, an edge
+ * in forced colors, and the tooltip above it, with its label and Insertions. A list hidden on screen gives every
+ * entry to assistive technology.
  */
 const PillBarChart: FC<PillBarChartProps> = ({
   bars,
@@ -85,7 +87,7 @@ const PillBarChart: FC<PillBarChartProps> = ({
             >
               <div
                 data-testid="chart-band"
-                className={`flex flex-1 min-h-0 items-end justify-center rounded-[8px] pt-2 transition-colors duration-(--duration-color) ${isHovered ? 'bg-muted' : ''}`}
+                className={`flex flex-1 min-h-0 items-end justify-center rounded-[8px] pt-2 transition-colors duration-(--duration-color) ${isHovered ? `bg-muted ${CHART_BAND_FORCED_COLORS}` : ''}`}
               >
                 <div
                   data-testid="chart-pill"
@@ -98,7 +100,7 @@ const PillBarChart: FC<PillBarChartProps> = ({
                 >
                   <div
                     data-testid="chart-pill-fill"
-                    className="h-full rounded-full bg-accent origin-bottom animate-bar-grow"
+                    className={`h-full rounded-full bg-accent origin-bottom animate-bar-grow ${CHART_BAR_FORCED_COLORS}`}
                     style={{ animationDelay: `${String(growDelay(index, bars.length))}ms` }}
                   />
                   {/* Outside the growing fill: Chromium can leave a child of a scaled layer unpainted */}

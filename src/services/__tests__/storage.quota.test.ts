@@ -900,6 +900,22 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       expect(categories.map(category => category.name)).toEqual([DEFAULT_CATEGORY, 'Work']);
       expect((await storedBytes()) - before).toBe(storedSize(categories[0]) + 1);
     });
+
+    // My-Prompt-Manager-3dh7: a read must not fail, so the new id it gives a Prompt that carries the id of
+    // one before it goes through, 36 bytes more at most, over an id stored as ""
+    it('writes the new id that a read of the Prompts gives a Prompt stored under the id of one before it', async () => {
+      const first = buildPrompt({ id: '', title: 'First' });
+      const second = buildPrompt({ id: '', title: 'Second' });
+      await chrome.storage.local.set({ prompts: [first, second] });
+      pastThreshold();
+      const before = await storedBytes();
+
+      const prompts = await storage.getPrompts();
+
+      expect(prompts.map(prompt => prompt.title)).toEqual(['First', 'Second']);
+      expect((await storedBytes()) - before).toBe(storedSize(prompts[1].id) - storedSize(''));
+      expect((await storedBytes()) - before).toBe(36);
+    });
   });
 
   // My-Prompt-Manager-khzm: the writes above that go through, and a checked write whose room another

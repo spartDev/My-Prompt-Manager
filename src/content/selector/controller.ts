@@ -119,10 +119,15 @@ export class PromptSelectorController {
   /** The button of the opening that is loading: the latest one, if the Platform replaced it meanwhile. */
   private loadingTrigger: HTMLElement | null = null;
   /**
-   * The elements that have held the focus. A <textarea> or an <input> nobody was in reads as if
-   * its caret were at its start: only in a field that is here is the caret the user's.
+   * The elements that have held the focus while the controller followed it (followFocus). A
+   * <textarea> or an <input> nobody was in reads as if its caret were at its start: only in a field
+   * that is here is the caret the user's. Kept while the injector starts over on the site (an
+   * in-page navigation, an edit of the Custom site); forgotten when the site is turned off
+   * (forgetFocus).
    */
-  private readonly visited = new WeakSet<Element>();
+  private visited = new WeakSet<Element>();
+  /** Stops noting the elements that take the focus; null while the controller does not follow it */
+  private stopFollowingFocus: (() => void) | null = null;
   private readonly onThemeChange = (theme: 'light' | 'dark'): void => {
     this.host?.setAttribute('data-theme', theme);
   };
@@ -132,15 +137,27 @@ export class PromptSelectorController {
     // extension was updated or reloaded): open or not, it is dead, so it goes
     document.getElementById(SELECTOR_HOST_ID)?.remove();
     this.store.subscribe(() => { this.onStateChange(); });
-    // Kept for as long as the content script lives: the controller opens again after destroy()
+  }
+
+  /**
+   * Notes the elements that take the focus, from the one that has it now, until destroy(). The
+   * injector calls it as it starts on a site that is on: on a site turned off, the page has no
+   * listener of its focus (My-Prompt-Manager-9rq3). Called again while it follows, it does nothing.
+   */
+  followFocus(): void {
+    if (this.stopFollowingFocus) {
+      return;
+    }
     if (document.activeElement) {
       this.visited.add(document.activeElement);
     }
-    document.addEventListener('focusin', (event) => {
+    const onFocus = (event: FocusEvent): void => {
       if (event.target instanceof Element) {
         this.visited.add(event.target);
       }
-    }, true);
+    };
+    document.addEventListener('focusin', onFocus, true);
+    this.stopFollowingFocus = () => { document.removeEventListener('focusin', onFocus, true); };
   }
 
   /** True from the opening until the closing animation has run. */
@@ -245,7 +262,20 @@ export class PromptSelectorController {
     this.store.dispatch({ type: 'close' });
   }
 
-  /** Removes the selector and its host from the page. */
+  /**
+   * Forgets the elements that held the focus: the injector calls it when the site is turned off,
+   * which keeps nothing of the page's focus (My-Prompt-Manager-9rq3).
+   */
+  forgetFocus(): void {
+    this.visited = new WeakSet();
+  }
+
+  /**
+   * Removes the selector and its host from the page and stops following the focus. It opens again
+   * after this; followFocus() notes the focus again. The elements that held the focus stay known:
+   * the injector destroys it on each start over (an in-page navigation, an edit of the Custom site),
+   * and a caret the user left at the start of a field is still theirs after it.
+   */
   destroy(): void {
     this.destructions++;
     this.openings++;
@@ -261,6 +291,9 @@ export class PromptSelectorController {
     ThemeManager.getInstance().removeObserver(this.onThemeChange);
     this.host?.remove();
     this.host = null;
+    // The site was turned off, or the injector starts over: the page's focus goes unheard until followFocus()
+    this.stopFollowingFocus?.();
+    this.stopFollowingFocus = null;
   }
 
   /** Creates the shadow host once and returns the element React renders into. */

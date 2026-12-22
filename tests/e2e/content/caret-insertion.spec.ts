@@ -10,6 +10,7 @@
  * - the caret ends right after the Prompt;
  * - selected text is replaced by the Prompt;
  * - Undo puts back the text the field held.
+ * On four of them, a page that selects everything when its field takes the focus changes none of it.
  * The selector is opened by typing `//` and from the Prompts button: either way the focus leaves
  * the field while the user chooses, and the Prompt still goes where the caret was.
  */
@@ -102,6 +103,44 @@ test.describe('An Insertion puts the Prompt where the caret is', () => {
       expect(await fieldText(field)).toBe(`${ROLE.content}please Review this diff`);
 
       expect(errors).toEqual([]);
+    });
+  }
+
+  // Pull request #841: the page's focus handler moved the selection before the strategy read it, and
+  // the Prompt replaced the draft. One field of each way in: Claude and Gemini, which wait between
+  // the focus and the text, the editing command, and Lexical's paste
+  for (const fixture of ['claude', 'gemini', 'chatgpt-editor', 'perplexity-editor'] as const) {
+    test(`${fixture}: a page that selects everything on focus keeps the text around the caret`, async ({ context, storage }) => {
+      await seedLibrary(storage, { prompts: [createPromptSeed({ category: DEFAULT_CATEGORY, ...ROLE })] });
+      const page = await openPlatform(context, fixture);
+      await expect(promptsButton(page)).toHaveCount(1);
+      const selector = PLATFORM_FIELD[fixture];
+      const field = page.locator(selector);
+      await field.click();
+      await page.keyboard.type('Review this diff');
+      for (let index = 0; index < 'this diff'.length; index++) {
+        await page.keyboard.press('ArrowLeft');
+      }
+      await field.evaluate((element) => {
+        element.addEventListener('focus', () => { document.getSelection()?.selectAllChildren(element); });
+      });
+
+      await choosePrompt(page, ROLE.id);
+
+      await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
+      await expect.poll(() => fieldText(field)).toBe(`Review ${ROLE.content}this diff`);
+      expect(await textBeforeCaret(page, selector)).toBe(`Review ${ROLE.content}`);
+
+      // Again from the // typed in the field, over the draft Undo put back
+      await undoButton(page).click();
+      await expect.poll(() => fieldText(field)).toBe('Review this diff');
+      for (let index = 0; index < 'this diff'.length; index++) {
+        await page.keyboard.press('ArrowLeft');
+      }
+      await page.keyboard.type('//');
+      await expectSelectorOpen(page);
+      await promptRow(page, ROLE.id).click();
+      await expect.poll(() => fieldText(field)).toBe(`Review ${ROLE.content}this diff`);
     });
   }
 });

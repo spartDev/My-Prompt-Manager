@@ -11,7 +11,7 @@
  * - a restart of Chrome is the browser closed and launched again on the same profile;
  * - an update is a build at a higher version copied over the loaded folder, then the Reload of
  *   chrome://extensions, which fires onInstalled 'update' with the previous version
- *   (fixtures/extension-update.ts). A relaunch fires 'install' again, store kept (docs/TESTING.md);
+ *   (fixtures/extension-update.ts). A relaunch fires 'install' again, store kept (docs/testing/e2e.md);
  *   the tests of updates read which event fired from an observer of onInstalled added to their
  *   copies of the build (fixtures/oninstalled-probe.ts), besides the records the extension writes;
  * - Debug mode is switched on and off through the Settings switch, never seeded;
@@ -1151,7 +1151,8 @@ test.describe('Every way out of the Welcome ends on a Library with Prompts or an
     expect(await recordOf(storage, WELCOME_KEY)).toEqual({ status: 'pending', step: 2 });
   };
 
-  test('a refused add: the Welcome stays at step 3 with a failure Notification, nothing recorded; the retry adds the Packs', async ({ context, extensionId }) => {
+  test('a refused add: the Welcome stays at step 3 with a failure Notification, nothing recorded; the retry adds the Packs', async ({ context, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
     const { worker, storage } = await storageOf(context);
     await waitForFirstInstallRecords(storage);
     const page = await atLastStep(context, extensionId);
@@ -1173,7 +1174,8 @@ test.describe('Every way out of the Welcome ends on a Library with Prompts or an
     await page.close();
   });
 
-  test("a refused add, then Try again in the failure Notification: the same Packs added, once each", async ({ context, extensionId }) => {
+  test("a refused add, then Try again in the failure Notification: the same Packs added, once each", async ({ context, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
     const { worker, storage } = await storageOf(context);
     await waitForFirstInstallRecords(storage);
     const page = await atLastStep(context, extensionId);
@@ -1196,7 +1198,8 @@ test.describe('Every way out of the Welcome ends on a Library with Prompts or an
     await page.close();
   });
 
-  test("a refused add, then Start empty from the step: the Packs unselected, the Library, then the editor of a new Prompt", async ({ context, extensionId }) => {
+  test("a refused add, then Start empty from the step: the Packs unselected, the Library, then the editor of a new Prompt", async ({ context, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
     const { worker, storage } = await storageOf(context);
     await waitForFirstInstallRecords(storage);
     const page = await atLastStep(context, extensionId);

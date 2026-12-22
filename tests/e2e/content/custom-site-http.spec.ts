@@ -32,6 +32,8 @@ import type { CustomSite } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
 import { expect, test, waitForBackgroundTarget } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { fillAddress } from '../utils/customSiteAddress';
+import { CLOCK_TOLERANCE_MS } from '../utils/pageClock';
 import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/custom-site-http';
@@ -92,14 +94,18 @@ const openHttpPage = async (context: BrowserContext): Promise<Page> => {
   return target;
 };
 
-/** A chrome.permissions.request of the Settings page, as the page saw it */
+/**
+ * A chrome.permissions.request of the Settings page, as the page saw it. Its times are the page's own
+ * `performance.now()`, the clock of its timers (tests/e2e/utils/pageClock.ts): a span of `Date.now()`
+ * read 7936 ms around the wait of 8000 (My-Prompt-Manager-3n11)
+ */
 interface SeenRequest {
   origins: string[];
   /** navigator.userActivation.isActive when it was made: Chrome refuses a request without it */
   isActive: boolean;
   /**
-   * When the last trusted click before it happened. Playwright's own calls into the page lend it user
-   * activation too, so `isActive` alone would hold for a request made long after the click
+   * When the last trusted click before it happened, 0 before any. Playwright's own calls into the page
+   * lend it user activation too, so `isActive` alone would hold for a request made long after the click
    */
   clickedAt: number;
   requestedAt: number;
@@ -123,18 +129,18 @@ const openSiteSettings = async (context: BrowserContext, extensionId: string, an
     let clickedAt = 0;
     window.addEventListener('click', (event) => {
       if (event.isTrusted) {
-        clickedAt = Date.now();
+        clickedAt = performance.now();
       }
     }, true);
     const request = chrome.permissions.request.bind(chrome.permissions);
     Object.defineProperty(chrome.permissions, 'request', {
       configurable: true,
       value: async (permissions: chrome.permissions.Permissions) => {
-        const entry: SeenRequest = { origins: permissions.origins ?? [], isActive: navigator.userActivation.isActive, clickedAt, requestedAt: Date.now() };
+        const entry: SeenRequest = { origins: permissions.origins ?? [], isActive: navigator.userActivation.isActive, clickedAt, requestedAt: performance.now() };
         seen.push(entry);
         const answer = await request(permissions);
         await new Promise((resolve) => { setTimeout(resolve, delay); });
-        entry.answeredAt = Date.now();
+        entry.answeredAt = performance.now();
         entry.isActiveAtAnswer = navigator.userActivation.isActive;
         entry.answer = answer;
         return answer;
@@ -164,7 +170,7 @@ test.describe('A Custom site served over http', () => {
       const { section } = await openSiteSettings(context, extensionId);
       await section.getByRole('button', { name: /Add a custom site/ }).click();
       await section.getByRole('button', { name: /Manual Configuration/ }).click();
-      await section.getByLabel('Website URL *').fill(HTTP_URL);
+      await fillAddress(section.getByLabel('Website URL *'), HTTP_URL);
       await section.getByLabel('Display Name').fill('Local chat');
       await section.getByRole('button', { name: 'Add Site', exact: true }).click();
       await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
@@ -218,8 +224,14 @@ test.describe('A Custom site served over http', () => {
     };
 
     for (const answerDelayMs of [0, 8000]) {
-      test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId }) => {
+      test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId, extensionErrors }) => {
         test.slow();
+        if (answerDelayMs > 5000) {
+          extensionErrors.allow(
+            'Permission request failed',
+            "Chrome answers after the click's 5 s of user activation, so the service worker's own request for the origin is refused (asserted below)"
+          );
+        }
         await seedLibrary(storage);
         await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [site] } });
         await serveSite(context);
@@ -250,7 +262,7 @@ test.describe('A Custom site served over http', () => {
         await expect(target.locator(ICON)).toHaveCount(1, { timeout: answerDelayMs + 15_000 });
         const [answered] = await seenRequests(settings);
         expect(answered.answer).toBe(true);
-        expect((answered.answeredAt ?? 0) - answered.requestedAt).toBeGreaterThanOrEqual(answerDelayMs);
+        expect((answered.answeredAt ?? 0) - answered.requestedAt).toBeGreaterThanOrEqual(answerDelayMs - CLOCK_TOLERANCE_MS);
         if (answerDelayMs > 5000) {
           // The page had no user activation left when the answer came, so the service worker's own
           // re-request after REQUEST_PERMISSION could not pass: the button came from REQUEST_INJECTION
