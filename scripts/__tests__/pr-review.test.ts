@@ -472,6 +472,7 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { fold: 'a <details OPEN>, which GitHub shows expanded', body: '<details OPEN>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
       // HTML starts an attribute right after the quotes of a value, with no space between
       { fold: 'a <details x="a"open>, which GitHub shows expanded', body: '<details x="a"open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details x=">"open>, whose tag goes on past a > in quotes, which GitHub shows expanded', body: '<details x=">"open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
       { fold: 'a <details data-open>, which GitHub keeps folded', body: '<details data-open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
       // HTML starts an attribute name with an = where a name may start, and a value with an = after a name
       { fold: 'a <details = open>, an = that starts a name, which GitHub shows expanded', body: '<details = open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
@@ -501,6 +502,8 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
     // / as a space in an HTML block. Each body rendered through POST /markdown
     it.each([
       { tag: 'a <details/open> that opens a line, text to GitHub', body: '<details/open>\n\nHidden or not.\n\n</details>\n\nAfter.', title: 'Hidden or not.' },
+      { tag: 'a <details/x> that opens a line, text to GitHub', body: '<details/x>\n\nHidden or not.\n\n</details>\n\nAfter.', title: 'Hidden or not.' },
+      { tag: 'a <details/x> mid-line, text to GitHub, which the title leaves out as it does any tag', body: 'Rename <details/x> this.\n\nMore.', title: 'Rename  this.' },
       { tag: 'a </details/x> that opens a line, text to GitHub', body: '<details>\n<summary>Log</summary>\n\nHidden.\n\n</details/x>\n\nStill hidden or not.\n\n</details>\n\nAfter.', title: 'After.' },
       { tag: 'a <details/open> in an HTML block, a <details open> to GitHub', body: '<div>\n<details/open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n</div>\n\nAfter.', title: 'Repro' },
       { tag: 'a <details/open> in an HTML block inside a folded one', body: '<details>\n<summary>Log</summary>\n<details/open>\n\nInner.\n\n</details>\n\nStill hidden.\n\n</details>\n\nAfter.', title: 'After.' },
@@ -838,17 +841,25 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       await expectListingRatioUnder(4, lines(`<img${words}${' '.repeat(40_000)}x`, 1), lines(`<img${words}${'b'.repeat(40_000)}x`, 1));
     }, TIME_TEST_LIMIT_MS);
 
-    it('lists a line of 5,957 <details/x> in under 25 times the time of a line of text as long: a time that grows with its tags, not with their square', async () => {
-      // 65,527 characters, each tag a folded block that shows nothing. With a fake gh that cats the page, the fastest of
-      // 7 listings in an ubuntu:26.04 container (arm64, 2 CPUs, bash 5.3.9, jq 1.8.1): 0.15 s against 0.015 to 0.018 s
-      // for the text, 8.5 to 10 times; the fastest of 2 on macOS: 0.19 to 0.21 s against 0.035 s, under jq 1.7.1 and
-      // 1.8.1. On main before My-Prompt-Manager-0oci, jq counted the offset of each tag from the start of the line: 0.61 s
-      // in that container, 41 times the text, and 1.9 s on macOS, 54 times. On macOS this test is no proof of that: the
-      // fake gh it writes anew before each listing added 0.2 to 0.85 s to a listing of the text, at loads of 10 to 20,
-      // so that main came under the bound there
-      const tags = '<details/x>'.repeat(5_957);
-      await expectListingRatioUnder(25, { title: '', body: tags }, lines('x'.repeat(tags.length), 1));
-    }, TIME_TEST_LIMIT_MS);
+    // 65,527 characters each. A <details x> opens a folded block, which shows nothing; a <details/x> in a paragraph is
+    // text to GitHub since My-Prompt-Manager-dyrb, and the title leaves its tags out.
+    // <details x>: with a fake gh that cats the page, the fastest of 7 listings in an ubuntu:26.04 container (arm64, 2 CPUs,
+    // bash 5.3.9, jq 1.8.1), measured on <details/x>, which opened a folded block then: 0.15 s against 0.015 to 0.018 s for
+    // the text, 8.5 to 10 times; the fastest of 2 or 3 on macOS: 0.18 to 0.21 s against 0.025 to 0.035 s, under jq 1.7.1
+    // and 1.8.1. On main before My-Prompt-Manager-0oci, jq counted the offset of each tag from the start of the line: 0.61 s
+    // in that container, 41 times the text, and 1.9 s on macOS, 54 times.
+    // <details/x>: the fastest of 2 on macOS, 0.10 s against 0.02 to 0.03 s for the text. With its tags removed by a regex,
+    // which counts those offsets too, 2.0 to 2.1 s, over 60 times.
+    // On macOS this test is no proof of either: the fake gh it writes anew before each listing added 0.2 to 0.85 s to a
+    // listing of the text, at loads of 10 to 20, so that main came under the bound there, and so did that regex
+    it.each([{ tag: '<details x>' }, { tag: '<details/x>' }])(
+      'lists a line of 5,957 $tag in under 25 times the time of a line of text as long: a time that grows with its tags, not with their square',
+      async ({ tag }) => {
+        const tags = tag.repeat(5_957);
+        await expectListingRatioUnder(25, { title: '', body: tags }, lines('x'.repeat(tags.length), 1));
+      },
+      TIME_TEST_LIMIT_MS
+    );
   });
 
   describe('reply', () => {
