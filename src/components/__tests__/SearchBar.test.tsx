@@ -134,6 +134,30 @@ describe('SearchBar', () => {
     expect(field).not.toHaveFocus();
   });
 
+  // My-Prompt-Manager-rwsc: the Escape that let go of the keyboard went on to the window, where the Notification
+  // closes on Escape, and so did its repeats, from the document
+  it('keeps the Escape of an empty field from the window, and its repeats while it is held; the next Escape reaches it', () => {
+    render(<Harness />);
+    const field = screen.getByRole('searchbox');
+    field.focus();
+    const heardByTheWindow = vi.fn();
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      fireEvent.keyDown(field, { key: 'Escape' });
+      expect(field).not.toHaveFocus();
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true });
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true });
+      fireEvent.keyUp(document.body, { key: 'Escape' });
+      expect(heardByTheWindow).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(heardByTheWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+    }
+  });
+
   it('names Command K on an Apple device: a decorative badge, and the shortcut announced on the field', () => {
     setPlatform('MacIntel');
     render(<Harness />);
