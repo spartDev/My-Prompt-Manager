@@ -62,7 +62,7 @@ The owner's answer sets the status in the same command: `bd update <id> --status
 
 - **Ship as it stands**: `in_integration` at once, the owner's green light to Throughline, then open the pull request now if it is not open (Ship steps 1-2). The owner's word stands in for the reviewer's approval all through Ship: write it in the round note with the SHA they allowed.
 - **More work** (a fix, a change): `in_progress`, only for an answer that sends work back, since Throughline counts that move as a send-back. After round 3, the developer fixes the findings the owner names, and that fix gets no fourth round: it ships on the owner's word, the checks and bots still read it, and a bot finding on it goes to the owner.
-- **Drop it** (a gated ticket too): `bd label add <id> declined && bd close <id> --reason "<the owner's answer>"`, then close its open pull request (`gh pr close <number>`) and remove its worktree as Ship step 7 does. `git worktree remove` refuses uncommitted changes: keep the diff in the ticket's notes, or write there where it is kept, then `git worktree remove --force`.
+- **Drop it** (a gated ticket too, once its gate is resolved): `bd label add <id> declined && bd close <id> --reason "<the owner's answer>"`, then close its open pull request (`gh pr close <number>`) and remove its worktree as Ship step 7 does. `git worktree remove` refuses uncommitted changes: keep the diff in the ticket's notes, or write there where it is kept, then `git worktree remove --force`.
 
 How long a ticket has waited, for the report's "Bloqué" line:
 
@@ -77,7 +77,7 @@ At most five agents at once, and at most three or four of them running e2e: on 2
 - Check `uptime` before you spawn, and before a full `npm test` or e2e run. Wait while the load is above 40, 15 minutes at most; past that, run once it is under 80 (e2e with `CI=1`, 1 worker, `--retries=0`) and rerun any failure alone at the next quieter moment, to tell a flake from a red.
 - A developer or a reviewer who reports a red `npm test` under high load reruns the failing files alone.
 - When the load stays high, look for orphaned Vitest fork workers (`ps`: PPID 1, hours of elapsed time, a working directory that is a removed worktree or a scratch clone) and kill them by PID.
-- Every brief, a reviewer's included, carries what binds the agent's own runs: the first two rules, and "leave no vitest or playwright process running".
+- Every brief, a reviewer's included, carries what binds the agent's own runs: the first two points of this list, and "leave no vitest or playwright process running".
 
 ### 1. Rank and label
 
