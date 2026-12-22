@@ -444,6 +444,17 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
     expect(stored[0].category).toBe('Personal');
   });
 
+  // My-Prompt-Manager-imoy: the Library holds the name as Chrome stored it, with U+FFFD for the lone surrogate
+  it('selects the Category a Share code names even when the name holds a lone surrogate', async () => {
+    const { user } = renderForm({ categories: [...defaultCategories, { id: 'job', name: 'Job\uFFFD', color: '#00ffff' }] });
+
+    await user.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    await pasteShareCode(user, encode({ ...testPrompt, category: 'Job\uD800' }));
+
+    expect(screen.getByText('Share code opened')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Job\uFFFD' })).toBeChecked();
+  });
+
   it('shows the refusal in the form when saving is refused at Admission', async () => {
     const refusal = admit({ title: 'T', content: 'x'.repeat(20_001), category: 'Work' });
     if (refusal.ok) {

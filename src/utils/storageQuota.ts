@@ -132,7 +132,8 @@ const doubleExtraBytes = (value: number): number => {
  * The bytes `value` takes in chrome.storage.local: the JSON Chrome stores, in UTF-8, as getBytesInUse
  * counts it, each number as Chrome writes it, so the difference of two sizes is exact too. It counts more
  * than Chrome only for what the Library never holds, as Chrome does not store it: a lone surrogate, which
- * Chrome stores as U+FFFD, and a number that is not finite, which it leaves out of an object.
+ * Chrome stores as U+FFFD and Admission writes so before a Prompt or a Category is measured
+ * (My-Prompt-Manager-imoy), and a number that is not finite, which it leaves out of an object.
  */
 export function storedSize(value: unknown): number {
   let extra = 0;

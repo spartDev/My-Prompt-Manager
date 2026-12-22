@@ -13,6 +13,7 @@ import fc from 'fast-check';
 import { PROMPT_LIMITS, type PromptField } from '../services/promptAdmission';
 import { DEFAULT_CATEGORY } from '../types';
 
+import { asChromeStoresIt } from './helpers/chrome-stored-text';
 import { PROPERTY_SEED } from './propertySeed';
 
 export { PROPERTY_SEED };
@@ -144,8 +145,9 @@ export const loneSurrogate: fc.Arbitrary<string> = fc
 const isVisible = (text: string): boolean => hiddenCharactersIn(text).length === 0 && !text.includes(BLACK_FLAG);
 
 /**
- * One piece of visible text, which Admission keeps as it is: ASCII, any printable grapheme, any code
- * point, emoji, kept invisible characters, line breaks, spaces, lone surrogates, markup
+ * One piece of visible text, which Admission keeps as it is, but for a lone surrogate, written as U+FFFD
+ * (admittedText): ASCII, any printable grapheme, any code point, emoji, kept invisible characters, line
+ * breaks, spaces, lone surrogates, markup
  */
 export const visiblePiece: fc.Arbitrary<string> = fc.oneof(
   { weight: 5, arbitrary: fc.string({ unit: 'grapheme-ascii', minLength: 1, maxLength: 8 }) },
@@ -278,10 +280,14 @@ export const pastedPromptText: fc.Arbitrary<{ title: PastedText; content: Pasted
 
 /**
  * What Admission must make of a field of pasted text, known from how the text was built (ADR-001): its
- * visible text, trimmed for a title or a Category name, never for the content (Verbatim)
+ * visible text as Chrome stores it, each lone surrogate U+FFFD (asChromeStoresIt, a model written apart from
+ * promptAdmission.ts), trimmed for a title or a Category name, never for the content (Verbatim). Over the
+ * whole text, not piece by piece: a high half and a low half drawn side by side are a pair, which is kept
  */
-export const admittedText = (field: PromptField, text: PastedText): string =>
-  field === 'content' ? text.visible : text.visible.trim();
+export const admittedText = (field: PromptField, text: PastedText): string => {
+  const stored = asChromeStoresIt(text.visible);
+  return field === 'content' ? stored : stored.trim();
+};
 
 /**
  * Why Admission must refuse a field of pasted text, or undefined when it must admit it: empty once
