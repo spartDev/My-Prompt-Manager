@@ -146,7 +146,7 @@ describe('usePickerWindow: the current tab on a page Chrome keeps extensions out
   });
 });
 
-// My-Prompt-Manager-uhbg: Settings read the current tab once per visit
+// My-Prompt-Manager-uhbg: the form was named after the address, path and query included
 describe('usePickerWindow: the current tab on a page that has given no title', () => {
   const titleOf = async (url: string, title: string) => {
     vi.mocked(chrome.tabs.query).mockImplementation((() => Promise.resolve([{ id: 1, url, title }])) as never);
@@ -157,6 +157,9 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
 
   it.each([
     ['https://acme.example.com/', 'acme.example.com'],
+    ['https://www.acme.example.com/', 'www.acme.example.com'],
+    ['http://localhost:3000/', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/', 'b\u00fccher.example'],
     ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x'],
     ['https://acme.example.com/c/a%20b#top', 'acme.example.com/c/a b#top'],
     ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example/lesen'],
@@ -171,8 +174,25 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
       expect(await titleOf('https://acme.example.com/app', title)).toBe(title);
     }
   );
+
+  // Chrome's own is all lowercase, and holds the path, the query and the fragment of an address that has one
+  it.each([
+    ['https://duck.ai/', 'Duck.ai'],
+    ['http://localhost:3000/', 'Localhost:3000'],
+    ['https://xn--bcher-kva.example/', 'B\u00fccher.example'],
+    ['https://www.acme.example.com/', 'WWW.Acme.example.com'],
+    ['https://example.com/news/today', 'example.com'],
+    ['http://localhost:3000/app', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example'],
+    ['https://www.acme.example.com/chat', 'www.acme.example.com'],
+    ['https://acme.example.com/?model=x', 'acme.example.com'],
+    ['https://acme.example.com/#top', 'acme.example.com']
+  ])('at %s, a page that titles itself with its domain, "%s": its title is kept', async (url, title) => {
+    expect(await titleOf(url, title)).toBe(title);
+  });
 });
 
+// My-Prompt-Manager-uhbg: Settings read the current tab once per visit
 describe('usePickerWindow: the side panel follows the active tab of its window', () => {
   const WIKI = { id: 1, url: 'https://wiki.example.com/start', title: 'Wiki' };
   const NOTES = { id: 2, url: 'https://notes.example.com/', title: 'Notes' };

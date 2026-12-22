@@ -123,10 +123,20 @@ const hostnameOf = (url: string | null): string | null => {
 /**
  * Whether `title` is the tab's own address, which Chrome gives, without its scheme, for a page that has no
  * title: until it has one, or for good ("localhost:3000/app/c/123?model=x"). Read back as an address it is at
- * the tab's host, whatever Chrome changed in the rest to show it (My-Prompt-Manager-uhbg)
+ * the tab's host, whatever Chrome changed in the rest to show it. The host alone is a page's own title
+ * ("Duck.ai") but when it is what Chrome gives: all lowercase, for an address with nothing after the host
+ * (My-Prompt-Manager-uhbg)
  */
-const isAddressAsTitle = (title: string, url: string): boolean =>
-  hostnameOf(`https://${title.replace(/^https?:\/\//, '')}`) === hostnameOf(url);
+const isAddressAsTitle = (title: string, url: string): boolean => {
+  if (hostnameOf(`https://${title.replace(/^https?:\/\//, '')}`) !== hostnameOf(url)) {
+    return false;
+  }
+  if (/[/?#]/.test(title)) {
+    return true;
+  }
+  const { pathname, search, hash } = new URL(url);
+  return title === title.toLowerCase() && pathname + search + hash === '/';
+};
 
 export function usePickerWindow({
   context = 'popup',

@@ -2061,6 +2061,22 @@ describe('SiteIntegrationSection - the side panel follows the active tab of its 
     expect(screen.getByLabelText('Display Name')).toHaveValue('Acme Chat');
   });
 
+  it.each([
+    ['https://duck.ai/', 'Duck.ai', 'Duck.ai'],
+    ['https://example.com/news/today', 'example.com', 'example.com'],
+    ['http://localhost:3000/app', 'localhost:3000', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example', 'b\u00fccher.example'],
+    ['https://www.acme.example.com/chat', 'www.acme.example.com', 'www.acme.example.com'],
+    // Chrome titles an untitled page the same: the site's name, not told apart
+    ['https://example.com/', 'example.com', 'Example']
+  ])('on %s, a page that titles itself "%s", the form is named "%s"', async (url, title, name) => {
+    await renderPanel();
+    await tabs.switchTo({ id: 6, url, title });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue(name);
+  });
+
   it.each(['Enter', ' '] as const)('Add a custom site turned off with the keyboard on it: the last switch of the card takes it in that commit, never the document nor the row turned off, and "%s" held presses nothing there', async (key) => {
     const keyboard = keyboardAtCommits();
     await renderPanel(keyboard.wrap);
