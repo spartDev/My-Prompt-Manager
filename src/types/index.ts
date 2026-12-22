@@ -10,6 +10,19 @@ export interface Prompt {
   pinned?: boolean; // Pinned Prompts always appear first in the Library (absent = unpinned)
 }
 
+/**
+ * What the read of the Library a screen shows said of the id it gives a writer of one Prompt (deletePrompt,
+ * updatePrompt of StorageManager), so the writer finds the Prompt by more than its id (My-Prompt-Manager-2jk9)
+ */
+export interface PromptIdAsRead {
+  /**
+   * Another Prompt of that read bore the id too: storage refused the read's new ids (My-Prompt-Manager-3dh7).
+   * Once storage holds the id under one Prompt only, given ids of their own since by any read, the id names the
+   * first of them, which may not be the one chosen, and the writer refuses it
+   */
+  readonly sharedWhenRead: boolean;
+}
+
 // Usage Analytics types
 // Known platform IDs with autocomplete support
 export type KnownPlatformType = 'claude' | 'chatgpt' | 'gemini' | 'perplexity' | 'copilot' | 'mistral' | 'm365copilot' | 'custom';

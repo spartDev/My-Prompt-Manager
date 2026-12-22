@@ -1,5 +1,7 @@
 import { type RefObject, useEffect, useRef } from 'react';
 
+import { ignoreHeldEscape } from '../utils/keyboard';
+
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
 export interface UseModalFocusOptions {
@@ -60,11 +62,13 @@ export function keyboardInOpenDialog(): boolean {
 /**
  * The keyboard behavior of a modal dialog (role="dialog" aria-modal="true"): focus moves into it
  * on open, Tab and Shift+Tab wrap inside it, Escape calls onClose, and on close the focus returns
- * to the element that had it before the dialog opened. Beneath a confirmation (isOpen false while
- * the panel stays in the document) the dialog pauses: it gives nothing back and keeps its opener,
- * and when it resumes it leaves the focus where the confirmation put it, on the button that opened
- * the confirmation. While open, it notes its control that has the keyboard last, for
- * returnKeyboardToOpenDialog.
+ * to the element that had it before the dialog opened. An Escape from inside the dialog goes no
+ * further, whatever onClose does with it, nor do its repeats while it is held, so the Notification
+ * keeps its Undo (My-Prompt-Manager-lvsq).
+ * Beneath a confirmation (isOpen false while the panel stays in the document) the dialog pauses: it
+ * gives nothing back and keeps its opener, and when it resumes it leaves the focus where the
+ * confirmation put it, on the button that opened the confirmation. While open, it notes its control
+ * that has the keyboard last, for returnKeyboardToOpenDialog.
  */
 export function useModalFocus({ isOpen, onClose, containerRef, initialFocusRef }: UseModalFocusOptions): void {
   const onCloseRef = useRef(onClose);
@@ -103,6 +107,18 @@ export function useModalFocus({ isOpen, onClose, containerRef, initialFocusRef }
 
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
+        // One Escape, one layer: an Escape from inside the dialog is its own. It closes it, or does nothing
+        // while the dialog waits (a busy Category sheet), and goes no further, as the editor's and the new
+        // Category row's do: the Notification, which closes on an Escape that reaches the window
+        // (ToastContainer), keeps its Undo (My-Prompt-Manager-lvsq). Held, its repeats reach nothing until it
+        // is let go: from the control the dialog gives the keyboard back to, outside every dialog, they would
+        // close the Notification, or ask "Discard changes?" again in the editor. One from outside it goes on:
+        // Escape on the Notification's Undo closes the Notification, and the dialog with it (My-Prompt-Manager-3k82)
+        if (event.target instanceof Node && containerRef.current?.contains(event.target) === true) {
+          event.preventDefault();
+          event.stopPropagation();
+          ignoreHeldEscape();
+        }
         onCloseRef.current();
         return;
       }

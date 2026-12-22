@@ -1,9 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 export default {
-  content: [
-    "./src/**/*.{js,jsx,ts,tsx}",
-    "./src/*.html"
-  ],
+  // No `content`: src/popup.css says which files Tailwind scans (source('../src')). A `content` glob here
+  // would also override an `@source not` there for the files it matches
   darkMode: 'class',
   theme: {
     extend: {},

@@ -70,7 +70,7 @@ vi.mock('../../ui/element-factory', () => {
 
 vi.mock('../../selector/controller', () => ({
   PromptSelectorController: vi.fn(function() {
-    return { toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
+    return { followFocus: vi.fn(), forgetFocus: vi.fn(), toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
   })
 }));
 

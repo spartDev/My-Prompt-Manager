@@ -1,5 +1,6 @@
 import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { categoryColorOf } from '../../constants/colors';
 import { useDuplicateGroups } from '../../hooks/useDuplicateGroups';
 import { useNow } from '../../hooks/useNow';
 import { useUsageStats } from '../../hooks/useUsageStats';
@@ -233,7 +234,8 @@ const AnalyticsDashboard: FC<AnalyticsDashboardProps> = ({ onBack }) => {
                       key: entry.name,
                       label: entry.name,
                       count: entry.count,
-                      dotColor: entry.color
+                      // Grey for a Category with no color (My-Prompt-Manager-pvb5)
+                      dotColor: categoryColorOf(entry.color)
                     }))}
                   />
                 )}

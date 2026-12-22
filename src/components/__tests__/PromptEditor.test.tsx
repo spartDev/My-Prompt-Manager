@@ -2,13 +2,14 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
 import { useEffect, useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { formatCharacterCount } from '../../constants/validation';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import * as promptEncoder from '../../services/promptEncoder';
+import { alertsReadOut } from '../../test/utils/alertsReadOut';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { MOTION } from '../../theme/motion';
 import type { Category, Prompt } from '../../types';
@@ -657,6 +658,51 @@ describe('PromptEditor - a new Category being created', () => {
     }
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
   });
+
+  // My-Prompt-Manager-tsvu: as each refused save (My-Prompt-Manager-705w), each refused name puts a new alert there
+  it.each([
+    { refusal: 'at once, the name blank', typed: '', reason: 'Category name is required' },
+    { refusal: 'by the create', typed: 'work', reason: 'Category with name "Work" already exists' }
+  ])('puts a new alert in the page at each refusal of the same name, the name described by it once, the keyboard still on Add: refused $refusal', async ({ typed, reason }) => {
+    renderEditor({ onCreateCategory: vi.fn().mockRejectedValue(new Error(reason)) });
+    await userEvent.click(newCategory());
+    if (typed !== '') {
+      await userEvent.type(newCategoryName(), typed);
+    }
+    await userEvent.tab();
+    const add = screen.getByRole('button', { name: 'Add' });
+    expect(add).toHaveFocus();
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(reason);
+        expect(seen).not.toContain(alert);
+      }, { timeout: 3000 });
+      seen.push(screen.getByRole('alert'));
+      expect(newCategoryName()).toHaveAccessibleDescription(reason);
+      expect(add).toHaveAccessibleName('Add');
+      expect(add).toHaveFocus();
+    }
+  });
+
+  it.each(['the name', 'Add'] as const)('refuses a blank name once while Enter is held on %s; let go and pressed again, it is a new refusal, a new alert', async (from) => {
+    renderEditor();
+    await userEvent.click(newCategory());
+    if (from === 'Add') {
+      await userEvent.tab();
+    }
+    const readOut = alertsReadOut();
+
+    await userEvent.keyboard('{Enter>4/}');
+    expect(readOut()).toEqual(['Category name is required']);
+
+    await userEvent.keyboard('{Enter}');
+    expect(readOut()).toEqual(['Category name is required', 'Category name is required']);
+    expect(from === 'Add' ? screen.getByRole('button', { name: 'Add' }) : newCategoryName()).toHaveFocus();
+  });
 });
 
 // My-Prompt-Manager-vc2r: the new Category row hands the keyboard on in the commit that opens or closes it
@@ -959,6 +1005,33 @@ describe('PromptEditor - save', () => {
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
+  // My-Prompt-Manager-705w: a screen reader reads an alert out as it enters the page, not the same one left in
+  // place, so each refusal puts a new one there (Text Input with Error, docs/DESIGN_GUIDELINES.md)
+  it.each([
+    { refusal: 'before any write, nothing changed', reason: 'No changes to save', open: () => renderEdit() },
+    { refusal: 'by a write that fails', reason: 'Storage is full', open: () => renderEdit({ prompt: { ...prompt, content: 'Body, ' }, onSubmit: vi.fn().mockRejectedValue(new Error('Storage is full')) }) }
+  ])('puts a new alert in the page at each refusal, of the same text too, the keyboard still on Save: refused $refusal', async ({ reason, open }) => {
+    open();
+    if (reason === 'Storage is full') {
+      await userEvent.type(content(), 'more');
+    }
+    const button = save();
+    act(() => { button.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(reason);
+        expect(seen).not.toContain(alert);
+      }, { timeout: 3000 });
+      seen.push(screen.getByRole('alert'));
+      expect(button).toHaveAccessibleName('Save');
+      expect(button).toHaveFocus();
+    }
+  });
+
   // An edit has no title to generate (create does): a blank one is refused here
   it('refuses a cleared title in an edit', async () => {
     const { props } = renderEdit();
@@ -968,6 +1041,106 @@ describe('PromptEditor - save', () => {
 
     expect(await screen.findByText(/Title is required/, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-tsvu: the reasons under the Title and the Content are read out as the one above the fields is
+  it('puts a new alert under the Title and one under the Content at each refusal, each field described by its own once, the keyboard still on Save', async () => {
+    renderEdit();
+    await userEvent.clear(title());
+    await userEvent.clear(content());
+    const button = save();
+    act(() => { button.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alerts = screen.getAllByRole('alert');
+        expect(alerts.map(alert => alert.textContent)).toEqual(['Title is required', 'Content is required']);
+        expect(alerts.filter(alert => seen.includes(alert))).toEqual([]);
+      }, { timeout: 3000 });
+      seen.push(...screen.getAllByRole('alert'));
+      expect(title()).toHaveAccessibleDescription('Title is required');
+      expect(content()).toHaveAccessibleDescription('Content is required');
+      expect(button).toHaveFocus();
+    }
+  });
+
+  // My-Prompt-Manager-tsvu: a key held is one refusal, not one per repeat (ignoreHeldEnter; a repeated Cmd/Ctrl+S)
+  const clearBoth = async () => {
+    await userEvent.clear(title());
+    await userEvent.clear(content());
+  };
+  const required = ['Title is required', 'Content is required'];
+  const nothing = () => Promise.resolve();
+  it.each([
+    { held: 'Enter', from: 'Save', control: save, press: '{Enter}', hold: '{Enter>4/}', refused: 'the Title and the Content cleared', clear: clearBoth, reasons: required },
+    { held: 'Enter', from: 'the Title', control: title, press: '{Enter}', hold: '{Enter>4/}', refused: 'the Title and the Content cleared', clear: clearBoth, reasons: required },
+    { held: 'Enter', from: 'Save', control: save, press: '{Enter}', hold: '{Enter>4/}', refused: 'nothing changed', clear: nothing, reasons: ['No changes to save'] },
+    { held: 'Enter', from: 'the Title', control: title, press: '{Enter}', hold: '{Enter>4/}', refused: 'nothing changed', clear: nothing, reasons: ['No changes to save'] },
+    { held: 'Cmd+S', from: 'the Content', control: content, press: '{Meta>}s{/Meta}', hold: '{Meta>}{s>4/}{/Meta}', refused: 'the Title and the Content cleared', clear: clearBoth, reasons: required },
+    { held: 'Ctrl+S', from: 'the Content', control: content, press: '{Control>}s{/Control}', hold: '{Control>}{s>4/}{/Control}', refused: 'nothing changed', clear: nothing, reasons: ['No changes to save'] }
+  ])('refuses the save once while $held is held on $from, $refused; let go and pressed again, it is a new refusal, a new alert', async ({ control, press, hold, clear, reasons }) => {
+    renderEdit();
+    await clear();
+    act(() => { control().focus(); });
+    const readOut = alertsReadOut();
+
+    await userEvent.keyboard(hold);
+    expect(readOut()).toEqual(reasons);
+
+    await userEvent.keyboard(press);
+    await waitFor(() => { expect(readOut()).toEqual([...reasons, ...reasons]); });
+    expect(control()).toHaveFocus();
+  });
+
+  it.each([
+    ['Cmd+S', '{Meta>}{s>4/}{/Meta}'],
+    ['Ctrl+S', '{Control>}{s>4/}{/Control}']
+  ])("keeps every repeat of a held %s from Chrome's own Save dialog", async (_shortcut, hold) => {
+    renderEdit();
+    const prevented: boolean[] = [];
+    const listener = (event: KeyboardEvent) => { if (event.key === 's') { prevented.push(event.defaultPrevented); } };
+    window.addEventListener('keydown', listener);
+    onTestFinished(() => { window.removeEventListener('keydown', listener); });
+    act(() => { content().focus(); });
+
+    await userEvent.keyboard(hold);
+
+    expect(prevented).toEqual([true, true, true, true]);
+    expect(content()).toHaveValue('Body');
+  });
+
+  it.each([
+    ['Enter on Save', async () => { act(() => { save().focus(); }); await userEvent.keyboard('{Enter}'); }],
+    ['Cmd+S in the Content', async () => { act(() => { content().focus(); }); await userEvent.keyboard('{Meta>}s{/Meta}'); }],
+    ['a press on Save with the pointer', async () => { await userEvent.click(save()); }]
+  ])('an Enter held in the Content still adds a line break at each repeat, after a save refused by %s', async (_how, refuse) => {
+    renderEditor();
+    await refuse();
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
+    act(() => { content().focus(); });
+
+    await userEvent.keyboard('{Enter>4/}');
+
+    expect(content()).toHaveValue('\n\n\n\n');
+  });
+
+  it('shows the reason under the Content again, but no alert, as Write a new prompt instead brings the fields back: it was read out at the refusal; the next refusal is an alert', async () => {
+    renderEditor();
+    await userEvent.click(save());
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    expect(screen.queryByText('Content is required')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Write a new prompt instead' }));
+
+    expect(screen.getByText('Content is required')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(content()).toHaveAccessibleDescription('Content is required');
+
+    await userEvent.click(save());
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
   });
 });
 
@@ -1741,6 +1914,64 @@ describe('PromptEditor - Cancel', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 
     expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
+  });
+
+  // My-Prompt-Manager-yvip: the editor's own Escape holds its repeats back until it is let go, as the new
+  // Category row's does. From Keep editing they closed "Discard changes?" through the dialog's Escape, the
+  // keyboard back in the field, and the next one asked again
+  it.each([['the title', title], ['the Content', content]] as const)('asks "Discard changes?" once when Escape is held in %s, a change typed: the repeats leave it open, Keep editing with the keyboard, until the key is let go; the next Escape closes it alone', async (_field, field) => {
+    const { props } = renderEdit();
+    await userEvent.type(content(), ' more');
+    act(() => { field().focus(); });
+
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    const confirmation = screen.getByRole('dialog', { name: 'Discard changes?' });
+    const keepEditing = within(confirmation).getByRole('button', { name: 'Keep editing' });
+    expect(keepEditing).toHaveFocus();
+    autoRepeat('Escape', () => {
+      // The same dialog: never closed, nor asked again
+      expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBe(confirmation);
+      expect(keepEditing).toHaveFocus();
+    });
+    letGo('Escape');
+
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBe(confirmation);
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // Let go, the next Escape is the dialog's: it closes it alone, the keyboard back in the field
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    expect(content()).toHaveValue('Body more');
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-yvip: with nothing changed, Escape closes the editor, and the Library gives the keyboard
+  // to the card's Edit; the repeats went from there to the window, where the Notification closes on Escape
+  it('closes once when Escape is held in the title with nothing changed: the repeats, from where the keyboard lands, reach neither the editor nor the window until the key is let go', () => {
+    const landing = document.createElement('button');
+    document.body.append(landing);
+    const heardByTheWindow = vi.fn();
+    const { props } = renderEdit({ onClose: vi.fn(() => { landing.focus(); }) });
+    act(() => { title().focus(); });
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      fireEvent.keyDown(title(), { key: 'Escape' });
+      expect(props.onClose).toHaveBeenCalledTimes(1);
+      expect(landing).toHaveFocus();
+      autoRepeat('Escape', () => {
+        expect(props.onClose).toHaveBeenCalledTimes(1);
+        expect(landing).toHaveFocus();
+      });
+      letGo('Escape');
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+      landing.remove();
+    }
+
+    expect(heardByTheWindow).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
 

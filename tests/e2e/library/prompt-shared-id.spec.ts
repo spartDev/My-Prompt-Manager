@@ -26,16 +26,31 @@
  * Old notes, listed first, deleted, leaves one card each (review round 1). Screenshots full-listed (both
  * cards, storage full), changed (both cards, the Notification) and deleted-again (Weekly report left, the
  * Notification of the deletion).
+ *
+ * Given their ids by the read of an earlier deletion, Code review's once Old notes' has freed room, while the
+ * cards still carry the shared id (My-Prompt-Manager-2jk9): deleting Standup notes deleted Weekly report, with
+ * no Undo, and editing it wrote its title over Weekly report's. The deletion is now refused as above; the edit
+ * is refused in the editor ("Prompt not saved: the Library was updated. Cancel, then edit it again."), nothing
+ * written, and from its card, read again as the editor closes, Standup notes takes the edit. Screenshots
+ * split-listed (both cards, Standup notes' id written), split-refused, split-deleted-again, split-edit-refused
+ * (the editor and its refusal) and split-edited-again (Standup notes edited, Weekly report as it was).
+ *
+ * Opened from Analytics' Most used, whose row of the shared id shows the last Prompt that bears it, the same edit is
+ * refused, and the editor cancelled: the keyboard goes to the Analytics content, its ring drawn whole inside it, not
+ * back to the row, which the read as the editor closes gives to Weekly report, so Enter opened it (Copilot
+ * 4956454321 on PR #887). Screenshot split-analytics-closed (the content with the keyboard, the row now Weekly
+ * report's).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Page, Worker } from '@playwright/test';
+import type { BrowserContext, Page, Worker } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
-import { expect, test } from '../fixtures/extension';
+import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
-import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
+import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_SHARED_ID_SCREENSHOTS ?? 'test-results/prompt-shared-id';
@@ -192,6 +207,155 @@ test.describe('Deleting one of two Prompts stored under one id, the list read wh
         await expect(page.getByRole('heading', { name: 'Standup notes', exact: true })).toHaveCount(0);
         expect(await storage.getPrompts()).toEqual([WEEKLY]);
         await shoot(page, height, `deleted-again-${surface}-${theme}.png`);
+      });
+    }
+  }
+});
+
+// A Prompt whose deletion, once Old notes' has freed room, writes Standup notes' new id: its own read does, so
+// the cards, read before, still carry the shared one
+const CODE_REVIEW = createPromptSeed({ id: 'code-review', title: 'Code review', content: 'Review this diff.', category: 'Work' });
+
+/**
+ * The reviewer's state (review round 1 of My-Prompt-Manager-ejjq, My-Prompt-Manager-2jk9): the Library read with
+ * storage 10 bytes from QUOTA_BYTES, both cards under the shared id; Old notes deleted frees room, and Code review
+ * deleted then gives Standup notes its id in storage, while its card keeps the shared one
+ */
+const openSplitByAnEarlierDeletion = async (
+  { page, storage, extensionId, context }: { page: Page; storage: ExtensionStorage; extensionId: string; context: BrowserContext },
+  { entry, width, height, theme }: { entry: string; width: number; height: number; theme: 'light' | 'dark' }
+): Promise<string | undefined> => {
+  await seedLibrary(storage, { categories: CATEGORIES, prompts: [WEEKLY, STANDUP, OLD, CODE_REVIEW], settings: { ...DEFAULT_SETTINGS, theme } });
+  expect(await leaveRoom(await backgroundWorker(context), 10)).toBe(10);
+  await page.setViewportSize({ width, height });
+  await page.goto(`chrome-extension://${extensionId}/src/${entry}`);
+  await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+  await expect(page.getByTestId('prompt-card')).toHaveCount(4);
+  // Storage refused the new id: both cards carry the shared one, as stored
+  expect((await storage.getPrompts()).map(({ id }) => id)).toEqual([SHARED_ID, SHARED_ID, OLD.id, CODE_REVIEW.id]);
+
+  await deleteFromItsEditor(page, 'Old notes');
+  await expect(page.getByTestId('toast-sub')).toHaveText('Old notes');
+  await deleteFromItsEditor(page, 'Code review');
+  await expect(page.getByTestId('toast-sub')).toHaveText('Code review');
+  await expect(page.getByTestId('prompt-card')).toHaveCount(2);
+  const read = await storage.getPrompts();
+  const standupId = titled(read, 'Standup notes')?.id;
+  expect(standupId).not.toBe(SHARED_ID);
+  expect(read).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
+  return standupId;
+};
+
+test.describe('Two Prompts stored under one id, given their ids by the read of an earlier deletion while the cards carry the shared one (My-Prompt-Manager-2jk9)', () => {
+  for (const { surface, page: entry, width, height } of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): deleting Standup notes is refused, Weekly report kept; deleted again, Standup notes goes`, async ({ page, storage, extensionId, context }) => {
+        const standupId = await openSplitByAnEarlierDeletion({ page, storage, extensionId, context }, { entry, width, height, theme });
+        await shoot(page, height, `split-listed-${surface}-${theme}.png`);
+
+        // From the id its card was shown under, which names Weekly report alone now: refused, nothing deleted,
+        // where before the fix Weekly report was deleted, with no Undo
+        await deleteFromItsEditor(page, 'Standup notes');
+        const toast = page.getByTestId('toast');
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt not deleted');
+        await expect(toast.getByTestId('toast-sub')).toHaveText('Library updated, try again');
+        await expect(toast).toHaveAttribute('data-type', 'warning');
+        await expect(page.getByTestId('prompt-card')).toHaveCount(2);
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Standup notes', exact: true })).toBeVisible();
+        expect(await storage.getPrompts()).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
+        await shoot(page, height, `split-refused-${surface}-${theme}.png`);
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt not deleted');
+
+        await deleteFromItsEditor(page, 'Standup notes');
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt deleted');
+        await expect(toast.getByTestId('toast-sub')).toHaveText('Standup notes');
+        await expect(page.getByTestId('prompt-card')).toHaveCount(1);
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        expect(await storage.getPrompts()).toEqual([WEEKLY]);
+        await shoot(page, height, `split-deleted-again-${surface}-${theme}.png`);
+      });
+
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): editing Standup notes is refused in the editor, Weekly report Verbatim; edited again from its card, Standup notes takes the edit`, async ({ page, storage, extensionId, context, extensionErrors }) => {
+        extensionErrors.allow('Failed to submit prompt form', 'the editor form reports every save it does not make, the edit refused here');
+        const standupId = await openSplitByAnEarlierDeletion({ page, storage, extensionId, context }, { entry, width, height, theme });
+
+        // A shorter title: storage, full to the byte but for what the two deletions freed, takes no edit that grows
+        // past 98%, and one that does not grow went over Weekly report before the fix
+        await page.getByRole('button', { name: 'Edit Standup notes', exact: true }).press('Enter');
+        const title = page.getByLabel('Title', { exact: true });
+        await expect(title).toHaveValue('Standup notes');
+        await title.fill('Standup');
+        await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+        const editor = page.getByTestId('editor-sheet');
+        // Refused, where before the fix the edit went over Weekly report's title and text
+        await expect(editor.getByRole('alert')).toHaveText('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        await expect(title).toHaveValue('Standup');
+        expect(await storage.getPrompts()).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
+        await shoot(page, height, `split-edit-refused-${surface}-${theme}.png`);
+
+        await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+        await page.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+        await expect(editor).toHaveCount(0);
+        await page.getByRole('button', { name: 'Edit Standup notes', exact: true }).press('Enter');
+        await expect(title).toHaveValue('Standup notes');
+        await title.fill('Standup');
+        await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+        await expect(editor).toHaveCount(0);
+        await expect(page.getByTestId('toast')).toContainText('Prompt saved');
+        await expect(page.getByRole('heading', { name: 'Standup', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        const edited = await storage.getPrompts();
+        expect(edited[0]).toEqual(WEEKLY);
+        expect(edited[1]).toMatchObject({ id: standupId, title: 'Standup', content: STANDUP.content });
+        await shoot(page, height, `split-edited-again-${surface}-${theme}.png`);
+      });
+
+      // Most used keys a row by its Prompt's id and shows the last Prompt that bears it: Standup notes, while the cards
+      // carry the shared id. The read as the refused editor closes gives Standup notes its own id, and the row of the
+      // shared id, the same element, shows Weekly report: given the keyboard back, Enter opened Weekly report, a
+      // Prompt the user did not choose (Copilot 4956454321 on PR #887)
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): editing Standup notes from Analytics' Most used is refused; closed, the keyboard is on the Analytics content, its ring drawn whole, where Enter opens no Prompt`, async ({ page, storage, extensionId, context, extensionErrors }) => {
+        extensionErrors.allow('Failed to submit prompt form', 'the editor form reports every save it does not make, the edit refused here');
+        await seedUsageHistory(storage, [createUsageEventSeed({ promptId: SHARED_ID, platform: 'claude' }), createUsageEventSeed({ promptId: SHARED_ID, platform: 'claude' })]);
+        const standupId = await openSplitByAnEarlierDeletion({ page, storage, extensionId, context }, { entry, width, height, theme });
+        await page.getByRole('tab', { name: 'Analytics' }).press('Enter');
+
+        await page.getByRole('button', { name: 'Standup notes, 2 uses. Open', exact: true }).press('Enter');
+        const title = page.getByLabel('Title', { exact: true });
+        await expect(title).toHaveValue('Standup notes');
+        await title.fill('Standup');
+        await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+        const editor = page.getByTestId('editor-sheet');
+        await expect(editor.getByRole('alert')).toHaveText('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
+        await page.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
+        await expect(editor).toHaveCount(0);
+        // Read again as the editor closed: the row of the shared id shows Weekly report
+        await expect(page.getByRole('button', { name: 'Weekly report, 2 uses. Open', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: /^Standup notes, / })).toHaveCount(0);
+
+        // The keyboard on the Analytics content, drawn as a keyboard user sees it: its ring inside it, whole
+        const content = page.getByRole('main', { name: 'Analytics' });
+        await expect(content).toBeFocused();
+        expect(await content.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        await animationsDone(page);
+        await page.mouse.move(2, height - 2);
+        const ring = await focusRingOf(content);
+        expect({ style: ring.style, width: ring.width, reach: ring.reach }).toEqual({ style: 'solid', width: 2, reach: 0 });
+        const sides = await ringSides(page, ring);
+        test.info().annotations.push({ type: 'ring', description: JSON.stringify({ surface, theme, color: ring.color, sides }) });
+        for (const side of sides) {
+          expect.soft(side.worst, `the Analytics content's ring, ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+        }
+        await shoot(page, height, `split-analytics-closed-${surface}-${theme}.png`);
+
+        await page.keyboard.press('Enter');
+        await animationsDone(page);
+        expect(await editor.count()).toBe(0);
+        await expect(content).toBeFocused();
+        // Nothing written
+        expect(await storage.getPrompts()).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
       });
     }
   }

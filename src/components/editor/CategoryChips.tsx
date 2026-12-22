@@ -1,13 +1,13 @@
 import type { CSSProperties, FC, KeyboardEvent } from 'react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
-import { DEFAULT_CATEGORY_COLOR, firstUnusedColorIndex, getSoftBadgeColors, PRESET_COLORS } from '../../constants/colors';
+import { categoryColorOf, firstUnusedColorIndex, getCategoryChipColors, PRESET_COLORS } from '../../constants/colors';
 import { useBusyButton } from '../../hooks/useBusyButton';
 import { useRadioGroup } from '../../hooks/useRadioGroup';
-import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
+import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import { cn } from '../../utils/cn';
-import { ignoreHeldEscape } from '../../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape } from '../../utils/keyboard';
 
 export interface CategoryChipsProps {
   /** Visible label of the group, also its accessible name */
@@ -39,19 +39,19 @@ export interface CategoryChipsProps {
 }
 
 /**
- * Pale tint, colored text and border of a chosen chip, in both themes (the Category chip rule). The
- * border goes through a custom property, drawn by a class: an inline border-color would beat the
- * GrayText of src/popup.css on a busy chip in forced colors (My-Prompt-Manager-9lfg)
+ * Pale tint, colored text and border of a chosen chip, in both themes (the Category chip rule); grey for
+ * a Category with no color (My-Prompt-Manager-pvb5). The border goes through a custom property, drawn by a
+ * class: an inline border-color would beat the GrayText of src/popup.css on a busy chip in forced colors
+ * (My-Prompt-Manager-9lfg)
  */
-const chosenStyle = (color: string): CSSProperties => {
-  const light = getSoftBadgeColors(color, 'light');
-  const dark = getSoftBadgeColors(color, 'dark');
+const chosenStyle = (color: string | undefined): CSSProperties => {
+  const { light, dark } = getCategoryChipColors(color);
   return {
     '--chip-bg': light.background,
     '--chip-fg': light.text,
     '--chip-bg-dark': dark.background,
     '--chip-fg-dark': dark.text,
-    '--chip-border': color
+    '--chip-border': categoryColorOf(color)
   } as CSSProperties;
 };
 
@@ -89,6 +89,10 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   const [newName, setNewName] = useState('');
   const [colorIndex, setColorIndex] = useState(0);
   const [createError, setCreateError] = useState<string | null>(null);
+  // Counts the blank names refused, so that each one puts a new alert in the page: a screen reader reads an
+  // alert out as it enters it, not the same one left in place (My-Prompt-Manager-tsvu). A name the create
+  // refuses needs no count: its error is cleared as the create starts
+  const [blankRefusals, setBlankRefusals] = useState(0);
   // Add keeps the keyboard while the Category is created: the Loading State, a refusal held
   // RETRY_FAILURE_HOLD_MS from the press (useBusyButton), as the Category sheet's Create
   const { busy: creating, run: runCreate } = useBusyButton();
@@ -165,6 +169,9 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     if (!onCreateCategory || rowWaits) { return; }
     if (!newName.trim()) {
       setCreateError('Category name is required');
+      setBlankRefusals(count => count + 1);
+      // An Enter held is one refusal, not one more at each repeat, each read out again
+      ignoreHeldEnter();
       return;
     }
     setCreateError(null);
@@ -227,7 +234,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
         <div role="radiogroup" aria-labelledby={labelId} aria-disabled={locked ? true : undefined} className="contents">
           {categories.map((category, index) => {
             const checked = index === selectedIndex;
-            const color = category.color || DEFAULT_CATEGORY_COLOR;
+            const dotColor = categoryColorOf(category.color);
             return (
               <button
                 key={category.id}
@@ -237,7 +244,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
                 aria-checked={checked}
                 aria-disabled={locked ? true : undefined}
                 title={category.name}
-                style={checked ? chosenStyle(color) : undefined}
+                style={checked ? chosenStyle(category.color) : undefined}
                 className={cn(
                   'h-8 max-w-full px-3 inline-flex items-center gap-1.5 rounded-full border-[1.5px] text-sm font-semibold transition-chip focus:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                   checked
@@ -249,7 +256,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
                 {checked ? (
                   <CheckIcon />
                 ) : (
-                  <span className={cn('w-2 h-2 rounded-full shrink-0', CATEGORY_COLOR_FORCED_COLORS)} style={{ backgroundColor: color }} aria-hidden="true" />
+                  <span className={cn('w-2 h-2 rounded-full shrink-0', categoryColorForcedColors(dotColor))} style={{ backgroundColor: dotColor }} aria-hidden="true" />
                 )}
                 <span className="truncate max-w-[10rem]">{category.name}</span>
               </button>
@@ -345,7 +352,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
             </button>
           </div>
           {createError !== null && (
-            <p id={errorId} role="alert" className="text-xs font-medium text-danger">{createError}</p>
+            <p key={blankRefusals} id={errorId} role="alert" className="text-xs font-medium text-danger">{createError}</p>
           )}
         </div>
       )}

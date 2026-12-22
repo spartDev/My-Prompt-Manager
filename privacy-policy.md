@@ -1,14 +1,14 @@
 # Privacy Policy for My Prompt Manager
 
 **Effective Date:** 24/08/2025  
-**Last Updated:** 16/12/2026
+**Last Updated:** 17/12/2026
 
 This policy describes My Prompt Manager 2.0.0 and 2.0.1: what the extension stores, where, for how long, and what can leave your device. Every statement in it can be checked in the source code (see [Check it yourself](#check-it-yourself)).
 
 ## In short
 
 - **No account, no server.** My Prompt Manager has no sign-in and no server of its own. It sends nothing to the developer or to anyone else: no telemetry, no analytics service, no crash reports, no ads.
-- **Everything stays on your device.** What the extension keeps is in Chrome's storage on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it (see [The page's own session storage](#the-pages-own-session-storage)).
+- **Everything stays on your device.** What the extension keeps is in Chrome's storage and in its pages' own storage, on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it (see [The page's own session storage](#the-pages-own-session-storage)).
 - **Analytics is local.** The Analytics section counts your insertions on your device, from a usage history kept in that same local storage. Nothing about your use is sent anywhere.
 - **You decide what leaves.** The extension itself sends nothing. A Prompt you insert in a chat goes to that site, as anything you type there does. What the extension shows inside a site's page, such as the titles and Categories of your Prompts in the Prompt selector, can be read by that site's own scripts (see [The chat sites](#the-chat-sites)). A Share code, a configuration code or a Backup file leaves your device only where you put it.
 
@@ -16,10 +16,10 @@ This policy describes My Prompt Manager 2.0.0 and 2.0.1: what the extension stor
 
 ### Chrome's local storage
 
-The extension keeps its data in `chrome.storage.local`, on your computer, until you delete it or uninstall the extension. It never uses `chrome.storage.sync`, so Chrome Sync does not copy any of it to your Google account or your other devices.
+The extension keeps its data in `chrome.storage.local`, on your computer, until you delete it or uninstall the extension; from the version after 2.0.1, all but a copy of your theme, which its own pages keep beside it (see Your preferences below). It never uses `chrome.storage.sync`, so Chrome Sync does not copy any of it to your Google account or your other devices.
 
 - **Your Library:** each Prompt's title, content and Category, when it was created and last changed, whether it is pinned, how many times you inserted it and when you last did; your Categories, with their names and colors.
-- **Your preferences:** the theme, the sort order, whether the extension opens in the side panel or as a popup, and whether Notifications show.
+- **Your preferences:** the theme, the sort order, whether the extension opens in the side panel or as a popup, and whether Notifications show. From the version after 2.0.1, the extension's own pages (the popup, the side panel and the Analytics page) also keep a copy of the theme, and nothing else, in their own storage on your computer (their `localStorage`, which Chrome does not sync either), so that they open in your theme at once, before `chrome.storage.local` has answered. The copy follows each theme you choose or the extension reads. After Clear All Data it turns to System, the default, as soon as a page of the extension sees the change: at once in a page open then, otherwise at that page's next opening.
 - **Site settings:** which Platforms you turned on or off, the Custom sites you added (address, name, on or off, when you added it, and where the Prompts button goes on each, with the Element picker's description of the element: see [Element picker](#element-picker)), and the Debug mode switch.
 - **The sites you allowed:** the addresses of the sites you gave the extension access to.
 - **The Prompts button's placement on the Platforms:** for a Platform where the button could not find its usual place in the chat box, a note of it, and, if you then showed the button where to go with the Element picker, that element's description.
@@ -64,7 +64,7 @@ The extension has access to the seven Platforms listed under [Permissions](#perm
 - of what you write, it reads only the chat box: the text just before your cursor, to notice `//`, and the text in the box around an Insertion, to check that the Prompt went in and to put the earlier text back if you click Undo. It keeps this in memory, never stores it, and never sends it;
 - when you use the Element picker, it describes the element you click, as above.
 
-On a site you turned off, the extension's script stays idle, and it does not run on sites you have not allowed. The extension never reads Chrome's own history of the pages you visited (it has no `history` permission). It does read the addresses of your tabs, and the title of the tab you are on, for the uses that `tabs` lists under [Permissions](#permissions); on the sites it works on, its script also reads the address of its page, to notice when the page changes. The addresses it keeps are those listed under [What the extension stores on your device](#what-the-extension-stores-on-your-device), [Usage history and Analytics](#usage-history-and-analytics) and [Element picker](#element-picker).
+The extension's script does not run on sites you have not allowed. On a site you turned off, it uses nothing of the page until you turn the site on or start the Element picker there; as on any site it runs on, it still writes its errors, and in Debug mode its messages, to the browser's console with the page's address (see [Chrome Web Store User Data Policy: Limited Use](#chrome-web-store-user-data-policy-limited-use)). From the version after 2.0.1, it does not listen there to the focus, the keys or the text you type, and does not follow the page's address; turning a site off with its page open takes these listeners away, and the script forgets the elements of the page that took the focus. Up to 2.0.1, it notes in memory each element of the page that takes the focus, and keeps the page's address, without using either. The extension never reads Chrome's own history of the pages you visited (it has no `history` permission). It does read the addresses of your tabs, and the title of the tab you are on, for the uses that `tabs` lists under [Permissions](#permissions); on the sites it works on, its script also reads the address of its page, to notice when the page changes. The addresses it keeps are those listed under [What the extension stores on your device](#what-the-extension-stores-on-your-device), [Usage history and Analytics](#usage-history-and-analytics) and [Element picker](#element-picker).
 
 ## What leaves your device
 
@@ -113,7 +113,7 @@ The extension asks for these permissions in its `manifest.json`, and uses each f
 
 | Permission | What the extension uses it for |
 | --- | --- |
-| `storage` | Keeps what [What the extension stores on your device](#what-the-extension-stores-on-your-device) lists, in `chrome.storage.local`, and short-lived state in `chrome.storage.session`. The extension sends nothing it stores anywhere. |
+| `storage` | Keeps in `chrome.storage.local` what [What the extension stores on your device](#what-the-extension-stores-on-your-device) lists there, and short-lived state in `chrome.storage.session`. The copy of your theme in the extension's own pages needs no permission. The extension sends nothing it stores anywhere. |
 | `activeTab` | When you click the extension's icon in Chrome's toolbar, Chrome lets the extension act on the tab you are on until you leave it. With the extension set to open in the side panel, that click adds the Prompts button to the tab if it is missing there, and only on a site the extension already has access to through its host permissions (the Platforms below and the sites you allowed). On any other site, the click leaves the page untouched. |
 | `tabs` | Lets the extension read the address of your open tabs, to know which show a Platform or a site you added: each time a tab loads a page, to add the extension's script if the page is on one of them, to add the Prompts button to the tabs already open when the extension is installed or updated or when you add a site, to send them a theme change, to bring the right tab forward when you use the Element picker, and to remember where the button was placed in each tab until the tab leaves the site or closes. It also reads the address and title of the tab you are on, to offer that site when you add one in Settings. From the version after 2.0.1, it also reads the address of a site's open tabs when you turn on a site you added, to ask Chrome for access to those the extension cannot reach yet, and to add the Prompts button to them once you allow it. Tab addresses and titles are never sent anywhere. |
 | `sidePanel` | Opens the extension in Chrome's side panel, so your Library stays open beside the chat (Settings can switch it to a popup), and lets the Review buttons of the full-page Analytics view open the side panel on the Prompts to review. |
@@ -142,10 +142,10 @@ The extension does not ask for access to all sites: beyond the addresses of the 
 
 ## Your control over your data
 
-- **Delete:** delete any Prompt or Category at any time, clear the usage history with **Clear history** in Analytics (offered while the last 30 days have entries), or use **Clear All Data** in Settings, which removes everything the extension keeps in `chrome.storage.local` except the What's new and Welcome records (so that What's new and the Welcome do not show again).
+- **Delete:** delete any Prompt or Category at any time, clear the usage history with **Clear history** in Analytics (offered while the last 30 days have entries), or use **Clear All Data** in Settings, which removes everything the extension keeps in `chrome.storage.local` except the What's new and Welcome records (so that What's new and the Welcome do not show again). From the version after 2.0.1, the copy of your theme in the extension's own pages then turns to System, the default, as soon as a page of the extension sees the change (see Your preferences).
 - **Export:** save a Backup file of your Prompts and Categories whenever you like, in JSON, and restore it from Settings.
 - **Site access:** removing a Custom site, or Clear All Data, leaves the extension idle on that site but does not take back the access Chrome gave it there. To take it back, use the extension's Site access in Chrome's extension details (`chrome://extensions`).
-- **Uninstall:** uninstalling the extension makes Chrome delete its local and session storage, and with them everything listed above, but for the Element picker's log in a page's own session storage, which goes when that tab closes. Backup files and codes you made stay wherever you put them.
+- **Uninstall:** uninstalling the extension makes Chrome delete its local and session storage and its pages' own storage, with the copy of your theme, and with them everything listed above, but for the Element picker's log in a page's own session storage, which goes when that tab closes. Backup files and codes you made stay wherever you put them.
 
 ## Children's Privacy
 
@@ -178,7 +178,9 @@ The extension's source code is public: https://github.com/spartDev/My-Prompt-Man
 | The files any website can load, which tell it the extension is installed | `manifest.json` (`web_accessible_resources`) |
 | The Prompt selector, drawn inside the site's page | `src/content/selector/controller.ts` |
 | The Library and preferences in `chrome.storage.local` | `src/services/storage.ts` |
+| The copy of the theme in the extension's own pages (from the version after 2.0.1), and when it changes | `src/hooks/useTheme.ts` (`THEME_COPY_KEY`) |
 | The Site settings and Custom sites | `src/services/siteSettings.ts` |
+| What the script does on a site you turned off | `src/content/index.ts`, for the listeners every page gets and the address read as the script loads; `start`, `handleSiteSettingsChange`, `initializeForEnabledSite` and `partialCleanup` in `src/content/core/injector.ts`; `src/content/core/placement-repair.ts`, for what a turn-off leaves loaded; and `followFocus`, `destroy` and `forgetFocus` in `src/content/selector/controller.ts` (from the version after 2.0.1) |
 | What the script writes to the browser's console, the boxes it shows in the page in Debug mode and what they hold (`showDebugNotification`, which `error` and `warn` call with their message), and what turns Debug mode on (`isDebugMode`) | `src/content/utils/logger.ts`, and `logAudit` in `src/content/modules/element-picker.ts`, which writes each pick and warning of the Element picker to the console, without the page's address (`sanitizeAuditDetailsForLogging`) (for 2.0.1, both at the `v2.0.1` tag, where `logAudit` writes them in Debug mode, asking `isDebugMode`; for 2.0.0, both at the `v2.0.0` tag, where it writes them only while the page's `prompt-library-debug` flag is set, which it reads itself); for what a box holds, the `error` and `warn` calls in `src/content`, `findTextareaWithCaching` in `src/content/core/injector.ts` and `generateSelector` in `src/content/modules/element-picker.ts`; for the whole user agent, the Debug mode message the script writes as it starts on a page, `initializeExtension` in `src/content/index.ts` |
 | The Prompts button's placement on the Platforms | `src/services/iconPlacementRepairs.ts` |
 | The usage history, and how long it is kept | `src/services/UsageTracker.ts`, `src/background/background.ts` (`removeExpiredUsage`) (for 2.0.1, at the `v2.0.1` tag; for 2.0.0, `UsageTracker.ts` at the `v2.0.0` tag) |

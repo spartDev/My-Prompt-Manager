@@ -10,7 +10,7 @@ import { type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import type { PromptEditorProps } from '../types/components';
 import { type FieldErrors, Logger, toError, validatePromptFields } from '../utils';
 import { cn } from '../utils/cn';
-import { ignoreHeldEnter, keyboardOnAnElement } from '../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from '../utils/keyboard';
 import { extractVariables } from '../utils/promptVariables';
 
 import ConfirmDialog from './ConfirmDialog';
@@ -21,6 +21,12 @@ import VariableTextarea from './editor/VariableTextarea';
 import NotificationSlot, { NOTIFICATION_SLOT } from './NotificationSlot';
 
 type EditorMode = 'write' | 'import';
+
+/** Why a save was refused, and which refusal in a row it is, the first being 1 */
+interface Refusal {
+  errors: FieldErrors;
+  count: number;
+}
 
 /** No Library given: one array, so the Lookalike search is not restarted at each render */
 const NO_PROMPTS: readonly Prompt[] = [];
@@ -136,14 +142,20 @@ const PromptEditor: FC<PromptEditorProps> = ({
       // What the editor opened with (a title and a Category from the Library) is not a change
       : title !== initialTitle || content !== '' || category !== initialCategory;
 
-  const [errors, submitAction, isPending] = useActionState(
-    async (_previous: FieldErrors | null, formData: FormData): Promise<FieldErrors | null> => {
+  const [refusal, submitAction, isPending] = useActionState(
+    async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
+      const refuse = (errors: FieldErrors): Refusal => {
+        // An Enter still held is this refusal, not one more at each repeat, each read out again
+        // (My-Prompt-Manager-tsvu). An Enter pressed afterwards, in the Content too, repeats as usual
+        ignoreHeldEnter();
+        return { errors, count: (previous?.count ?? 0) + 1 };
+      };
       let data: { title: string; content: string; category: string };
 
       if (isImport) {
         if (!shareCode.decoded || shareCode.error) {
           Logger.warn('Import refused: no Share code that can be opened', { component: 'PromptEditor', mode: 'import' });
-          return { general: shareCode.error || 'Paste a valid Share code to import' };
+          return refuse({ general: shareCode.error || 'Paste a valid Share code to import' });
         }
         data = { title: shareCode.decoded.title, content: shareCode.decoded.content, category: importCategory };
       } else {
@@ -157,7 +169,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
           ...(isEdit && { promptId: prompt.id, requireTitle: true })
         });
         if (Object.keys(fieldErrors).length > 0) {
-          return fieldErrors;
+          return refuse(fieldErrors);
         }
       }
 
@@ -177,7 +189,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
       if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
         Logger.warn('Form validation failed: No changes to save', { component: 'PromptEditor', promptId: prompt.id });
-        return { general: 'No changes to save' };
+        return refuse({ general: 'No changes to save' });
       }
 
       const context = {
@@ -202,7 +214,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
         }
       });
       if (outcome.failure !== undefined) {
-        return { general: outcome.failure };
+        return refuse({ general: outcome.failure });
       }
 
       // Save shows "Saved" for a moment, still locked, then the editor closes (effect below). The
@@ -212,6 +224,11 @@ const PromptEditor: FC<PromptEditorProps> = ({
     },
     null
   );
+  const errors = refusal?.errors;
+  // The reasons under the Title and the Content are alerts, but not when Write a new prompt instead brings
+  // them back with their fields: a screen reader read them out at the refusal (My-Prompt-Manager-tsvu)
+  const [refusalLeft, setRefusalLeft] = useState<Refusal | null>(null);
+  const fieldErrorRole = refusal === refusalLeft ? undefined : 'alert';
 
   // The latest onClose, so the pause below is not restarted by each render of the parent
   const onCloseRef = useRef(onClose);
@@ -281,6 +298,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
     if (confirming !== null || event.defaultPrevented) { return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
+      // Held, the shortcut is one press: its repeats, kept from Chrome's own Save as the press is, save
+      // nothing, so a save refused is refused, and read out, once (My-Prompt-Manager-tsvu)
+      if (event.repeat) { return; }
       // The keyboard goes with the press to Save, which says "Saving…" and keeps it, never to the document,
       // when the key comes from a part that the save takes away: "This looks familiar", which leaves as
       // the save starts, Keep both with it (My-Prompt-Manager-l5g8), and the Notification's room, whose
@@ -301,6 +321,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
       // The key stops here: React renders "Discard changes?" before the event goes on, and the
       // dialog's own Escape listener on the document would close it at once
       event.stopPropagation();
+      // Held, its repeats reach nothing until it is let go (My-Prompt-Manager-yvip): from Keep editing they
+      // would close "Discard changes?", the keyboard back in the field; from the control that opened the
+      // editor, which takes the keyboard back as it closes, they would close the Notification, its Undo with it
+      ignoreHeldEscape();
       requestClose();
     }
   };
@@ -318,6 +342,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const switchMode = (next: EditorMode) => {
     if (locked) { return; }
     if (next === 'write') { shareCode.reset(); }
+    else { setRefusalLeft(refusal); }
     setMode(next);
   };
 
@@ -389,8 +414,11 @@ const PromptEditor: FC<PromptEditorProps> = ({
         )}
       </div>
 
+      {/* Keyed on the count of refusals, as the reasons under the Title and the Content are: a screen reader
+          reads an alert out as it enters the page, not the same one left in place by a save refused again
+          (My-Prompt-Manager-705w) */}
       {errors?.general && (
-        <div role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
+        <div key={refusal?.count} role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
           {errors.general}
         </div>
       )}
@@ -416,7 +444,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 className="w-full p-0 bg-transparent border-0 outline-none text-2xl font-extrabold tracking-tight text-primary placeholder:text-tertiary forced-colors:focus:outline-solid forced-colors:focus:outline-2 forced-colors:focus:outline-[Highlight]"
               />
               {errors?.title && (
-                <p id={titleErrorId} className="text-sm font-medium text-danger">{errors.title}</p>
+                <p key={refusal?.count} id={titleErrorId} role={fieldErrorRole} className="text-sm font-medium text-danger">{errors.title}</p>
               )}
               {titleNearLimit && (
                 <p className={cn('text-xs font-medium', title.length > PROMPT_LIMITS.title ? 'text-danger' : 'text-tertiary')}>
@@ -514,7 +542,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   describedBy={errors?.content ? contentErrorId : undefined}
                 />
                 {errors?.content && (
-                  <p id={contentErrorId} className="text-sm font-medium text-danger">{errors.content}</p>
+                  <p key={refusal?.count} id={contentErrorId} role={fieldErrorRole} className="text-sm font-medium text-danger">{errors.content}</p>
                 )}
               </div>
 

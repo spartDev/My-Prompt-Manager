@@ -1,6 +1,7 @@
 import { type FC, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useDuplicateGroups } from '../../hooks/useDuplicateGroups';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { useUsageStats } from '../../hooks/useUsageStats';
@@ -18,6 +19,7 @@ import { FILL_EDGE_FORCED_COLORS } from '../../theme/forcedColors';
 import type { LibraryFilter, Prompt } from '../../types';
 import { formatPlatformName } from '../../utils';
 import { isLibraryEmpty, isStatsEmpty } from '../../utils/emptyStates';
+import { keyboardOnAnElement } from '../../utils/keyboard';
 import { TrashIcon } from '../icons/UIIcons';
 import SectionHeader from '../SectionHeader';
 import ViewHeader from '../ViewHeader';
@@ -28,6 +30,13 @@ import StatCard from './StatCard';
 import StatsEmpty from './StatsEmpty';
 import StatsHero from './StatsHero';
 import TidyUpCard from './TidyUpCard';
+
+/**
+ * Where App asks Analytics to put the keyboard (`takeFocus`): `mostUsed`, the first Most used row left, or the
+ * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, as the Library
+ * read when the editor closes can give the row that opened it to another Prompt
+ */
+export type AnalyticsLanding = 'mostUsed' | 'content';
 
 export interface AnalyticsTabProps {
   /** Callback when user wants to expand to full dashboard */
@@ -44,8 +53,8 @@ export interface AnalyticsTabProps {
   onGoToLibrary?: () => void;
   /** Opens the editor on a new Prompt, from the empty state of an empty Library */
   onAddNew?: () => void;
-  /** Take the keyboard (the Prompt opened from Most used has gone), then call onFocusTaken */
-  takeFocus?: boolean;
+  /** Take the keyboard where the landing says (AnalyticsLanding), then call onFocusTaken */
+  takeFocus?: AnalyticsLanding | null;
   onFocusTaken?: () => void;
   /**
    * The Notification in the room the Section makes for it under its header, or null while it has none:
@@ -63,7 +72,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   onReviewPrompts,
   onGoToLibrary,
   onAddNew,
-  takeFocus = false,
+  takeFocus = null,
   onFocusTaken,
   notification
 }) => {
@@ -83,21 +92,24 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
-  // The first Most used row left gets the keyboard, or the content when none is. In the commit that asks
-  // for it, the one that closes the editor after its Prompt was deleted, so the keyboard is never on the
-  // document in between (My-Prompt-Manager-dfai)
+  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the read
+  // that follows can change what a row opens (AnalyticsLanding). In the commit that asks for it, the one that
+  // closes the editor, so the keyboard is never on the document in between (My-Prompt-Manager-dfai)
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (!takeFocus || loading) { return; }
+    if (takeFocus === null || loading) { return; }
     const main = mainRef.current;
-    const row = main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button');
+    const row = takeFocus === 'mostUsed' ? main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button') : null;
     (row ?? main)?.focus();
     onFocusTaken?.();
   }, [takeFocus, loading, onFocusTaken]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [isClearing, setIsClearing] = useState(false);
+  // Clear History keeps the keyboard while the history is cleared (Loading State, My-Prompt-Manager-bvm1):
+  // busy from the press, a press meanwhile doing nothing
+  const { busy: isClearing, run: runClear } = useBusyButton();
   const clearDialogRef = useRef<HTMLDivElement>(null);
   const clearCancelRef = useRef<HTMLButtonElement>(null);
+  // Cancel, Escape and the backdrop wait with it: closing would look like cancelling the clear
   const closeClearConfirm = useCallback(() => {
     if (!isClearing) {setShowClearConfirm(false);}
   }, [isClearing]);
@@ -108,46 +120,38 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     initialFocusRef: clearCancelRef
   });
 
-  // Handle clear history with confirmation
-  const handleClearHistory = async (): Promise<void> => {
-    setIsClearing(true);
-    try {
-      await clearHistory();
-      setShowClearConfirm(false);
-    } catch {
-      // Error is handled by the hook
-    } finally {
-      setIsClearing(false);
+  // The clear has ended, done or failed: the dialog closes, failed too, or the idle dialog would come back with
+  // the keyboard on the document once a later read clears the error. Clear history, which useModalFocus gives the
+  // keyboard back to, has gone with the history, and the error screen has no control: the content takes it, in
+  // the commit that closes the dialog, from the dialog or from no element (a click of the backdrop meanwhile),
+  // never left on the document (My-Prompt-Manager-dwg7). Cancel, Escape and the backdrop keep useModalFocus's way back
+  const clearEndedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (showClearConfirm || !clearEndedRef.current) { return; }
+    clearEndedRef.current = false;
+    if (!keyboardOnAnElement()) {
+      mainRef.current?.focus();
     }
-  };
+  }, [showClearConfirm]);
+
+  const handleClearHistory = (): Promise<void> =>
+    runClear(async (): Promise<BusyResult> => {
+      try {
+        await clearHistory();
+      } catch {
+        // The hook shows the error: the tab says so at once, with no hold, in place of the data and the dialog
+      }
+      clearEndedRef.current = true;
+      setShowClearConfirm(false);
+      return undefined;
+    });
 
   // The side panel's close button, at the top right of the Section header, as every Section has it
   const closeButton = context === 'sidepanel' && (
     <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
   );
 
-  if (error) {
-    return (
-      <div className="h-full flex flex-col bg-app">
-        {/* The Section header stays with an error: its close button in the side panel, and the
-            Notification's room under it (My-Prompt-Manager-dmoc). Nothing to expand to, so no Full Dashboard */}
-        <SectionHeader title="Analytics" eyebrow="Last 30 days" notification={notification}>
-          {closeButton}
-        </SectionHeader>
-        <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-6" role="alert">
-          <div className="w-16 h-16 bg-danger-subtle text-danger rounded-full flex items-center justify-center mb-4">
-            <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-            </svg>
-          </div>
-          <h3 className="text-lg font-semibold text-primary mb-2">Unable to load analytics</h3>
-          <p className="text-sm text-secondary text-center">{error.message}</p>
-        </div>
-      </div>
-    );
-  }
-
-  const hasData = !isStatsEmpty(history);
+  const hasData = !error && !isStatsEmpty(history);
 
   return (
     <div className="h-full flex flex-col bg-app relative">
@@ -155,7 +159,8 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
           the title when the row has no room for both (320px), the close button staying at the top right;
           the Notification takes a room under the header there, as a floating pill would cover Full
           Dashboard (My-Prompt-Manager-dmoc). Full Dashboard is named by the words it shows, no aria-label,
-          so a voice command saying them reaches it (WCAG 2.5.3, My-Prompt-Manager-tgbm) */}
+          so a voice command saying them reaches it (WCAG 2.5.3, My-Prompt-Manager-tgbm). It stays with an
+          error, but Full Dashboard, as there is nothing to expand to */}
       <SectionHeader
         title="Analytics"
         eyebrow="Last 30 days"
@@ -173,15 +178,29 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       </SectionHeader>
 
       {/* Content (Atelier 1C): the hero, Top platform and Top category, Most used, Tidy up; with no
-          Insertion in the period, their ghosts and Tidy up */}
+          Insertion in the period, their ghosts and Tidy up; with an error, the error alone. It takes the keyboard
+          where no Most used row can (takeFocus), and as the Clear history dialog closes on the clear's end, out
+          of the Tab order, its ring drawn inside it as for the import preview's content, since its edges are the
+          Section's. One element whether it shows an error or the data, so the keyboard on it stays as a read
+          clears the error (My-Prompt-Manager-dwg7) */}
       <main
         ref={mainRef}
         tabIndex={-1}
         aria-label="Analytics"
-        className="flex-1 overflow-auto custom-scrollbar px-4 pb-[18px] outline-none"
+        className={`${error ? 'flex-1 min-h-0 flex flex-col items-center justify-center p-6' : 'flex-1 overflow-auto custom-scrollbar px-4 pb-[18px]'} focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent`}
         data-scroll-container
       >
-        {loading && !stats ? (
+        {error ? (
+          <div className="flex flex-col items-center" role="alert">
+            <div className="w-16 h-16 bg-danger-subtle text-danger rounded-full flex items-center justify-center mb-4">
+              <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+            </div>
+            <h3 className="text-lg font-semibold text-primary mb-2">Unable to load analytics</h3>
+            <p className="text-sm text-secondary text-center">{error.message}</p>
+          </div>
+        ) : loading && !stats ? (
           <div className={`mt-3.5 h-[220px] rounded-hero bg-muted animate-pulse ${FILL_EDGE_FORCED_COLORS}`} role="status" aria-label="Loading analytics" />
         ) : (
           <>
@@ -241,23 +260,27 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       </main>
 
       {/* Clear History Confirmation Modal: on the body, like the other dialogs, out of reach of the
-          Section's slide and fade */}
-      {showClearConfirm && createPortal(
+          Section's slide and fade; never over the error */}
+      {showClearConfirm && !error && createPortal(
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop backdrop-blur-sm"
           role="presentation"
         >
-          {/* Backdrop - closes modal on click */}
+          {/* Backdrop: closes the dialog on a click, but while the history is cleared */}
           <div
-            className="absolute inset-0"
-            onClick={() => { setShowClearConfirm(false); }}
+            className={`absolute inset-0 ${isClearing ? 'cursor-wait' : ''}`}
+            onClick={closeClearConfirm}
             aria-hidden="true"
             data-testid="modal-backdrop"
           />
+          {/* The panel carries the border of the other dialogs, ConfirmDialog's and StorageWarning's
+              (Modal Container, My-Prompt-Manager-dwg7). In forced colors it keeps its edge (My-Prompt-Manager-bvm1),
+              with the focus on itself too, from a click on its text: there forced-colors:focus:outline-solid
+              undoes its focus:outline-none */}
           <div
             ref={clearDialogRef}
             tabIndex={-1}
-            className="relative z-10 bg-card rounded-xl p-6 max-w-sm mx-4 shadow-2xl focus:outline-none"
+            className={`relative z-10 bg-card border border-default rounded-xl p-6 max-w-sm mx-4 shadow-2xl focus:outline-none ${FILL_EDGE_FORCED_COLORS} forced-colors:focus:outline-solid`}
             role="dialog"
             aria-modal="true"
             aria-labelledby="clear-history-title"
@@ -273,21 +296,32 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
             <p className="text-sm text-secondary mb-6">
               This will permanently delete all your usage analytics data. This action cannot be undone.
             </p>
+            {/* While the history is cleared, both keep the keyboard at full strength, aria-disabled and never
+                disabled, with the busy cursor and no hover change (Loading State); Clear History shows the
+                spinner and its busy name, Cancel waits with it. Its busy name reaches 8px a side into its
+                padding: a wider one would widen it, and narrow Cancel, at 320 px */}
             <div className="flex gap-3">
               <button
                 ref={clearCancelRef}
-                onClick={() => { setShowClearConfirm(false); }}
-                className="flex-1 px-4 py-2 text-sm font-semibold text-secondary bg-card hover:bg-muted border border-strong rounded-xl transition-colors focus-secondary"
-                disabled={isClearing}
+                type="button"
+                onClick={closeClearConfirm}
+                aria-disabled={isClearing ? true : undefined}
+                className={`flex-1 px-4 py-2 text-sm font-semibold text-secondary bg-card border border-strong rounded-xl transition-colors focus-secondary ${isClearing ? 'cursor-wait' : 'hover:bg-muted'}`}
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={() => { void handleClearHistory(); }}
-                className="flex-1 px-4 py-2 text-sm font-semibold text-on-accent bg-danger hover:bg-danger-hover rounded-xl shadow-sm transition-colors focus-danger disabled:opacity-50"
-                disabled={isClearing}
+                aria-disabled={isClearing ? true : undefined}
+                className={`flex-1 px-4 py-2 text-sm font-semibold text-on-accent bg-danger rounded-xl shadow-sm transition-colors focus-danger ${isClearing ? 'cursor-wait' : 'hover:bg-danger-hover'}`}
               >
-                {isClearing ? 'Clearing...' : 'Clear History'}
+                {isClearing ? (
+                  <span className="-mx-2 flex items-center justify-center gap-2">
+                    <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+                    Clearing...
+                  </span>
+                ) : 'Clear History'}
               </button>
             </div>
           </div>

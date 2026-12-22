@@ -11,11 +11,11 @@
  * Captures light and dark screenshots (test-results/prompt-insertion/).
  */
 
-import type { BrowserContext, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, insertionSweep, tabToUndo, undoButton } from '../fixtures/insertion-flow';
+import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, insertionSweep, notePillTimes, pillTimes, tabToUndo, undoButton } from '../fixtures/insertion-flow';
 import { expectSelectorOpen, openPlatform, PLATFORM_FIELD, PLATFORM_FIXTURES, type PlatformFixture, promptRow, promptsButton } from '../fixtures/platform-pages';
 import { holdHover } from '../utils/hover';
 import { CLOCK_TOLERANCE_MS } from '../utils/pageClock';
@@ -46,49 +46,6 @@ const insertByTyping = async (page: Page, platform: PlatformFixture, promptId: s
   await promptRow(page, promptId).click();
   await expect(insertionPill(page)).toBeVisible();
 };
-
-/** When a confirmation of an Insertion was put in the selector's shadow root, and taken out of it */
-interface PillTimes {
-  shownAt: number;
-  hiddenAt?: number;
-}
-
-/**
- * Notes, on the page's own clock (tests/e2e/utils/pageClock.ts), when each confirmation pill (`role="status"`)
- * is put in the selector's open shadow root and when it is taken out: `window.__pillTimes`, in order.
- * The content script's timers run in the same page, on the same clock. Registered before the page opens,
- * it watches the shadow host from the moment the content script adds it.
- */
-const notePillTimes = (context: BrowserContext) =>
-  context.addInitScript(() => {
-    const times: PillTimes[] = [];
-    (window as unknown as { __pillTimes: PillTimes[] }).__pillTimes = times;
-    const watch = (root: ShadowRoot) => {
-      let shown: Element | null = null;
-      new MutationObserver(() => {
-        const now = performance.now();
-        const pill = root.querySelector('[role="status"]');
-        if (shown !== null && pill !== shown) {
-          times[times.length - 1].hiddenAt = now;
-          shown = null;
-        }
-        if (pill !== null && shown === null) {
-          times.push({ shownAt: now });
-          shown = pill;
-        }
-      }).observe(root, { childList: true, subtree: true });
-    };
-    new MutationObserver((records) => {
-      for (const node of records.flatMap((record) => [...record.addedNodes])) {
-        if (node instanceof HTMLElement && node.id === 'mpm-prompt-selector' && node.shadowRoot) {
-          watch(node.shadowRoot);
-        }
-      }
-    }).observe(document, { childList: true, subtree: true });
-  });
-
-const pillTimes = (page: Page): Promise<PillTimes[]> =>
-  page.evaluate(() => (window as unknown as { __pillTimes: PillTimes[] }).__pillTimes);
 
 test.describe('Insertion on each Platform', () => {
   for (const platform of PLATFORM_FIXTURES) {
@@ -152,6 +109,7 @@ test.describe('Insertion confirmation: time and motion', () => {
     // the system clock, My-Prompt-Manager-3n11)
     await expect(pill).toBeHidden({ timeout: 5000 });
     const [stay] = await pillTimes(page);
+    expect(stay, 'the pill noted').toBeDefined();
     expect(stay.hiddenAt, 'the pill taken out of the shadow root').toBeDefined();
     expect((stay.hiddenAt ?? 0) - stay.shownAt).toBeGreaterThanOrEqual(2800 - CLOCK_TOLERANCE_MS);
 

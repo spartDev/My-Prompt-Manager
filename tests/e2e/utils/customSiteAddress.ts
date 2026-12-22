@@ -15,26 +15,20 @@ import type { Locator, Page } from '@playwright/test';
 
 import { expect } from '../fixtures/extension';
 
-/**
- * How long `fillAddress` fills the field again. `toPass` has no time limit of its own (Playwright 1.65),
- * so a field that never holds the address, the form filling it after every fill, ran to the test's
- * timeout: 60 s, 2 min with CI's retry (My-Prompt-Manager-pyvt)
- */
-const FILL_ADDRESS_TIMEOUT_MS = 10_000;
-
 /** The window property `autofillTheAddressMidFill` sets once the page's active-tab read is answered and held */
 const ACTIVE_TAB_READ_HELD = '__activeTabReadHeld';
 
 /**
  * Types `address` in the Website URL field, then fills it again until the field holds `address` alone,
- * for FILL_ADDRESS_TIMEOUT_MS at most. Once the field holds text, the form no longer fills it, so a second
+ * for 10 s at most: the `expect.toPass.timeout` of playwright.config.ts, without which a field that never holds
+ * the address, the form filling it after every fill, ran to the test's timeout (My-Prompt-Manager-pyvt). Once the field holds text, the form no longer fills it, so a second
  * fill is the last one needed. Use it, not a plain `fill()`, for every address typed in that field.
  */
 export const fillAddress = async (field: Locator, address: string): Promise<void> => {
   await expect(async () => {
     await field.fill(address);
     await expect(field).toHaveValue(address, { timeout: 1000 });
-  }).toPass({ timeout: FILL_ADDRESS_TIMEOUT_MS });
+  }).toPass();
 };
 
 /** In the page: the hold and the autofill of `autofillTheAddressMidFill`; `readHeld`, ACTIVE_TAB_READ_HELD */

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -479,7 +479,7 @@ const ROOT_FILES = ['.gitattributes', '.gitignore', '.npmrc', '.nvmrc', 'AGENTS.
  * ../tailwind.config.js), but not the end of another name or path (e2e.tsconfig.json,
  * tests/e2e/README.md, LICENSE-MIT); the underscores that may follow it close an emphasis, which
  * foundIn checks. Not a folder of another name that ends in src or scripts, such as foo/src/ or the
- * .claude/skills/dev-workflow/scripts/ of a skill, cited whole from .claude/, nor the .claude/ of ~/,
+ * .github/scripts/ of the workflows, cited whole from .github/, nor the .claude/ of ~/,
  * $HOME/, ${HOME}/ or "$HOME"/, which is not the repository's. Every one is from the repository root,
  * in a skill too: its scripts/launch.sh, ./scripts/launch.sh or ./scripts/notes/ is the root's
  * scripts/, so a skill names a file or a folder of its own scripts/ folder, a .md included, by its
@@ -554,12 +554,12 @@ describe('Paths cited by the agent docs', () => {
       'tests/e2e/README.md',
       'docs/TESTING.md'
     ]);
-    expect(skillDocsOf('.claude/skills/parallel-claude', skill)).toEqual([
-      '.claude/skills/parallel-claude/agent-brief.md',
-      '.claude/skills/parallel-claude/notes/rules.md',
-      '.claude/skills/parallel-claude/gone.md',
-      '.claude/skills/parallel-claude/references/USAGE.md',
-      '.claude/skills/parallel-claude/README.md',
+    expect(skillDocsOf('.claude/skills/release', skill)).toEqual([
+      '.claude/skills/release/agent-brief.md',
+      '.claude/skills/release/notes/rules.md',
+      '.claude/skills/release/gone.md',
+      '.claude/skills/release/references/USAGE.md',
+      '.claude/skills/release/README.md',
       'docs/TESTING.md',
       'tests/e2e/README.md',
       '.claude/skills/x/brief.md'
@@ -569,7 +569,6 @@ describe('Paths cited by the agent docs', () => {
     expect(ROUTED_DOCS).toEqual(
       expect.arrayContaining([
         'CONTEXT.md',
-        '.claude/skills/parallel-claude/agent-brief.md',
         '.claude/agents/alan.md',
         '.github/PULL_REQUEST_TEMPLATE.md',
         'tests/e2e/README.md'
@@ -585,19 +584,19 @@ describe('Paths cited by the agent docs', () => {
     const skill = 'Read [the brief](notes/agent.brief.md), NOTES.MD, the files in ./references/ and [the notes](notes/), and run [the scripts](./scripts/).';
 
     expect(rootDocsOf('Read agent.brief.md and NOTES.MD.')).toEqual(['agent.brief.md', 'NOTES.MD']);
-    expect(skillDocsOf('.claude/skills/parallel-claude', skill)).toEqual([
-      '.claude/skills/parallel-claude/notes/agent.brief.md',
-      '.claude/skills/parallel-claude/NOTES.MD',
-      '.claude/skills/parallel-claude/references/',
-      '.claude/skills/parallel-claude/notes/'
+    expect(skillDocsOf('.github', skill)).toEqual([
+      '.github/notes/agent.brief.md',
+      '.github/NOTES.MD',
+      '.github/references/',
+      '.github/notes/'
     ]);
-    expect(skillDocsOf('.claude/skills', '[the skill](./parallel-claude/)')).toContain('.claude/skills/parallel-claude/agent-brief.md');
+    expect(skillDocsOf('.claude/skills', '[the skill](./release/)')).toContain('.claude/skills/release/SKILL.md');
   });
 
   it('reads a link to a folder that ends a sentence', () => {
-    expect(skillDocsOf('.claude/skills/parallel-claude', 'The templates are in ./references/. Then ./notes/, done.')).toEqual([
-      '.claude/skills/parallel-claude/references/',
-      '.claude/skills/parallel-claude/notes/'
+    expect(skillDocsOf('.claude/skills/release', 'The templates are in ./references/. Then ./notes/, done.')).toEqual([
+      '.claude/skills/release/references/',
+      '.claude/skills/release/notes/'
     ]);
   });
 
@@ -637,7 +636,7 @@ describe('Paths cited by the agent docs', () => {
 
   it("finds a skill's link without ./ that both its folder and the root have", () => {
     expect(ambiguousLinksOf('tests/e2e', 'See README.md, then ./README.md and utils/.')).toEqual(['README.md']);
-    expect(ambiguousLinksOf('.claude/skills/parallel-claude', 'Run [the scripts](scripts/), [these](./scripts/) and agent-brief.md.')).toEqual(['scripts/']);
+    expect(ambiguousLinksOf('.github', 'Run [the scripts](scripts/), [these](./scripts/) and PULL_REQUEST_TEMPLATE.md.')).toEqual(['scripts/']);
   });
 
   it('finds the paths a doc cites', () => {
@@ -655,40 +654,40 @@ describe('Paths cited by the agent docs', () => {
   });
 
   it("reads a scripts/ path from the root, a skill's too, and names each one the repository does not have", () => {
-    const skill = 'Run `scripts/pr-review.sh reply`, then scripts/launch-claims.sh and ./scripts/launch.sh; the claims are in .claude/skills/parallel-claude/scripts/launch-claims.sh, the tests in scripts/__tests__/, and scripts/gone.mjs is gone.';
+    const skill = 'Run `scripts/pr-review.sh reply`, then scripts/generate-coverage-comment.cjs and ./scripts/launch.sh; the comment is in .github/scripts/generate-coverage-comment.cjs, the tests in scripts/__tests__/, and scripts/gone.mjs is gone.';
 
     expect(citedPaths(skill)).toEqual([
       'scripts/pr-review.sh',
-      'scripts/launch-claims.sh',
+      'scripts/generate-coverage-comment.cjs',
       'scripts/launch.sh',
-      '.claude/skills/parallel-claude/scripts/launch-claims.sh',
+      '.github/scripts/generate-coverage-comment.cjs',
       'scripts/__tests__/',
       'scripts/gone.mjs'
     ]);
-    expect(missingPathsOf(skill)).toEqual(['scripts/launch-claims.sh', 'scripts/launch.sh', 'scripts/gone.mjs']);
+    expect(missingPathsOf(skill)).toEqual(['scripts/generate-coverage-comment.cjs', 'scripts/launch.sh', 'scripts/gone.mjs']);
   });
 
   it("reads a skill's ./scripts/ .md or folder from the root too, so a skill names those of its own scripts/ folder by their whole path", () => {
-    const folder = '.claude/skills/parallel-claude';
+    const folder = '.github';
     const relative = 'See [the usage](./scripts/USAGE.md) and the notes in ./scripts/notes/.';
-    const whole = `See [the usage](${folder}/scripts/USAGE.md), the notes in ${folder}/scripts/notes/ and ${folder}/scripts/launch.sh.`;
+    const whole = `See [the usage](${folder}/scripts/USAGE.md), the notes in ${folder}/scripts/notes/ and ${folder}/scripts/generate-coverage-comment.cjs.`;
 
     expect(skillDocsOf(folder, relative)).toEqual([`${folder}/scripts/USAGE.md`, `${folder}/scripts/notes/`]);
     expect(missingPathsOf(relative)).toEqual(['scripts/USAGE.md', 'scripts/notes/']);
     expect(skillDocsOf(folder, whole)).toEqual([`${folder}/scripts/USAGE.md`]);
-    expect(citedPaths(whole)).toEqual([`${folder}/scripts/USAGE.md`, `${folder}/scripts/notes/`, `${folder}/scripts/launch.sh`]);
+    expect(citedPaths(whole)).toEqual([`${folder}/scripts/USAGE.md`, `${folder}/scripts/notes/`, `${folder}/scripts/generate-coverage-comment.cjs`]);
     expect(missingPathsOf(whole)).toEqual([`${folder}/scripts/USAGE.md`, `${folder}/scripts/notes/`]);
   });
 
   it('reads a path under any folder of the root, and names each one the repository does not have', () => {
-    const doc = 'Images in `store-assets/<version>/`: [the steps](../store-assets/README.md). The zip holds public/icons/icon-16.png; the font is in public/fonts/; see `.serena/memories/code_style_conventions.md`, the plugin in biome-plugins/ and docs/PR_COVERAGE_REPORTING.md; public/gone.png, .serena/gone.md and docs/images/gone.png are gone.';
+    const doc = 'Images in `store-assets/<version>/`: [the steps](../store-assets/README.md). The zip holds public/icons/icon-16.png; the font is in public/fonts/; see `.beads/PRIME.md`, the plugin in biome-plugins/ and docs/PR_COVERAGE_REPORTING.md; public/gone.png, .serena/gone.md and docs/images/gone.png are gone.';
 
     expect(citedPaths(doc)).toEqual([
       'store-assets/<version>/',
       'store-assets/README.md',
       'public/icons/icon-16.png',
       'public/fonts/',
-      '.serena/memories/code_style_conventions.md',
+      '.beads/PRIME.md',
       'biome-plugins/',
       'docs/PR_COVERAGE_REPORTING.md',
       'public/gone.png',
@@ -722,8 +721,7 @@ describe('Paths cited by the agent docs', () => {
   });
 
   it('lists every file the repository has at its root', () => {
-    // A worktree's node_modules, a link to the main checkout's folder, is no file
-    const rootFiles = REPOSITORY_FILES.filter((file) => !file.includes('/') && statSync(path.join(ROOT, file)).isFile());
+    const rootFiles = REPOSITORY_FILES.filter((file) => !file.includes('/'));
 
     expect(rootFiles.filter((file) => !ROOT_FILES.includes(file))).toEqual([]);
   });
@@ -848,7 +846,7 @@ describe('Paths cited by the agent docs', () => {
       execFileSync('git', args, { cwd: checkout, stdio: 'ignore' });
     };
     try {
-      git('init', '-q');
+      git('init', '-q', '--template=');
       for (const file of ['tracked.md', 'deleted.md', 'new.md', 'ignored.md']) {
         writeFileSync(path.join(checkout, file), '');
       }
@@ -859,6 +857,25 @@ describe('Paths cited by the agent docs', () => {
       expect(repositoryFilesOf(checkout)).toEqual(['.gitignore', 'new.md', 'tracked.md']);
     } finally {
       rmSync(checkout, { recursive: true, force: true });
+    }
+  });
+
+  it("lists no node_modules in a worktree that links the main checkout's, by the repository's .gitignore alone", () => {
+    const parent = mkdtempSync(path.join(tmpdir(), 'docPaths-'));
+    const worktree = path.join(parent, 'worktree');
+    const modules = path.join(parent, 'main', 'node_modules');
+    try {
+      mkdirSync(worktree);
+      mkdirSync(modules, { recursive: true });
+      // No template, whose info/exclude could name node_modules, and no global ignore file: the repository's .gitignore alone
+      execFileSync('git', ['init', '-q', '--template='], { cwd: worktree, stdio: 'ignore' });
+      execFileSync('git', ['config', 'core.excludesFile', devNull], { cwd: worktree, stdio: 'ignore' });
+      writeFileSync(path.join(worktree, '.gitignore'), read('.gitignore'));
+      symlinkSync(modules, path.join(worktree, 'node_modules'));
+
+      expect(repositoryFilesOf(worktree)).toEqual(['.gitignore']);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 

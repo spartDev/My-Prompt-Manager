@@ -1,3 +1,5 @@
+import { NO_CATEGORY_COLOR } from './categoryChip';
+
 /**
  * The mark of the item chosen among several in forced colors (Forced Colors in docs/DESIGN_GUIDELINES.md),
  * which force its fill and border to the user's palette as the others': a 3px bar in Highlight under its
@@ -24,6 +26,22 @@ export const CATEGORY_COLOR_FORCED_COLORS =
   'forced-color-adjust-none forced-colors:border forced-colors:border-[CanvasText] forced-colors:shadow-none';
 
 /**
+ * The grey of a Category with no color in forced colors (My-Prompt-Manager-pvb5): a token, not user data,
+ * so it is forced as every token is, its fill to Canvas, and only its 1px edge in CanvasText inside its box
+ * is drawn, an empty ring, as the Prompt selector draws such a dot (My-Prompt-Manager-qofy). Forced colors
+ * take its shadow off, and force what it holds (the Category sheet preview's initial) to CanvasText
+ */
+export const NO_CATEGORY_COLOR_FORCED_COLORS = 'forced-colors:border forced-colors:border-[CanvasText]';
+
+/**
+ * The forced-colors classes of a swatch or dot filled with `color`, the color a Category is drawn in
+ * (categoryColorOf): a Category's own color is kept (CATEGORY_COLOR_FORCED_COLORS), the grey of one with
+ * none is forced (NO_CATEGORY_COLOR_FORCED_COLORS)
+ */
+export const categoryColorForcedColors = (color: string): string =>
+  color === NO_CATEGORY_COLOR ? NO_CATEGORY_COLOR_FORCED_COLORS : CATEGORY_COLOR_FORCED_COLORS;
+
+/**
  * A bar of Analytics in forced colors (My-Prompt-Manager-66e9): Prompts used's weekday bars, the bar of a
  * ranked row (Most used, the Platforms, the Categories) and the pills of Daily use and Time of day. Drawn
  * by its fill alone, a token's, which forced colors force to Canvas as any color but a system color, it
@@ -48,12 +66,15 @@ export const CHART_TRACK_FORCED_COLORS =
 /**
  * The edge of a shape of Analytics drawn by its fill alone, in forced colors (My-Prompt-Manager-ubgi): the
  * hero, Prompts used, and the empty Analytics' hero (bg-inverse), the chart tooltip (bg-inverse), a ranked
- * row's rank round past the first (bg-subtle), the loading placeholder (bg-muted), and 'Chart unavailable',
- * shown in place of a chart that failed to draw (bg-subtle, My-Prompt-Manager-gksu). Forced colors force
- * its fill to Canvas and drop its shadow, so it drew no shape: the heroes had no edge where every other
- * card keeps its border, the tooltip lay as bare text over the chart, the placeholder drew nothing while
- * Analytics loads, and 'Chart unavailable' lay as a bare line in its card. It draws a 1px edge in
- * CanvasText inside its box, where a card's border is, which takes no room, so nothing moves
+ * row's rank round past the first (bg-subtle), the loading placeholder (bg-muted), 'Chart unavailable',
+ * shown in place of a chart that failed to draw (bg-subtle, My-Prompt-Manager-gksu), and the Clear history
+ * dialog's panel (bg-card, My-Prompt-Manager-bvm1). Forced colors force its fill to Canvas and drop its
+ * shadow, so it drew no shape: the heroes had no edge where every other card keeps its border, the
+ * tooltip lay as bare text over the chart, the placeholder drew nothing while Analytics loads, 'Chart
+ * unavailable' lay as a bare line in its card, and the dialog showed only against the backdrop. It draws a
+ * 1px edge in CanvasText inside its box, where a card's border is, which takes no room, so nothing moves.
+ * A shape that takes the focus and clears its outline on it (focus:outline-none), as the dialog's panel
+ * does, adds forced-colors:focus:outline-solid, which undoes that clear there
  */
 export const FILL_EDGE_FORCED_COLORS =
   'forced-colors:outline-solid forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[CanvasText]';
@@ -83,3 +104,13 @@ export const CHART_BAND_FORCED_COLORS = CHART_TRACK_FORCED_COLORS;
  */
 export const GHOST_BAR_FORCED_COLORS =
   'forced-colors:border-[1.5px] forced-colors:border-dashed forced-colors:border-[CanvasText]';
+
+/**
+ * The Notification's pill in forced colors (My-Prompt-Manager-3l5a). It is drawn by its fill, bg-inverse, and
+ * its shadow, shadow-toast, alone: forced colors force the fill to Canvas and drop the shadow, so it drew no
+ * shape, and its text lay over the text under it, the Section header's where it floats. It draws the edge of
+ * a shape drawn by its fill alone (FILL_EDGE_FORCED_COLORS): 1px in CanvasText inside its box, which takes no
+ * room, so nothing moves; its action's own edge (src/popup.css) is 6px or more inside it. The pill never
+ * takes the keyboard, so no focus utility of its own clears the edge's outline
+ */
+export const NOTIFICATION_FORCED_COLORS = FILL_EDGE_FORCED_COLORS;
