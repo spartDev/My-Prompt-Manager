@@ -4,20 +4,21 @@
  * Prompt goes where the user left the caret, or over the text the user selected, the rest of the
  * draft stays, and a locked field is left as it was, the Insertion failed (CONTEXT.md, Insertion).
  *
- * Claude and Gemini give their editor the focus themselves, before the shared helpers: they are
- * not in this table. In Chromium the Prompt selector has given a contenteditable the focus before
- * any strategy runs (selectInsertionPoint): tests/e2e/content/caret-insertion.spec.ts proves the
- * whole way, those two included.
+ * In Chromium the Prompt selector has given a contenteditable the focus before any strategy runs
+ * (selectInsertionPoint): tests/e2e/content/caret-insertion.spec.ts proves the whole way. Here each
+ * strategy is called on its own, on a field that has no focus yet.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { editorCommand } from '../../../test/helpers/editor-command';
 import { actAsLexicalEditor } from '../../../test/helpers/lexical-editor';
-import { readInputText, textBeforeCaret } from '../../selector/inputText';
+import { readInputText, textAround, textBeforeCaret } from '../../selector/inputText';
 import type { PlatformStrategy } from '../base-strategy';
 import { ChatGPTStrategy } from '../chatgpt-strategy';
+import { ClaudeStrategy } from '../claude-strategy';
 import { DefaultStrategy } from '../default-strategy';
+import { GeminiStrategy } from '../gemini-strategy';
 import { MistralStrategy } from '../mistral-strategy';
 import { PerplexityStrategy } from '../perplexity-strategy';
 
@@ -68,6 +69,33 @@ const editable = (execCommand: ((field: HTMLElement) => Document['execCommand'])
   return field;
 };
 
+/** A contenteditable field with the class its Platform's editor has */
+const editorOf = (className: string) => (): HTMLElement => Object.assign(editable(editorCommand)(), { className });
+
+/**
+ * Gemini's editor with its Quill instance on it. As Quill does, `getSelection(true)` gives the
+ * editor the focus, then reads the page's selection; its text ends with a line break of its own.
+ */
+const quillEditor = (): HTMLElement => {
+  const field = editorOf('ql-editor')();
+  const quill = {
+    getSelection: (focus = false) => {
+      if (focus) {
+        field.focus();
+      }
+      const selection = document.getSelection();
+      const around = selection?.rangeCount ? textAround(field, selection.getRangeAt(0)) : null;
+      return around ? { index: around.before.length, length: DRAFT.length - around.before.length - around.after.length } : null;
+    },
+    getText: () => `${draftNode(field).data}\n`,
+    getLength: () => draftNode(field).length + 1,
+    deleteText: (index: number, length: number) => { draftNode(field).deleteData(index, length); },
+    insertText: (index: number, text: string) => { draftNode(field).insertData(index, text); },
+    setSelection: (index: number, length = 0) => { select(field, index, index + length); }
+  };
+  return Object.assign(field, { __quill: quill });
+};
+
 const FIELDS: { name: string; strategy: () => PlatformStrategy; make: () => HTMLElement }[] = [
   { name: 'DefaultStrategy, a <textarea>', strategy: () => new DefaultStrategy('example.com'), make: control('textarea') },
   { name: 'DefaultStrategy, an <input>', strategy: () => new DefaultStrategy('example.com'), make: control('input') },
@@ -77,6 +105,9 @@ const FIELDS: { name: string; strategy: () => PlatformStrategy; make: () => HTML
   { name: 'LexicalStrategy, an <input>', strategy: () => new PerplexityStrategy('www.perplexity.ai'), make: control('input') },
   { name: 'LexicalStrategy, its editor', strategy: () => new PerplexityStrategy('www.perplexity.ai'), make: editable(actAsLexicalEditor) },
   { name: 'LexicalStrategy, a contenteditable that takes no paste', strategy: () => new PerplexityStrategy('www.perplexity.ai'), make: editable(editorCommand) },
+  { name: 'ClaudeStrategy, its editor', strategy: () => new ClaudeStrategy('claude.ai'), make: editorOf('ProseMirror') },
+  { name: 'GeminiStrategy, its editor', strategy: () => new GeminiStrategy('gemini.google.com'), make: editorOf('ql-editor') },
+  { name: 'GeminiStrategy, its Quill instance', strategy: () => new GeminiStrategy('gemini.google.com'), make: quillEditor },
   { name: 'ChatGPTStrategy, its editor', strategy: () => new ChatGPTStrategy('chatgpt.com'), make: editable(editorCommand) },
   { name: 'MistralStrategy, its editor', strategy: () => new MistralStrategy('chat.mistral.ai'), make: editable(editorCommand) }
 ];

@@ -232,6 +232,11 @@ export class GeminiStrategy extends PlatformStrategy {
       const quill = quillElement.__quill || quillElement.quill;
 
       if (quill && typeof quill.insertText === 'function' && typeof quill.getSelection === 'function') {
+        // Before getSelection(true), which gives the editor the focus too: the page's own focus
+        // handler can move the caret or lock the field
+        if (!PlatformStrategy.focusForInsertion(element)) {
+          return { success: false, error: 'The input field holds no editable text' };
+        }
         // Where the caret is, in place of what is selected. An editor with no caret takes the
         // text at its end, before the line break Quill ends its own text with
         const selection = quill.getSelection(true);
@@ -281,7 +286,10 @@ export class GeminiStrategy extends PlatformStrategy {
   private async _tryExecCommand(element: HTMLElement, content: string): Promise<InsertionResult> {
     if (element.contentEditable === 'true') {
       try {
-        element.focus();
+        // Not focus() alone: the page's own focus handler can move the caret or lock the field
+        if (!PlatformStrategy.focusForInsertion(element)) {
+          return { success: false, error: 'The input field holds no editable text' };
+        }
         element.click();
 
         // Wait for focus to settle

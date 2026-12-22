@@ -107,8 +107,8 @@ test.describe('An Insertion puts the Prompt where the caret is', () => {
   }
 
   // Pull request #841: the page's focus handler moved the selection before the strategy read it, and
-  // the Prompt replaced the draft. One field of each way in: Claude and Gemini focus theirs
-  // themselves, the editing command, and Lexical's paste
+  // the Prompt replaced the draft. One field of each way in: Claude and Gemini, which wait between
+  // the focus and the text, the editing command, and Lexical's paste
   for (const fixture of ['claude', 'gemini', 'chatgpt-editor', 'perplexity-editor'] as const) {
     test(`${fixture}: a page that selects everything on focus keeps the text around the caret`, async ({ context, storage }) => {
       await seedLibrary(storage, { prompts: [createPromptSeed({ category: DEFAULT_CATEGORY, ...ROLE })] });
@@ -130,6 +130,17 @@ test.describe('An Insertion puts the Prompt where the caret is', () => {
       await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
       await expect.poll(() => fieldText(field)).toBe(`Review ${ROLE.content}this diff`);
       expect(await textBeforeCaret(page, selector)).toBe(`Review ${ROLE.content}`);
+
+      // Again from the // typed in the field, over the draft Undo put back
+      await undoButton(page).click();
+      await expect.poll(() => fieldText(field)).toBe('Review this diff');
+      for (let index = 0; index < 'this diff'.length; index++) {
+        await page.keyboard.press('ArrowLeft');
+      }
+      await page.keyboard.type('//');
+      await expectSelectorOpen(page);
+      await promptRow(page, ROLE.id).click();
+      await expect.poll(() => fieldText(field)).toBe(`Review ${ROLE.content}this diff`);
     });
   }
 });
