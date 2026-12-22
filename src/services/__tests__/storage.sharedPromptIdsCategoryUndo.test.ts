@@ -257,8 +257,9 @@ describe('StorageManager: Undo of a Category deletion, two of its Prompts stored
       const deleted = await storageManager.deleteCategory('work');
       expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'c', 'd', 'e']);
       expect(deleted.movedPrompts.map(({ id }) => id)).toEqual([SHARED, 'c', 'd', 'e']);
-      // Apart, which it did not move, bears the id of one it moved
-      expect(deleted.sharedWithUnmoved).toEqual([{ id: SHARED, moved: [false, true] }]);
+      // Apart, which it did not move, bears the id of one it moved: the record holds the two, in the stored order
+      expect(deleted.sharedBearers).toEqual([apart, twin].map(({ title, content, createdAt, updatedAt }) => (
+        { id: SHARED, title, content, createdAt, updatedAt, movedAt: title === 'Apart' ? undefined : deleted.movedPrompts[0].movedAt })));
       await storageManager.getPrompts();
       return { storageManager, deleted };
     };
@@ -304,9 +305,9 @@ describe('StorageManager: Undo of a Category deletion, two of its Prompts stored
 
   // Twins moved by one deletion share its time (movedAt), and one edited since from another window, by the shared
   // id, which its writer finds first: matched by the stamp first, the stamped twin took the edited one's move, and
-  // with it the other's last edit (review round 2 of My-Prompt-Manager-ejjq, probes R2-1 to R2-7). The moves now
-  // go to the twins in the stored order. Storage refuses any write of the Prompts that brings an id it does not
-  // hold, as when the new ids do not fit, and takes every other
+  // with it the other's last edit (review round 2 of My-Prompt-Manager-ejjq, probes R2-1 to R2-7). Each now
+  // goes back by what the deletion recorded of it (matchMoves). Storage refuses any write of the Prompts that brings
+  // an id it does not hold, as when the new ids do not fit, and takes every other
   describe('twins edited since the deletion, from another window', () => {
     const work: Category = { id: 'work', name: 'Work', color: PINK };
 
@@ -448,7 +449,7 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
   // put back one last edited before the move, which, under an id two Prompts share, may be one the deletion did
   // not move, so a Prompt no other bore the id of stayed in the default Category (Copilot 4953890748 on PR #871).
   // It now puts back one last edited after the last edit the deletion found on it, and, under an id a Prompt it
-  // did not move bore too, only one in the place of a Prompt it moved (Codex 4954731404 on PR #879)
+  // did not move bore too, only one its record tells it moved (Codex 4954731404 on PR #879, PR #920)
   describe('an edit since the deletion on a clock set back, the last edit earlier than the move', () => {
     /** The clock of another window, a minute behind the one that deleted */
     const SET_BACK = NOW - 60_000;
@@ -459,7 +460,7 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       await chrome.storage.local.set({ categories: [uncategorized, work], prompts: [draft, notes] });
       const storageManager = StorageManager.getInstance();
       const deleted = await storageManager.deleteCategory('work');
-      expect(deleted.sharedWithUnmoved).toEqual([]);
+      expect(deleted.sharedBearers).toEqual([]);
       vi.setSystemTime(SET_BACK);
       await otherWindow().updatePrompt('draft', { content: 'Draft, edited' });
 
@@ -477,7 +478,8 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       await storageManager.getPrompts();
       const deleted = await storageManager.deleteCategory('work');
       expect(deleted.movedPrompts.map(({ id }) => id)).toEqual([SHARED, SHARED]);
-      expect(deleted.sharedWithUnmoved).toEqual([]);
+      expect(deleted.sharedBearers.map(({ title, movedAt }) => ({ title, movedAt }))).toEqual([
+        { title: 'Weekly report', movedAt: NOW }, { title: 'Standup notes', movedAt: NOW }]);
       await storageManager.getPrompts();
       vi.setSystemTime(SET_BACK);
       await otherWindow().updatePrompt(SHARED, { content: 'Weekly, edited' });
@@ -648,7 +650,8 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       refuseNewIds();
       const storageManager = StorageManager.getInstance();
       const deleted = await storageManager.deleteCategory('work');
-      expect(deleted.sharedWithUnmoved).toEqual([{ id: SHARED, moved: [true, false] }]);
+      expect(deleted.sharedBearers.map(({ title, movedAt }) => ({ title, movedAt }))).toEqual([
+        { title: 'Moved twin', movedAt: deleted.movedPrompts[0].movedAt }, { title: 'Apart', movedAt: undefined }]);
       await otherWindow().deletePrompt(SHARED, { bearers: 2, rank: 0, createdAt: moved.createdAt });
       expect(await storedPrompts()).toEqual([apart]);
 
@@ -942,7 +945,7 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
   it('matches the moves of a Category of 10,000 Prompts in one pass over the Library, not one for each id', async () => {
     vi.useRealTimers();
     const moves = Array.from({ length: 10_000 }, (_, at) => ({ id: `p-${String(at)}`, updatedAt: 1_700_000_000_000 + at, movedAt: NOW }));
-    const prompts = moves.map(({ id }) => ({ id, updatedAt: NOW, inDefault: true }));
+    const prompts = moves.map(({ id, updatedAt }) => ({ id, title: id, content: id, createdAt: updatedAt, updatedAt: NOW, inDefault: true }));
     const none: Parameters<typeof matchMoves>[2] = [];
     const matched = matchMoves(moves, prompts, none);
     expect([...matched].every(([at, move]) => move === moves[at])).toBe(true);

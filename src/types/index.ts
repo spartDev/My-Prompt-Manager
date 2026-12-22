@@ -80,14 +80,17 @@ export declare class DeletedCategory {
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
   readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
   /**
-   * The ids of the Prompts it moved that a Prompt it did not move bore too, as the deletion wrote them: two
-   * Prompts can share an id (My-Prompt-Manager-3dh7), and the deletion writes the one they share when storage
-   * refuses their new ids. Each comes with, for every Prompt that bore it, in the stored order, whether the
-   * deletion moved it: the Undo gives a move under such an id only to the Prompt in the place of one it moved,
-   * never to one it left where it was, whatever its last edit (matchMoves, restoreCategory,
-   * My-Prompt-Manager-37g7). Only in memory, from the deletion to its Undo: never stored nor exported
+   * Every Prompt that bore the id of one it moved, when two or more bore it, as the deletion wrote them, in the
+   * stored order: two Prompts can share an id (My-Prompt-Manager-3dh7), and the deletion writes the one they share
+   * when storage refuses their new ids. Each comes with its text, its time of creation, which no edit changes, its
+   * last edit before the deletion, and, if the deletion moved it, the time of the move: from these, the Undo tells
+   * which of the Prompts under the id then are ones it moved, and leaves where it is one they cannot tell
+   * (matchMoves, restoreCategory, My-Prompt-Manager-37g7, My-Prompt-Manager-idcm). Only in memory, from the deletion
+   * to its Undo: never stored nor exported
    */
-  readonly sharedWithUnmoved: ReadonlyArray<{ readonly id: string; readonly moved: ReadonlyArray<boolean> }>;
+  readonly sharedBearers: ReadonlyArray<
+    Readonly<Pick<Prompt, 'id' | 'title' | 'content' | 'createdAt' | 'updatedAt'> & { movedAt: number | undefined }>
+  >;
   /**
    * The Prompts the deletion gave an id of their own, each with the id it shared with a Prompt before it: the
    * new ids the read could not write, storage being too full, which the deletion wrote with its own change,
