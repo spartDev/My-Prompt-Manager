@@ -20,6 +20,10 @@
  *   last deleted from the keyboard, Enter on Undo, the restore refused, the storage being full: the room grows for the
  *   refusal, the keyboard on the list's card, taller than the scroller, and the list stays where it is. Red in
  *   round 3, where it scrolled up to the top of the card, as main never did.
+ * - CodeRabbit and Copilot on #864, side panel 320 x 600, light and dark: the clipboard refuses Share, then Copy, on
+ *   the lowest whole card, its title long: "Couldn't share Prompt" opens the room, and "Couldn't copy Prompt", taller,
+ *   grows it in the same frame, or while the list still scrolls for the first: the Copy's ring ends whole inside
+ *   the list. Red on a7690c71, where the second scroll replaced the first and the Copy stayed cut.
  * - AC5, side panel, light and dark: the keyboard on the Undo of "Category deleted", the side panel resized
  *   from 340 to 400px, from 400 to 340px, and from 400 to 320px: the Notification moves to its place for the new width, and
  *   Undo, in it, has the keyboard (:focus-visible), never the document in between; its time stays held:
@@ -36,7 +40,8 @@
  *
  * Screenshots in NOTIFICATION_ROOM_KEYBOARD_SCREENSHOTS (test-results/notification-room-keyboard when
  * unset): copy-<width>-<theme>.png, the Copy with the keyboard once the list has scrolled, the pill in its
- * room; category-row-320-<theme>.png; undo-refused-320-<theme>.png, the list still at its end under the refusal; undo-<from>-to-<to>-<theme>.png, Undo with the keyboard after the
+ * room; category-row-320-<theme>.png; undo-refused-320-<theme>.png, the list still at its end under the refusal;
+ * copy-refused-320-<theme>.png, the Copy with the keyboard once the room has grown twice; undo-<from>-to-<to>-<theme>.png, Undo with the keyboard after the
  * resize; save-from-content-320x400-<theme>.png, Edit Alpha with the keyboard, "Prompt saved" in the room.
  */
 import fs from 'node:fs/promises';
@@ -389,6 +394,84 @@ test.describe('The control with the keyboard as the Notification room opens (sid
       expect(await scroller(page).evaluate((view) => view.scrollTop), 'the list, where the user left it').toBe(start);
       await shoot(page, `undo-refused-320-${theme}.png`, pill);
     });
+  }
+});
+
+/** The clipboard's two writes, Share's then Copy's, held by the page until it refuses them */
+interface HeldClipboard { writes: number; refuse?: (which: 'same frame' | 'mid-scroll') => void }
+type ClipboardWindow = Window & { __heldClipboard?: HeldClipboard };
+
+/**
+ * From the page's first script: the clipboard holds what is written to it. Refused, Share's first, then Copy's as
+ * "Couldn't share Prompt" enters the page, before any frame, or at the first scroll of the list for it. The page
+ * times it, not the test: what is left of the first scroll lasts about 130 ms
+ */
+const holdTheClipboard = (): void => {
+  const refusals: (() => void)[] = [];
+  const state: HeldClipboard = { writes: 0 };
+  (window as ClipboardWindow).__heldClipboard = state;
+  navigator.clipboard.writeText = () => new Promise<void>((_, reject) => {
+    refusals.push(() => { reject(new Error('refused by the test')); });
+    state.writes = refusals.length;
+  });
+  state.refuse = (which) => {
+    const entered = new MutationObserver(() => {
+      if (document.querySelector('[data-testid="section-notification"] [data-testid="toast"]') === null) { return; }
+      entered.disconnect();
+      if (which === 'same frame') {
+        refusals[1]?.();
+      } else {
+        document.querySelector('[data-testid="section"] [data-scroll-container]')?.addEventListener('scroll', () => { refusals[1]?.(); }, { once: true });
+      }
+    });
+    entered.observe(document, { childList: true, subtree: true });
+    refusals[0]?.();
+  };
+};
+
+test.describe('The room grows for a second Notification before the list has done scrolling for the first', () => {
+  const LONG_TITLE = 'Rewrite the quarterly report for the leadership team, with a summary, three risks and the next steps';
+
+  for (const which of ['same frame', 'mid-scroll'] as const) {
+    for (const theme of THEMES) {
+      test(`the clipboard refuses Share, then Copy (${which}): the Copy's ring ends whole inside the list (sidepanel 320 x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Share failed', 'the test refuses the clipboard\'s write of the Share code');
+        extensionErrors.allow('Failed to copy', 'the test refuses the clipboard\'s write of the Prompt');
+        const prompts = eightPrompts().map((seed) => (seed.title === TITLES[3] ? { ...seed, title: LONG_TITLE } : seed));
+        await seedLibrary(storage, { prompts, settings: { theme } });
+        await page.addInitScript(holdTheClipboard);
+        await openSidePanel(page, extensionId, 320, theme);
+        await expect(page.getByTestId('prompt-card')).toHaveCount(TITLES.length);
+        await animationsDone(page);
+
+        // Share, then Copy beside it, from the keyboard, both writes held
+        const copy = page.getByRole('button', { name: `Copy content of ${LONG_TITLE} to clipboard`, exact: true });
+        await keyboardTo(page, copy);
+        await lowestWholeCopy(page, copy);
+        await page.keyboard.press('Tab');
+        await expect(page.getByRole('button', { name: `Share ${LONG_TITLE}`, exact: true })).toBeFocused();
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Shift+Tab');
+        await expect(copy).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect.poll(() => page.evaluate(() => (window as ClipboardWindow).__heldClipboard?.writes)).toBe(2);
+        expect(await isFocusVisible(copy), 'the Copy, :focus-visible').toBe(true);
+        const start = await watchTheScroll(page);
+
+        await page.evaluate((when) => { (window as ClipboardWindow).__heldClipboard?.refuse?.(when); }, which);
+
+        const pill = page.getByTestId('section-notification').getByTestId('toast');
+        await expect(pill.getByText("Couldn't copy Prompt", { exact: true })).toBeVisible();
+        await scrollSettled(page);
+        await expect(copy).toBeFocused();
+        const where = await ringInTheScroller(copy);
+        test.info().annotations.push({ type: 'scroll', description: JSON.stringify({ start, seen: await scrollSeen(page), where }) });
+        expectRingInView(where, 'the Copy once the room has grown twice');
+        if (which === 'mid-scroll') {
+          await shoot(page, `copy-refused-320-${theme}.png`, pill);
+        }
+      });
+    }
   }
 });
 

@@ -51,12 +51,15 @@ const laidOutHeight = (slot: HTMLElement): number => Number.parseFloat(getComput
  * after the slot (not around it: an ancestor precedes it) under the slot's nearest ancestor that holds one.
  * Not any scroller after it in the document: the Prompt editor's, rendered after the Section, still holds
  * the keyboard as Cmd/Ctrl+S from its Content closes it and the Section's room opens, App giving the
- * keyboard back in a layout effect that runs after the slot's
+ * keyboard back in a layout effect that runs after the slot's. Nor one in an `inert` part of the screen, as
+ * that editor's is from the commit that closes it: with none in the slot's own screen (Settings, while it
+ * loads), there is nothing to move
  */
 const scrollerBelow = (slot: HTMLElement): Element | undefined => {
   for (let box = slot.parentElement; box !== null; box = box.parentElement) {
     const below = Array.from(box.querySelectorAll('[data-scroll-container]'))
-      .find((scroller) => (slot.compareDocumentPosition(scroller) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+      .find((scroller) => (slot.compareDocumentPosition(scroller) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        && scroller.closest('[inert]') === null);
     if (below) {
       return below;
     }

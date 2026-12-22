@@ -98,9 +98,9 @@ const Section = ({ notification, keyboardInView = true }: { notification: string
  * App as Cmd/Ctrl+S closes the Prompt editor from its Content: the Section, its room under its header and
  * its scroller, then the editor's sheet, rendered after the Section, with a scroller of its own that still
  * holds the keyboard as the Section's room opens (App gives the keyboard back in a layout effect of its own,
- * after the slot's)
+ * after the slot's). `scrolls` false, a Section whose content has no scroller, as Settings while it loads
  */
-const SectionUnderEditor = ({ notification }: { notification: string | null }) => (
+const SectionUnderEditor = ({ notification, scrolls = true, editorLeaving = false }: { notification: string | null; scrolls?: boolean; editorLeaving?: boolean }) => (
   <>
     <div>
       <header>
@@ -108,11 +108,13 @@ const SectionUnderEditor = ({ notification }: { notification: string | null }) =
           {notification === null ? null : <div role="status">{notification}</div>}
         </NotificationSlot>
       </header>
-      <main data-testid="scroller" data-scroll-container>
-        <button type="button">Copy</button>
-      </main>
+      {scrolls ? (
+        <main data-testid="scroller" data-scroll-container>
+          <button type="button">Copy</button>
+        </main>
+      ) : <p>Loading settings...</p>}
     </div>
-    <div data-testid="editor-sheet">
+    <div data-testid="editor-sheet" inert={editorLeaving}>
       <div data-testid="editor-scroller" data-scroll-container>
         <textarea aria-label="Content" />
       </div>
@@ -325,6 +327,17 @@ describe('NotificationSlot: the keyboard in view as the room opens', () => {
 
     rerender(<SectionUnderEditor notification="Prompt saved" />);
 
+    expect(scrolls).toEqual([]);
+  });
+
+  // CodeRabbit on PR #864: a Section with no scroller yet, as Settings while it loads
+  it('with no scroller in the slot\'s own screen, the leaving editor\'s, inert, is not taken for it', () => {
+    const { rerender } = render(<SectionUnderEditor notification={null} scrolls={false} />);
+    act(() => { screen.getByRole('textbox', { name: 'Content' }).focus(); });
+
+    rerender(<SectionUnderEditor notification="Prompt saved" scrolls={false} editorLeaving />);
+
+    expect(document.activeElement).toBe(document.querySelector('textarea'));
     expect(scrolls).toEqual([]);
   });
 

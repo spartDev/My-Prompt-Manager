@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { type FC, useEffect, useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -50,6 +50,8 @@ const rect = (top: number, height: number): DOMRect =>
 let view = 250;
 /** How far the list is scrolled: the items lie this much higher */
 let scrollTop = 0;
+/** How far the list can scroll, or null for its six items under the view */
+let furthest: number | null = null;
 let itemHeight = ITEM - 10;
 let itemMargin = 0;
 /** The height of each Pin: PIN_HEIGHT, or more than the scroller shows */
@@ -61,6 +63,7 @@ const scrolled: { target: string; options: ScrollIntoViewOptions | ScrollToOptio
 beforeEach(() => {
   view = 250;
   scrollTop = 0;
+  furthest = null;
   itemHeight = ITEM - 10;
   itemMargin = 0;
   pinHeight = PIN_HEIGHT;
@@ -78,6 +81,12 @@ beforeEach(() => {
   });
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
     return this.getAttribute('data-testid') === 'scroller' ? view : 0;
+  });
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+    return this.getAttribute('data-testid') === 'scroller' ? (furthest === null ? SIX.length * ITEM : furthest + view) : 0;
+  });
+  vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(function (this: Element) {
+    return this.getAttribute('data-testid') === 'scroller' ? scrollTop : 0;
   });
   // happy-dom has no scroll margin: each item gets `itemMargin` above and below, the two the hook reads
   const getComputedStyle = window.getComputedStyle.bind(window);
@@ -371,6 +380,131 @@ describe('bringKeyboardRingIntoView (My-Prompt-Manager-og9g)', () => {
     expect(bringKeyboardRingIntoView(scroller(), -35)).toBe(false);
 
     expect(scrolled).toEqual([]);
+  });
+
+  // CodeRabbit and Copilot on PR #864: a second Notification, taller, before the smooth scroll of the first has
+  // ended. A smooth scroll replaces the one under way from where it stands, so what was left of it was lost, and
+  // the Copy stayed cut by as much (34px, the clipboard refusing Share, then Copy)
+  describe('a second push while the smooth scroll of the first is under way', () => {
+    /** The list seen at `top` while it scrolls */
+    const scrollsTo = (top: number, type: 'scroll' | 'scrollend' = 'scroll'): void => {
+      scrollTop = top;
+      scroller().dispatchEvent(new Event(type));
+    };
+    /** The room takes `by` px more: the scroller, its bottom fixed, shows that much less */
+    const push = (by: number): boolean => {
+      view -= by;
+      return bringKeyboardRingIntoView(scroller(), by);
+    };
+    /** The fourth's Pin, its ring sent 84px past the bottom by a first push of 100: the list scrolls to 84 */
+    const firstPush = (): void => {
+      render(<List keys={SIX} />);
+      pin('d').focus();
+      view = 350;
+      expect(push(100)).toBe(true);
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 84, behavior: reducedMotion ? 'instant' : 'smooth' } }]);
+      scrolled.length = 0;
+    };
+
+    it('part of the way: by the push and what is left of the first scroll', () => {
+      firstPush();
+      scrollsTo(12);
+      scrollsTo(30);
+
+      expect(push(35)).toBe(true);
+
+      // 54 left of the first, and 35
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 89, behavior: 'smooth' } }]);
+    });
+
+    it('in the same frame, the list not moved yet, the ring wholly under the bottom: by both', () => {
+      firstPush();
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 119, behavior: 'smooth' } }]);
+    });
+
+    it('a third counts what is left of both', () => {
+      firstPush();
+      scrollsTo(30);
+      expect(push(35)).toBe(true);
+      scrollsTo(60);
+
+      expect(push(18)).toBe(true);
+
+      // To 119, seen at 60, and 18
+      expect(scrolled[1]).toEqual({ target: 'scroller', options: { top: 77, behavior: 'smooth' } });
+    });
+
+    it('once the first has ended, the push alone: a cut the user makes then stays', () => {
+      firstPush();
+      scrollsTo(84);
+      scrollsTo(84, 'scrollend');
+      scrollsTo(60);
+      scrollsTo(60, 'scrollend');
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 35, behavior: 'smooth' } }]);
+    });
+
+    it('stopped short of its end, as by the user\'s hand on the scroll bar: the push alone from there', () => {
+      firstPush();
+      scrollsTo(60);
+      scrollsTo(60, 'scrollend');
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 35, behavior: 'smooth' } }]);
+    });
+
+    it.each([
+      { told: 'told by a scroll event', back: () => { scrollsTo(60); } },
+      { told: 'before its scroll event', back: () => { scrollTop = 60; } }
+    ])('the user scrolling back meanwhile, $told: the push alone, their place stays', ({ back }) => {
+      firstPush();
+      scrollsTo(40);
+      scrollsTo(70);
+      back();
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 35, behavior: 'smooth' } }]);
+    });
+
+    it('a first scroll that stops at the list\'s end, short of its distance, with no scrollend: nothing is left of it', () => {
+      furthest = 70;
+      firstPush();
+      scrollsTo(70);
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 35, behavior: 'smooth' } }]);
+    });
+
+    it('under reduced motion, the first scroll done at once, nothing is left of it', () => {
+      reducedMotion = true;
+      firstPush();
+      // The user's place since, with no event heard
+      scrollTop = 60;
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 35, behavior: 'instant' } }]);
+    });
+
+    it('a scroller gone from the page mid-scroll leaves nothing to the next one', () => {
+      firstPush();
+      cleanup();
+      render(<List keys={SIX} />);
+      pin('d').focus();
+      scrollTop = 60;
+
+      expect(push(35)).toBe(true);
+
+      expect(scrolled).toEqual([{ target: 'scroller', options: { top: 35, behavior: 'smooth' } }]);
+    });
   });
 
   it('moves nothing with the ring whole inside, for a control a click gave the keyboard to, or with the keyboard outside the scroller', () => {
