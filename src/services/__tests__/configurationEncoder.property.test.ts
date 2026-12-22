@@ -1,0 +1,497 @@
+import fc from 'fast-check';
+import { compressToEncodedURIComponent } from 'lz-string';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { anyText, pastedText, runs, SPACES } from '../../test/arbitraries';
+import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
+import { ConfigurationEncoder, ConfigurationEncoderError } from '../configurationEncoder';
+
+/**
+ * Configuration codes (a Custom site shared as text) as properties: a code gives back the Custom site as
+ * typed, cleaned only as docs/ARCHITECTURE.md (Configuration security) says, checked against a model
+ * of its own, never against the encoder's own cleaning; the encoder refuses a site only when it is not
+ * valid or not safe; and decoding any other string refuses it with the encoder's own error, never an
+ * unexpected one.
+ */
+
+/**
+ * The lengths the encoder cuts text at: 40 characters of a tag name, 60 of an attribute's name, 80 of a
+ * display name or a class, 120 of a type or a role, 128 of a text hash, 160 of a description, an id or
+ * an attribute's value, 200 of a text content
+ */
+const CUT_LENGTHS = [40, 60, 80, 120, 128, 160, 200];
+
+/** Text with a space next to one of those lengths, where the encoder cuts it */
+const spaceAtCut: fc.Arbitrary<string> = fc
+  .tuple(fc.constantFrom(...CUT_LENGTHS), fc.integer({ min: -2, max: 1 }), fc.constantFrom(...SPACES))
+  .map(([cut, shift, space]) => `${'x'.repeat(cut + shift)}${space}tail`);
+
+/** Text a user could give a Custom site: pasted text, any string, text with markup in it, or a space where it is cut */
+const siteText = (maxLength: number): fc.Arbitrary<string> =>
+  fc.oneof(
+    { weight: 3, arbitrary: pastedText(8).map((text) => text.raw) },
+    { weight: 2, arbitrary: anyText(maxLength) },
+    { weight: 1, arbitrary: fc.constantFrom('Tom & Jerry <3', 'Q&A <beta>', 'Chat <b>beta</b>', '  Padded  ', 'a'.repeat(maxLength)) },
+    { weight: 1, arbitrary: spaceAtCut }
+  );
+
+/** Selectors as the Element picker or a user writes them, unsafe ones included */
+const selector: fc.Arbitrary<string> = fc.oneof(
+  {
+    weight: 3,
+    arbitrary: fc.constantFrom(
+      '#prompt-textarea',
+      'div > button',
+      'form textarea[name="q"]',
+      '.composer .send',
+      'main [data-testid="composer"]',
+      'textarea[data-placeholder="/api/*"]',
+      '#curl\\(1\\)',
+      'div[data-content="composer"]',
+      '   '
+    )
+  },
+  { weight: 1, arbitrary: fc.constantFrom('a[href="javascript:alert(1)"]', 'div[onclick=run()]', '<img src=x>', 'p`x`') },
+  { weight: 2, arbitrary: siteText(40) }
+);
+
+/** A fingerprint as the Element picker makes it, with its text from `text` */
+const fingerprintOf = (text: (maxLength: number) => fc.Arbitrary<string>): fc.Arbitrary<ElementFingerprint> =>
+  fc.record(
+    {
+      primary: fc.record(
+        { id: text(30), dataTestId: text(30), dataId: text(30), name: text(30), ariaLabel: text(30) },
+        { requiredKeys: [] }
+      ),
+      secondary: fc.record(
+        {
+          tagName: fc.oneof(fc.constantFrom('button', 'div', 'textarea'), text(20)),
+          type: text(20),
+          role: text(20),
+          placeholder: text(40)
+        },
+        { requiredKeys: ['tagName'] }
+      ),
+      content: fc.record({ textContent: text(60), textHash: text(20) }, { requiredKeys: [] }),
+      context: fc.record(
+        {
+          parentId: text(30),
+          parentDataTestId: text(30),
+          parentTagName: text(20),
+          siblingIndex: fc.integer({ min: 0, max: 50 }),
+          siblingCount: fc.integer({ min: 0, max: 50 }),
+          depth: fc.integer({ min: 0, max: 50 })
+        },
+        { requiredKeys: [] }
+      ),
+      attributes: fc.dictionary(text(20), text(40), { maxKeys: 4 }),
+      classPatterns: fc.array(text(20), { maxLength: 4 }),
+      meta: fc.record({
+        generatedAt: fc.integer({ min: 0, max: 2_000_000_000_000 }),
+        url: fc.oneof(fc.webUrl(), text(60)),
+        confidence: fc.constantFrom('high', 'medium', 'low')
+      })
+    },
+    { requiredKeys: ['primary', 'secondary', 'content', 'context', 'attributes', 'meta'] }
+  );
+
+const fingerprint = fingerprintOf(siteText);
+
+const positioning: fc.Arbitrary<NonNullable<CustomSite['positioning']>> = fc.record(
+  {
+    mode: fc.constant('custom' as const),
+    selector,
+    fingerprint,
+    placement: fc.constantFrom('before' as const, 'after' as const, 'inside-start' as const, 'inside-end' as const),
+    offset: fc.record({ x: fc.integer({ min: -600, max: 600 }), y: fc.integer({ min: -600, max: 600 }) }),
+    zIndex: fc.oneof(fc.integer({ min: -10, max: 2_147_483_647 }), fc.double()),
+    description: siteText(200)
+  },
+  { requiredKeys: ['mode', 'placement'] }
+);
+
+const customSite: fc.Arbitrary<CustomSite> = fc.record(
+  {
+    hostname: fc.oneof({ weight: 4, arbitrary: fc.mixedCase(fc.domain()) }, { weight: 1, arbitrary: siteText(40) }),
+    displayName: siteText(100),
+    enabled: fc.boolean(),
+    dateAdded: fc.nat(),
+    positioning
+  },
+  { requiredKeys: ['hostname', 'displayName', 'enabled', 'dateAdded'] }
+);
+
+/**
+ * Text as the encoder must clean it (docs/ARCHITECTURE.md, Configuration security): trimmed, cut to the
+ * field's length, trimmed again, and none when nothing is left. Nothing else: no tag removed, no
+ * character escaped ("Tom & Jerry <3" stays so, My-Prompt-Manager-13zv)
+ */
+const cleaned = (text: unknown, maxLength = Number.POSITIVE_INFINITY): string | undefined => {
+  if (typeof text !== 'string') {
+    return undefined;
+  }
+  const kept = text.trim().slice(0, maxLength).trimEnd();
+  return kept === '' ? undefined : kept;
+};
+
+/** The fields of `source` named in `lengths`, each cleaned to its length, the empty ones left out */
+const cleanedFields = (source: object | undefined, lengths: Record<string, number>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(lengths).flatMap(([key, maxLength]) => {
+      const value = cleaned((source as Record<string, unknown> | undefined)?.[key], maxLength);
+      return value === undefined ? [] : [[key, value]];
+    })
+  );
+
+/** A number kept within its bounds; one that is not finite is 0 */
+const clamped = (value: number, min: number, max: number): number => (Number.isFinite(value) ? Math.min(Math.max(value, min), max) : 0);
+
+const Z_INDEX_MAX = 2_147_483_647;
+
+/**
+ * The fingerprint as the encoder must clean it: none without a tag name; each text cut to its length
+ * (40 characters of a tag name, 160 of an id, 120 of a type, a role or a placeholder, 200 of a text
+ * content, 128 of a text hash, 60 of an attribute's name and 160 of its value, 80 of a class), the
+ * empty ones left out, an attribute with an empty name or value too, the classes without repeats and in
+ * order
+ */
+const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): ElementFingerprint | undefined => {
+  const tagName = cleaned(fingerprint?.secondary.tagName, 40);
+  if (fingerprint === undefined || tagName === undefined) {
+    return undefined;
+  }
+
+  const classPatterns = [
+    ...new Set(
+      (fingerprint.classPatterns ?? [])
+        .map((name) => cleaned(name, 80))
+        .filter((name): name is string => name !== undefined)
+        .slice(0, 20)
+    )
+  ].sort();
+
+  return {
+    primary: cleanedFields(fingerprint.primary, { id: 160, dataTestId: 160, dataId: 160, name: 160, ariaLabel: 160 }),
+    secondary: { tagName, ...cleanedFields(fingerprint.secondary, { type: 120, role: 120, placeholder: 120 }) },
+    content: cleanedFields(fingerprint.content, { textContent: 200, textHash: 128 }),
+    context: {
+      ...cleanedFields(fingerprint.context, { parentId: 160, parentDataTestId: 160, parentTagName: 40 }),
+      ...Object.fromEntries(
+        (['siblingIndex', 'siblingCount', 'depth'] as const).flatMap((key) => {
+          const value = fingerprint.context[key];
+          return typeof value === 'number' && Number.isFinite(value) ? [[key, value]] : [];
+        })
+      )
+    },
+    attributes: Object.fromEntries(
+      Object.entries(fingerprint.attributes)
+        .slice(0, 20)
+        .flatMap(([key, value]) => {
+          const name = cleaned(key, 60);
+          const text = cleaned(value, 160);
+          return name === undefined || text === undefined ? [] : [[name, text]];
+        })
+    ),
+    ...(classPatterns.length > 0 && { classPatterns }),
+    meta: {
+      generatedAt: fingerprint.meta.generatedAt,
+      url: cleaned(fingerprint.meta.url, 2048) ?? '',
+      confidence: fingerprint.meta.confidence
+    }
+  };
+};
+
+/**
+ * The configuration a code must give back for a Custom site the encoder accepts, from a model of its own
+ * (docs/ARCHITECTURE.md, Configuration security), not from the encoder: the hostname trimmed and in
+ * lowercase; the display name cut to 80 characters and the description to 160 (none when empty); the
+ * selector trimmed; the offset within 500 pixels each way, none when it is 0, 0; the z-index from 0 to
+ * its maximum, none when it is 0
+ */
+const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
+  const expected: CustomSiteConfiguration = {
+    hostname: (cleaned(site.hostname) ?? '').toLowerCase(),
+    displayName: cleaned(site.displayName, 80) ?? ''
+  };
+
+  const placed = site.positioning;
+  if (placed !== undefined) {
+    const offset = placed.offset && { x: clamped(placed.offset.x, -500, 500), y: clamped(placed.offset.y, -500, 500) };
+    const zIndex = placed.zIndex === undefined ? 0 : clamped(placed.zIndex, 0, Z_INDEX_MAX);
+    const description = placed.description ? cleaned(placed.description, 160) : undefined;
+    const fingerprint = expectedFingerprint(placed.fingerprint);
+    expected.positioning = {
+      mode: 'custom',
+      placement: placed.placement,
+      selector: cleaned(placed.selector) ?? '',
+      ...(offset !== undefined && (offset.x !== 0 || offset.y !== 0) && { offset }),
+      ...(zIndex !== 0 && { zIndex }),
+      ...(description !== undefined && { description }),
+      ...(fingerprint !== undefined && { fingerprint })
+    };
+  }
+
+  return expected;
+};
+
+/**
+ * Selectors the encoder takes: no script, no event handler, no control character, no "<" but in a quoted
+ * value, a comment or a url(), or escaped, 300 characters at most. A comment, a url(), an attribute
+ * whose name holds "on", "on…=" with no "<" before it, an id holding a script word, its punctuation
+ * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb)
+ */
+const SAFE_SELECTORS = [
+  '#prompt-textarea',
+  'div > button',
+  'main > div:nth-of-type(2) > textarea',
+  'form textarea[name="q"]',
+  '.composer .send',
+  'main [data-testid="composer"]',
+  '#a\\<b',
+  'textarea[data-placeholder="Ask <anything>"]',
+  'textarea[data-placeholder="/api/*"]',
+  'textarea[data-placeholder="url(x)"]',
+  '#curl\\(1\\)',
+  'div[data-content="composer"]',
+  'main /* the composer */ textarea',
+  '#javascript\\:void\\(0\\)',
+  'div[data-href="/c?conversation=1"]',
+  'textarea[data-placeholder="Expected behavior: it works"]'
+];
+
+/** Selectors the encoder refuses as unsafe, a bare "<" included: it refuses them, never rewrites them */
+const UNSAFE_SELECTORS = [
+  'a[href="javascript:alert(1)"]',
+  'a[href="vbscript:run"]',
+  'div[onclick=run()]',
+  'div[style="width: expression(1)"]',
+  'p`x`',
+  'div\n> p',
+  'div\t.x',
+  `#${'x'.repeat(300)}`,
+  '<img src=x>',
+  'div<p',
+  'p[title="a<b]',
+  `#a${String.fromCharCode(0)}b`,
+  // A quote in a comment or an unquoted url() opens no quoted value: the "<" after it is bare
+  'p/*"*/<img src=x>/*"*/',
+  "p/*'*/<b>/*'*/",
+  'p[title="x"]/*"*/<b/*"*/',
+  'p url(a")<img src=x>"',
+  // Script where the browser reads it: an event handler however compared, or after a "<" in a value not
+  // quoted or anywhere in the selector as typed; a scheme spelled with an escape, or split by a tab an
+  // escape writes; behavior: outside a quoted value
+  'div[onclick~=run]',
+  'div[title=\\<img\\ src\\=x\\ onerror\\=alert\\(1\\)\\>]',
+  '[title="<details "] /* open ontoggle=alert(1) */ > p',
+  'a[href="java\\73 cript:alert(1)"]',
+  'a[href="java\\9 script:alert(1)"]',
+  'div behavior: url(a.htc)'
+];
+
+/** Hostnames that are not a public domain */
+const NOT_A_DOMAIN = ['localhost', 'example', 'example.com/chat', 'exa mple.com', '-example.com', 'example.c0m', 'example..com', ''];
+
+const SPACE_AROUND = ['', ' ', '  ', '\t'];
+
+const PLACEMENTS = ['before', 'after', 'inside-start', 'inside-end'] as const;
+
+/** A Custom site the encoder must accept, built so: a public domain, a display name, a safe selector or a fingerprint with a tag name */
+const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
+  {
+    hostname: fc
+      .tuple(fc.constantFrom(...SPACE_AROUND), fc.mixedCase(fc.domain()), fc.constantFrom(...SPACE_AROUND))
+      .map(([before, domain, after]) => `${before}${domain}${after}`),
+    displayName: siteText(100).filter((name) => cleaned(name, 80) !== undefined),
+    enabled: fc.boolean(),
+    dateAdded: fc.nat(),
+    positioning: fc
+      .record(
+        {
+          mode: fc.constant('custom' as const),
+          selector: fc.oneof(
+            fc
+              .tuple(fc.constantFrom(...SPACE_AROUND), fc.constantFrom(...SAFE_SELECTORS))
+              .map(([space, chosen]) => `${space}${chosen}${space}`),
+            fc.constantFrom('', '   ')
+          ),
+          fingerprint,
+          placement: fc.constantFrom(...PLACEMENTS),
+          offset: fc.record({ x: fc.integer({ min: -600, max: 600 }), y: fc.integer({ min: -600, max: 600 }) }),
+          zIndex: fc.oneof(
+            fc.integer({ min: -10, max: Z_INDEX_MAX }),
+            fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY)
+          ),
+          description: siteText(200)
+        },
+        { requiredKeys: ['mode', 'placement'] }
+      )
+      .filter((placed) => cleaned(placed.selector) !== undefined || expectedFingerprint(placed.fingerprint) !== undefined)
+  },
+  { requiredKeys: ['hostname', 'displayName', 'enabled', 'dateAdded'] }
+);
+
+/** The positioning of a site, or one with a safe selector when it has none, for a fault to change */
+const placedOf = (site: CustomSite): NonNullable<CustomSite['positioning']> =>
+  site.positioning ?? { mode: 'custom', placement: 'before', selector: '#prompt-textarea' };
+
+/** A Custom site the encoder must refuse, built so: an accepted one with one fault */
+const refusedSite: fc.Arbitrary<CustomSite> = fc
+  .tuple(
+    acceptedSite,
+    fc.oneof(
+      fc.constantFrom('', '   ', '\t').map((displayName) => (site: CustomSite): CustomSite => ({ ...site, displayName })),
+      fc.constantFrom(...NOT_A_DOMAIN).map((hostname) => (site: CustomSite): CustomSite => ({ ...site, hostname })),
+      fc
+        .constantFrom(...UNSAFE_SELECTORS)
+        .map((selector) => (site: CustomSite): CustomSite => ({ ...site, positioning: { ...placedOf(site), selector } })),
+      // Neither a selector nor a fingerprint to find the field by
+      fc.constant(
+        (site: CustomSite): CustomSite => ({ ...site, positioning: { ...placedOf(site), selector: '  ', fingerprint: undefined } })
+      ),
+      // A z-index that is not a whole number
+      fc
+        .double({ min: 1, max: 1_000_000, noInteger: true, noNaN: true })
+        .map((zIndex) => (site: CustomSite): CustomSite => ({ ...site, positioning: { ...placedOf(site), zIndex } }))
+    )
+  )
+  .map(([site, fault]) => fault(site));
+
+const expectEncoderError = (error: unknown): void => {
+  expect(error).toBeInstanceOf(ConfigurationEncoderError);
+};
+
+/** The 65 characters a configuration code is written with (LZString's URI-safe alphabet) */
+const CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-$';
+const codeCharacter = fc.constantFrom(...CODE_ALPHABET);
+
+describe('Configuration codes, for any Custom site and any string', () => {
+  beforeEach(() => {
+    // A refused code is logged; hundreds of them would bury the test output
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('gives back the Custom site as typed, trimmed and cut to its lengths, for any Custom site the encoder accepts', async () => {
+    await fc.assert(
+      fc.asyncProperty(customSite, async (site) => {
+        let code: string;
+        try {
+          code = await ConfigurationEncoder.encode(site);
+        } catch (error) {
+          // Refused: not a valid or safe configuration
+          expectEncoderError(error);
+          expect(['VALIDATION_ERROR', 'SECURITY_VIOLATION']).toContain((error as ConfigurationEncoderError).code);
+          return;
+        }
+
+        expect(await ConfigurationEncoder.decode(code)).toEqual(expectedConfiguration(site));
+      }),
+      runs(200)
+    );
+  });
+
+  it('gives back the Custom site cleaned as the model says, and refuses a site only when it is not valid or not safe', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.oneof(
+          { weight: 3, arbitrary: acceptedSite.map((site) => ({ site, accepted: true })) },
+          { weight: 1, arbitrary: refusedSite.map((site) => ({ site, accepted: false })) }
+        ),
+        async ({ site, accepted }) => {
+          if (!accepted) {
+            const refusal = await ConfigurationEncoder.encode(site).then(
+              () => undefined,
+              (error: unknown) => error
+            );
+            expectEncoderError(refusal);
+            expect(['VALIDATION_ERROR', 'SECURITY_VIOLATION']).toContain((refusal as ConfigurationEncoderError).code);
+            return;
+          }
+
+          expect(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).toEqual(expectedConfiguration(site));
+        }
+      ),
+      runs(200)
+    );
+  });
+
+  it('refuses any string that is not a configuration code with its own error, never an unexpected one', async () => {
+    // A valid code (made in the property, as encoding is async) with one character changed, removed or
+    // inserted, or cut short
+    const mutatedCode = fc
+      .tuple(customSite, fc.nat(), fc.constantFrom('change', 'remove', 'insert', 'truncate'), codeCharacter)
+      .map(([site, at, mutation, character]) => ({ site, at, mutation, character }));
+
+    // A payload shaped like a configuration's, each field of the right type or of any other
+    const payload = fc.record(
+      {
+        v: fc.oneof(fc.constant('1.0'), fc.jsonValue()),
+        h: fc.oneof(fc.domain(), fc.jsonValue()),
+        n: fc.oneof(siteText(20), fc.jsonValue()),
+        p: fc.oneof(
+          fc.jsonValue(),
+          fc.record(
+            {
+              pl: fc.oneof(fc.constantFrom('before', 'after'), fc.jsonValue()),
+              s: fc.oneof(selector, fc.jsonValue()),
+              fp: fc.oneof(fc.jsonValue(), fc.record({ secondary: fc.jsonValue(), attributes: fc.jsonValue(), meta: fc.jsonValue() }, { requiredKeys: [] })),
+              ox: fc.jsonValue(),
+              z: fc.jsonValue(),
+              d: fc.jsonValue()
+            },
+            { requiredKeys: [] }
+          )
+        ),
+        c: fc.oneof(fc.string({ unit: fc.constantFrom(...'0123456789abcdef'), minLength: 16, maxLength: 16 }), fc.jsonValue())
+      },
+      { requiredKeys: [] }
+    );
+
+    const notACode = fc.oneof(
+      anyText(200).map((code) => ({ code })),
+      fc.string({ unit: codeCharacter, maxLength: 200 }).map((code) => ({ code })),
+      fc.jsonValue().map((value) => ({ code: compressToEncodedURIComponent(JSON.stringify(value)) })),
+      payload.map((value) => ({ code: compressToEncodedURIComponent(JSON.stringify(value)) })),
+      mutatedCode
+    );
+
+    await fc.assert(
+      fc.asyncProperty(notACode, async (input) => {
+        let code: string;
+        if ('code' in input) {
+          code = input.code;
+        } else {
+          let valid: string;
+          try {
+            valid = await ConfigurationEncoder.encode(input.site);
+          } catch {
+            valid = await ConfigurationEncoder.encode({ hostname: 'example.com', displayName: 'Example', enabled: true, dateAdded: 0 });
+          }
+          const index = input.at % (valid.length + 1);
+          code =
+            input.mutation === 'change'
+              ? `${valid.slice(0, index)}${input.character}${valid.slice(index + 1)}`
+              : input.mutation === 'remove'
+                ? `${valid.slice(0, index)}${valid.slice(index + 1)}`
+                : input.mutation === 'insert'
+                  ? `${valid.slice(0, index)}${input.character}${valid.slice(index)}`
+                  : valid.slice(0, index);
+        }
+
+        try {
+          const decoded = await ConfigurationEncoder.decode(code);
+          // Decoded: a configuration its own validation accepts
+          expect(ConfigurationEncoder.validate(decoded).isValid).toBe(true);
+        } catch (error) {
+          expectEncoderError(error);
+        }
+      }),
+      runs(300)
+    );
+  });
+});

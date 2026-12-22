@@ -13,6 +13,7 @@ import { describe, expect, it } from 'vitest';
 import { getContrastRatio, getSoftBadgeColors } from '../../constants/colors';
 import { packColors } from '../../welcome/packColors';
 import { PACKS } from '../../welcome/packs';
+import { getCategoryChipColors, NO_CATEGORY_COLOR, NO_CATEGORY_COLOR_TEXT, SOFT_BADGE_ALPHA } from '../categoryChip';
 
 const POPUP_CSS = path.resolve(__dirname, '../../popup.css');
 
@@ -123,6 +124,10 @@ const CONTROL_MARKS: Array<[mark: string, background: string]> = [
   ['--outline-color-accent', 'app'],
   ['--outline-color-accent', 'callout'],
   ['--outline-color-accent', 'danger-subtle'],
+  // The dashed panels of Add a custom site are bg-raised: the method chooser's tiles and Cancel, the form's Add Site
+  // and Cancel, the import drawer's Preview Configuration and Cancel draw their ring on it. 3.60:1 in dark, where a
+  // raised a little lighter drops it under (My-Prompt-Manager-4i65)
+  ['--outline-color-accent', 'raised'],
   // focus-danger: Delete in the Category sheet and the editor, the confirmations' destructive buttons on bg-card;
   // Clear history on Analytics' bg-app. None sits on bg-subtle (My-Prompt-Manager-343i)
   ['--outline-color-danger', 'card'],
@@ -715,6 +720,39 @@ describe('Welcome in light and dark', () => {
   });
 });
 // --- end Welcome in light and dark ---
+
+// --- A Category with no color (My-Prompt-Manager-pvb5) ---
+// Asserted inline, as a Pack's colors are: of its pairs of two tokens, the Color Contrast table already holds
+// text-tertiary on bg-card and bg-muted, and the preview's bg-card on text-tertiary, to 4.5:1; the grey on
+// bg-accent-selected, its dot on the active Library filter pill, is held to 3:1 here alone, and its chip's
+// tint is no token. The Category Colors section of DESIGN_GUIDELINES names them
+describe('A Category with no color in light and dark', () => {
+  it('is drawn with the tokens: its grey the tertiary, its preview\'s initial the card\'s color, its chip\'s name the secondary', () => {
+    expect(NO_CATEGORY_COLOR).toBe('var(--text-color-tertiary)');
+    expect(NO_CATEGORY_COLOR_TEXT).toBe('var(--background-color-card)');
+    expect(getCategoryChipColors(undefined).light).toEqual({
+      background: `color-mix(in srgb, var(--text-color-tertiary) ${String(Math.round(SOFT_BADGE_ALPHA * 100))}%, transparent)`,
+      text: 'var(--text-color-secondary)'
+    });
+  });
+
+  it('its grey stands out (3:1) where its dot or swatch sits, and its preview\'s initial and its chip\'s name read (4.5:1)', async () => {
+    const tokens = await readTokens();
+
+    for (const [mode, values] of Object.entries(tokens)) {
+      const grey = values['--text-color-tertiary'];
+      // A card, a pill, a chip, a ranked row, the Category sheet; hovered; the active Library filter pill
+      for (const surface of ['card', 'muted', 'accent-selected']) {
+        expect(getContrastRatio(grey, values[`--background-color-${surface}`]), `the grey on bg-${surface}, ${mode}`).toBeGreaterThanOrEqual(STANDS_OUT);
+      }
+      expect(getContrastRatio(values['--background-color-card'], grey), `the preview's initial on the grey, ${mode}`).toBeGreaterThanOrEqual(READABLE);
+      const channels = [1, 3, 5].map(i => parseInt(grey.substring(i, i + 2), 16)).join(', ');
+      const tint = over(`rgba(${channels}, ${String(SOFT_BADGE_ALPHA)})`, values['--background-color-card']);
+      expect(getContrastRatio(values['--text-color-secondary'], tint), `the chip's name on the grey over the card, ${mode}`).toBeGreaterThanOrEqual(READABLE);
+    }
+  });
+});
+// --- end A Category with no color ---
 
 // --- The Color Contrast table of DESIGN_GUIDELINES (My-Prompt-Manager-bu9p) ---
 type Pair = [foreground: string, background: string, minimum: number];

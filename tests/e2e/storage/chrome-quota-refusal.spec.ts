@@ -3,7 +3,7 @@
  * (My-Prompt-Manager-khzm)
  *
  * StorageManager refuses a write that would take Chrome storage past 98% itself (checkQuotaBeforeWrite),
- * but six writes go through unchecked (docs/SERVICES_AND_HOOKS.md, "StorageManager: quota"), and another
+ * but seven writes go through unchecked (docs/SERVICES_AND_HOOKS.md, "StorageManager: quota"), and another
  * context can fill the store between a check and its write: those meet Chrome's own refusal. The first
  * test records Chrome's message from an extension page, and the extension must read it as a quota
  * refusal (isQuotaRefusal of src/utils/storageQuota.ts), so a Chrome that changes it fails here. The
@@ -100,7 +100,10 @@ test.describe("Chrome's own refusal of a write past its quota", () => {
   });
 
   for (const theme of ['light', 'dark'] as const) {
-    test(`a save whose write Chrome refuses, the store filled after its quota check, opens the storage warning (${theme})`, async ({ page, context, storage, extensionId }) => {
+    test(`a save whose write Chrome refuses, the store filled after its quota check, opens the storage warning (${theme})`, async ({ page, context, storage, extensionId, extensionErrors }) => {
+      // The editor logs the refusal of its save twice, as the save's and as its form's
+      extensionErrors.allow('Failed to save prompt', 'Chrome refuses the write of the Prompts, the store filled to the byte before it lands');
+      extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
       await seedLibrary(storage, { settings: { theme } });
       await page.addInitScript(holdTheNextPromptsWrite);
       await page.setViewportSize({ width: 400, height: 600 });

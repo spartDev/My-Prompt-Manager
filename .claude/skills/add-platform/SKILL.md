@@ -78,14 +78,14 @@ export const SUPPORTED_PLATFORMS: Record<string, PlatformDefinition> = {
     },
     strategyClass: 'YourPlatformStrategy',        // Strategy class name
     hostnamePatterns: ['yourplatform', 'your-ai'], // Additional hostname patterns
-    brandColors: {                                // Logo square when on: brand data, so arbitrary hex values
+    brandColors: {                                // The logo's round in Settings, on or off: brand data, so arbitrary hex values
       enabled: 'bg-[#123456] text-[#ffffff] shadow-xs'
     }
   }
 };
 ```
 
-> ℹ️ If you omit `brandColors`, the logo square falls back to the accent (`bg-accent-subtle text-accent`). Switched off, every site shows the same disabled state (`bg-muted text-tertiary`, `src/constants/brandColors.ts`): give the logo component a `disabled` prop that draws it in `currentColor` (see `src/components/icons/SiteIcons.tsx`).
+> ℹ️ If you omit `brandColors`, the logo's round falls back to the accent (`bg-accent-subtle text-accent`), which forced colors force to `Canvas` under the logo where they keep a brand color (`getBrandColors`, `src/constants/brandColors.ts`). Switched off, a Platform shows the same logo on the same round, greyed and dimmed by its row (`grayscale opacity-50`, `src/components/settings/SiteRow.tsx`), greyed alone in forced colors: nothing to add for that state. The row always asks for the logo as on (`config.icon(true)`, `src/components/settings/SupportedSitesList.tsx`), so it never sets the `disabled` prop of the logo components (`src/components/icons/SiteIcons.tsx`).
 
 > ℹ️ `defaultEnabled: true` turns the new Platform on for every user on update, a user who switched other Platforms included: the Site settings store the user's Platform choices, and a Platform without one takes its default (`src/services/siteSettings.ts`). Never add the new hostname to `PLATFORMS_OF_THE_ENABLED_LIST` there: that frozen list says which Platforms an older store could hold, and a Platform on it that an older store left out is read as turned off. The test `PLATFORMS_OF_THE_ENABLED_LIST` in `src/services/__tests__/siteSettings.test.ts` fails once you add the Platform: add its hostname to `ADDED_AFTER_THE_PLATFORM_CHOICES` in that test. A new Platform linked to an existing one (`linkedPlatforms`) has no row of its own: without a choice it follows the choice the user made for its partner, and its `defaultEnabled` only applies when there is none.
 
@@ -612,7 +612,7 @@ Use this checklist when adding a new platform:
 
 - **Architecture Deep Dive:** `docs/ARCHITECTURE.md`
 - **Platform Integration Guide:** `docs/PLATFORM_INTEGRATION.md` (the strategies step by step, and a table of the real ones to start from)
-- **Testing Guide:** `docs/TESTING.md`
+- **Testing Guide:** `docs/testing/README.md`, the index of `docs/testing/`
 - **Component Catalog:** `docs/COMPONENTS.md`
 
 ## Success Criteria

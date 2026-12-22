@@ -27,6 +27,9 @@ import {
 } from '../types';
 import { Logger, toError } from '../utils';
 
+/** The most characters a Share code may decompress to: more is a decompression bomb, refused by decode and never made by encode */
+const DECOMPRESSED_MAX = PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX * 2;
+
 /**
  * Custom error class for PromptEncoder operations
  */
@@ -63,7 +66,8 @@ function isSharedPromptData(value: unknown): value is SharedPromptData {
  *
  * @param prompt - The prompt to encode
  * @returns URL-safe compressed string
- * @throws {PromptEncoderError} If the encoded result is too large to share
+ * @throws {PromptEncoderError} If the encoded result is too large to share, its `details.type`
+ *   'size_limit_exceeded' in every build
  */
 export function encode(prompt: Prompt): string {
   try {
@@ -73,21 +77,28 @@ export function encode(prompt: Prompt): string {
       category: prompt.category,
     };
 
-    const encoded = LZString.compressToEncodedURIComponent(JSON.stringify(shared));
+    const json = JSON.stringify(shared);
+    const encoded = LZString.compressToEncodedURIComponent(json);
 
-    if (encoded.length > PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX) {
+    // A code decode would refuse is not made: one too long, or one that decompresses to more than
+    // decode takes (JSON writes a lone surrogate in six characters, so some 13,330 of them, fewer than
+    // the 20,000 characters Admission admits, are too many; a Prompt of the Library holds none, as
+    // Admission writes each as U+FFFD, My-Prompt-Manager-imoy)
+    if (encoded.length > PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX || json.length > DECOMPRESSED_MAX) {
+      // The code size_limit_exceeded is in every build: the Prompt card reads it to say "Shorten it."
+      // rather than "Please try again." (My-Prompt-Manager-lmur); a development build adds the lengths
       const error = new PromptEncoderError({
         type: 'VALIDATION_ERROR',
         message: 'Prompt too large to share',
         details: process.env.NODE_ENV === 'development'
-          ? { encodedLength: encoded.length, max: PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX }
+          ? { type: 'size_limit_exceeded', encodedLength: encoded.length, max: PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX, decompressedLength: json.length, decompressedMax: DECOMPRESSED_MAX }
           : { type: 'size_limit_exceeded' }
       });
       Logger.error('Failed to encode prompt - size limit exceeded', error, {
         component: 'PromptEncoder',
         operation: 'encode',
         promptId: prompt.id,
-        ...(process.env.NODE_ENV === 'development' && { encodedLength: encoded.length })
+        ...(process.env.NODE_ENV === 'development' && { encodedLength: encoded.length, decompressedLength: json.length })
       });
       throw error;
     }
@@ -163,12 +174,12 @@ export function decode(encoded: string): SharedPromptData {
     }
 
     // 3. Check decompressed size (prevent decompression bombs)
-    if (json.length > PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX * 2) {
+    if (json.length > DECOMPRESSED_MAX) {
       const error = new PromptEncoderError({
         type: 'VALIDATION_ERROR',
         message: 'Decompressed data too large',
         details: process.env.NODE_ENV === 'development'
-          ? { decompressedLength: json.length, max: PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX * 2 }
+          ? { decompressedLength: json.length, max: DECOMPRESSED_MAX }
           : { type: 'decompression_bomb_detected' }
       });
       Logger.error('Decompressed data exceeds size limit', error, {

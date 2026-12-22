@@ -1,6 +1,7 @@
 import { type FC, type Ref, useState } from 'react';
 
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
+import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 import EmptyState, { EMPTY_PRIMARY_BUTTON } from './EmptyState';
@@ -112,7 +113,7 @@ const CategoriesEmpty: FC<CategoriesEmptyProps> = ({ onCreate, onQuickCreate, cr
                     <span aria-hidden="true" className="size-3 -m-0.5 shrink-0 border-2 border-current/30 border-t-current rounded-full animate-spin" />
                   ) : (
                     // A Category color is user data, not a token
-                    <span aria-hidden="true" className="size-2 rounded-full" style={{ backgroundColor: category.color }} />
+                    <span aria-hidden="true" className={`size-2 rounded-full ${CATEGORY_COLOR_FORCED_COLORS}`} style={{ backgroundColor: category.color }} />
                   )}
                   {category.name}
                 </button>

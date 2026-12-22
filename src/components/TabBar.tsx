@@ -1,6 +1,8 @@
 import type { FC, KeyboardEvent } from 'react';
 import { useLayoutEffect, useRef } from 'react';
 
+import { CHOSEN_FORCED_COLORS_MARK } from '../theme/forcedColors';
+
 import { AnalyticsTabIcon, CategoriesTabIcon, LibraryTabIcon, SettingsTabIcon } from './icons/TabBarIcons';
 
 /** A top-level destination reachable from the tab bar (see CONTEXT.md). */
@@ -16,6 +18,13 @@ const TABS: Array<{ section: Section; label: string; icon: FC<{ className?: stri
 /** The Sections in the order of the tab bar, left to right */
 export const SECTION_ORDER: readonly Section[] = TABS.map(({ section }) => section);
 
+/**
+ * The active tab's mark in forced colors (My-Prompt-Manager-8r1d), which force its fill to Canvas as the
+ * others': the bar in Highlight under its label that the active Library filter pill shows too, 16px in
+ * from each side
+ */
+const ACTIVE_TAB_FORCED_COLORS_MARK = `${CHOSEN_FORCED_COLORS_MARK} forced-colors:after:inset-x-4`;
+
 export interface TabBarProps {
   activeSection: Section;
   /** Fired on every tab press, including the already active tab (used for scroll-to-top). */
@@ -25,7 +34,8 @@ export interface TabBarProps {
   /**
    * Asks the active tab to take the keyboard, then says it is done (onFocusActiveDone): App asks it
    * when a Section other than the Library comes back after Error Loading Data (My-Prompt-Manager-ou48),
-   * and in Analytics or Settings as an Undo of a deleted Category leaves (My-Prompt-Manager-zqfe)
+   * in Settings while it is read, as "Import a backup" opens it (My-Prompt-Manager-brkf), and in
+   * Analytics or Settings as an Undo of a deleted Category leaves (My-Prompt-Manager-zqfe)
    */
   focusActive?: boolean;
   onFocusActiveDone?: () => void;
@@ -81,7 +91,7 @@ const TabBar: FC<TabBarProps> = ({ activeSection, onSelect, inert = false, focus
               onKeyDown={(e) => { handleKeyDown(e, index); }}
               className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 isActive
-                  ? 'bg-accent-selected text-accent-strong'
+                  ? `bg-accent-selected text-accent-strong ${ACTIVE_TAB_FORCED_COLORS_MARK}`
                   : 'text-tertiary hover:text-primary'
               }`}
             >

@@ -48,6 +48,7 @@ Centralized utilities reduce code duplication and improve maintainability:
 
 Standardized test data for consistent testing:
 
+- **`extension.ts`** - The `test` every spec imports but three, which import Playwright's own `test` and so have no guard: `tests/e2e/welcome/oninstalled-probe.spec.ts` (no browser), `tests/e2e/scripts/capture-composers.spec.ts` and `tests/e2e/scripts/live-check.spec.ts` (scripts run on stand-in Platform pages, with no extension loaded). It gives a fresh profile with the extension loaded (`context`), its service worker (`background`), `storage`, `extensionId`, and `extensionErrors`, the guard of `extension-errors.ts` that fails a test on any error of the extension's pages
 - **`test-data.ts`** - Predefined prompt and category fixtures; `CATEGORY_COLORS` are the values of `PRESET_COLORS` (`src/constants/colors.ts`), the Category colors of the extension
 - **`SCENARIO_FIXTURES`** - Complete test scenarios
 - **`TestDataManager`** - Advanced data seeding utilities
@@ -211,6 +212,7 @@ await navigation.modals.closeModal(page);
 3. **Use Assertions** for verifications
 4. **Seed appropriate test data** for your scenario
 5. **Keep tests focused** on single responsibilities
+6. **Allow, by name, the errors a test provokes**: any uncaught error or `console.error` on the extension's pages or in its service worker fails the test (the `extensionErrors` fixture); a test that refuses a read or an import on purpose declares what it expects with `extensionErrors.allow(message, why)`. `docs/testing/e2e.md` says what the guard watches
 
 ### Test Structure Template
 

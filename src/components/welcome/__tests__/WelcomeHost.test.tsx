@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import { PACKS } from '../../../welcome/packs';
 import type { WelcomeStep } from '../../../welcome/storage';
 import WelcomeHost, { type WelcomeHostProps } from '../WelcomeHost';
@@ -418,10 +419,23 @@ describe('Welcome frame', () => {
 
     // Review round 1 of My-Prompt-Manager-5lf: the toggle that hides the failure moves no Pack under the pointer
     it('keeps the room a Notification took once it goes, while the step stays, for the next one too; a step change gives it back', async () => {
-      // happy-dom lays nothing out: the slot measures what it does at 320px wide with the two-line failure
-      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-        const height = this.dataset.testid === 'welcome-notification' && this.childElementCount > 0 ? 56.4 : 0;
-        return { x: 0, y: 0, left: 0, top: 0, width: 0, height, right: 0, bottom: height, toJSON: () => ({}) } as DOMRect;
+      // happy-dom lays nothing out: the slot measures, as laid out (its used height), what it does at 320px
+      // wide with the two-line failure
+      const computed = window.getComputedStyle.bind(window);
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((element: Element, pseudo?: string | null) => {
+        const style = computed(element, pseudo);
+        if (!(element instanceof HTMLElement && element.dataset.testid === 'welcome-notification' && element.childElementCount > 0)) {
+          return style;
+        }
+        return new Proxy(style, {
+          get: (target, property) => {
+            if (property === 'height') {
+              return '56.4px';
+            }
+            const value: unknown = Reflect.get(target, property, target);
+            return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+          }
+        });
       });
       const failure = <div data-testid="slot-notification">Couldn&apos;t add the prompts</div>;
       const { rerender, saveStep, finishWelcome, user } = renderWelcome({ step: 2, notification: <Nothing /> });
@@ -563,6 +577,24 @@ describe('Welcome frame', () => {
 
       expect(status).toHaveTextContent('Step 2 of 3');
       expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+    });
+
+    // My-Prompt-Manager-brkf: Back leaves with the second step, and a step's title with its step
+    it('gives the new step\'s title the keyboard in the commit that shows it, never leaving it on the document', async () => {
+      const keyboard = keyboardAtCommits();
+      const user = userEvent.setup();
+      render(keyboard.wrap(<WelcomeHost step={1} saveStep={vi.fn()} finishWelcome={vi.fn()} />));
+      act(() => { back()?.focus(); });
+
+      keyboard.start();
+      for (const [key, step] of [['{Enter}', 1], ['{ArrowRight}', 2], ['{ArrowRight}', 3]] as const) {
+        await user.keyboard(key);
+        expect(shownStep()).toBe(step);
+        expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+      }
+
+      expect(keyboard.commits()).toBeGreaterThan(2);
+      expect(keyboard.onDocument()).toEqual([]);
     });
 
     it('moves no focus at the opening', () => {

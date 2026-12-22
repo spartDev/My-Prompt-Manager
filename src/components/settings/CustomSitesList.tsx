@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, Ref } from 'react';
 
 import { useClipboard } from '../../hooks/useClipboard';
 import type { CustomSite } from '../../types';
@@ -12,8 +12,15 @@ interface CustomSitesListProps {
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
   onExportCustomSite: (site: CustomSite) => Promise<void>;
   exportingHostname: string | null;
-  saving?: boolean;
+  /** The hostnames whose switch's change is saving: each of those switches waits, the others stay free */
+  savingSites?: ReadonlySet<string>;
+  /** The ref of each site's switch, by hostname: a site just added takes the keyboard there */
+  switchRefOf?: (hostname: string) => Ref<HTMLButtonElement>;
+  /** The id of each site's row, by hostname: a site removed with the keyboard in its row hands it on */
+  rowIdOf?: (hostname: string) => string;
 }
+
+const NONE_SAVING: ReadonlySet<string> = new Set();
 
 /** The custom sites, one row each after the Platforms, with Export and Remove in each row's menu */
 const CustomSitesList: FC<CustomSitesListProps> = ({
@@ -22,7 +29,9 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
   onRemoveCustomSite,
   onExportCustomSite,
   exportingHostname,
-  saving = false,
+  savingSites = NONE_SAVING,
+  switchRefOf,
+  rowIdOf,
 }) => {
   const { copyStatus } = useClipboard();
 
@@ -45,7 +54,9 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
             }
           }}
           exporting={exportingHostname === site.hostname && copyStatus === 'copying'}
-          saving={saving}
+          saving={savingSites.has(site.hostname)}
+          switchRef={switchRefOf?.(site.hostname)}
+          rowId={rowIdOf?.(site.hostname)}
         />
       ))}
     </>

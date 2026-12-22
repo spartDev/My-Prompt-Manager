@@ -13,7 +13,8 @@ describe('PromptManager - Working Tests', () => {
     { id: '1', name: DEFAULT_CATEGORY }
   ];
 
-  // The Prompt the edit tests change: StorageManager.updatePrompt looks it up through getPrompts
+  // The Prompt the edit tests change: StorageManager.updatePrompt reads it from storage, raw, to count
+  // what its write puts back (My-Prompt-Manager-7cnp), and getPrompts gives it to the other tests
   const mockPrompts = [
     {
       id: '1',
@@ -25,11 +26,12 @@ describe('PromptManager - Working Tests', () => {
     }
   ];
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
     storageManagerMock = getMockStorageManager();
     storageManagerMock.getCategories.mockResolvedValue(mockCategories);
     storageManagerMock.getPrompts.mockResolvedValue(mockPrompts);
+    await chrome.storage.local.set({ prompts: mockPrompts });
 
     promptManager = PromptManager.getInstance();
   });
@@ -265,7 +267,8 @@ describe('PromptManager - Working Tests', () => {
 
       await promptManager.updatePrompt('1', { content });
 
-      expect(storageManagerMock.updatePrompt).toHaveBeenCalledWith('1', { content });
+      // No read of the Library behind it: no `asRead` (My-Prompt-Manager-2jk9)
+      expect(storageManagerMock.updatePrompt).toHaveBeenCalledWith('1', { content }, undefined);
     });
 
     it('refuses an empty title on edit', async () => {
@@ -289,7 +292,7 @@ describe('PromptManager - Working Tests', () => {
     it('passes edited content to storage exactly as written', async () => {
       await promptManager.updatePrompt('1', { content: '  Rewrite this:\n\n' });
 
-      expect(storageManagerMock.updatePrompt).toHaveBeenCalledWith('1', { content: '  Rewrite this:\n\n' });
+      expect(storageManagerMock.updatePrompt).toHaveBeenCalledWith('1', { content: '  Rewrite this:\n\n' }, undefined);
     });
   });
 

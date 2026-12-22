@@ -10,12 +10,13 @@
  *   of its own under the message, neither cut, the pill in its room, over none of the controls, the
  *   side panel's close button included, above the search field, off the first card's Copy, which has
  *   the keyboard; centered in the popup, and in the side panel unless it must give way to the close
- *   button (My-Prompt-Manager-h1dh); "Your library is ready" (a Debug replay over Packs already in) as
+ *   button (My-Prompt-Manager-h1dh), which it never meets under 360px, in the room the Library makes
+ *   for it under its title (My-Prompt-Manager-dmoc); "Your library is ready" (a Debug replay over Packs already in) as
  *   well. Screenshots in WELCOME_EXIT_SCREENSHOTS (test-results/welcome-exit when unset).
  * - The side panel's close button free all along the exit Notification (My-Prompt-Manager-h1dh): at
  *   320 x 600, 360 x 600 and 400 x 600, light and dark, every pixel of the button's box is hit tested on
  *   every frame the Notification is in the document, and none reaches the pill; each reaches the button
- *   whenever it does with no Notification. A one-line Notification shown next keeps clear of it too,
+ *   whenever it does with no Notification. A Notification shown next keeps clear of it too,
  *   centered unless it must give way (My-Prompt-Manager-dclj, proven frame by frame in
  *   tests/e2e/sidepanel/notification-close-button.spec.ts). A click
  *   on each corner, each edge and the centre of the button, while the Notification shows, reaches the
@@ -270,13 +271,19 @@ const exitNotificationLayout = async (page: Page, message: string): Promise<Exit
 };
 
 /**
- * Where the pill's left edge must be: centered on the screen; in the side panel, moved left from there
- * by what keeps it CLOSE_CLEARANCE clear of the close button, never nearer the left edge than
- * NOTIFICATION_EDGE (My-Prompt-Manager-h1dh)
+ * Whether the pill is beside the close button, in its band: from 360px it floats there; under 360px
+ * it is in the room the Library makes under its title, below the button (My-Prompt-Manager-dmoc)
+ */
+const besideTheClose = (pill: Box, close: Box | null): close is Box => close !== null && pill.top < close.bottom;
+
+/**
+ * Where the pill's left edge must be: centered on the screen; in the side panel, beside the close
+ * button, moved left from there by what keeps it CLOSE_CLEARANCE clear of the button, never nearer the
+ * left edge than NOTIFICATION_EDGE (My-Prompt-Manager-h1dh)
  */
 const expectedPillLeft = (pill: Box, width: number, close: Box | null): number => {
   const centered = (width - pill.width) / 2;
-  return close === null ? centered : Math.max(NOTIFICATION_EDGE, Math.min(centered, close.left - CLOSE_CLEARANCE - pill.width));
+  return besideTheClose(pill, close) ? Math.max(NOTIFICATION_EDGE, Math.min(centered, close.left - CLOSE_CLEARANCE - pill.width)) : centered;
 };
 
 /** The screenshot and the measures of a Notification, kept before they are judged, so a failure keeps them too */
@@ -902,19 +909,46 @@ test.describe('Leaving the Welcome in the real extension', () => {
         expect(watch.controls.close.frames.length, 'frames with the close button').toBe(watch.frames);
         expectReachableThroughout('the close button', watch.controls.close, rest);
 
-        // A one-line Notification, the copy of the first card, keeps clear of the button too
-        // (My-Prompt-Manager-dclj): centered while it can be, moved left by what it must
+        // The Notification of the copy of the first card keeps clear of the button too
+        // (My-Prompt-Manager-dclj): centered while it can be, moved left by what it must. From 360px it
+        // is one line; under 360px it is laid out whole, its sub on a line of its own (My-Prompt-Manager-2dqm),
+        // in the Library's room under its title, below the button (My-Prompt-Manager-dmoc)
         await firstCardCopy(page).click();
         const copied = page.getByTestId('toast');
         await expect(copied.getByText('Prompt copied', { exact: true })).toBeVisible();
         await animationsDone(page);
-        const oneLine = boxOf(await copied.boundingBox(), 'the one-line Notification');
+        const copiedPill = boxOf(await copied.boundingBox(), 'the Notification of the copy');
         const close = boxOf(await page.locator(LIBRARY_CLOSE).boundingBox(), 'the close button');
-        test.info().annotations.push({ type: 'one-line Notification (px)', description: JSON.stringify({ oneLine, close }) });
-        await fs.writeFile(path.join(EXIT_SCREENSHOTS_DIR, `close-button-free-sidepanel-${String(width)}x${String(height)}-${theme}.json`), `${JSON.stringify({ ...report, oneLine }, null, 2)}\n`);
-        expect(oneLine.height, 'one line high').toBe(40);
-        expect(oneLine.left, 'the one-line Notification, centered unless it gives way to the close button').toBeCloseTo(expectedPillLeft(oneLine, width, close), 0);
-        expect(close.left - oneLine.right, 'room between the one-line Notification and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+        // The message and the sub where their text is laid out, past a box that clips it included
+        const textOf = (testId: string) =>
+          copied.getByTestId(testId).evaluate((element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const { left, top, right, bottom } = range.getBoundingClientRect();
+            return { left, top, right, bottom, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth };
+          });
+        const [message, sub] = [await textOf('toast-message'), await textOf('toast-sub')];
+        test.info().annotations.push({ type: 'Notification of the copy (px)', description: JSON.stringify({ copiedPill, message, sub, close }) });
+        await fs.writeFile(path.join(EXIT_SCREENSHOTS_DIR, `close-button-free-sidepanel-${String(width)}x${String(height)}-${theme}.json`), `${JSON.stringify({ ...report, copiedPill, message, sub }, null, 2)}\n`);
+        if (width < 360) {
+          // Laid out whole: the sub on a line of its own under the message, whole, inside the pill
+          expect(copiedPill.height, 'more than one line high: the message, then the sub').toBeGreaterThan(40);
+          expect(sub.scrollWidth, 'the sub, whole in its box').toBeLessThanOrEqual(sub.clientWidth);
+          expect(sub.top, 'the sub, under the message').toBeGreaterThanOrEqual(message.bottom - 0.5);
+          for (const [what, text] of [['the message', message], ['the sub', sub]] as const) {
+            expect(text.left, `${what}, inside the pill on the left`).toBeGreaterThanOrEqual(copiedPill.left - 0.5);
+            expect(text.right, `${what}, inside the pill on the right`).toBeLessThanOrEqual(copiedPill.right + 0.5);
+            expect(text.bottom, `${what}, inside the pill below`).toBeLessThanOrEqual(copiedPill.bottom + 0.5);
+          }
+        } else {
+          expect(copiedPill.height, 'one line high').toBe(40);
+        }
+        expect(copiedPill.left, 'the Notification of the copy, centered unless it gives way to the close button').toBeCloseTo(expectedPillLeft(copiedPill, width, close), 0);
+        if (width < 360) {
+          expect(copiedPill.top, 'the Notification of the copy, below the close button').toBeGreaterThanOrEqual(close.bottom);
+        } else {
+          expect(close.left - copiedPill.right, 'room between the Notification of the copy and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+        }
       });
     }
 
@@ -974,7 +1008,9 @@ test.describe('Leaving the Welcome in the real extension', () => {
     // Round 1 of My-Prompt-Manager-h1dh (Codex on PR #636): moved left, the pill, over everything
     // (z-50), covered nearly all of the Cancel of an editor opened while it showed, the editor's bar
     // being in its band. In the side panel it now leaves as the editor opens: in no frame is a pixel of
-    // Cancel or Save under it, and once the editor rests both are whole
+    // Cancel or Save under it, and once the editor rests both are whole. In the popup it stays, as every
+    // other Notification does, in the room the editor makes under its bar, off Cancel, the heading and
+    // Save (My-Prompt-Manager-apyz, tests/e2e/library/editor-notification.spec.ts)
     for (const theme of ['light', 'dark'] as const) {
       test(`the editor opened while the exit Notification shows: the Notification leaves as it opens, and every pixel of its Cancel and Save is reachable (sidepanel ${String(width)} x ${String(height)}, ${theme})`, async ({ page, storage, extensionId }) => {
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
@@ -993,7 +1029,7 @@ test.describe('Leaving the Welcome in the real extension', () => {
         await animationsDone(page);
         await fs.mkdir(EXIT_SCREENSHOTS_DIR, { recursive: true });
         await page.screenshot({ path: path.join(EXIT_SCREENSHOTS_DIR, `editor-after-exit-notification-sidepanel-${String(width)}x${String(height)}-${theme}.png`) });
-        // Gone with the editor, or, where it stays over the editor, at the end of its time
+        // Gone with the editor, or, where it stays (in the editor's room under its bar), at the end of its time
         await expect.poll(async () => (await notificationWatchOf(page)).goneAt, { timeout: GONE_BY_MS * 2 }).toBeDefined();
 
         const names = Object.keys(EDITOR_CONTROLS);

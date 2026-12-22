@@ -30,6 +30,8 @@ import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { animationsDone, focusedAsDrawn, pixelsOf, RING_TOLERANCE } from '../utils/focusRing';
+import type { SystemColors } from '../utils/forcedColors';
+import { emulateForcedColors, holdForcedColors, systemColors } from '../utils/forcedColors';
 import { readWhileHovering } from '../utils/hover';
 import { seedLibrary } from '../utils/storage';
 
@@ -59,24 +61,7 @@ const COLORS = {
 const CATEGORIES: Category[] = [{ id: 'writing', name: 'Writing', color: '#2563EB' }];
 
 /** The palette's colors that a button's label takes, as Chrome computes them ("rgb(r, g, b)") */
-interface Palette {
-  grayText: string;
-  buttonText: string;
-}
-
-/** The palette in force, read from a probe that sets each system color: forced colors keep a system color */
-const systemColors = (page: Page): Promise<Palette> =>
-  page.evaluate(() => {
-    const computed = (name: string): string => {
-      const probe = document.createElement('span');
-      probe.style.color = name;
-      document.body.append(probe);
-      const color = getComputedStyle(probe).color;
-      probe.remove();
-      return color;
-    };
-    return { grayText: computed('GrayText'), buttonText: computed('ButtonText') };
-  });
+type Palette = Pick<SystemColors, 'grayText' | 'buttonText'>;
 
 /**
  * The label of a pill-shaped `button` as drawn: of the pixels of its straight part, between its rounded
@@ -195,13 +180,14 @@ test.describe('Unavailable buttons in forced colors (My-Prompt-Manager-sm68)', (
         await page.setViewportSize({ width: surface.width, height: surface.height });
         await page.goto(`chrome-extension://${extensionId}/src/${surface.file}.html`);
         // Once the extension's page is open: emulated before the navigation, the media query matches there
-        // but Chrome does not force its colors
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
+        // but Chrome does not force its colors. Held at each read (holdForcedColors)
+        await emulateForcedColors(page, theme);
         const palette = await systemColors(page);
         const view = new CategoryManagerPage(page);
         await view.openFromLibrary();
         await view.openCreateSheet();
         // The colors are forced: Cancel's label is the palette's, not text-secondary
+        await holdForcedColors(page);
         await expect(view.getSheetCancelButton()).toHaveCSS('color', palette.buttonText);
 
         // A keyboard user, from the blank name: Shift+Tab to Close, then again, which wraps to Create
@@ -210,6 +196,7 @@ test.describe('Unavailable buttons in forced colors (My-Prompt-Manager-sm68)', (
         const create = view.getSubmitButton();
         await expect(create).toBeFocused();
         await expect(create).toHaveAttribute('aria-disabled', 'true');
+        await holdForcedColors(page);
         await page.mouse.move(1, 1);
         await animationsDone(page);
 
@@ -229,6 +216,7 @@ test.describe('Unavailable buttons in forced colors (My-Prompt-Manager-sm68)', (
         await view.fillSheetName('Research');
         await expect(create).not.toHaveAttribute('aria-disabled');
         await create.focus();
+        await holdForcedColors(page);
         await page.mouse.move(1, 1);
         await animationsDone(page);
         const availableLabel = `Create available (${surface.name}, ${theme} palette)`;

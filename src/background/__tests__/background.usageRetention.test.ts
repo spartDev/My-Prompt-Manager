@@ -15,12 +15,14 @@ type StartupListener = () => void;
 
 /**
  * Loads the background script afresh and returns the listeners it registered for
- * chrome.runtime.onInstalled and chrome.runtime.onStartup, plus the Logger that fresh copy uses.
+ * chrome.runtime.onInstalled and chrome.runtime.onStartup, plus the Logger and the UsageTracker that
+ * fresh copy uses.
  */
 async function loadBackground(): Promise<{
   onInstalled: InstalledListener;
   onStartup: StartupListener;
   Logger: typeof import('../../utils/logger');
+  UsageTracker: typeof import('../../services/UsageTracker').UsageTracker;
 }> {
   vi.resetModules();
 
@@ -31,6 +33,7 @@ async function loadBackground(): Promise<{
 
   await import('../background');
   const Logger = await import('../../utils/logger');
+  const { UsageTracker } = await import('../../services/UsageTracker');
 
   const onInstalled = addInstalled.mock.calls[addInstalled.mock.calls.length - 1]?.[0];
   if (!onInstalled) {
@@ -43,7 +46,7 @@ async function loadBackground(): Promise<{
     }
   };
 
-  return { onInstalled, onStartup, Logger };
+  return { onInstalled, onStartup, Logger, UsageTracker };
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -60,12 +63,12 @@ const storedHistory = async (): Promise<unknown> =>
   (await chrome.storage.local.get(USAGE_STORAGE_KEY))[USAGE_STORAGE_KEY];
 
 /**
- * The usage history keeps the insertions of the retention period (USAGE_RETENTION_DAYS, the 30 days
- * Analytics shows) and no older ones (ticket My-Prompt-Manager-qk1v): the service worker removes the
- * older ones at every browser startup and on an extension update; UsageTracker.record removes them
- * at each insertion (src/services/__tests__/UsageTracker.test.ts).
+ * The insertions older than the retention period (USAGE_RETENTION_DAYS, the 30 days Analytics shows)
+ * are removed from the usage history at every browser startup and on an extension update, by the
+ * service worker (ticket My-Prompt-Manager-qk1v), and at each insertion, by UsageTracker.record
+ * (src/services/__tests__/UsageTracker.test.ts). Between those moments an older one stays in storage.
  */
-describe('background: the usage history keeps no insertion older than the retention period', () => {
+describe('background: the usage history loses its insertions older than the retention period at browser startup and on an extension update', () => {
   const UPDATE = { reason: 'update', previousVersion: '2.0.0' } as const;
 
   it.each([
@@ -89,15 +92,19 @@ describe('background: the usage history keeps no insertion older than the retent
     const history = [insertion('inside', Date.now() - DAY_MS)];
     await chrome.storage.local.set({ [USAGE_STORAGE_KEY]: history });
     vi.mocked(chrome.storage.local.set).mockClear();
-    const { onStartup } = await loadBackground();
+    const { onStartup, UsageTracker } = await loadBackground();
+    const removal = vi.spyOn(UsageTracker.getInstance(), 'cleanup');
 
     onStartup();
 
+    // The removal of the startup, awaited to its end: a write it makes is made by then
     await vi.waitFor(() => {
-      expect(chrome.action.setPopup).toHaveBeenCalled();
+      expect(removal).toHaveBeenCalledOnce();
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(chrome.storage.local.set).not.toHaveBeenCalled();
+    await expect(removal.mock.results[0]?.value).resolves.toBe(0);
+    expect(chrome.storage.local.set).not.toHaveBeenCalledWith(
+      expect.objectContaining({ [USAGE_STORAGE_KEY]: expect.anything() })
+    );
     expect(await storedHistory()).toEqual(history);
   });
 

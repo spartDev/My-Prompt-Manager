@@ -1,5 +1,6 @@
 import '@testing-library/jest-dom';
-import { beforeEach, vi } from 'vitest';
+import fc from 'fast-check';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
 /** An event whose listeners are never called: modules that register one at import load before the mock below exists */
@@ -37,8 +38,13 @@ if (!globalForSetup.chrome) {
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
+import { PROPERTY_SEED } from './propertySeed';
 import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager';
 import { InMemoryStorage } from './utils/InMemoryStorage';
+
+// A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
+// the suite tries inputs another run would not (docs/testing/property-tests.md)
+fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 
@@ -608,39 +614,30 @@ globalWithMocks.__triggerChromeStorageChange__ = (changes: Record<string, chrome
   });
 };
 
-beforeEach(async () => {
+// The service worker (src/background/background.ts) is not loaded here: a file that needs it imports
+// it, and a file that makes a ContentScriptInjector calls startInjectorsAMinuteAgo
+// (src/test/utils/injectorStartTime.ts) on the class it imported (My-Prompt-Manager-18uz).
+beforeEach(() => {
   vi.clearAllMocks();
   setupDomMocks();
   applyManagerMocks();
   resetChromeMocks();
   giveTestItsOwnLocks();
-  await ensureInjectorPatched();
 });
 
-const injectorStartTimes = new WeakMap<object, number>();
-let injectorPatched = false;
-async function ensureInjectorPatched(): Promise<void> {
-  if (injectorPatched) {
+// Lets go of Enter, Space and Escape, on the window where the held-key guards of src/utils/keyboard.ts
+// listen: a test that ends with one held, or a guard on or waiting, leaves none of it to the next, whose
+// repeats of the key the guard would stop (My-Prompt-Manager-xjcn, src/test/__tests__/held-keys-across-tests.test.ts).
+// The window of the test environment, kept as this file loads: some content tests put another in
+// `globalThis.window`, a stand-in or a JSDOM window of their own
+const environmentWindow = typeof window === 'undefined' ? undefined : window;
+afterEach(() => {
+  if (environmentWindow === undefined) {
     return;
   }
-
-  const backgroundModule = await import('../background/background');
-  const ContentScriptInjector = backgroundModule.ContentScriptInjector;
-  Object.defineProperty(ContentScriptInjector.prototype, 'extensionStartTime', {
-    get(this: InstanceType<typeof ContentScriptInjector>) {
-      return injectorStartTimes.get(this) ?? Date.now();
-    },
-    set(this: InstanceType<typeof ContentScriptInjector>, value: number) {
-      if (!injectorStartTimes.has(this)) {
-        injectorStartTimes.set(this, value - 60_000);
-      } else {
-        injectorStartTimes.set(this, value);
-      }
-    },
-    configurable: true
-  });
-
-  injectorPatched = true;
-}
+  for (const key of ['Enter', ' ', 'Escape']) {
+    environmentWindow.dispatchEvent(new environmentWindow.KeyboardEvent('keyup', { key }));
+  }
+});
 
 export type { StorageChangeListener };

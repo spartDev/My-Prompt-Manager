@@ -17,7 +17,7 @@
  *   npm run live:check -- --only copilot,perplexity        check some
  *   npm run live:check -- --dist /tmp/old/dist             check another build (an older commit's), without building
  *   npm run live:check -- --stand-in --headless            check the e2e stand-in pages instead of the live sites
- *   npm run live:check -- --cdp http://127.0.0.1:9222      check in a browser started with the build and a debug port (docs/TESTING.md)
+ *   npm run live:check -- --cdp http://127.0.0.1:9222      check in a browser started with the build and a debug port (docs/testing/live-check.md)
  *
  * It types only its own text in the field, and empties the field after each case (a line says so when it could not).
  */
@@ -29,7 +29,7 @@ import { constants, homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { type BrowserContext, chromium, type ElementHandle, type JSHandle, type Page, type Worker } from 'playwright';
+import { type BrowserContext, type BrowserType, chromium, type ElementHandle, errors, type JSHandle, type Page, type Worker } from 'playwright';
 
 import { type PlatformDefinition, SUPPORTED_PLATFORMS } from '../src/config/platforms';
 import { IconPlacementController } from '../src/content/core/icon-placement';
@@ -128,7 +128,8 @@ export function parseLiveCheckArgs(argv: readonly string[], env: NodeJS.ProcessE
     flags.push(flag);
     switch (flag) {
       case '--only':
-        options.only = value(index, flag).split(',').map((id) => id.trim()).filter(Boolean);
+        // Each Platform once: the Interrupted line tells a case's draft by its Platform and case alone
+        options.only = [...new Set(value(index, flag).split(',').map((id) => id.trim()).filter(Boolean))];
         index++;
         break;
       case '--dist':
@@ -664,8 +665,8 @@ export const cleanUpNote = (typed: boolean, result: CleanUpResult): string => {
 };
 
 /**
- * The cleanup note of the case an interrupted run ended (cleanUpNote), naming its Platform and
- * case: it ends the run's last line, where nothing else says which tab the draft may be in
+ * The cleanup note (cleanUpNote) of a case of the Platform an interrupted run cut short, naming its
+ * Platform and case: the case's own line is not written, so the run's last line says it
  */
 export const interruptedNote = (id: string, caseId: CaseId, note: string): string => {
   const label = CASES.find((known) => known.id === caseId)?.label ?? caseId;
@@ -842,7 +843,20 @@ export async function bypassServiceWorkers(context: BrowserContext, page: Page):
   await session.send('Network.setBypassServiceWorker', { bypass: true });
 }
 
-/** A case under way in a tab of the script's own: what an interrupted run cleans up */
+/**
+ * Has the tab the script opened for a case (openPage) count as focused and visible, whichever tab
+ * of the browser is in front, as Playwright has every tab of a browser it launches: in a browser the
+ * script connected to (--cdp, connectBrowser's noDefaults), a tab the maintainer brings in front of
+ * it would otherwise be hidden and draw nothing, and the case's first click would wait until it
+ * times out. Only that tab: the maintainer's keep their own focus, and requireBuild's manifest tab,
+ * which nothing clicks, gets none. Lasts while the tab is open
+ */
+export async function emulateFocus(context: BrowserContext, page: Page): Promise<void> {
+  const session = await context.newCDPSession(page);
+  await session.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+}
+
+/** A case run in a tab of the script's own: what an interrupted run cleans up, and names when it may keep a draft */
 interface RunningCase {
   page: Page;
   /** The Platform's id and the case: what an interrupted run's last line names */
@@ -851,32 +865,56 @@ interface RunningCase {
   progress: CaseProgress;
   /** afterCase, once started: by the case's own end or by an interrupted run, never both */
   cleanUp?: Promise<string>;
+  /** What afterCase returned, once it has */
+  note?: string;
 }
 
 /**
- * The tabs the script opens, and the case under way in one of them: what an interrupted run
- * cleans up and closes, in a browser the script connected to (--cdp). Only those: they are kept
- * where the script opens them, not read from the context's page events, which see every tab of the
- * maintainer's browser
+ * The tabs the script opens, and the cases run in them: what an interrupted run cleans up and
+ * closes, in a browser the script connected to (--cdp), and the notes its last line gives. Only
+ * those tabs: they are kept where the script opens them, not read from the context's page events,
+ * which see every tab of the maintainer's browser
  */
 export class ScriptTabs {
-  private stopping = false;
+  /** Aborted once the run is stopping (stop, closeAll) */
+  private readonly stopping = new AbortController();
   private readonly pages = new Set<Page>();
-  private readonly opening = new Set<Promise<Page>>();
+  /**
+   * The tabs the browser has not given yet, each until it is in pages, or closed when it came once
+   * the run was stopping (null)
+   */
+  private readonly opening = new Set<Promise<Page | null>>();
+  /** The closes of tabs no longer in pages that the browser has not ended yet */
+  private readonly closing = new Set<Promise<void>>();
   private current: RunningCase | null = null;
+  /** Every case begun, in order, the one under way included: what notes reads */
+  private readonly begun: RunningCase[] = [];
 
-  /** Opens a tab of the script's own. Refused once the run is stopping */
+  /**
+   * Aborted as the run starts stopping: a wait that no tab of the script's ends takes it, so that
+   * it ends at once too (requireBuild's for the service worker)
+   */
+  get signal(): AbortSignal {
+    return this.stopping.signal;
+  }
+
+  /** Opens a tab of the script's own. Refused once the run is stopping, and a tab that comes after is closed */
   async open(context: BrowserContext): Promise<Page> {
-    if (this.stopping) {
+    if (this.signal.aborted) {
       throw new Error('interrupted: no tab opened');
     }
-    const opening = context.newPage();
+    const opening = context.newPage().then(async (page) => {
+      this.pages.add(page);
+      if (!this.signal.aborted) {
+        return page;
+      }
+      await this.close(page);
+      return null;
+    });
     this.opening.add(opening);
     try {
       const page = await opening;
-      this.pages.add(page);
-      if (this.stopping) {
-        await this.close(page);
+      if (!page) {
         throw new Error('interrupted: no tab opened');
       }
       return page;
@@ -885,18 +923,25 @@ export class ScriptTabs {
     }
   }
 
-  /** Closes a tab of the script's own */
+  /** Closes a tab of the script's own. Kept in closing until the browser has closed it, or refused to */
   async close(page: Page): Promise<void> {
     this.pages.delete(page);
-    await page.close().catch(() => undefined);
+    const closing = page.close().catch(() => undefined);
+    this.closing.add(closing);
+    try {
+      await closing;
+    } finally {
+      this.closing.delete(closing);
+    }
   }
 
   /** Records the case about to run in one of these tabs, on the Platform of this id. Refused once the run is stopping */
   begin(page: Page, id: string, caseId: CaseId, progress: CaseProgress): void {
-    if (this.stopping) {
+    if (this.signal.aborted) {
       throw new Error('interrupted: case not run');
     }
     this.current = { page, id, caseId, progress };
+    this.begun.push(this.current);
   }
 
   /**
@@ -909,7 +954,11 @@ export class ScriptTabs {
       return '';
     }
     running.cleanUp ??= (running.progress.keys ?? Promise.resolve()).catch(() => undefined)
-      .then(() => afterCase(running.page, SUPPORTED_PLATFORMS[running.id], running.progress));
+      .then(() => afterCase(running.page, SUPPORTED_PLATFORMS[running.id], running.progress))
+      .then((note) => {
+        running.note = note;
+        return note;
+      });
     const note = await running.cleanUp;
     if (this.current === running) {
       this.current = null;
@@ -920,29 +969,46 @@ export class ScriptTabs {
   /**
    * Stops the run: no tab opens, no case begins and no key is typed after it. The case under way
    * ends as any case does, its field emptied when it holds only what the case typed, then every tab
-   * the script opened closes. Returns what the case's line would add (cleanUpNote), naming its
-   * Platform and case (interruptedNote): the run's last line says it, not the case's own
+   * the script opened closes. Returns what the Interrupted line adds (notes)
+   *
+   * @param reported - The lines of the Platforms checked whole, which the run's last lines give
    */
-  async stop(): Promise<string> {
-    this.stopping = true;
-    const running = this.current;
-    if (running) {
-      running.progress.stopped = true;
+  async stop(reported: readonly CaseResult[] = []): Promise<string> {
+    this.stopping.abort();
+    if (this.current) {
+      this.current.progress.stopped = true;
     }
-    const note = await this.end();
-    await Promise.allSettled([...this.opening]);
+    await this.end();
     await this.closeAll();
-    return running ? interruptedNote(running.id, running.caseId, note) : note;
+    return this.notes(reported);
+  }
+
+  /**
+   * What the Interrupted line adds: the note (cleanUpNote) of each case begun whose line is not in
+   * reported, naming its Platform and case (interruptedNote). Those are the cases of the Platform
+   * the interruption cut short, whose lines are not written: the one under way, and those that ended
+   * before it. A case whose cleanup has not ended, when STOP_DEADLINE_MS comes first, counts as not
+   * emptied when it typed: the cleanup may not have reached its field
+   */
+  notes(reported: readonly CaseResult[]): string {
+    const isReported = ({ id, caseId }: RunningCase): boolean => reported.some((line) => line.platform === id && line.case === caseId);
+    return this.begun
+      .filter((running) => !isReported(running))
+      .map(({ id, caseId, progress, note }) => interruptedNote(id, caseId, note ?? cleanUpNote(progress.typed, 'not emptied')))
+      .join('');
   }
 
   /**
    * Closes every tab the script opened, the case's included, whatever its cleanup is doing, and
    * opens none after it: the end of stop(), and what an interrupted run does when its cleanup
-   * outlives STOP_DEADLINE_MS
+   * outlives STOP_DEADLINE_MS. Ends once the browser has closed them all, the closes begun before
+   * included (a case's own, the stop's), and the tabs still opening once each has come and been
+   * closed (open): until then, a tab may still be open
    */
   async closeAll(): Promise<void> {
-    this.stopping = true;
-    await Promise.allSettled([...this.pages].map((page) => this.close(page)));
+    this.stopping.abort();
+    const closes = [...this.pages].map((page) => this.close(page));
+    await Promise.allSettled([...closes, ...this.closing, ...this.opening]);
   }
 }
 
@@ -960,6 +1026,9 @@ async function openPage(tabs: ScriptTabs, context: BrowserContext, id: string, p
   }
   const page = await tabs.open(context);
   try {
+    if (options.cdp !== null) {
+      await emulateFocus(context, page);
+    }
     if (options.standIn) {
       await bypassServiceWorkers(context, page);
     }
@@ -1004,18 +1073,76 @@ export const extensionIdFrom = (bytes: Uint8Array): string =>
     .join('');
 
 /**
+ * A PEM wrapper as Chromium finds it around a manifest's key (Extension::ParsePEMKeyBytes), once the
+ * line breaks are out: from -----BEGIN at the start to the first KEY----- after it, then from the
+ * last -----END on. The base64 between them is the key
+ */
+const PEM_WRAPPED = /^-----BEGIN[\s\S]*?KEY-----([\s\S]*)-----END/;
+
+/**
+ * Each run of ASCII whitespace that holds a line break: Chromium takes these out of a key that
+ * begins with -----BEGIN before it looks for the wrapper (CollapseWhitespaceASCII), so a line break
+ * may even split a marker
+ */
+const LINE_BREAKS = /[\t\n\v\f\r ]*[\n\r][\t\n\v\f\r ]*/g;
+
+/**
+ * Base64 as Chromium decodes a manifest's key (base::Base64Decode, strict): A-Z, a-z, 0-9, + and /
+ * alone, padded with = to a multiple of 4, and not empty. Node's decoder skips what it cannot read
+ * (a space, a base64url character, a missing =), so it gives an ID to a key Chromium refuses
+ */
+const STRICT_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$/;
+
+/**
+ * The longest key Chromium reads, in UTF-8 bytes of the key once the manifest's JSON is read, its
+ * line breaks and any text after -----END included: a line break the file writes as \n counts 1.
+ * Chrome for Testing 158 refuses a key one byte longer
+ */
+const KEY_MAX_BYTES = 102_400;
+
+/**
+ * The bytes of a manifest's key, as Chromium reads them: base64, its PEM wrapper stripped first when
+ * it has one. Throws, naming the manifest, on a key Chromium refuses: it then loads no extension
+ * from the folder, and requireBuild would point at --load-extension rather than at the key
+ */
+const keyBytesOf = (key: unknown, dist: string): Buffer => {
+  const refuse = (why: string): never => {
+    throw new Error(`The manifest's key in ${path.join(dist, 'manifest.json')} is one Chromium refuses: ${why}. Chromium then loads no `
+      + `extension from ${dist} (Chromium's error: "Value 'key' is missing or invalid."): correct the key or remove it, then build `
+      + 'again. Nothing checked.');
+  };
+  if (typeof key !== 'string') {
+    return refuse('it is not a string');
+  }
+  const bytes = Buffer.byteLength(key);
+  if (bytes > KEY_MAX_BYTES) {
+    return refuse(`it is ${String(bytes)} bytes long, and Chromium takes ${String(KEY_MAX_BYTES)} at most`);
+  }
+  const base64 = key.startsWith('-----BEGIN') ? PEM_WRAPPED.exec(key.replace(LINE_BREAKS, ''))?.[1] : key;
+  if (base64 === undefined) {
+    return refuse('it begins with -----BEGIN, but no KEY----- follows, or no -----END follows that');
+  }
+  if (!STRICT_BASE64.test(base64)) {
+    return refuse('its base64 is not as Chromium decodes it (A-Z, a-z, 0-9, + and / alone, padded with = to a multiple of 4, not empty: '
+      + 'no space or tab, and no line break unless the key is wrapped in PEM lines)');
+  }
+  return Buffer.from(base64, 'base64');
+};
+
+/**
  * The ID Chromium gives the build in dist when --load-extension loads it: from the manifest's key
- * when it has one, else from the folder's path as the system resolves it, as Chromium does: symbolic
- * links resolved, and each name in its case on disk where the file system ignores case (macOS), not
- * as typed. Throws, naming the folder, when it holds no build
+ * when it has one (keyBytesOf), else from the folder's path as the system resolves it, as Chromium
+ * does: symbolic links resolved, and each name in its case on disk where the file system ignores
+ * case (macOS), not as typed. Throws, naming the folder, when it holds no build, and naming the
+ * key when Chromium refuses it
  */
 export function extensionIdOf(dist: string): string {
   const manifestPath = path.join(dist, 'manifest.json');
   if (!existsSync(manifestPath)) {
-    throw new Error(`No build in ${dist}: run npm run build, then start the browser with it (docs/TESTING.md). Nothing checked.`);
+    throw new Error(`No build in ${dist}: run npm run build, then start the browser with it (docs/testing/live-check.md). Nothing checked.`);
   }
   const { key } = JSON.parse(readFileSync(manifestPath, 'utf8')) as { key?: unknown };
-  return extensionIdFrom(typeof key === 'string' ? Buffer.from(key, 'base64') : Buffer.from(realpathSync.native(dist)));
+  return extensionIdFrom(key === undefined ? Buffer.from(realpathSync.native(dist)) : keyBytesOf(key, dist));
 }
 
 /** The browser the cases run in, and how the script lets go of it */
@@ -1038,7 +1165,8 @@ export interface ExpectedBuild {
  * its service worker does not start within the timeout. The worker of an extension idle for 30 s is
  * stopped, and only a running one shows: when none shows, the extension's manifest opens in a tab of
  * the script's own, which wakes it (the background listens to chrome.tabs.onUpdated), and the tab
- * closes. Chromium refuses that tab when it has not loaded the extension
+ * closes. Chromium refuses that tab when it has not loaded the extension. The wait for the worker
+ * ends at once when the run stops (ScriptTabs.signal), as no tab of the script's holds it
  */
 export async function requireBuild(context: BrowserContext, build: ExpectedBuild, timeout: number, tabs = new ScriptTabs()): Promise<Worker> {
   const ofBuild = (worker: Worker): boolean => worker.url().startsWith(`chrome-extension://${build.id}/`);
@@ -1046,15 +1174,18 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
   if (running) {
     return running;
   }
-  const started = context.waitForEvent('serviceworker', { predicate: ofBuild, timeout }).catch(() => undefined);
+  const started = context.waitForEvent('serviceworker', { predicate: ofBuild, timeout, signal: tabs.signal }).catch(() => undefined);
   const page = await tabs.open(context);
   try {
     const opened = await page.goto(`chrome-extension://${build.id}/manifest.json`).then(() => true, () => false);
     if (!opened) {
       throw new Error(`The browser at ${build.url} has not loaded the build ${build.dist} (extension ${build.id}): start it with `
-        + `--disable-extensions-except=${build.dist} --load-extension=${build.dist}, as docs/TESTING.md says. Nothing checked.`);
+        + `--disable-extensions-except=${build.dist} --load-extension=${build.dist}, as docs/testing/live-check.md says. Nothing checked.`);
     }
     const worker = (await started) ?? context.serviceWorkers().find(ofBuild);
+    if (!worker && tabs.signal.aborted) {
+      throw new Error('interrupted: the service worker no longer awaited');
+    }
     if (!worker) {
       throw new Error(`The browser at ${build.url} has loaded the build ${build.dist} (extension ${build.id}), but its service worker `
         + `did not start within ${String(timeout / 1000)} s: see the extension's errors on the browser's extensions page. Nothing checked.`);
@@ -1066,32 +1197,55 @@ export async function requireBuild(context: BrowserContext, build: ExpectedBuild
 }
 
 /**
+ * How long connectOverCDP may take to get into every tab of the browser, in ms: Playwright's own
+ * default, given so that the message of a connect that times out states it. Not shorter: the
+ * connect sends each tab of the maintainer's browser several commands and waits for every answer,
+ * and nothing measured how long a browser of many tabs on a slow machine takes
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
+
+/**
  * Connects to the browser the maintainer started (--cdp) and runs in its default context: its
  * profile, signed in. Letting go only disconnects (Playwright's browser.close() on a browser it
  * connected to): the browser and every tab the script did not open stay as they were.
- * Playwright sends the whole browser's downloads to a temporary folder of its own, under generated
- * names, and deletes that folder when it disconnects: the downloads are given back to the browser,
- * so one the maintainer makes in another tab meanwhile lands in their download folder. The session
- * that does it stays open until the disconnect. Playwright also answers at once every JavaScript
- * dialog no listener takes, in any tab (a confirm() dismissed, a "Leave site?" accepted): a listener
- * on the context that does nothing leaves the maintainer's to the maintainer. The script's own tabs
- * answer theirs (openPage)
+ * noDefaults leaves the browser's own settings to every tab: Playwright's defaults would have each
+ * tab of the maintainer's read prefers-color-scheme: light and count as focused and visible, and
+ * would send the whole browser's downloads to a temporary folder Playwright deletes as it
+ * disconnects. The tabs the script opens for its cases count as focused and visible all the same
+ * (emulateFocus, in openPage), as a case's clicks need a tab that draws. Playwright also answers at
+ * once every JavaScript dialog no listener takes, in any tab (DialogManager: an alert closed, a
+ * confirm() or a prompt() cancelled, a "Leave site?" accepted): a listener on the context that does
+ * nothing leaves the maintainer's to the maintainer, once connectOverCDP has returned; one that
+ * opens before is answered. One already open when it connects is not, as Chromium does not report
+ * it, and its tab answers no command until it closes, nor does the tab of a page stuck in a script:
+ * connectOverCDP then times out (CONNECT_TIMEOUT_MS), and the error says to answer the dialog or
+ * close that tab, which Chromium does not name. Only a timeout once connected to the browser:
+ * Playwright's call log then holds "<ws connected>". One before, at a URL that never answers, goes
+ * on as Playwright gave it, its call log naming the step that hung. The script's own tabs answer
+ * theirs (openPage).
+ * The connect is said on out as it begins, since it may take CONNECT_TIMEOUT_MS
  */
-async function connectBrowser(url: string): Promise<BrowserSession> {
-  const browser = await chromium.connectOverCDP(url);
+export async function connectBrowser(
+  url: string,
+  browserType: Pick<BrowserType, 'connectOverCDP'> = chromium,
+  out: NodeJS.WritableStream = process.stdout
+): Promise<BrowserSession> {
+  out.write(`Connecting to ${url}…\n`);
+  const browser = await browserType.connectOverCDP(url, { timeout: CONNECT_TIMEOUT_MS, noDefaults: true }).catch((err: unknown) => {
+    if (err instanceof errors.TimeoutError && err.message.includes('<ws connected>')) {
+      throw new Error(`The browser at ${url} did not let the script into its tabs within ${String(CONNECT_TIMEOUT_MS / 1000)} s: `
+        + 'a tab answers nothing while it has a dialog open (an alert, a confirm, a prompt, a "Leave site?") or while its page no longer '
+        + 'responds. Answer the dialog in that tab, or close the tab that does not respond, then run the check again. Nothing checked.',
+      { cause: err });
+    }
+    throw err;
+  });
   const [context] = browser.contexts() as (BrowserContext | undefined)[];
   if (!context) {
     await browser.close();
     throw new Error(`The browser at ${url} has no profile open. Nothing checked.`);
   }
   context.on('dialog', () => undefined);
-  try {
-    const session = await browser.newBrowserCDPSession();
-    await session.send('Browser.setDownloadBehavior', { behavior: 'default' });
-  } catch (err: unknown) {
-    await browser.close();
-    throw err;
-  }
   return { context, close: () => browser.close() };
 }
 
@@ -1101,16 +1255,102 @@ export const STOP_DEADLINE_MS = 15_000;
 /** How long, past STOP_DEADLINE_MS, the script's tabs may take to close before the exit, in ms */
 export const DEADLINE_CLOSE_MS = 2_000;
 
+/**
+ * How long the last lines written at STOP_DEADLINE_MS may wait for the reader of a full pipe
+ * before the exit, in ms: process.exit drops what a pipe has not taken yet (on macOS)
+ */
+export const DEADLINE_WRITE_MS = 1_000;
+
+/** The signals that end a --cdp run: Ctrl-C, a SIGTERM, and the terminal closing (SIGHUP) */
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+type StopSignal = (typeof STOP_SIGNALS)[number];
+
+/**
+ * The step of an interrupted run under way at STOP_DEADLINE_MS, which the Interrupted line names:
+ * the cleanup (ScriptTabs.stop: the case under way ended, then the script's tabs closed), the run's
+ * own step once the cleanup ended (one that neither the closed tabs nor ScriptTabs.signal ended),
+ * or the disconnect main began after them (RunStop.disconnect)
+ */
+export type StopStep = 'cleanup' | 'run' | 'disconnect';
+
+/**
+ * How an interrupted run's stop ended: in time, during the connect to the browser (RunStop.connect),
+ * before the script had a tab to close, or cut short at STOP_DEADLINE_MS during a step, the script's
+ * tabs then closed within DEADLINE_CLOSE_MS or not
+ */
+export type StopEnd = 'in time' | 'connect' | { outlived: StopStep; tabsClosed: boolean };
+
+const STOP_DEADLINE_S = String(STOP_DEADLINE_MS / 1000);
+
+const OUTLIVED: Record<StopStep, string> = {
+  cleanup: `the cleanup took more than ${STOP_DEADLINE_S} s`,
+  run: `the cleanup ended, but the run did not stop within ${STOP_DEADLINE_S} s`,
+  disconnect: `the disconnect took more than ${STOP_DEADLINE_S} s`
+};
+
+const TABS_CLOSED = 'the script\'s tabs are closed';
+
+const stopEndOf = (end: StopEnd): string => {
+  if (end === 'in time') {
+    return TABS_CLOSED;
+  }
+  if (end === 'connect') {
+    return 'during the connect to the browser, before the script opened a tab: a tab with a dialog open, or whose page no longer responds, '
+      + 'may have held it';
+  }
+  const tabs = end.tabsClosed
+    ? TABS_CLOSED
+    : `the browser did not close the script's tabs within ${String(DEADLINE_CLOSE_MS / 1000)} s, so they may still be open`;
+  return `${OUTLIVED[end.outlived]}; ${tabs}`;
+};
+
+/**
+ * The last lines of an interrupted run: on stderr the Interrupted line, which ends with the notes
+ * of the cases of the Platform the interruption cut short (ScriptTabs.notes), then on stdout the
+ * lines of the Platforms checked whole before it
+ */
+function interruptedLines(results: readonly CaseResult[], note: string, end: StopEnd): { stderr: string; stdout: string } {
+  const checked = results.length > 0;
+  return {
+    stderr: `Interrupted: ${stopEndOf(end)}${note}; ${end === 'connect' ? 'the browser\'s' : 'the other'} tabs stay open. `
+      + `${checked ? 'The Platforms checked before:' : 'Nothing checked.'}\n`,
+    stdout: checked ? formatReport(results) : ''
+  };
+}
+
 /** A run interrupted by a signal, once one came: its case cleaned up and its tabs closed (ScriptTabs.stop) */
 export interface Interruption {
-  signal: 'SIGINT' | 'SIGTERM';
-  /** What the case's line would add (cleanUpNote), once the script's tabs are closed */
+  /** What the script exits with: 128 plus the signal's number */
+  code: number;
+  /** What the Interrupted line adds (ScriptTabs.notes), once the script's tabs are closed */
   stopped: Promise<string>;
+  /**
+   * Writes the run's last lines (interruptedLines) the first time it is called, by main once it has
+   * disconnected or at STOP_DEADLINE_MS, and nothing after. Resolves once the streams took them
+   */
+  report: (note: string, end: StopEnd) => Promise<void>;
+}
+
+/** What stopOnSignals and main share: the interruption, once a signal came, and how far main has got */
+export interface RunStop {
+  current: Interruption | null;
+  /**
+   * Main's connect to the browser (connectBrowser): calls connecting and gives what it gives. A
+   * signal during it ends the run at once, as no tab of the script's is open yet: the Interrupted
+   * line written, the script exits, and the connection, if it was made, ends with the process. The
+   * promise then never settles, so main goes no further
+   */
+  connect: <T>(connecting: () => Promise<T>) => Promise<T>;
+  /**
+   * Main's disconnect: calls close and resolves when it does. From the call on, once the cleanup
+   * ended, the disconnect is the step STOP_DEADLINE_MS names (StopStep)
+   */
+  disconnect: (close: () => Promise<void>) => Promise<void>;
 }
 
 /** Where an interrupted run gets its signals, writes, and exits: the process's own, or a test's */
 export interface SignalIo {
-  signals: { on: (signal: 'SIGINT' | 'SIGTERM', listener: () => void) => unknown };
+  signals: { on: (signal: StopSignal, listener: () => void) => unknown };
   stdout: NodeJS.WritableStream;
   stderr: NodeJS.WritableStream;
   exit: (code: number) => void;
@@ -1123,37 +1363,105 @@ const PROCESS_IO: SignalIo = {
   exit: (code) => { process.exit(code); }
 };
 
+const delay = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Writes the text, and resolves once the stream took it or failed to: never rejects */
+const written = (stream: NodeJS.WritableStream, text: string): Promise<void> =>
+  text === '' ? Promise.resolve() : new Promise((resolve) => { stream.write(text, () => { resolve(); }); });
+
 /**
- * In a browser the script connected to (--cdp), Ctrl-C or a SIGTERM ends the run as a case ends:
- * the case under way cleaned up, every tab the script opened closed (ScriptTabs.stop), the other
- * tabs and the browser left as they are; main then disconnects and exits 130 (143 on SIGTERM).
+ * In a browser the script connected to (--cdp), Ctrl-C, a SIGTERM or the terminal closing (SIGHUP)
+ * ends the run as a case ends: the case under way cleaned up, every tab the script opened closed
+ * (ScriptTabs.stop), the other tabs and the browser left as they are; main then disconnects, writes
+ * the run's last lines (Interruption.report) and exits 130 (143 on SIGTERM, 129 on SIGHUP).
  * - The stop starts before anything is written, and a write that fails is ignored on both streams:
  *   behind a pipe (`2>&1 | tee run.log`), the same Ctrl-C ends the reader, and the EPIPE of the
- *   next write would end the script with its tabs open.
+ *   next write would end the script with its tabs open. A terminal that closed fails each write too.
  * - One Ctrl-C can reach the script twice under npm run: the terminal sends it to every process
  *   of the job, and npm passes it on. So a signal during the stop is ignored. package.json
  *   runs the script with node --import tsx, not tsx's CLI: that one passes each signal on again,
  *   and SIGKILLs the script when it does not answer within 30 ms, as two signals at once make it.
+ *   The terminal closing sends SIGHUP to every process of the job too: npm, which passes on only
+ *   SIGINT and SIGTERM, ends at once, and the script goes on alone.
  * - STOP_DEADLINE_MS bounds the stop, for a browser that no longer answers: the script's tabs are
- *   then closed if the browser lets them within DEADLINE_CLOSE_MS, and the script exits.
+ *   then closed if the browser lets them within DEADLINE_CLOSE_MS, the run's last lines written,
+ *   naming the step that took longer (StopStep) and the cases that may keep a draft
+ *   (ScriptTabs.notes), and the script exits.
+ * - During the connect (RunStop.connect), which a tab of the browser can hold CONNECT_TIMEOUT_MS,
+ *   the script has no tab to close: the Interrupted line says so, and what may hold the connect,
+ *   and the script exits at once, its connection to the browser, if made, ending with it. A
+ *   signal after that says the script is exiting, as there is no cleanup to go on.
  * A launched Chromium needs none of it: Playwright closes it on SIGINT
+ *
+ * @param results - The lines of the Platforms checked whole, as main adds them: what the run's last
+ *   lines give after the Interrupted line, whose notes it does not repeat
  */
-export function stopOnSignals(tabs: ScriptTabs, io: SignalIo = PROCESS_IO): { current: Interruption | null } {
+export function stopOnSignals(tabs: ScriptTabs, results: readonly CaseResult[], io: SignalIo = PROCESS_IO): RunStop {
   for (const stream of [io.stdout, io.stderr]) {
     stream.on('error', () => undefined);
   }
-  const interruption: { current: Interruption | null } = { current: null };
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  let connecting = false;
+  // Set by a signal during the connect: the script then only writes its last lines and exits
+  let leftConnect = false;
+  let disconnecting = false;
+  const interruption: RunStop = {
+    current: null,
+    connect: async <T>(connect: () => Promise<T>): Promise<T> => {
+      connecting = true;
+      const settled = await connect().then((value) => ({ value }), (err: unknown) => ({ err }));
+      connecting = false;
+      if (interruption.current) {
+        // The signal's handler exits: neither the session nor the error of a connect it cut short is main's
+        return new Promise<T>(() => undefined);
+      }
+      if ('err' in settled) {
+        throw settled.err;
+      }
+      return settled.value;
+    },
+    disconnect: (close) => {
+      disconnecting = true;
+      return close();
+    }
+  };
+  // The first call's writes: a later call waits for them, as the deadline does for main's under way
+  let reporting: Promise<void> | null = null;
+  const report = (note: string, end: StopEnd): Promise<void> => {
+    if (!reporting) {
+      const lines = interruptedLines(results, note, end);
+      // Both started at once, the Interrupted line first: a stderr that takes nothing holds back no stdout line
+      reporting = Promise.all([written(io.stderr, lines.stderr), written(io.stdout, lines.stdout)]).then(() => undefined);
+    }
+    return reporting;
+  };
+  for (const signal of STOP_SIGNALS) {
     io.signals.on(signal, () => {
       if (interruption.current) {
-        io.stderr.write(`${signal} again: the cleanup goes on\n`);
+        io.stderr.write(leftConnect ? `${signal} again: the script is already exiting\n` : `${signal} again: the cleanup goes on\n`);
         return;
       }
-      interruption.current = { signal, stopped: tabs.stop() };
       const code = 128 + constants.signals[signal];
+      const stopped = tabs.stop(results);
+      if (connecting) {
+        leftConnect = true;
+        interruption.current = { code, stopped, report };
+        io.stderr.write(`\n${signal}: leaving the connect to the browser\n`);
+        void (async () => {
+          await Promise.race([report(await stopped, 'connect'), delay(DEADLINE_WRITE_MS)]);
+          io.exit(code);
+        })();
+        return;
+      }
+      let cleanedUp = false;
+      void stopped.then(() => { cleanedUp = true; });
+      interruption.current = { code, stopped, report };
       setTimeout(() => {
-        const closing = Promise.race([tabs.closeAll(), new Promise((resolve) => { setTimeout(resolve, DEADLINE_CLOSE_MS); })]);
-        void closing.finally(() => { io.exit(code); });
+        const outlived: StopStep = !cleanedUp ? 'cleanup' : disconnecting ? 'disconnect' : 'run';
+        void (async () => {
+          const tabsClosed = await Promise.race([tabs.closeAll().then(() => true), delay(DEADLINE_CLOSE_MS).then(() => false)]);
+          await Promise.race([report(tabs.notes(results), { outlived, tabsClosed }), delay(DEADLINE_WRITE_MS)]);
+          io.exit(code);
+        })();
       }, STOP_DEADLINE_MS).unref();
       io.stderr.write(`\n${signal}: ending the case under way, then closing the script's tabs\n`);
     });
@@ -1185,9 +1493,15 @@ async function main(): Promise<number> {
     }
   }
 
-  // Read before connecting: a folder with no build stops the run before the browser is touched
+  // Read before connecting: a folder with no build, or a key Chromium refuses, stops the run before the browser is touched
   const expected = options.cdp === null ? null : { dist: options.dist, id: extensionIdOf(options.dist), url: options.cdp };
-  const session = expected === null ? await launchBrowser(options) : await connectBrowser(expected.url);
+  const tabs = new ScriptTabs();
+  const results: CaseResult[] = [];
+  // Before the connect, which may take CONNECT_TIMEOUT_MS: a signal during it ends the run at once
+  const interruption = expected === null ? null : stopOnSignals(tabs, results);
+  const session = expected === null || interruption === null
+    ? await launchBrowser(options)
+    : await interruption.connect(() => connectBrowser(expected.url));
   const { context } = session;
   if (options.login) {
     for (const id of ids) {
@@ -1199,9 +1513,6 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  const tabs = new ScriptTabs();
-  const interruption = expected === null ? null : stopOnSignals(tabs);
-  const results: CaseResult[] = [];
   try {
     if (expected !== null) {
       await requireBuild(context, expected, options.timeout, tabs);
@@ -1222,16 +1533,12 @@ async function main(): Promise<number> {
     }
   } finally {
     await interruption?.current?.stopped;
-    await session.close();
+    await (interruption ? interruption.disconnect(session.close) : session.close());
   }
   if (interruption?.current) {
-    const { signal, stopped } = interruption.current;
-    process.stderr.write(`Interrupted: the script's tabs are closed${await stopped}; the other tabs stay open. `
-      + `${results.length > 0 ? 'The Platforms checked before:' : 'Nothing checked.'}\n`);
-    if (results.length > 0) {
-      process.stdout.write(formatReport(results));
-    }
-    return 128 + constants.signals[signal];
+    const { code, stopped, report } = interruption.current;
+    await report(await stopped, 'in time');
+    return code;
   }
   process.stdout.write(formatReport(results));
   return liveCheckExitCode(results);

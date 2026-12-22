@@ -174,17 +174,16 @@ describe('DefaultStrategy', () => {
       );
     });
 
-    it('should handle unknown element types gracefully', async () => {
+    it('reports failure on an element that holds no editable text, and sets no content', async () => {
       const unknownElement = document.createElement('span');
       vi.spyOn(unknownElement, 'focus').mockImplementation(() => undefined);
       vi.spyOn(unknownElement, 'dispatchEvent').mockImplementation(() => true);
-      
+
       const result = await strategy.insert(unknownElement, 'test content');
-      
-      expect(result.success).toBe(true);
-      expect(result.method).toBe('default');
-      expect(unknownElement.focus).toHaveBeenCalled();
-      // Should not set any content since it's not a recognized input type
+
+      // A success here would count a use for an Insertion that put nothing in (My-Prompt-Manager-etsf)
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(unknownElement.textContent).toBe('');
     });
 
     it('should handle errors gracefully', async () => {
@@ -221,22 +220,23 @@ describe('DefaultStrategy', () => {
   });
 
   describe('fallback behavior', () => {
-    it('should work with any element type', async () => {
+    it('handles any element type, and reports failure on one that holds no editable text', async () => {
       const elements = [
         document.createElement('div'),
         document.createElement('span'),
         document.createElement('p'),
         document.createElement('section')
       ];
-      
+
       for (const element of elements) {
         vi.spyOn(element, 'focus').mockImplementation(() => undefined);
         vi.spyOn(element, 'dispatchEvent').mockImplementation(() => true);
-        
+
         expect(strategy.canHandle(element)).toBe(true);
-        
+
         const result = await strategy.insert(element, 'test');
-        expect(result.success).toBe(true);
+        expect(result.success).toBe(false);
+        expect(element.textContent).toBe('');
       }
     });
 
@@ -519,5 +519,191 @@ describe('DefaultStrategy: an Insertion goes where the caret is', () => {
 
       expect(result.success).toBe(false);
     });
+  });
+});
+
+/**
+ * Stands in for `document.execCommand` in a contenteditable="plaintext-only" field, simplified:
+ * `insertText` puts the text in place of what is selected as one text node, its line breaks kept
+ * as characters, and leaves the caret right after it. Chromium 158 lays the lines out as <div>
+ * blocks instead (`before|after` and 'one\ntwo\n\nthree ' give
+ * `before one<div>two</div><div><br></div><div>three after</div>`), which custom-site.spec.ts
+ * checks in the browser. The simplification is enough here: readInputText reads both layouts as
+ * the same text, so the strategy's own checks pass or fail alike. A command is refused when the
+ * selection is not in the field, and any other command is refused.
+ */
+const plainTextCommand = (field: HTMLElement) =>
+  vi.fn((command: string, _showUi?: boolean, value?: string): boolean => {
+    const selection = field.ownerDocument.getSelection();
+    if (command !== 'insertText' || !selection || selection.rangeCount === 0) {
+      return false;
+    }
+    const range = selection.getRangeAt(0);
+    if (!field.contains(range.startContainer) || !field.contains(range.endContainer)) {
+      return false;
+    }
+    range.deleteContents();
+    const text = field.ownerDocument.createTextNode(value ?? '');
+    range.insertNode(text);
+    selection.collapse(text, text.length);
+    return true;
+  });
+
+// My-Prompt-Manager-etsf: the contentEditable of such a field reads 'plaintext-only', not 'true',
+// and the Insertion put nothing in it while it reported success
+describe('DefaultStrategy: a contenteditable="plaintext-only" field', () => {
+  let field: HTMLElement;
+  let strategy: DefaultStrategy;
+
+  /** Puts the caret, or a selection, in the only text node of the field. */
+  const select = (start: number, end = start): void => {
+    const text = field.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, end);
+    const selection = document.getSelection() as Selection;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  };
+
+  beforeEach(() => {
+    strategy = new DefaultStrategy('example.com');
+    // A field a custom site's [role="textbox"] finds
+    field = document.createElement('div');
+    field.setAttribute('contenteditable', 'plaintext-only');
+    field.setAttribute('role', 'textbox');
+    field.textContent = 'before after';
+    document.body.appendChild(field);
+    document.getSelection()?.removeAllRanges();
+  });
+
+  afterEach(() => {
+    field.remove();
+  });
+
+  it('inserts the Prompt where the caret is, through the editing command', async () => {
+    document.execCommand = plainTextCommand(field);
+    select(7);
+    expect(field.contentEditable).toBe('plaintext-only');
+
+    const result = await strategy.insert(field, 'PROMPT ');
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(document.execCommand).toHaveBeenCalledWith('insertText', false, 'PROMPT ');
+    expect(readInputText(field)).toBe('before PROMPT after');
+    expect(textBeforeCaret(field)).toBe('before PROMPT ');
+  });
+
+  it('replaces the selected text', async () => {
+    document.execCommand = plainTextCommand(field);
+    select(7, 12);
+
+    await strategy.insert(field, 'PROMPT');
+
+    expect(readInputText(field)).toBe('before PROMPT');
+    expect(textBeforeCaret(field)).toBe('before PROMPT');
+  });
+
+  it('goes after what the field holds when the caret is not in the field', async () => {
+    document.execCommand = plainTextCommand(field);
+
+    const result = await strategy.insert(field, ' PROMPT');
+
+    expect(result.success).toBe(true);
+    expect(readInputText(field)).toBe('before after PROMPT');
+  });
+
+  it('keeps the Prompt Verbatim: the spaces at its start and its line breaks, as text', async () => {
+    document.execCommand = plainTextCommand(field);
+    select(7);
+
+    await strategy.insert(field, MULTILINE_PROMPT);
+
+    expect(readInputText(field)).toBe(`before ${MULTILINE_PROMPT}after`);
+    expect(textBeforeCaret(field)).toBe(`before ${MULTILINE_PROMPT}`);
+    // The stand-in adds no element, so none here was made by the strategy from the Prompt. In
+    // Chromium the field also holds its <div> line layout (custom-site.spec.ts)
+    expectNoMarkupIn(field);
+  });
+
+  it('writes the text itself around the caret, line breaks included, when the editing command is refused', async () => {
+    // src/test/setup.ts refuses every editing command
+    select(7);
+
+    const result = await strategy.insert(field, MULTILINE_PROMPT);
+
+    expect(result.success).toBe(true);
+    expect(readInputText(field)).toBe(`before ${MULTILINE_PROMPT}after`);
+    // The Prompt ends with a line break: the caret is at the start of the line after it
+    const caret = document.getSelection()?.getRangeAt(0) as Range;
+    expect(caret.collapsed).toBe(true);
+    expect(textAround(field, caret)).toEqual({ before: `before ${MULTILINE_PROMPT}`, after: 'after' });
+    // One <br> between two lines, written by the strategy itself; the rest is text
+    expectNoMarkupIn(field, ['br']);
+  });
+
+  it.each(HOSTILE_TEXTS)('inserts hostile-looking text %j as text', async (text) => {
+    document.execCommand = plainTextCommand(field);
+    field.textContent = '';
+
+    const result = await strategy.insert(field, text);
+
+    expect(result.success).toBe(true);
+    expect(readInputText(field)).toBe(text);
+    expectNoMarkupIn(field);
+  });
+
+  it('fails when the page does not keep the text', async () => {
+    select(7);
+    field.addEventListener('input', () => {
+      field.textContent = 'rewritten by the page';
+    });
+
+    const result = await strategy.insert(field, 'PROMPT ');
+
+    expect(result.success).toBe(false);
+  });
+
+  it('can be undone: the field takes back the text it held', async () => {
+    document.execCommand = plainTextCommand(field);
+    select(7);
+    await strategy.insert(field, MULTILINE_PROMPT);
+
+    const result = await strategy.restore(field, 'before after');
+
+    expect(result).toEqual({ success: true, method: 'restore-execCommand' });
+    expect(readInputText(field)).toBe('before after');
+  });
+});
+
+// My-Prompt-Manager-etsf: an Insertion that does nothing must say so, or the injector counts a use
+describe('DefaultStrategy: an element that holds no editable text', () => {
+  const cases: [string, () => HTMLElement][] = [
+    ['a <div>', () => document.createElement('div')],
+    ['a <span>', () => document.createElement('span')],
+    ['a <div role="textbox"> with no contenteditable', () => {
+      const element = document.createElement('div');
+      element.setAttribute('role', 'textbox');
+      return element;
+    }],
+    ['a contenteditable="false" element', () => {
+      const element = document.createElement('div');
+      element.setAttribute('contenteditable', 'false');
+      return element;
+    }]
+  ];
+
+  it.each(cases)('reports failure on %s, and writes nothing into it', async (_name, make) => {
+    const element = make();
+    element.textContent = 'held';
+    document.body.appendChild(element);
+    document.execCommand = vi.fn().mockReturnValue(true);
+
+    const result = await new DefaultStrategy('example.com').insert(element, 'PROMPT');
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(element.textContent).toBe('held');
+    expect(document.execCommand).not.toHaveBeenCalled();
+    element.remove();
   });
 });

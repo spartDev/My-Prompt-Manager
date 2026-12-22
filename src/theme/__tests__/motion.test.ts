@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { EASE, MOTION } from '../motion';
+import { EASE, LIST_RISE_KEYFRAMES, MOTION } from '../motion';
 
 const tokens = readFileSync(path.resolve(__dirname, '../tokens.css'), 'utf8');
 
@@ -40,10 +40,10 @@ describe('motion tokens', () => {
     ['card-rise', `card-rise ${MOTION.cardRise}ms var(--ease-spring) both`],
     ['rank-fill', `fill-grow ${MOTION.rankFill}ms var(--ease-spring) both`],
     ['clear-pop', `pop ${MOTION.clearPop}ms var(--ease-spring) both`],
-    ['list-rise', `card-rise ${MOTION.listRise}ms var(--ease-spring) both`],
-    ['list-rise-again', `card-rise-again ${MOTION.listRise}ms var(--ease-spring) both`],
+    ['list-rise', `${LIST_RISE_KEYFRAMES.first} ${MOTION.listRise}ms var(--ease-spring) both`],
+    ['list-rise-again', `${LIST_RISE_KEYFRAMES.again} ${MOTION.listRise}ms var(--ease-spring) both`],
     ['empty-rise', `card-rise ${MOTION.emptyRise}ms var(--ease-spring) both`],
-    ['float', `float ${MOTION.float}ms ease-in-out infinite`],
+    ['float', `float ${MOTION.float}ms ease-in-out`],
     ['badge-pop', `pop ${MOTION.badgePop}ms var(--ease-spring) ${MOTION.badgePopDelay}ms both`],
     ['ghost-grow', `bar-grow ${MOTION.ghostGrow}ms var(--ease-spring) both`]
   ])('animate-%s runs for the duration motion.ts gives', (name, animation) => {
@@ -73,6 +73,12 @@ describe('motion tokens', () => {
     for (const name of ['sheet-in', 'sheet-out', 'recede-in', 'recede-out', 'scrim-in', 'scrim-out', 'pop', 'toast-in', 'backdrop-in', 'backdrop-out']) {
       expect(tokens).toContain(`@keyframes ${name}`);
     }
+  });
+
+  it('gives the twins of the Library cards\' rise, which LibraryView names on their end, the same keyframes', () => {
+    const body = (name: string) => new RegExp(`@keyframes ${name} \\{([^}]*\\}[^}]*\\})`).exec(tokens)?.[1];
+    expect(body(LIST_RISE_KEYFRAMES.first)).toMatch(/from \{ opacity: 0; transform: translateY\(12px\); \}\s*to \{ opacity: 1; transform: none; \}/);
+    expect(body(LIST_RISE_KEYFRAMES.again)).toBe(body(LIST_RISE_KEYFRAMES.first));
   });
 
   it('lets the sheet rise in 400ms, gently, and leave a little faster', () => {
@@ -105,7 +111,19 @@ describe('motion tokens', () => {
     expect(reduced).toMatch(/animation-duration: 1ms;\s*animation-delay: 0ms !important;/);
   });
 
-  it('makes the empty states near instant under reduced motion, and stops the loop', () => {
+  // WCAG 2.2.2 (Pause, Stop, Hide, Level A): what moves by itself beside text for more than 5s needs a
+  // way to stop it. The empty Library stays on screen as long as the Library is empty, beside its
+  // title and text: its card floats once, as the Welcome's do, and is at rest within 5s of showing
+  // (My-Prompt-Manager-2dqm). The mockup's 5.4s loop would move for as long as the screen shows
+  it('floats the card of the empty Library 8px up and back once, at rest within 5s of its display', () => {
+    // One iteration (no count, not infinite) and no delay: it ends MOTION.float after the empty Library shows
+    const float = /--animate-float: ([^;]*);/.exec(tokens)?.[1] ?? '';
+    expect(float).toBe(`float ${MOTION.float}ms ease-in-out`);
+    expect(MOTION.float).toBeLessThanOrEqual(5000);
+    expect(tokens).toMatch(/@keyframes float \{\s*0%, 100% \{ transform: translateY\(0\); \}\s*50% \{ transform: translateY\(-8px\); \}/);
+  });
+
+  it('makes the empty states near instant under reduced motion, and keeps the card still', () => {
     const popupCss = readFileSync(path.resolve(__dirname, '../../popup.css'), 'utf8');
     const reduced = popupCss.slice(popupCss.indexOf('@media (prefers-reduced-motion: reduce)'));
     for (const name of ['card-rise', 'badge-pop', 'ghost-grow']) {
