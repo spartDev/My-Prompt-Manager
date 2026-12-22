@@ -633,6 +633,8 @@ export class ElementPicker {
           'Element picker has been disabled for security reasons.',
           this.currentElement
         );
+        // No pick comes from this site: the form that asked is told, as on Escape
+        void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt });
         this.deactivate();
         return;
       }
@@ -672,9 +674,11 @@ export class ElementPicker {
         fingerprintConfidence: fingerprint.meta.confidence
       });
       
-      // Send selection to background script with both fingerprint and fallback selector
+      // Send selection to background script with both fingerprint and fallback selector. Names the start
+      // whose picker it comes from, as a cancel does: the service worker gives it to that start's pick alone
       void chrome.runtime.sendMessage({
         type: 'ELEMENT_SELECTED',
+        attempt: this.attempt,
         data: {
           fingerprint, // NEW: Robust fingerprint
           selector, // Legacy fallback
