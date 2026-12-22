@@ -1,8 +1,9 @@
 /**
  * The colors of the editor's Category chips: a Category's dot, and the chip chosen in its Category's color
  * (the chip rule). A Category with no color is grey, as the Prompt selector draws it (My-Prompt-Manager-pvb5).
+ * The shortcut the new Category row's Cancel announces (My-Prompt-Manager-rwsc).
  */
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { getSoftBadgeColors } from '../../../constants/colors';
@@ -61,5 +62,15 @@ describe('CategoryChips colors', () => {
     expect(chosen.style.getPropertyValue('--chip-bg-dark')).toBe(dark.background);
     expect(chosen.style.getPropertyValue('--chip-fg-dark')).toBe(dark.text);
     expect(chosen.style.getPropertyValue('--chip-border')).toBe('#0F766E');
+  });
+});
+
+describe('CategoryChips new Category row', () => {
+  it('announces Escape on its Cancel, as the editor does on its own', () => {
+    render(<CategoryChips label="Category" categories={[plain, work]} value="Work" onChange={vi.fn()} onCreateCategory={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'New category' }));
+
+    expect(screen.getByRole('button', { name: 'Cancel new category' })).toHaveAttribute('aria-keyshortcuts', 'Escape');
   });
 });
