@@ -1,7 +1,9 @@
 /**
  * E2E: the Platform logos in forced colors (My-Prompt-Manager-nrxd), on the built extension, in Chrome's
  * light and dark palettes (with the app's theme of the same name), the popup (400 x 500) and a side panel
- * 320 x 600: Settings' AI sites, the six Platforms all switched on, then all off.
+ * 320 x 600: Settings' AI sites, every Platform of SUPPORTED_PLATFORMS switched on, then all off. The logos
+ * are those of the rows Settings shows, one for each Platform with the ones linked to it, so a Platform added
+ * is read too, and one with no row fails the count.
  *
  * A logo is an `<svg>`, which keeps the colors it sets, on a round of its brand color. Forced colors forced
  * the round to Canvas under it: ChatGPT's black was lost on the dark palette, an empty circle, Perplexity's
@@ -26,6 +28,7 @@ import path from 'node:path';
 
 import type { Locator, Page } from '@playwright/test';
 
+import { getLinkedPlatformHostnames, SUPPORTED_PLATFORMS } from '../../../src/config/platforms';
 import { getContrastRatio } from '../../../src/constants/colors';
 import { expect, test } from '../fixtures/extension';
 import { SettingsPage } from '../pages/SettingsPage';
@@ -43,15 +46,10 @@ const SURFACES = [
   { name: 'sidepanel', width: 320, height: 600 }
 ] as const;
 
-/** The Platforms of Settings' AI sites, by the name of their switch, with the hostname it turns on */
-const PLATFORMS = [
-  { name: 'Claude', hostname: 'claude.ai' },
-  { name: 'ChatGPT', hostname: 'chatgpt.com' },
-  { name: 'Google Gemini', hostname: 'gemini.google.com' },
-  { name: 'Mistral AI', hostname: 'chat.mistral.ai' },
-  { name: 'Perplexity', hostname: 'www.perplexity.ai' },
-  { name: 'Microsoft Copilot', hostname: 'copilot.microsoft.com' }
-] as const;
+const HOSTNAMES = Object.values(SUPPORTED_PLATFORMS).map(({ hostname }) => hostname);
+
+/** The rows of Settings' AI sites: one for each Platform with the ones linked to it (Copilot and M365 Copilot) */
+const ROWS = new Set(HOSTNAMES.map((hostname) => getLinkedPlatformHostnames(hostname).sort().join(' '))).size;
 
 /** Half the side of a logo's drawing, 18px square in the middle of its round */
 const DRAWING = 9;
@@ -145,13 +143,17 @@ test.describe('Forced colors: each Platform logo is drawn on its brand color (My
     for (const surface of SURFACES) {
       for (const on of [true, false]) {
         const state = on ? 'on' : 'off';
-        test(`Settings' AI sites, the six Platforms ${state} (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        test(`Settings' AI sites, every Platform ${state} (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
           await seedLibrary(storage, { settings: { theme } });
-          await storage.seed({ promptLibrarySettings: { enabledSites: on ? PLATFORMS.map(({ hostname }) => hostname) : [], customSites: [] } });
+          await storage.seed({ promptLibrarySettings: { platformChoices: Object.fromEntries(HOSTNAMES.map((hostname) => [hostname, on])), customSites: [] } });
           await page.setViewportSize({ width: surface.width, height: surface.height });
           await page.goto(`chrome-extension://${extensionId}/src/${surface.name}.html`);
           await new SettingsPage(page).openFromLibrary();
-          for (const { name } of PLATFORMS) {
+          const rows = page.getByTestId('site-row');
+          await expect(rows, 'a row for each Platform, linked ones together').toHaveCount(ROWS);
+          const names = await rows.locator('span[id]').allTextContents();
+          expect(names).toHaveLength(ROWS);
+          for (const name of names) {
             await expect(page.getByRole('switch', { name, exact: true })).toHaveAttribute('aria-checked', String(on));
           }
           const shoot = async (forced: boolean): Promise<void> => {
@@ -164,7 +166,7 @@ test.describe('Forced colors: each Platform logo is drawn on its brand color (My
           await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
           await page.mouse.move(1, 1);
           const outside = new Map<string, LogoAsDrawn>();
-          for (const { name } of PLATFORMS) {
+          for (const name of names) {
             const logo = await readLogo(page, logoOf(page, name));
             outside.set(name, logo);
             expect.soft(logo.opacity, `${name}, ${state}, outside forced colors: its strength`).toBe(on ? '1' : '0.5');
@@ -173,7 +175,7 @@ test.describe('Forced colors: each Platform logo is drawn on its brand color (My
 
           await emulateForcedColors(page, theme);
           const palette = await systemColors(page);
-          for (const { name } of PLATFORMS) {
+          for (const name of names) {
             const label = `${name}'s logo, ${state} (${surface.name}, ${theme} palette)`;
             await holdForcedColors(page);
             const logo = await readLogo(page, logoOf(page, name));
