@@ -19,13 +19,16 @@ export interface Prompt {
 export interface PromptIdAsRead {
   /**
    * How many Prompts of that read bore the id: 1 for an id of its own, more while storage refused the read's new
-   * ids (My-Prompt-Manager-3dh7). Once storage holds another number of Prompts under it (a read gave the later
-   * ones ids of their own, a deletion took one), the writer refuses it
+   * ids (My-Prompt-Manager-3dh7). Once storage holds another number of Prompts under an id several bore (a read gave
+   * the later ones ids of their own, a deletion took one), the writer refuses it
    */
   readonly bearers: number;
   /** The Prompt's rank among them, in the stored order: 0 for the first, -1 for a Prompt not in that read */
   readonly rank: number;
-  /** When the Prompt was created: the one of that rank in storage was created then, or another took its place */
+  /**
+   * When the Prompt was created: the one of that rank in storage, or the first for an id of its own, was created
+   * then, or another took its place and the writer refuses it
+   */
   readonly createdAt: number;
 }
 

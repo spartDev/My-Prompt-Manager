@@ -35,19 +35,20 @@ export type FoundAsRead =
 
 /**
  * The Prompt of `prompts` that a caller means by `id`, with what the read the id came from said of it (`asRead`).
- * An id that was its Prompt's own in that read names the first Prompt that bears it, as an id always did. An id
- * that two Prompts or more bore names the one of its rank, as long as the Prompts under it are those of the read:
- * as many, and the one of that rank created when the card's was (createdAt). Otherwise the read is out of date:
- * another read gave the later ones ids of their own, a deletion took one, or one took another's place under the
- * id (the Undo of a deleted Category written again under the ids it shared, beside a restore), and the Prompt
- * meant cannot be told: `changed`. Without `asRead`, the first.
+ * An id that was its Prompt's own in that read names the first Prompt that bears it, as long as it was created when
+ * the card's was (createdAt), whatever its rank says. An id that two Prompts or more bore names the one of its rank,
+ * as long as the Prompts under it are those of the read: as many, and the one of that rank created when the card's
+ * was. Otherwise the read is out of date: another read gave the later ones ids of their own, a deletion took one, or
+ * one took another's place under the id (the Undo of a deleted Category written again under the ids it shared, or a
+ * Backup taken while two shared it, restored once the first was deleted), and the Prompt meant cannot be told:
+ * `changed`. Without `asRead`, the first.
  */
 export const findAsRead = (prompts: readonly Prompt[], id: string, asRead: PromptIdAsRead | undefined): FoundAsRead => {
   const bearers = prompts.flatMap((prompt, index) => (prompt.id === id ? [index] : []));
   if (bearers.length === 0) {
     return { kind: 'missing' };
   }
-  if (asRead === undefined || asRead.bearers < 2) {
+  if (asRead === undefined || (asRead.bearers < 2 && prompts[bearers[0]].createdAt === asRead.createdAt)) {
     return { kind: 'found', index: bearers[0] };
   }
   const index = bearers.length === asRead.bearers ? bearers.at(asRead.rank) : undefined;

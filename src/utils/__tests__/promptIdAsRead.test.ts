@@ -42,7 +42,16 @@ describe('findAsRead: the Prompt a caller means, as every writer finds it (My-Pr
   it('an id its read held once: the first Prompt under it, as an id always named', () => {
     expect(findAsRead(read, 'review', promptIdAsRead(read, review))).toEqual({ kind: 'found', index: 1 });
     // Shared since that read: still the first, the read knowing of no other
-    expect(findAsRead(read, 'shared', { bearers: 1, rank: 0, createdAt: 1 })).toEqual({ kind: 'found', index: 0 });
+    expect(findAsRead(read, 'shared', { bearers: 1, rank: 0, createdAt: weekly.createdAt })).toEqual({ kind: 'found', index: 0 });
+    // A copy of the card out of date, which takes no rank: the same Prompt
+    expect(findAsRead(read, 'review', promptIdAsRead(read, { ...review, title: 'Edited since' }))).toEqual({ kind: 'found', index: 1 });
+  });
+
+  it('an id its read held once, another Prompt under it since, alone or first of two: changed (CodeRabbit 5021044588 on PR #920)', () => {
+    const asRead = promptIdAsRead([weekly], weekly);
+
+    expect(findAsRead([standup], 'shared', asRead)).toEqual({ kind: 'changed' });
+    expect(findAsRead([standup, weekly], 'shared', asRead)).toEqual({ kind: 'changed' });
   });
 
   it('without what the read said: the first', () => {

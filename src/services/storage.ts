@@ -77,12 +77,12 @@ class StorageError extends Error implements AppError {
 const refusal = (message: string): StorageError => new StorageError({ type: 'VALIDATION_ERROR', message });
 
 /**
- * A write to one Prompt (an edit, a deletion, a pin, a use counted) refused because the id it was given named two
- * Prompts or more in the read it came from, made while storage was too full for their new ids, and the Prompts
- * under it in storage are no longer those of that read: given ids of their own since, by the writer's own read
+ * A write to one Prompt (an edit, a deletion, a pin, a use counted) refused because the Prompts under the id it was
+ * given are no longer those of the read it came from. The id named two Prompts or more in that read, made while
+ * storage was too full for their new ids, and they were given ids of their own since, by the writer's own read
  * (deletePrompt, My-Prompt-Manager-ejjq) or by an earlier one, of the same window or of another
- * (My-Prompt-Manager-2jk9), or one deleted, or one in another's place (findAsRead, My-Prompt-Manager-idcm). Its
- * rank among them no longer tells which one was meant. Nothing is written; the caller reads the Prompts again,
+ * (My-Prompt-Manager-2jk9), or one was deleted; or another Prompt took the card's place, under an id that named one
+ * alone too (findAsRead, My-Prompt-Manager-idcm). Which one was meant can no longer be told. Nothing is written; the caller reads the Prompts again,
  * each now as stored, and the user chooses again. Typed, so App tells it from a failure: the Prompt was not
  * saved, deleted or pinned, and the Library is read again.
  */
@@ -449,7 +449,8 @@ const isAsLeft = (prompt: Found, bearer: Bearer): boolean =>
  * The bearers of an id each Prompt now under it can be, all created at one time: `found` and `bearers` in the
  * stored order, which no route changes, so each Prompt is a later bearer than the one before it. One as the
  * deletion left a bearer is that one, or its copy; any other, edited since, can be any. Undefined when they
- * cannot all be bearers: one was added under the id since.
+ * cannot all be bearers: one was added under the id since, or one edited since passes for another, given its text
+ * at the very time of its last edit.
  */
 const bearersEachCanBe = (found: readonly Found[], bearers: readonly Bearer[]): Bearer[][] | undefined => {
   const canBe = found.map(prompt => {
@@ -507,7 +508,10 @@ const moveTold = (prompt: Found, canBe: readonly Bearer[]): Move | undefined => 
  *
  * One it cannot tell stays where it is, Verbatim: edited since, the only one left of two created at one time, one of
  * which the deletion did not move; or a copy as the deletion left it, of two that had each its own last edit. So does
- * one added under the id since, and, among those created at its time, each one edited since.
+ * one added under the id since, and, among those created at its time, each one edited since; and each one created at
+ * one time, when an edit gave one the text another had at the deletion, at the very time of the move, on a clock set
+ * back, while the other was edited too (CodeRabbit 5021044580 on PR #920). The other deleted, nothing stored tells
+ * such a one from it: it takes its move.
  *
  * One pass over `prompts` finds the Prompts under each id moved, and each id's moves meet only those: a pass over
  * the Library for each id made the Undo of a Category of 10,000 Prompts take over a second, synchronously in the
@@ -560,12 +564,13 @@ export const matchMoves = (
     for (const [createdAt, bearers] of byCreation) {
       let told = places.filter(at => prompts[at].createdAt === createdAt);
       let canBe = bearersEachCanBe(told.map(at => prompts[at]), bearers);
-      if (canBe === undefined) {
-        // One was added since: only those as the deletion left them can still be told
+      if (canBe === undefined && told.length > bearers.length) {
+        // One was added since: only those as the deletion left them can still be told. With no more of them than the
+        // record holds, one edited since passes for another as the deletion left it, and none is told
         told = told.filter(at => bearers.some(bearer => isAsLeft(prompts[at], bearer)));
-        canBe = bearersEachCanBe(told.map(at => prompts[at]), bearers) ?? [];
+        canBe = bearersEachCanBe(told.map(at => prompts[at]), bearers);
       }
-      canBe.forEach((ones, rank) => { goBack(told[rank], moveTold(prompts[told[rank]], ones)); });
+      canBe?.forEach((ones, rank) => { goBack(told[rank], moveTold(prompts[told[rank]], ones)); });
     }
   }
   return matched;

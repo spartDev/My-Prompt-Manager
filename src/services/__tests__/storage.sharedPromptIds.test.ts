@@ -397,6 +397,37 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
     });
   });
 
+  // Weekly report deleted alone leaves the shared id to Standup notes, its own then; a Backup taken while the two shared
+  // it, restored from another window, gives it to Weekly report again, and Standup notes one of its own. The card of
+  // Standup notes read in between, which no write from another window refreshes, wrote over Weekly report, or deleted it
+  // (CodeRabbit 5021044588 on PR #920)
+  describe('an id its read held once, given to another Prompt since by a Backup restored from another window', () => {
+    it.each([
+      { writer: 'updatePrompt', write: (manager: StorageManager, asRead: PromptIdAsRead) => manager.updatePrompt(SHARED, { title: 'Edited' }, asRead) },
+      { writer: 'deletePrompt', write: (manager: StorageManager, asRead: PromptIdAsRead) => manager.deletePrompt(SHARED, asRead) },
+      { writer: 'togglePinned', write: (manager: StorageManager, asRead: PromptIdAsRead) => manager.togglePinned(SHARED, asRead) },
+      { writer: 'incrementUsageCount', write: (manager: StorageManager, asRead: PromptIdAsRead) => manager.incrementUsageCount(SHARED, asRead) }
+    ])('$writer: refused, nothing written', async ({ write }) => {
+      await seed([weekly, standup]);
+      const giveRoom = await leaveRoom(10);
+      const backup = await storageManager.getPrompts();
+      expect(backup.map(({ id }) => id)).toEqual([SHARED, SHARED]);
+      await storageManager.deletePrompt(SHARED, promptIdAsRead(backup, backup[0]));
+      const [card, ...others] = await storageManager.getPrompts();
+      expect(others).toEqual([]);
+      expect(card).toMatchObject({ id: SHARED, title: 'Standup notes' });
+      giveRoom();
+      await context().importPrompts(backup, { imported: () => undefined, refused: () => undefined });
+      const restored = await storedPrompts();
+      expect(restored.map(({ id, title }) => ({ id: id === SHARED ? SHARED : 'own', title }))).toEqual([
+        { id: SHARED, title: 'Weekly report' }, { id: 'own', title: 'Standup notes' }]);
+
+      await expect(write(storageManager, promptIdAsRead([card], card))).rejects.toBeInstanceOf(PromptChangedError);
+
+      expect(await storedPrompts()).toEqual(restored);
+    });
+  });
+
   // A card is found by its rank among the Prompts under its id, in the stored order: a writer that changed that order
   // would send the second card's write to the first. Each writer of the prompts key maps the Prompts in place, takes
   // one out, or adds at the end (docs/SERVICES_AND_HOOKS.md, My-Prompt-Manager-idcm): after each, storage still

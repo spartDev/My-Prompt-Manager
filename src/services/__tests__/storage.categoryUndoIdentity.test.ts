@@ -182,6 +182,34 @@ describe('StorageManager: the Undo of a Category deletion moves back only the Pr
     expect((await chrome.storage.local.get('categories')).categories).toEqual([uncategorized, work]);
   });
 
+  // Apart, given Moved's text of the deletion by an edit at the very time of the move, on a clock set back, passes for
+  // Moved, edited since: no way takes the two for the ones recorded, and with none added, neither is told
+  it.each([
+    { label: 'the moved one first', places: ['Work', DEFAULT_CATEGORY] },
+    { label: 'the moved one second', places: [DEFAULT_CATEGORY, 'Work'] }
+  ] as const)('two created together, the moved one edited, the other given its text at the time of the move ($label): both stay (CodeRabbit 5021044580)', async ({ places }) => {
+    const prompts = places.map((place, at) => seeded({ place, fate: 'untouched' }, at, 'created together'));
+    const moved = places.indexOf('Work');
+    const { title, content } = prompts[moved];
+    vi.setSystemTime(NOW);
+    await chrome.storage.local.set({ categories: [uncategorized, work], prompts });
+    refuseNewIds();
+    const popup = otherWindow();
+    const deleted = await popup.deleteCategory('work');
+    const panel = otherWindow();
+    vi.setSystemTime(NOW + 2_000);
+    await panel.updatePrompt(SHARED, { content: 'Edited' }, { bearers: 2, rank: moved, createdAt: CREATED });
+    vi.setSystemTime(NOW);
+    await panel.updatePrompt(SHARED, { title, content }, { bearers: 2, rank: 1 - moved, createdAt: CREATED });
+    const before = await storedPrompts();
+    vi.setSystemTime(NOW + 5_000);
+
+    await popup.restoreCategory(deleted);
+
+    expect(await storedPrompts()).toEqual(before);
+    expect((await chrome.storage.local.get('categories')).categories).toEqual([uncategorized, work]);
+  });
+
   describe('two Prompts under the id, and a third added since by a hand edit, in Uncategorized: it stays, and each one moved goes back', () => {
     it.each(everyCase(2).flatMap(bearers => (['first', 'last'] as const).map(newcomer => [newcomer, named(bearers), bearers] as const)))(
       'the third %s: %s', async (newcomer, _name, bearers) => {
