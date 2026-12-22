@@ -73,7 +73,7 @@ const escapeId = (id: string): string => id.replace(/([!"#$%&'()*+,./:;<=>?@[\\\
 const PAGE_TEXT = ['a', 'b', ' ', '<', '>', '"', "'", '\\', '/', '*', '(', ')', 'url(', '/*', '*/', '&', '='];
 const pageText = fc.array(fc.constantFrom(...PAGE_TEXT), { minLength: 1, maxLength: 8 }).map((pieces) => pieces.join(''));
 
-/** Selectors as the Element picker writes them from a page's id or data attribute, its value not escaped */
+/** Selectors as the Element picker wrote them, before My-Prompt-Manager-je37, from any id or data attribute, its value not escaped */
 const pickerSelector = fc.oneof(
   pageText.map((id) => `#${escapeId(id)}`),
   pageText.map((value) => `textarea[data-placeholder="${value}"]`)

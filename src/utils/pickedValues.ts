@@ -155,10 +155,13 @@ const unescapeCss = (value: string): string =>
     hex !== undefined ? escapedCharacter(hex) : (character ?? ''));
 
 /**
- * An attribute selector, `[name]` or `[name<op>value]`, its value quoted or not. Neither the name nor
- * a value without quotes holds `[`, so that a run of `[` is read once
+ * An attribute selector, `[name]` or `[name<op>value]`, its name with CSS escapes, its value quoted or
+ * not. Neither the name nor a value without quotes holds a `[` that is not escaped, so that a run of `[`
+ * is read once. A hex escape in the name is read one way only: whole with the space that ends it, or its
+ * first digit, the others as plain characters. With several ways to split its digits, each escape
+ * multiplied by six the time to refuse a name with no `]`
  */
-const ATTRIBUTE_SELECTOR = /\[\s*([^\s~|^$*!=[\]]+)\s*(?:[~|^$*]?=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s[\]"']+))\s*(?:[iIsS]\s*)?)?\]/g;
+const ATTRIBUTE_SELECTOR = /\[\s*((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]|\\[^\r\n\f]|[^\s~|^$*!=[\]\\])+)\s*(?:[~|^$*]?=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s[\]"']+))\s*(?:[iIsS]\s*)?)?\]/g;
 
 /** An id selector, `#name`, its name with CSS escapes */
 const ID_SELECTOR = /#((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9a-fA-F]|[^\s>+~.#:[\](),*'"\\])+)/g;
@@ -192,7 +195,8 @@ export function selectorKeepsOnlyKeptValues(selector: string): boolean {
     return false;
   }
   for (const match of selector.matchAll(ATTRIBUTE_SELECTOR)) {
-    const [, name, doubleQuoted, singleQuoted, bare] = match;
+    const [, typedName, doubleQuoted, singleQuoted, bare] = match;
+    const name = unescapeCss(typedName);
     const value = doubleQuoted ?? singleQuoted ?? bare;
     if (value === undefined ? SENSITIVE_PATTERNS.test(name) : !keepsSelectorAttribute(name, unescapeCss(value))) {
       return false;
@@ -200,8 +204,9 @@ export function selectorKeepsOnlyKeptValues(selector: string): boolean {
   }
   // An attribute's value is not an id: `[placeholder="Ask #1"]` names no id `1`
   const withoutAttributes = selector.replace(ATTRIBUTE_SELECTOR, ' ');
-  // A `[` left is an attribute selector the expression does not read, whose value is not checked
-  if (withoutAttributes.includes('[')) {
+  // A `[` left, not escaped, is an attribute selector the expression does not read, whose value is not
+  // checked. An escaped one is a character of a class (`.w-\[10px\]`) or of an id, read below
+  if (withoutAttributes.replace(CSS_ESCAPE, ' ').includes('[')) {
     return false;
   }
   for (const match of withoutAttributes.matchAll(ID_SELECTOR)) {

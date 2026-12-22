@@ -701,12 +701,14 @@ describe('ConfigurationEncoder', () => {
       'textarea[placeholder="Expected behavior: it works"]',
       'textarea[placeholder="Expected behaviour: it works"]',
       'main /* the composer */ textarea',
-      'main /* box #1, the [big] one */ textarea'
+      'main /* box #1, the [big] one */ textarea',
+      ':is(textarea,url(#1))'
     ];
 
     /**
      * What a pick wrote before My-Prompt-Manager-je37: each names an id or a data- value a pick no longer
-     * keeps, so a code leaves it out, and the fingerprint such a pick stored with it places the button
+     * keeps, so a code leaves it out and carries the fingerprint alone, which may be too weak to find the
+     * element: the button is then on the chat box (docs/ELEMENT_PICKER_SECURITY.md, section 3)
      */
     const SELECTORS_LEFT_OUT = [
       'textarea[data-placeholder="/api/*"]',

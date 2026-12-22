@@ -136,7 +136,7 @@ describe('isSelectorSafe: what the Element picker writes, or wrote before My-Pro
   it.each([
     ['a quoted value holding "/*"', 'textarea[data-placeholder="/api/*"]', '<textarea data-placeholder="/api/*" data-target></textarea>'],
     ['a quoted value holding "url("', 'textarea[data-placeholder="url(x)"]', '<textarea data-placeholder="url(x)" data-target></textarea>'],
-    ['an id holding "url(", escaped as the Element picker escapes it', '#curl\\(1\\)', '<div id="curl(1)" data-target></div>'],
+    ['an id holding "url(", escaped as the Element picker did before My-Prompt-Manager-je37', '#curl\\(1\\)', '<div id="curl(1)" data-target></div>'],
     ['an attribute named data-content', 'div[data-content="composer"]', '<div data-content="composer" data-target></div>'],
     ['an attribute named data-component', 'div[data-component="composer"]', '<div data-component="composer" data-target></div>'],
     ['an attribute named data-control', 'div[data-control="chat"]', '<div data-control="chat" data-target></div>'],

@@ -4,6 +4,8 @@
  * The rules of what a pick keeps of an element (My-Prompt-Manager-je37). Token-shaped values and the
  * e-mail address are built from parts, so no such string is written whole.
  */
+import { runInNewContext } from 'node:vm';
+
 import { describe, expect, it } from 'vitest';
 
 import { isIdentifierShaped, keepsAttribute, keepsIdentifier, keepsLabel, MAX_SELECTOR_LENGTH, selectorKeepsOnlyKeptValues } from '../pickedValues';
@@ -132,6 +134,41 @@ describe('selectorKeepsOnlyKeptValues', () => {
     expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
   });
 
+  // CodeRabbit on PR #639 (pickedValues.ts:161): the name was read as typed, so an escape in it hid a
+  // sensitive word, and an escaped `]` hid the value. Chrome matches the element by each of these
+  it.each([
+    ['an escaped ] in the name, before a draft', 'textarea[data-x\\]="Draft: merger closes Friday"]'],
+    ['a sensitive name with a character escaped', '[data-se\\ssion="true"]'],
+    ['a sensitive name with a hex escape', '[data-se\\73sion="true"]'],
+    ['a sensitive name with a hex escape and its space', '[data-se\\73 sion="true"]'],
+    ['a sensitive name with a hex escape of six digits', '[data-se\\000073sion="true"]'],
+    ['a sensitive name that ends with a hex escape', '[data-sessio\\6e="true"]'],
+    ['a sensitive name that ends with a hex escape and its space', '[data-sessio\\6e ="true"]'],
+    ['a sensitive name without a value, a character escaped', '[data-se\\ssion]'],
+    ['a sensitive name without a value, that ends with a hex escape and its space', '[data-sessio\\6e ]'],
+    ['an escaped ] at the end, which closes nothing', '[data-draft\\]']
+  ])('refuses %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  it.each([
+    ['a character escaped', 'textarea[data-te\\stid="chat-input"]'],
+    ['a hex escape', 'textarea[data-te\\73tid="chat-input"]'],
+    ['a hex escape and its space', 'textarea[data-test\\69 d="chat-input"]'],
+    ['a hex escape at its end', 'textarea[data-testi\\64="chat-input"]'],
+    ['a hex escape and its space at its end', 'textarea[data-testi\\64 ="chat-input"]']
+  ])('keeps an attribute a pick keeps, its name written with %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  it('keeps an escaped bracket in a class, which opens no attribute selector', () => {
+    expect(selectorKeepsOnlyKeptValues('textarea.w-\\[10px\\]')).toBe(true);
+    expect(selectorKeepsOnlyKeptValues('.w-\\[10px\\] textarea[data-testid="chat-input"]')).toBe(true);
+    expect(selectorKeepsOnlyKeptValues('.w-\\[10px\\] textarea[data-draft="hello"]')).toBe(false);
+    // An escaped backslash, then a bracket that does open one
+    expect(selectorKeepsOnlyKeptValues('.w\\\\[*|data-draft="hello"]')).toBe(false);
+  });
+
   it('reads a hex escape as CSS does', () => {
     expect(selectorKeepsOnlyKeptValues('#\\63 omposer')).toBe(true);
   });
@@ -156,6 +193,16 @@ describe('selectorKeepsOnlyKeptValues', () => {
 
     expect(selector).toHaveLength(RUN_LENGTH);
     expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  // Each escape of a name must be read one way only: with several ways to split the digits of `\abcdef`,
+  // 9 of them took 0.4 s and each one more six times that. The rows are as long as a selector that is
+  // read, since a longer one is refused unread. runInNewContext stops an expression that does not end
+  it.each(['\\abcdef', '\\abcdef ', '\\a ', '\\a', '\\[', '[\\[', '\\]'])(`refuses at once a name of ${String(MAX_SELECTOR_LENGTH)} characters made of %j, with no closing bracket`, (unit) => {
+    const selector = `[${unit.repeat(MAX_SELECTOR_LENGTH)}`.slice(0, MAX_SELECTOR_LENGTH);
+
+    expect(selector).toHaveLength(MAX_SELECTOR_LENGTH);
+    expect(runInNewContext('read()', { read: () => selectorKeepsOnlyKeptValues(selector) }, { timeout: 4000 })).toBe(false);
   });
 
   it(`reads a selector up to ${String(MAX_SELECTOR_LENGTH)} characters, the longest a configuration code accepts, and refuses a longer one unread`, () => {

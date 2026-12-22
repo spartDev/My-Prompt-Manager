@@ -51,9 +51,9 @@ the fields that held the focus (`forgetFocus`), as does a start that finds the s
 turn-off land during a start over. A start over on the site (an in-page navigation, an edit of the
 Custom site) keeps those fields, so that a caret the user left at the start of a field is still
 theirs (My-Prompt-Manager-9rq3). It still reads the address as it loads, for its Debug mode
-messages (`src/content/index.ts`), and holds the addresses stored with the elements the user picked:
+messages (`src/content/index.ts`), and holds the addresses stored with the picks of 1.5.0 to 2.0.1:
 each Custom site's, in the Site settings it follows, and, once its site was on, its Platform's
-placement repair, which a turn-off leaves loaded (only `cleanup` disposes of it).
+placement repair, which a turn-off leaves loaded (only `cleanup` disposes of it). Later picks hold none.
 
 That needs a content script in the tab. A Platform's tabs get one from the manifest when they load,
 on or off. A tab left open across an extension update while its Platform was off keeps only the old
