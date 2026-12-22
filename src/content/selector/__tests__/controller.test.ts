@@ -235,6 +235,110 @@ describe('PromptSelectorController', () => {
     expect(document.activeElement).toBe(field);
   });
 
+  // The closing animation runs 180 ms (My-Prompt-Manager-kedx)
+  describe('while the closing animation runs', () => {
+    const CLOSING_OVER_MS = 250;
+    const wait = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+    beforeEach(async () => {
+      field.value = 'My draft';
+      field.focus();
+      field.setSelectionRange(3, 3);
+      await controller.open(field, button);
+      await opened();
+      expect(document.activeElement).toBe(document.getElementById(SELECTOR_HOST_ID));
+    });
+
+    it('closed with nothing to insert, the input field has the focus back at once, with its caret, and keeps what is typed there', async () => {
+      press('Escape');
+      expect(document.activeElement).toBe(field);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
+      expect(controller.isOpen).toBe(false);
+
+      // Typed before the selector has left: neither the text nor the caret after it is touched since
+      field.value = 'My new draft';
+      field.setSelectionRange(7, 7);
+      const focus = vi.spyOn(field, 'focus');
+      controller.close();
+      await closed();
+      expect(field.value).toBe('My new draft');
+      expect([field.selectionStart, field.selectionEnd]).toEqual([7, 7]);
+      expect(focus).not.toHaveBeenCalled();
+      expect(callbacks.onOpenChange).toHaveBeenLastCalledWith(false, button);
+    });
+
+    it('opened again, the new selector stays: the end of the first closing does not take it', async () => {
+      press('Escape');
+      // Rendered first, as between two keys of a user: opened again before React sees it close, the
+      // selector is the same one to React, and its search field does not take the focus again
+      await vi.waitFor(() => { expect(dialog()?.getAttribute('data-closing')).toBe('true'); }, { interval: 5 });
+      await controller.open(field, button);
+      await opened();
+      await wait(CLOSING_OVER_MS);
+
+      expect(dialog()?.getAttribute('data-closing')).toBe('false');
+      expect(controller.isOpen).toBe(true);
+      expect(shadow()?.activeElement).toBe(shadow()?.querySelector('input.mpm-search'));
+    });
+
+    it('with a Prompt to insert it is still open, and the focus waits for the Prompt', async () => {
+      press('Enter');
+      expect(dialog()).not.toBeNull();
+      expect(controller.isOpen).toBe(true);
+      expect(document.activeElement).not.toBe(field);
+
+      await closed();
+      expect(callbacks.insert).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => { expect(document.activeElement).toBe(field); });
+    });
+
+    // The default action of a mousedown moves the focus: to what is pressed, or to nothing
+    const pressed = (target: Element | null | undefined): boolean => {
+      const event = new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true });
+      target?.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    it('a press on the popover that leaves takes the focus from nothing; one on the open popover does', async () => {
+      const parts = (): Element[] => [...(dialog()?.querySelectorAll('h2, .mpm-search, .mpm-close, [role="tab"], .mpm-row, .mpm-footer') ?? [])];
+      expect(parts().length).toBeGreaterThan(5);
+      expect(parts().map(pressed)).toEqual(parts().map(() => false));
+
+      press('Escape');
+      expect(parts().map(pressed)).toEqual(parts().map(() => true));
+      await closed();
+
+      await controller.open(field, button);
+      await opened();
+      expect(parts().map(pressed)).toEqual(parts().map(() => false));
+    });
+
+    it('a press on it while it leaves with a Prompt to insert, or on the page, keeps its default', async () => {
+      press('Enter');
+      expect(pressed(dialog()?.querySelector('h2'))).toBe(false);
+      await closed();
+      await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+      expect(pressed(undoButton())).toBe(false);
+
+      await controller.open(field, button);
+      await opened();
+      press('Escape');
+      expect(pressed(button)).toBe(false);
+    });
+
+    it('a click on it while it leaves changes nothing: no Prompt inserted, and the focus stays in the input field', async () => {
+      press('Escape');
+      for (const part of [...(dialog()?.querySelectorAll<HTMLElement>('.mpm-close, [role="tab"], .mpm-row') ?? [])]) {
+        part.click();
+        expect(document.activeElement).toBe(field);
+      }
+      await closed();
+      await wait(CLOSING_OVER_MS);
+      expect(callbacks.insert).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(field);
+    });
+  });
+
   it('toggle closes an open selector: a second click on the Prompts button', async () => {
     controller.toggle(field, button);
     await opened();
@@ -890,6 +994,24 @@ describe('PromptSelectorController', () => {
       await new Promise((resolve) => { setTimeout(resolve, 50); });
 
       expect(pill()).toBeNull();
+      expect(document.activeElement).toBe(elsewhere);
+    });
+
+    it('leaves the focus alone when the controller is destroyed while the Platform puts the text back (Undo)', async () => {
+      const elsewhere = document.createElement('input');
+      document.body.append(elsewhere);
+      let restored: () => void = () => { /* set below */ };
+      callbacks.restore.mockImplementation(() => new Promise<boolean>((resolve) => { restored = () => { resolve(true); }; }));
+      await inserted();
+      undoButton()?.click();
+      await vi.waitFor(() => { expect(callbacks.restore).toHaveBeenCalledTimes(1); });
+
+      // The site is turned off before the Platform's editor has answered
+      controller.destroy();
+      elsewhere.focus();
+      restored();
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+
       expect(document.activeElement).toBe(elsewhere);
     });
 

@@ -279,6 +279,31 @@ describe('PlacementRepair.report', () => {
     expect(sent()).toEqual(['override']);
   });
 
+  it('drops a read still going on when it was disposed of: loaded again, it keeps what the newer read says', async () => {
+    const repairs = (selector: string) => ({ [ICON_PLACEMENT_REPAIRS_KEY]: { 'claude.ai': { status: 'override', override: { ...PICK, selector } } } });
+    const read = vi.mocked(chrome.storage.local.get).getMockImplementation() as unknown as (keys: unknown) => Promise<unknown>;
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await chrome.storage.local.set(repairs('#old'));
+    vi.mocked(chrome.storage.local.get).mockImplementationOnce((async (keys: unknown) => {
+      const result = await read(keys);
+      await held;
+      return result;
+    }) as never);
+    const old = repair.load();
+    await flush();
+
+    // The page's injector is cleaned up, the user picks another element in another tab, the injector starts again
+    repair.dispose();
+    await chrome.storage.local.set(repairs('#new'));
+    await repair.load();
+    expect(repair.positioning?.selector).toBe('#new');
+    answer();
+    await old;
+
+    expect(repair.positioning?.selector).toBe('#new');
+  });
+
   it('keeps a storage change made during the read of a back/forward cache restore', async () => {
     vi.mocked(chrome.storage.onChanged.addListener).mockClear();
     await chrome.storage.local.set({ [ICON_PLACEMENT_REPAIRS_KEY]: { 'claude.ai': { status: 'override', override: PICK } } });
