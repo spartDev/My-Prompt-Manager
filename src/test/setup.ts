@@ -377,6 +377,8 @@ const mockChrome = {
     getCurrent: vi.fn().mockResolvedValue(undefined),
     create: vi.fn().mockResolvedValue({ id: 1, url: 'analytics.html' }),
     sendMessage: vi.fn().mockResolvedValue(undefined),
+    // The port by which a page holds its pick (src/utils/holdPick.ts)
+    connect: vi.fn(() => ({ disconnect: vi.fn(), onDisconnect: { addListener: vi.fn() } })),
     onUpdated: {
       addListener: vi.fn()
     },

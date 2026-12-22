@@ -7,6 +7,7 @@ import {
   readIconPlacementRepairs
 } from '../services/iconPlacementRepairs';
 import { Logger, toError } from '../utils';
+import { holdPick } from '../utils/holdPick';
 
 export interface UseIconPlacementRepairsReturn {
   /** How the icon was last placed on each built-in Platform where it is not in the Toolbar */
@@ -15,7 +16,8 @@ export interface UseIconPlacementRepairsReturn {
   placeError: { hostname: string; message: string } | null;
   /**
    * Opens the Element picker on a tab of this Platform, to place the icon there. In the action
-   * popup, the popup then closes: the service worker keeps the pick.
+   * popup, the popup then closes: the service worker keeps the pick, and no page holds it. Any other
+   * surface stays open and holds it (holdPick): closed, its picker leaves the tab.
    */
   placeIcon: (hostname: string) => Promise<void>;
 }
@@ -31,7 +33,7 @@ async function findPlatformTab(hostname: string): Promise<chrome.tabs.Tab | unde
  * True in the action popup, the page that would stay open over the Platform's tab when that tab is
  * already in front, hiding part of the page and taking the user's first click. Told by the page
  * itself, not by the interface mode setting, which can change while a surface is open: popup.html,
- * not the picker window (popup.html?picker=true, whose closing cancels the pick), and in no tab
+ * not the picker window (popup.html?picker=true, whose closing ends the pick it holds), and in no tab
  * (popup.html opened in a tab is a tab). The side panel is sidepanel.html.
  */
 async function isActionPopup(): Promise<boolean> {
@@ -74,15 +76,19 @@ export function useIconPlacementRepairs(): UseIconPlacementRepairsReturn {
         setPlaceError({ hostname, message: `Open ${hostname} in a tab, then place the icon.` });
         return;
       }
+      const closesAsItStarts = await isActionPopup();
+      const pickId = crypto.randomUUID();
       const response = (await chrome.runtime.sendMessage({
         type: 'START_ELEMENT_PICKER',
-        data: { tabId: tab.id, repairHostname: hostname }
+        data: { tabId: tab.id, repairHostname: hostname, ...(closesAsItStarts ? {} : { pickId }) }
       })) as { success?: boolean; error?: string } | undefined;
       if (!response?.success) {
         throw new Error(response?.error || 'Failed to start element picker');
       }
-      if (await isActionPopup()) {
+      if (closesAsItStarts) {
         window.close();
+      } else {
+        holdPick(tab.id, pickId);
       }
     } catch (error) {
       Logger.error('Failed to start placing the icon', toError(error), { component: 'useIconPlacementRepairs', hostname });

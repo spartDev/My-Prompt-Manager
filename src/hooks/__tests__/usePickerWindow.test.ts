@@ -485,6 +485,44 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     });
 
     expect(result.current.pickerState).toMatchObject({ pickingElement: false, startingPicker: false, pickerError: null });
+    expect(chrome.tabs.connect, 'a pick that has ended is held by nothing').not.toHaveBeenCalled();
+  });
+});
+
+// The picker leaves the tab once the port closes, with this page: a closed side panel sends no message
+describe('usePickerWindow: the pick held on its tab (My-Prompt-Manager-r8cr)', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('in the side panel: by a port to the active tab, named by the pick', async () => {
+    await pickingOnTab1();
+
+    expect(chrome.tabs.connect).toHaveBeenCalledExactlyOnceWith(1, { name: sentPickId(), frameId: 0 });
+  });
+
+  it('in the picker window: by a port to its original tab', async () => {
+    window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=12');
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ id: 12, url: 'https://chat.example.com/' } as never);
+
+    await pickingOnTab1('popup');
+
+    expect(chrome.tabs.connect).toHaveBeenCalledExactlyOnceWith(12, { name: sentPickId(), frameId: 0 });
+  });
+
+  it('a start that fails holds nothing', async () => {
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: false, error: 'The tab was closed' } as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(chrome.tabs.connect).not.toHaveBeenCalled();
   });
 });
 

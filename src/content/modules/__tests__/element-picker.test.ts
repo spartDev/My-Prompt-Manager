@@ -249,3 +249,167 @@ describe('ElementPicker: the activations and deactivations the service worker se
     expect(overlay()).toBeNull();
   });
 });
+
+// The page that asked for the pick closes with no word: the side panel's pagehide message never arrives.
+// It holds the pick by a port, which Chrome closes with the page, and with the extension
+describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)', () => {
+  let picker: ElementPicker;
+  const overlay = () => document.getElementById('mpm-element-picker-overlay');
+  const cancels = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => message as { type?: string })
+    .filter((message) => message.type === 'PICKER_CANCELLED');
+
+  /** The port by which a page holds the pick `name`; `close` closes it from the page's end, as Chrome does */
+  const portOf = (name: string) => {
+    const listeners: Array<() => void> = [];
+    const disconnect = vi.fn();
+    const port = { name, disconnect, onDisconnect: { addListener: (listener: () => void) => { listeners.push(listener); } } };
+    return { port: port as unknown as chrome.runtime.Port, disconnect, close: () => { for (const listener of listeners) { listener(); } } };
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    picker = new ElementPicker();
+  });
+
+  afterEach(() => {
+    Object.assign(chrome.runtime, { id: 'mpm-test-extension' });
+    picker.deactivate();
+    vi.useRealTimers();
+  });
+
+  it('leaves the page as the page that holds the pick closes, and names its start to the service worker', () => {
+    const panel = portOf('panel-pick');
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(panel.port);
+
+    panel.close();
+
+    expect(overlay()).toBeNull();
+    expect(cancels()).toEqual([{ type: 'PICKER_CANCELLED', attempt: 'first' }]);
+  });
+
+  it('goes on as long as the page holds it', () => {
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(portOf('panel-pick').port);
+
+    vi.advanceTimersByTime(60_000);
+
+    expect(overlay()).not.toBeNull();
+    expect(cancels()).toEqual([]);
+  });
+
+  it('refuses the port of another pick, and that of a pick that has ended', () => {
+    const other = portOf('other-pick');
+    const late = portOf('panel-pick');
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(other.port);
+    expect(other.disconnect).toHaveBeenCalledOnce();
+    other.close();
+    expect(overlay()).not.toBeNull();
+
+    picker.deactivate();
+    picker.holdBy(late.port);
+
+    expect(late.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('a pick that takes the picker over goes on as the page of the earlier one closes, and is held by its own page', () => {
+    const earlier = portOf('panel-pick');
+    const later = portOf('window-pick');
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(earlier.port);
+    picker.activate('second', 'window-pick');
+    picker.holdBy(later.port);
+
+    expect(earlier.disconnect).toHaveBeenCalledOnce();
+    earlier.close();
+    expect(overlay()).not.toBeNull();
+
+    later.close();
+    expect(overlay()).toBeNull();
+    expect(cancels()).toEqual([{ type: 'PICKER_CANCELLED', attempt: 'second' }]);
+  });
+
+  it('"Place the icon" from the action popup that takes the picker over is held by nothing, the earlier page neither', () => {
+    const panel = portOf('panel-pick');
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(panel.port);
+    picker.activate('second');
+
+    panel.close();
+    vi.advanceTimersByTime(60_000);
+
+    expect(overlay()).not.toBeNull();
+    expect(cancels()).toEqual([]);
+  });
+
+  it('closes the port as the pick ends', () => {
+    const panel = portOf('panel-pick');
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(panel.port);
+
+    picker.deactivate('first');
+
+    expect(panel.disconnect).toHaveBeenCalledOnce();
+  });
+
+  // Closed while the picker starts, or its start's answer lost with a service worker that stopped
+  it('leaves the page when the page that asked never holds the pick, six seconds on', () => {
+    picker.activate('first', 'panel-pick');
+
+    vi.advanceTimersByTime(5_000);
+    expect(overlay()).not.toBeNull();
+    vi.advanceTimersByTime(1_000);
+
+    expect(overlay()).toBeNull();
+    expect(cancels()).toEqual([{ type: 'PICKER_CANCELLED', attempt: 'first' }]);
+  });
+
+  it('waits for no page when the pick has no name, as "Place the icon" from the action popup', () => {
+    picker.activate('first');
+
+    vi.advanceTimersByTime(60_000);
+
+    expect(overlay()).not.toBeNull();
+  });
+
+  // Copilot on PR #930: updated, turned off or removed, the extension leaves its script in the page, and
+  // the picker kept its listeners and its overlay there until a click or Escape
+  it('leaves the page within a second of the extension, with no message to it, a pick no page holds', () => {
+    picker.activate('first');
+    const removed = vi.spyOn(document, 'removeEventListener');
+    Object.assign(chrome.runtime, { id: undefined });
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(overlay()).toBeNull();
+    expect(cancels()).toEqual([]);
+    expect(removed.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(['mousemove', 'click', 'keydown']));
+    removed.mockRestore();
+  });
+
+  it.each(['click', 'keydown'] as const)('a %s before that second is up ends the picker too, and throws nothing', (type) => {
+    picker.activate('first');
+    const runtime = chrome.runtime;
+    const button = document.body.appendChild(document.createElement('button'));
+    const reached = vi.fn();
+    button.addEventListener(type, reached);
+    const errors = vi.fn();
+    window.addEventListener('error', errors);
+    // An orphaned script has no chrome.runtime at all
+    Object.assign(chrome, { runtime: undefined });
+
+    button.dispatchEvent(type === 'click' ? new MouseEvent('click', { bubbles: true, cancelable: true }) : new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const left = overlay();
+    Object.assign(chrome, { runtime });
+
+    expect(left).toBeNull();
+    expect(errors).not.toHaveBeenCalled();
+    if (type === 'click') {
+      expect(reached, 'the click is the page\'s').toHaveBeenCalledOnce();
+    }
+    window.removeEventListener('error', errors);
+    button.remove();
+  });
+});

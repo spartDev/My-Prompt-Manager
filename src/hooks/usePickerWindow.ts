@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPlatformByHostname } from '../config/platforms';
 import type { CustomSite, ElementFingerprint } from '../types';
 import { Logger, toError } from '../utils';
+import { holdPick } from '../utils/holdPick';
 
 import { type BusyResult, useBusyButton } from './useBusyButton';
 import { permissionRequestUnderWay, runPermissionRequest } from './usePermissionRequest';
@@ -345,25 +346,20 @@ export function usePickerWindow({
 
       // Now that permission is handled, start the element picker. Its pick named first, by this page: the
       // picker can be cancelled on the page before the service worker has answered this start
-      if (isPickerWindow) {
-        pickId.current = crypto.randomUUID();
+      if (isPickerWindow || interfaceMode === 'sidepanel') {
+        const ownPick = crypto.randomUUID();
+        pickId.current = ownPick;
         const response = (await chrome.runtime.sendMessage({
           type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId, pickId: pickId.current },
+          data: { tabId: targetTabId, pickId: ownPick },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
         if (!response?.success) {
           throw new Error(response?.error || 'Failed to start element picker');
         }
-      } else if (interfaceMode === 'sidepanel') {
-        pickId.current = crypto.randomUUID();
-        const response = (await chrome.runtime.sendMessage({
-          type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId, pickId: pickId.current },
-        })) as unknown as { success?: boolean; error?: string } | undefined;
-
-        if (!response?.success) {
-          throw new Error(response?.error || 'Failed to start element picker');
+        // Held from now on, unless it has ended already: this page closed, its picker leaves the tab
+        if (pickId.current === ownPick) {
+          holdPick(targetTabId, ownPick);
         }
       } else {
         const response = (await chrome.runtime.sendMessage({

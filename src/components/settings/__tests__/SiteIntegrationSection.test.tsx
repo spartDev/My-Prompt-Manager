@@ -190,7 +190,7 @@ describe('SiteIntegrationSection - a Platform whose icon fell to the Anchored ov
 
     expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'START_ELEMENT_PICKER',
-      data: { tabId: 9, repairHostname: 'claude.ai' }
+      data: { tabId: 9, repairHostname: 'claude.ai', pickId: expect.any(String) }
     });
   });
 
@@ -224,8 +224,20 @@ describe('SiteIntegrationSection - a Platform whose icon fell to the Anchored ov
       { where: 'the side panel', path: '/src/sidepanel.html', interfaceMode: 'sidepanel' as const, closes: 0 },
       { where: 'the side panel after switching the setting to popup', path: '/src/sidepanel.html', interfaceMode: 'popup' as const, closes: 0 },
       { where: 'the picker window', path: '/src/popup.html?picker=true&tabId=3', interfaceMode: 'popup' as const, closes: 0 }
-    ])('$where: closes $closes time(s)', async ({ path, interfaceMode, closes }) => {
+    ])('$where: closes $closes time(s), and holds the pick unless it closes', async ({ path, interfaceMode, closes }) => {
       expect(await placeFrom(path, interfaceMode)).toBe(closes);
+
+      // Held by a port to the tab, named by the pick, so its picker leaves with this page (My-Prompt-Manager-r8cr)
+      const started = vi.mocked(chrome.runtime.sendMessage).mock.calls
+        .map(([message]) => message as { type?: string; data?: { pickId?: string } })
+        .find((message) => message.type === 'START_ELEMENT_PICKER');
+      if (closes === 1) {
+        expect(started?.data).toEqual({ tabId: 9, repairHostname: 'claude.ai' });
+        expect(chrome.tabs.connect).not.toHaveBeenCalled();
+      } else {
+        expect(started?.data?.pickId).toEqual(expect.any(String));
+        expect(chrome.tabs.connect).toHaveBeenCalledExactlyOnceWith(9, { name: started?.data?.pickId, frameId: 0 });
+      }
     });
 
     it('popup.html opened in a tab stays open', async () => {

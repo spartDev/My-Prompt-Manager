@@ -6,6 +6,7 @@
 import { keepsAttribute, keepsIdentifier } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
+import { isOrphaned } from '../utils/orphan';
 
 // Interface for audit log details
 interface AuditDetails {
@@ -25,6 +26,8 @@ const MAX_AUDIT_ENTRIES = 50; // Maximum audit log entries to store in memory
 const WARNING_DISMISS_TIMEOUT = 3000; // Auto-dismiss timeout for warning messages (ms)
 const MAX_SELECTOR_PATH_DEPTH = 5; // Maximum depth for CSS selector path generation
 const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
+const LOOK_INTERVAL = 1000; // How often the picker looks whether what started it is still there (ms)
+const LOOKS_BEFORE_HELD = 5; // Looks given to the page that asked for a pick to hold it (holdPick)
 
 // Sensitive field selectors that should be blocked
 const BLOCKED_SELECTORS = [
@@ -75,22 +78,29 @@ const SENSITIVE_DOMAINS = [
   /citibank\./i
 ];
 
-/** `attempt` names the start of the service worker an activation came from; a deactivation that names one ends only that activation */
-type ElementPickerMessage = { source?: string; type?: string; attempt?: string };
-type RuntimeMessageListener = Parameters<typeof chrome.runtime.onMessage.addListener>[0];
+/**
+ * `attempt` names the start of the service worker an activation came from; a deactivation that names one
+ * ends only that activation. `pickId`, on an activation, names the pick of a page that waits on it
+ */
+type ElementPickerMessage = { source?: string; type?: string; attempt?: string; pickId?: string };
 
 interface ElementPickerListeners {
   mousemove?: EventListener;
   click?: EventListener;
   keydown?: EventListener;
   pagehide?: EventListener;
-  message?: RuntimeMessageListener;
 }
 
 export class ElementPicker {
   private isActive = false;
   /** The start of the service worker this activation came from, if any */
   private attempt: string | undefined;
+  /** The name of the pick when a page of the extension waits on it, and holds it (src/utils/holdPick.ts) */
+  private pickId: string | undefined;
+  /** The port by which that page holds the pick: Chrome closes it with the page, and with the extension */
+  private hold: chrome.runtime.Port | null = null;
+  private looksUnheld = 0;
+  private lookInterval: ReturnType<typeof setInterval> | undefined;
   private overlay: HTMLDivElement | null = null;
   private highlightBox: HTMLDivElement | null = null;
   private infoBox: HTMLDivElement | null = null;
@@ -107,7 +117,6 @@ export class ElementPicker {
     this.handleMouseMove = this.handleMouseMove.bind(this);
     this.handleClick = this.handleClick.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
-    this.handleMessage = this.handleMessage.bind(this);
   }
 
   /**
@@ -379,11 +388,16 @@ export class ElementPicker {
   }
 
   /**
-   * Activate the element picker
+   * Activate the element picker. `pickId` names the pick of a page that waits on it: that page holds it
+   * from then on (`holdBy`). A pick with no name, "Place the icon"'s from the action popup, which closes
+   * as it starts, is held by none
    */
-  activate(attempt?: string): void {
-    // A start that activates the picker again takes it over: its deactivation is now the one that ends it
+  activate(attempt?: string, pickId?: string): void {
+    // A start that activates the picker again takes it over: its deactivation is now the one that ends
+    // it, and the page that asked for the earlier pick holds it no more
     this.attempt = attempt;
+    this.letGo();
+    this.pickId = pickId;
     if (this.isActive) {return;}
     
     info('[ElementPicker] Activating element picker mode');
@@ -399,6 +413,7 @@ export class ElementPicker {
     
     // Add event listeners
     this.attachEventListeners();
+    this.lookInterval = setInterval(() => { this.look(); }, LOOK_INTERVAL);
     
     // Set cursor style
     document.body.style.cursor = 'crosshair';
@@ -414,6 +429,8 @@ export class ElementPicker {
     
     info('[ElementPicker] Deactivating element picker mode');
     this.isActive = false;
+    clearInterval(this.lookInterval);
+    this.letGo();
     
     // Remove UI elements
     this.removeUI();
@@ -426,6 +443,61 @@ export class ElementPicker {
     
     // Clear current element
     this.currentElement = null;
+  }
+
+  /**
+   * Holds the pick by this port of the page that waits on it, until Chrome closes it: the side panel or
+   * the picker window closed, or the extension updated, turned off or removed. The picker then leaves. A
+   * port of a pick that has ended, or that another has replaced, is refused
+   */
+  holdBy(port: chrome.runtime.Port): void {
+    if (!this.isActive || this.pickId === undefined || port.name !== this.pickId) {
+      port.disconnect();
+      return;
+    }
+    this.letGo();
+    this.hold = port;
+    port.onDisconnect.addListener(() => {
+      if (this.hold === port) {
+        this.hold = null;
+        this.cancel();
+      }
+    });
+  }
+
+  /** Closes the port that holds the pick, if any, and waits for another from the start */
+  private letGo(): void {
+    // In an orphaned script Chrome has closed it already
+    if (this.hold && !isOrphaned()) {
+      this.hold.disconnect();
+    }
+    this.hold = null;
+    this.looksUnheld = 0;
+  }
+
+  /**
+   * Whether what started the pick is still there, for what no port tells: the extension gone from under a
+   * pick no page holds, and a page closed before it could hold its own. The picker leaves if not
+   */
+  private look(): void {
+    if (this.pickId !== undefined && !this.hold) {
+      this.looksUnheld++;
+    }
+    if (isOrphaned() || this.looksUnheld > LOOKS_BEFORE_HELD) {
+      this.cancel();
+    }
+  }
+
+  /**
+   * Ends the pick with no element, whatever ends it: Escape, the page left, a sensitive site, or what
+   * started it gone. The service worker, if the extension is still there, forgets the pick and tells the
+   * page that asked, by the start it names: it may have stored a later one's since
+   */
+  private cancel(): void {
+    this.deactivate();
+    if (!isOrphaned()) {
+      chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt }).catch(() => undefined);
+    }
   }
 
   /**
@@ -531,35 +603,28 @@ export class ElementPicker {
     const boundHandleKeyDown: EventListener = (event: Event) => {
       this.handleKeyDown(event as KeyboardEvent);
     };
-    // The page unloads (a reload, a navigation): the pick can no longer come, so the service
-    // worker forgets the session, as for Escape
+    // The page unloads (a reload, a navigation): the pick can no longer come
     const boundHandlePageHide: EventListener = () => {
-      void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt }).catch(() => undefined);
-      this.deactivate();
-    };
-    const boundHandleMessage: RuntimeMessageListener = (message, sender, sendResponse) => {
-      this.handleMessage(message as ElementPickerMessage, sender, sendResponse);
+      this.cancel();
     };
     
     document.addEventListener('mousemove', boundHandleMouseMove, true);
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
     window.addEventListener('pagehide', boundHandlePageHide);
-    chrome.runtime.onMessage.addListener(boundHandleMessage);
     
     // Store listeners for cleanup
     this.listeners.mousemove = boundHandleMouseMove;
     this.listeners.click = boundHandleClick;
     this.listeners.keydown = boundHandleKeyDown;
     this.listeners.pagehide = boundHandlePageHide;
-    this.listeners.message = boundHandleMessage;
   }
 
   /**
    * Detach event listeners
    */
   private detachEventListeners(): void {
-    const { mousemove, click, keydown, pagehide, message } = this.listeners;
+    const { mousemove, click, keydown, pagehide } = this.listeners;
 
     if (mousemove) {
       document.removeEventListener('mousemove', mousemove, true);
@@ -572,9 +637,6 @@ export class ElementPicker {
     }
     if (pagehide) {
       window.removeEventListener('pagehide', pagehide);
-    }
-    if (message) {
-      chrome.runtime.onMessage.removeListener(message);
     }
 
     this.listeners = {};
@@ -607,6 +669,11 @@ export class ElementPicker {
    */
   private handleClick(event: MouseEvent): void {
     if (!this.isActive) {return;}
+    // The extension went since the last look: the click is the page's
+    if (isOrphaned()) {
+      this.cancel();
+      return;
+    }
     
     // Prevent default and stop propagation
     event.preventDefault();
@@ -634,8 +701,7 @@ export class ElementPicker {
           this.currentElement
         );
         // No pick comes from this site: the form that asked is told, as on Escape
-        void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt });
-        this.deactivate();
+        this.cancel();
         return;
       }
 
@@ -704,25 +770,7 @@ export class ElementPicker {
       event.preventDefault();
       event.stopPropagation();
       
-      // Names the start whose picker it cancels: the service worker may have stored a later one's since
-      void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt });
-      this.deactivate();
-    }
-  }
-
-  /**
-   * Handle messages from background script
-   */
-  private handleMessage(message: ElementPickerMessage, _sender: chrome.runtime.MessageSender, _sendResponse: (response?: unknown) => void): void {
-    if (message.source !== 'background') {return;}
-    
-    switch (message.type) {
-      case 'ACTIVATE_ELEMENT_PICKER':
-        this.activate(message.attempt);
-        break;
-      case 'DEACTIVATE_ELEMENT_PICKER':
-        this.deactivate(message.attempt);
-        break;
+      this.cancel();
     }
   }
 
@@ -1064,7 +1112,7 @@ chrome.runtime.onMessage.addListener((message: ElementPickerMessage) => {
     
     switch (message.type) {
       case 'ACTIVATE_ELEMENT_PICKER':
-        picker.activate(message.attempt);
+        picker.activate(message.attempt, message.pickId);
         break;
       case 'DEACTIVATE_ELEMENT_PICKER':
         picker.deactivate(message.attempt);
@@ -1072,3 +1120,6 @@ chrome.runtime.onMessage.addListener((message: ElementPickerMessage) => {
     }
   }
 });
+
+// The page that asked for the pick, once its start is answered: it holds it (src/utils/holdPick.ts)
+chrome.runtime.onConnect.addListener((port) => { getElementPicker().holdBy(port); });
