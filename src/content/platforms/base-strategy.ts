@@ -150,7 +150,12 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
     const point = insertionPointOf(field);
     if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
       field.focus();
-      selectInsertionPoint(field, point);
+      // Offsets in its value only. On a page served as XHTML insertionPointOf() takes the field for an
+      // editable element and reads none (My-Prompt-Manager-ofp0): the browser gives the field its caret
+      // back with the focus, and a place in the document, selected now, would take it to the start
+      if (point !== null && !(point instanceof Range)) {
+        selectInsertionPoint(field, point);
+      }
       return fieldTakesPrompt(field);
     }
     const around = point instanceof Range ? textAround(field, point) : null;

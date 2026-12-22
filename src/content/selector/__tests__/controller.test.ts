@@ -892,6 +892,62 @@ describe('PromptSelectorController', () => {
       expect(document.activeElement).toBe(button);
     });
 
+    // The closing animation runs 180 ms: the keyboard goes back as it starts (My-Prompt-Manager-kedx)
+    const WAYS_TO_CLOSE: [string, (send: HTMLElement) => void][] = [
+      ['Escape', () => { press('Escape'); }],
+      ['its Close button', () => { shadow()?.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.click(); }],
+      ['a second click on the Prompts button', (send) => { controller.toggle(send, button); }]
+    ];
+
+    it.each(WAYS_TO_CLOSE)('%s over a Send button gives the keyboard to the Prompts button at once, while the selector is still leaving', async (_way, close) => {
+      const send = input('submit', 'Send')();
+      const pressed = vi.spyOn(send, 'focus');
+      await openFromButton(send);
+
+      close(send);
+      expect([dialog() !== null, controller.isOpen]).toEqual([true, false]);
+      expect(document.activeElement).toBe(button);
+
+      // A press on the popover that leaves does not take it
+      const onLeaving = new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true });
+      dialog()?.querySelector('h2')?.dispatchEvent(onLeaving);
+      expect(onLeaving.defaultPrevented).toBe(true);
+
+      await closed();
+      expect(document.activeElement).toBe(button);
+      expect(pressed).not.toHaveBeenCalled();
+    });
+
+    it('gives the keyboard back once: gone on to another control while the selector leaves, the user stays there', async () => {
+      const send = input('submit', 'Send')();
+      const elsewhere = input('text')();
+      await openFromButton(send);
+
+      press('Escape');
+      elsewhere.focus();
+      controller.close();
+      await closed();
+
+      expect(document.activeElement).toBe(elsewhere);
+    });
+
+    // The page's own focus handler makes the field read-only (My-Prompt-Manager-ikk3): it takes no
+    // Prompt from then on, and Enter in a read-only <input> still sends its form
+    it('gives the keyboard to the Prompts button when the page locks the field as it takes the focus', async () => {
+      for (const leave of [closeWithEscape, choose]) {
+        callbacks.insert.mockResolvedValue(false);
+        const locked = input('text')() as HTMLInputElement;
+        locked.addEventListener('focus', () => { locked.readOnly = true; });
+
+        await openFromButton(locked);
+        expect(locked.readOnly).toBe(false);
+        await leave();
+
+        expect(locked.readOnly).toBe(true);
+        expect(document.activeElement).toBe(button);
+      }
+    });
+
     it('gives the keyboard back to the control that had it when the selector opened', async () => {
       const send = input('submit', 'Send')();
       const elsewhere = input('text')();
