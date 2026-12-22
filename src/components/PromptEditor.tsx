@@ -22,6 +22,12 @@ import NotificationSlot, { NOTIFICATION_SLOT } from './NotificationSlot';
 
 type EditorMode = 'write' | 'import';
 
+/** Why a save was refused, and which refusal in a row it is, the first being 1 */
+interface Refusal {
+  errors: FieldErrors;
+  count: number;
+}
+
 /** No Library given: one array, so the Lookalike search is not restarted at each render */
 const NO_PROMPTS: readonly Prompt[] = [];
 
@@ -136,14 +142,15 @@ const PromptEditor: FC<PromptEditorProps> = ({
       // What the editor opened with (a title and a Category from the Library) is not a change
       : title !== initialTitle || content !== '' || category !== initialCategory;
 
-  const [errors, submitAction, isPending] = useActionState(
-    async (_previous: FieldErrors | null, formData: FormData): Promise<FieldErrors | null> => {
+  const [refusal, submitAction, isPending] = useActionState(
+    async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
+      const refuse = (errors: FieldErrors): Refusal => ({ errors, count: (previous?.count ?? 0) + 1 });
       let data: { title: string; content: string; category: string };
 
       if (isImport) {
         if (!shareCode.decoded || shareCode.error) {
           Logger.warn('Import refused: no Share code that can be opened', { component: 'PromptEditor', mode: 'import' });
-          return { general: shareCode.error || 'Paste a valid Share code to import' };
+          return refuse({ general: shareCode.error || 'Paste a valid Share code to import' });
         }
         data = { title: shareCode.decoded.title, content: shareCode.decoded.content, category: importCategory };
       } else {
@@ -157,7 +164,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
           ...(isEdit && { promptId: prompt.id, requireTitle: true })
         });
         if (Object.keys(fieldErrors).length > 0) {
-          return fieldErrors;
+          return refuse(fieldErrors);
         }
       }
 
@@ -177,7 +184,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
       if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
         Logger.warn('Form validation failed: No changes to save', { component: 'PromptEditor', promptId: prompt.id });
-        return { general: 'No changes to save' };
+        return refuse({ general: 'No changes to save' });
       }
 
       const context = {
@@ -202,7 +209,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
         }
       });
       if (outcome.failure !== undefined) {
-        return { general: outcome.failure };
+        return refuse({ general: outcome.failure });
       }
 
       // Save shows "Saved" for a moment, still locked, then the editor closes (effect below). The
@@ -212,6 +219,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
     },
     null
   );
+  const errors = refusal?.errors;
 
   // The latest onClose, so the pause below is not restarted by each render of the parent
   const onCloseRef = useRef(onClose);
@@ -393,8 +401,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
         )}
       </div>
 
+      {/* Keyed on the count of refusals: a screen reader reads an alert out as it enters the page, not the
+          same one left in place by a save refused again (My-Prompt-Manager-705w) */}
       {errors?.general && (
-        <div role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
+        <div key={refusal?.count} role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
           {errors.general}
         </div>
       )}
