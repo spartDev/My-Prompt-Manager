@@ -94,6 +94,8 @@ export class PromptSelectorController {
   private feedbacks = 0;
   /** Counts the destructions, so an Insertion still being written when the controller is removed ends silently. */
   private destructions = 0;
+  /** The Insertions and the Undos the Platform is still taking */
+  private writing = 0;
   /** Take away the listeners of the Insertions still being written: destroy() calls them */
   private readonly insertionListeners = new Set<() => void>();
   private closeTimer: number | null = null;
@@ -148,6 +150,23 @@ export class PromptSelectorController {
   /** True from the opening until the closing animation has run. */
   get isOpen(): boolean {
     return this.session !== null;
+  }
+
+  /**
+   * True while the user is in the middle of something here: the selector opens or is open, the
+   * Platform takes a Prompt or an Undo, or the confirmation with its Undo shows. Not over an input
+   * field the page took away or hid (it navigated to another one), nor once the page took the host.
+   */
+  get isInUse(): boolean {
+    if (this.loading !== null || this.writing > 0) {
+      return true;
+    }
+    const target = this.session?.target ?? this.feedback?.target;
+    if (!target || !this.host?.isConnected) {
+      return false;
+    }
+    const { width, height } = boxOf(target);
+    return width > 0 && height > 0;
   }
 
   /** Opens the selector over `target`, or closes it when it is open: a second click on the button. */
@@ -530,6 +549,7 @@ export class PromptSelectorController {
     };
     this.insertionListeners.add(stopListening);
     let inserted = false;
+    this.writing++;
     try {
       // A Prompt inserted as saved arrives Verbatim; filling its Variables in is the user's own change
       const content = pending.values === null ? prompt.content : fillVariables(prompt.content, pending.values);
@@ -539,6 +559,7 @@ export class PromptSelectorController {
     } catch (err) {
       logError('Failed to insert the chosen prompt', err instanceof Error ? err : new Error(String(err)), { promptId: prompt.id });
     } finally {
+      this.writing--;
       stopListening();
     }
     // The controller was removed meanwhile (the site was disabled, the page navigated): nothing
@@ -750,10 +771,13 @@ export class PromptSelectorController {
     this.clearFeedback();
     const destructions = this.destructions;
     let restored = false;
+    this.writing++;
     try {
       restored = await this.callbacks.restore(feedback.previous, target);
     } catch (err) {
       logError('Failed to undo the insertion', err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      this.writing--;
     }
     // Destroyed meanwhile, as in insert(): not even the focus comes back
     if (destructions !== this.destructions || !target.isConnected) {

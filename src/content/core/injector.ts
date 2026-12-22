@@ -230,9 +230,8 @@ export class PromptLibraryInjector {
 
     } catch (err) {
       error('Error during initialization', err as Error);
-      // Only reset isInitialized to false if we haven't set up the message listener, and never for a
-      // start that a cleanup ended: the state is then the newer start's
-      if (teardowns === this.teardowns && this.state.isSiteEnabled) {
+      // Only reset isInitialized to false if we haven't set up the message listener
+      if (this.state.isSiteEnabled) {
         this.state.isInitialized = false;
       }
       throw err; // Re-throw the error so tests can catch it if needed
@@ -374,6 +373,9 @@ export class PromptLibraryInjector {
     this.pending.add(clear);
   }
 
+  /** The `//` being taken out of the field, or whose Prompt selector is still opening */
+  private typedOpenings = 0;
+
   /** Stops what is pending: part of every cleanup */
   private stopPending(): void {
     for (const stop of this.pending) {
@@ -395,6 +397,7 @@ export class PromptLibraryInjector {
   private openFromTyping(field: HTMLElement, removed: () => void): void {
     let dropped = false;
     const teardowns = this.teardowns;
+    this.typedOpenings++;
     // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
     // field takes the focus): the user's own actions only, which are trusted events
     const onUserAction = (event: Event): void => {
@@ -412,7 +415,10 @@ export class PromptLibraryInjector {
       for (const type of actions) {
         document.removeEventListener(type, onUserAction, true);
       }
-      this.pending.delete(stop);
+      // Called by a cleanup and at the end of the opening: counted once
+      if (this.pending.delete(stop)) {
+        this.typedOpenings--;
+      }
     };
     for (const type of actions) {
       document.addEventListener(type, onUserAction, true);
@@ -764,12 +770,7 @@ export class PromptLibraryInjector {
         
         // Re-initialize after navigation, unless a cleanup comes first: a start after it reads the
         // page's address itself, and a page that was left starts nothing
-        this.later(() => {
-          this.cleanup();
-          this.initialize().catch((err: unknown) => {
-            error('Failed to re-initialize after navigation', err as Error);
-          });
-        }, 1000);
+        this.later(() => { this.startOver(); }, 1000);
       }
     };
 
@@ -778,6 +779,23 @@ export class PromptLibraryInjector {
 
     // Also listen for popstate events
     this.eventManager.addTrackedEventListener(window, 'popstate', checkUrlChange);
+  }
+
+  /**
+   * Cleans up and starts again after an in-page navigation, once the user is done in the Prompt
+   * selector: the clean-up takes it away, with the `//` already out of the field and the Undo of an
+   * Insertion (My-Prompt-Manager-0t9z). Until then the injector runs on as it is: it places the
+   * Prompts button in a composer the page put in meanwhile.
+   */
+  private startOver(): void {
+    if (this.typedOpenings > 0 || this.selector.isInUse) {
+      this.later(() => { this.startOver(); }, 250);
+      return;
+    }
+    this.cleanup();
+    this.initialize().catch((err: unknown) => {
+      error('Failed to re-initialize after navigation', err as Error);
+    });
   }
 
   /**
@@ -2029,7 +2047,6 @@ export class PromptLibraryInjector {
     // Reset state
     this.state.isInitialized = false;
     this.state.currentTextarea = null;
-    this.state.isSiteEnabled = false;
 
     debug('Full cleanup completed', { instanceId: this.state.instanceId });
   }

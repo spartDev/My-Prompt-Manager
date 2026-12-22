@@ -1372,6 +1372,10 @@ describe('PromptLibraryInjector', () => {
     });
 
     it('two starts in flight on one injector: one listener answers the selector test', async () => {
+      // On a site that is off, where a start sets up this listener alone: on one that is on, the second
+      // start would lose the first one's page observer, which would run through the tests after this one
+      const { isSiteEnabled } = await import('../../utils/storage');
+      vi.mocked(isSiteEnabled).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
       await Promise.all([injector.initialize(), injector.initialize()]);
 
       expect(selectorTestAnswerers()).toHaveLength(1);

@@ -117,7 +117,7 @@ const holdRead = (nth: number): { held: () => boolean; resume: () => void } => {
   const gate = new Promise<void>((resolve) => { resume = resolve; });
   let reads = 0;
   let held = false;
-  vi.mocked(chrome.storage.local.get).mockImplementation(async (keys: unknown) => {
+  vi.mocked(chrome.storage.local.get).mockImplementation((async (keys: unknown, callback?: (result: Record<string, unknown>) => void) => {
     reads += 1;
     const mine = reads === nth;
     const result = await read(keys);
@@ -125,8 +125,9 @@ const holdRead = (nth: number): { held: () => boolean; resume: () => void } => {
       held = true;
       await gate;
     }
+    callback?.(result);
     return result;
-  });
+  }) as never);
   return { held: () => held, resume };
 };
 
@@ -607,5 +608,228 @@ describe('A Custom site whose settings change while it is on', () => {
     await settle();
     expect(cleanedUp).toHaveBeenCalledTimes(2);
     expect(stopWriting).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The restart an in-page navigation sets, 1 to 2 s after the page's address changes (My-Prompt-Manager-0t9z)
+describe('An in-page navigation while the user is in the Prompt selector', () => {
+  type Controller = {
+    isOpen: boolean;
+    isInUse: boolean;
+    close(): void;
+    undo(feedback: unknown): Promise<void>;
+    feedback: { kind: string } | null;
+    insert(...args: unknown[]): Promise<void>;
+  };
+  const controller = (): Controller => (injector as unknown as { selector: Controller }).selector;
+  let field: HTMLElement;
+  let cleanup: ReturnType<typeof vi.spyOn>;
+  /** What a start leaves running on the page once its selector has been open: React keeps a listener of its own */
+  let atRest: ReturnType<typeof running>;
+
+  const openByTyping = async (): Promise<void> => {
+    typeSlashes(field);
+    // The clock moves on at each look
+    await vi.waitFor(() => { expect(controller().isOpen).toBe(true); });
+  };
+  const navigate = (to: string): void => {
+    setURL(`https://claude.ai/chat/${to}`);
+    // The address is read at once; the restart is set for a second later
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  };
+
+  /** Past every timer a start sets: the longest is the 5 s the button waits for the Platform's toolbar */
+  const comeToRest = () => vi.advanceTimersByTimeAsync(8000);
+
+  beforeEach(async () => {
+    field = composer();
+    document.body.append(field);
+    await start();
+    await openByTyping();
+    controller().close();
+    await comeToRest();
+    injector.cleanup();
+    await start();
+    await comeToRest();
+    atRest = running();
+    expect(atRest.buttons).toBe(1);
+    cleanup = vi.spyOn(injector, 'cleanup');
+  });
+
+  it('a page nobody uses starts over a second after its address was read, as before', async () => {
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(cleanup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    await comeToRest();
+    expect(running()).toEqual(atRest);
+  });
+
+  it('a selector the // opened stays open, and the injector starts over once it is closed', async () => {
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(500);
+    await openByTyping();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(controller().isOpen).toBe(true);
+    expect(field.textContent).toBe('Draft ');
+    expect(cleanup).not.toHaveBeenCalled();
+
+    controller().close();
+    await comeToRest();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(running()).toEqual(atRest);
+  });
+
+  it('a // whose selector still opens gets it, however long the Library takes to read', async () => {
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(500);
+    const read = holdRead(1);
+    typeSlashes(field);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(read.held()).toBe(true);
+    expect(cleanup).not.toHaveBeenCalled();
+    read.resume();
+
+    await vi.waitFor(() => { expect(controller().isOpen).toBe(true); });
+    expect(field.textContent).toBe('Draft ');
+  });
+
+  it('nor is an opening from the Prompts button taken away', async () => {
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(500);
+    const read = holdRead(1);
+    buttons()[0].click();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(read.held()).toBe(true);
+    expect(cleanup).not.toHaveBeenCalled();
+    read.resume();
+
+    await vi.waitFor(() => { expect(controller().isOpen).toBe(true); });
+  });
+
+  /** A Lexical editor that takes its time: it cancels the Backspaces it is sent and draws nothing until the next frame, held here */
+  const slowEditor = (): (() => number) => {
+    field.setAttribute('data-lexical-editor', 'true');
+    let sent = 0;
+    field.addEventListener('beforeinput', (event) => { event.preventDefault(); sent++; });
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => frames.push(callback));
+    return () => sent;
+  };
+
+  /** Types a // right before the restart comes due, in an editor still taking it out when it does */
+  const typeJustBeforeTheRestart = async (): Promise<void> => {
+    const sent = slowEditor();
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(990);
+    typeSlashes(field);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(sent()).toBeGreaterThan(0);
+    expect(controller().isOpen).toBe(false);
+    await vi.advanceTimersByTimeAsync(20);
+  };
+
+  it('a // the Platform\'s editor has not removed yet is waited for as well', async () => {
+    await typeJustBeforeTheRestart();
+
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('so is the next one, after an opening that a cleanup ended', async () => {
+    const read = holdRead(1);
+    typeSlashes(field);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(read.held()).toBe(true);
+    injector.cleanup();
+    await start();
+    read.resume();
+    await comeToRest();
+    cleanup.mockClear();
+
+    await typeJustBeforeTheRestart();
+
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('a Prompt the Platform is taking is confirmed, and its Undo works; then the injector starts over', async () => {
+    await openByTyping();
+    controller().close();
+    await vi.advanceTimersByTimeAsync(200);
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(980);
+    // Claude's strategy waits 50 ms before it writes: the restart comes due meanwhile
+    const inserting = controller().insert(prompt, { promptId: prompt.id, values: null }, field, null, false);
+    await vi.advanceTimersByTimeAsync(45);
+    expect(cleanup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    await inserting;
+
+    expect(field.textContent).toBe('Draft Summarize this thread.');
+    expect(controller().feedback?.kind).toBe('inserted');
+    // The restart waits again while the Platform takes the text back
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(cleanup).not.toHaveBeenCalled();
+    const undoing = controller().undo(controller().feedback);
+    expect(controller().isInUse).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    await undoing;
+    expect(field.textContent).toBe('Draft ');
+    await comeToRest();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(running()).toEqual(atRest);
+  });
+
+  it('to a page with another composer: the selector closes, the button moves, and the site is set up once', async () => {
+    await openByTyping();
+    navigate('1');
+    const next = composer();
+    field.replaceWith(next);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(controller().isOpen).toBe(false);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    await comeToRest();
+    expect(running()).toEqual(atRest);
+    expect(next.parentElement?.contains(buttons()[0])).toBe(true);
+    field = next;
+    await openByTyping();
+  });
+
+  it('to a page that hides the composer the selector is over: the injector starts over at once', async () => {
+    await openByTyping();
+    navigate('1');
+    field.getBoundingClientRect = () => ({ ...FIELD_BOX, width: 0, height: 0 });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(controller().isOpen).toBe(false);
+  });
+
+  it('to a page that removes the selector from its body: the injector starts over at once, and // opens it again', async () => {
+    await openByTyping();
+    navigate('1');
+    document.getElementById('mpm-prompt-selector')?.remove();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    await openByTyping();
+    expect(document.getElementById('mpm-prompt-selector')).not.toBeNull();
+  });
+
+  it('then the page left: nothing starts again', async () => {
+    await openByTyping();
+    navigate('1');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(cleanup).not.toHaveBeenCalled();
+    injector.cleanup();
+    await comeToRest();
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(running()).toMatchObject({ observers: 0, timers: 0, buttons: 0 });
   });
 });
