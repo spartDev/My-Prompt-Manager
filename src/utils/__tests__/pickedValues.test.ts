@@ -151,6 +151,44 @@ describe('selectorKeepsOnlyKeptValues', () => {
     expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
   });
 
+  // The value side of the same: an escaped `]` ended a value without quotes, and what follows was not read.
+  // The browser reads each of these as one value, which holds the word
+  it.each([
+    ['an escaped ] before the sensitive word', '[aria-label=Send\\]session]'],
+    ['an escaped ] first', '[aria-label=\\]session]'],
+    ['an escaped backslash, then an escaped ]', '[aria-label=Send\\\\\\]session]'],
+    ['an escaped ], the value compared in any case', '[aria-label=Send\\]session i]'],
+    ['an escaped ] in a placeholder', '[placeholder=Ask\\]token]'],
+    ['an escaped ] written in hex', '[aria-label=Send\\5dsession]'],
+    ['an escaped ] written in hex, with its space', '[aria-label=Send\\5d session]'],
+    ['an escaped space', '[aria-label=Send\\ session]'],
+    ['an escaped [', '[aria-label=Send\\[session]'],
+    ['an escaped quote', '[aria-label=Send\\"session]'],
+    ['an escape in the word itself', '[aria-label=se\\ssion]'],
+    ['an escaped ] between quotes', '[aria-label="Send\\]session"]']
+  ])('refuses a value with %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  it.each([
+    'textarea[data-testid=chat-input]',
+    'button[aria-label=Send]',
+    'button[aria-label=Envoyé i]',
+    'button[type=submit][aria-expanded=false]',
+    'textarea[data-draft=true]',
+    'button[aria-label=Send].w-\\[10px\\]',
+    '[aria-label="Send\\]message"]',
+    "[placeholder='Ask \\[anything\\]']"
+  ])('keeps %s, whose value is an ordinary one', (selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  // Not read, so not checked: refused whole, as any attribute selector the rule cannot read. The picker
+  // writes its values between quotes
+  it('refuses a value without quotes that holds an escape, a harmless one too', () => {
+    expect(selectorKeepsOnlyKeptValues('textarea[data-testid=chat\\-input]')).toBe(false);
+  });
+
   it.each([
     ['a character escaped', 'textarea[data-te\\stid="chat-input"]'],
     ['a hex escape', 'textarea[data-te\\73tid="chat-input"]'],
