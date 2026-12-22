@@ -42,6 +42,18 @@ export const categoryColorForcedColors = (color: string): string =>
   color === NO_CATEGORY_COLOR ? NO_CATEGORY_COLOR_FORCED_COLORS : CATEGORY_COLOR_FORCED_COLORS;
 
 /**
+ * A Platform's logo in forced colors (My-Prompt-Manager-nrxd), in Settings' AI sites: a drawing on a round
+ * of its brand color (brandColors, src/config/platforms.ts). The drawing is an `<svg>`, which keeps the
+ * colors it sets, while the round, on an HTML element, was forced to Canvas under it: ChatGPT's black was
+ * lost on black, Perplexity's white and Claude's cream on white. Brand colors are data, as a Category's
+ * color is, so the round keeps its own in the same way, and each logo is drawn whole on the color it is
+ * made for; the edge in CanvasText shows a round close to Canvas (ChatGPT's white on white, Copilot's near
+ * black on black). A logo switched off stays grey there, at full strength: at the half strength it has
+ * outside forced colors, on white, Claude's stands out from its round by 1.69:1 at most
+ */
+export const PLATFORM_LOGO_FORCED_COLORS = `${CATEGORY_COLOR_FORCED_COLORS} forced-colors:opacity-100`;
+
+/**
  * A bar of Analytics in forced colors (My-Prompt-Manager-66e9): Prompts used's weekday bars, the bar of a
  * ranked row (Most used, the Platforms, the Categories) and the pills of Daily use and Time of day. Drawn
  * by its fill alone, a token's, which forced colors force to Canvas as any color but a system color, it

@@ -49,7 +49,8 @@ const SupportedSitesList: FC<SupportedSitesListProps> = ({
           hostname={hostname}
           name={config.name}
           detail={platformDomains(hostname)}
-          // The logo keeps its brand colors; the row greys and dims it when the site is off
+          // The logo keeps its brand colors; when the site is off, the row greys it, and dims it outside
+          // forced colors
           icon={config.icon(true)}
           isEnabled={isEnabled}
           onToggle={onSiteToggle}
