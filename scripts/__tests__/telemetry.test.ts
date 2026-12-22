@@ -13,6 +13,7 @@ import {
   type ApiRequest,
   apiRequestOf,
   childEnv,
+  commandsIn,
   eventsOf,
   formatReport,
   groupBy,
@@ -21,10 +22,13 @@ import {
   main,
   passesOn,
   readRequests,
+  readToolCalls,
   run,
   sessionFileName,
   startSink,
-  telemetryEnv
+  type ToolCall,
+  telemetryEnv,
+  toolCallOf
 } from '../telemetry';
 
 type Value = string | number | boolean;
@@ -252,6 +256,57 @@ describe('apiRequestOf', () => {
   });
 });
 
+describe('commandsIn', () => {
+  it('counts the commands a Bash call chains with &&, ||, ;, | and new lines', () => {
+    expect(commandsIn('npm test')).toBe(1);
+    expect(commandsIn('bd label add x agent:ui && bd update x --claim && bd update x --append-notes "a; b && c"')).toBe(3);
+    expect(commandsIn("git status; git diff main...HEAD | head -50 || echo 'none | here'")).toBe(4);
+    expect(commandsIn('cd repo\n# a comment\n\nnpm run lint')).toBe(2);
+  });
+
+  it('reads the quotes from left to right, so an apostrophe inside double quotes hides no separator', () => {
+    expect(commandsIn('echo "don\'t" && git status && echo "it\'s done"')).toBe(3);
+    expect(commandsIn('echo "a \\" ; b" && echo \\; && echo \'x"y\' | wc')).toBe(4);
+  });
+
+  it('leaves out the body of a heredoc and a line continued with a backslash', () => {
+    expect(commandsIn("scripts/pr-review.sh reply 12 - <<'EOF'\nFixed; see a && b\nEOF\ngit push")).toBe(2);
+    expect(commandsIn('gh pr view 1 \\\n  --json headRefOid')).toBe(1);
+  });
+
+  it('opens a heredoc or a comment only outside quotes', () => {
+    expect(commandsIn("rg '<<EOF' scripts\ngit status\ngit diff")).toBe(3);
+    expect(commandsIn('echo "# not a comment" && git status # a comment; not a command')).toBe(2);
+    expect(commandsIn("cat <<-EOF > a\n\tbody; more\n\tEOF\ncat <<\"END\"\nx && y\nEND\nls")).toBe(3);
+    expect(commandsIn('grep x <<< "$text"\ngit status')).toBe(2);
+  });
+});
+
+describe('toolCallOf', () => {
+  const event = (attributes: Record<string, Value>) => eventsOf(exportOf(record('tool_result', attributes)))[0] ?? { name: '', attributes: {} };
+
+  it('keeps the tool, who called it and how many commands a Bash call chained, never the command', () => {
+    const call = toolCallOf(event({ tool_name: 'Bash', success: 'true', tool_parameters: JSON.stringify({ bash_command: 'git status && git diff' }) }));
+
+    expect(call).toEqual({ kind: 'tool', at: '2026-12-06T18:42:06.210Z', session: 'session-1', role: 'main', run: '', tool: 'Bash', success: true, commands: 2 });
+    expect(JSON.stringify(call)).not.toContain('git');
+  });
+
+  it('leaves the role of a subagent the event does not name to its run, and counts no command for another tool', () => {
+    expect(toolCallOf(event({ tool_name: 'Read', success: 'false', agent_id: 'a1f2' }))).toMatchObject({ role: '', run: 'a1f2', success: false, commands: 0 });
+    expect(toolCallOf(event({ tool_name: 'Edit', 'agent.name': 'dev-ui', agent_id: 'c3d4' }))).toMatchObject({ role: 'dev-ui', commands: 0 });
+  });
+
+  it('counts no command for a Bash call whose parameters did not come, and one for an empty command', () => {
+    expect(toolCallOf(event({ tool_name: 'Bash' }))?.commands).toBe(0);
+    expect(toolCallOf(event({ tool_name: 'Bash', tool_parameters: '{"bash_command":""}' }))?.commands).toBe(1);
+  });
+
+  it('is none for another event', () => {
+    expect(toolCallOf({ name: 'api_request', attributes: {} })).toBeUndefined();
+  });
+});
+
 describe('groupBy', () => {
   it('adds up the requests of a key, the most expensive group first', () => {
     const roles = groupBy(SESSION, (each) => [each.role]);
@@ -318,6 +373,34 @@ describe('formatReport', () => {
     const free = [request('main', '', OPUS, 'xhigh', [100, 100, 0, 0, 0]), request('reviewer', 'a1f2', OPUS, 'max', [100, 500, 0, 0, 0])];
 
     expect(formatReport(free)).toMatch(/^reviewer .* 75%$/m);
+  });
+
+  it('adds the tool calls by role and tool, with the commands per Bash call, the role of an unnamed subagent call taken from its run', () => {
+    const call = (role: string, runId: string, tool: string, commands: number, success = true): ToolCall => ({
+      kind: 'tool',
+      at: '2026-12-06T18:42:06.210Z',
+      session: 'session-1',
+      role,
+      run: runId,
+      tool,
+      success,
+      commands
+    });
+    const tools = [call('main', '', 'Bash', 3), call('main', '', 'Bash', 1), call('', 'a1f2', 'Bash', 4), call('', 'a1f2', 'Read', 0, false), call('', 'zz99', 'Read', 0), call('main', '', 'Agent', 0)];
+
+    expect(formatReport(SESSION, tools).split('\nTool calls: ')[1]).toBe(
+      [
+        '6 tool calls in 6 API requests, 2.7 commands per Bash call',
+        'role      tool   calls  failed  commands/call',
+        'main      Bash       2       0            2.0',
+        'main      Agent      1       0              -',
+        'reviewer  Bash       1       0            4.0',
+        'reviewer  Read       1       1              -',
+        'subagent  Read       1       0              -',
+        ''
+      ].join('\n')
+    );
+    expect(formatReport(SESSION)).not.toContain('Tool calls');
   });
 
   it('explains `custom`, the name an older Claude Code gives the agents of this repository', () => {
@@ -403,7 +486,7 @@ describe('with a directory', () => {
   };
 
   describe('startSink', () => {
-    it('keeps one line per API request and nothing of the other events', async () => {
+    it('keeps one line per API request and per tool call, and nothing of the other events nor of the tool input', async () => {
       const file = path.join(dir, 'session.jsonl');
       const sink = await startSink(file, ANSWERED);
       const sent = exportOf(
@@ -422,6 +505,7 @@ describe('with a directory', () => {
       expect(kept).not.toContain('must not be kept');
       expect(kept).not.toContain('f00d');
       expect(readRequests([file]).map((each) => each.role)).toEqual(['main', 'reviewer']);
+      expect(readToolCalls([file])).toMatchObject([{ tool: 'Bash', commands: 1 }]);
     });
 
     it('appends the exports of a session one after the other', async () => {
@@ -607,6 +691,15 @@ describe('with a directory', () => {
       writeFileSync(second, `${JSON.stringify(SESSION[1])}\n`);
 
       expect(readRequests([first, second])).toEqual([SESSION[0], SESSION[1]]);
+    });
+
+    it('reads the tool calls apart from the requests, skipping the lines that are not one', () => {
+      const file = path.join(dir, 'a.jsonl');
+      const call: ToolCall = { kind: 'tool', at: 'now', session: 'session-1', role: 'main', run: '', tool: 'Bash', success: true, commands: 2 };
+      writeFileSync(file, `${JSON.stringify(SESSION[0])}\n${JSON.stringify(call)}\n${JSON.stringify({ ...call, commands: 'two' })}\n`);
+
+      expect(readToolCalls([file])).toEqual([call]);
+      expect(readRequests([file])).toEqual([SESSION[0]]);
     });
 
     it('finds the newest session file by its name', () => {

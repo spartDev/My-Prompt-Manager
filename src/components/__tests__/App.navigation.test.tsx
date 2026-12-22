@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { getMockStorageManager } from '../../test/mocks';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -192,6 +193,90 @@ describe('App tab bar navigation', () => {
     await waitFor(() => { expect(field).toHaveFocus(); });
   });
 
+  // My-Prompt-Manager-brkf: the control with the keyboard leaves with its Section. What takes it does so in the
+  // commit that removes it (a layout effect), or a commit ends with the keyboard on the document
+  describe('the keyboard as the control that had it leaves with its Section', () => {
+    it('Cmd+K from a control of Settings: the search field takes it in the commit that shows the Library', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<App />));
+      await screen.findByRole('heading', { name: /my prompt manager/i });
+      await user.click(screen.getByRole('tab', { name: 'Settings' }));
+      const control = await screen.findByRole('button', { name: 'Import' });
+      act(() => { control.focus(); });
+
+      keyboard.start();
+      fireEvent.keyDown(control, { key: 'k', metaKey: true });
+
+      expect(control).not.toBeInTheDocument();
+      await waitFor(() => { expect(screen.getByRole('searchbox', { name: 'Search prompts' })).toHaveFocus(); });
+      expect(await screen.findByText('2 prompts')).toBeInTheDocument();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('"Import a backup" of the empty Library: Import has it in the commit that shows it', async () => {
+      getMockStorageManager().getPrompts.mockResolvedValue([]);
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<App />));
+      const opener = await screen.findByRole('button', { name: 'Import a backup' });
+      act(() => { opener.focus(); });
+
+      keyboard.start();
+      await user.keyboard('{Enter}');
+
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Import' })).toHaveFocus(); });
+      expect(opener).not.toBeInTheDocument();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+  });
+
+  // My-Prompt-Manager-brkf, review round 1: Import takes the keyboard on the visit "Import a backup" opens, from
+  // the tab that holds it while Settings is read
+  describe('Settings left, or the keyboard moved, while "Import a backup" waits for it to be read', () => {
+    /** Enter on "Import a backup", Settings' read of the Categories held; resolves to what lets it go */
+    const importWhileRead = async (user: ReturnType<typeof userEvent.setup>, context: 'popup' | 'sidepanel') => {
+      const storageMock = getMockStorageManager();
+      storageMock.getPrompts.mockResolvedValue([]);
+      render(<App context={context} />);
+      const opener = await screen.findByRole('button', { name: 'Import a backup' });
+      let read: (categories: Category[]) => void = () => undefined;
+      storageMock.getCategories.mockReturnValueOnce(new Promise<Category[]>((resolve) => { read = resolve; }));
+      act(() => { opener.focus(); });
+      await user.keyboard('{Enter}');
+      expect(screen.getByText('Loading settings...')).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Settings' })).toHaveFocus();
+      return async () => { await act(async () => { read([...defaultCategories]); }); };
+    };
+
+    it('ArrowLeft to Analytics, then Settings from its tab: the tab keeps the keyboard', async () => {
+      const user = userEvent.setup();
+      const letGo = await importWhileRead(user, 'popup');
+
+      await user.keyboard('{ArrowLeft}');
+      await letGo();
+      expect(screen.getByRole('tab', { name: 'Analytics' })).toHaveFocus();
+      await user.click(screen.getByRole('tab', { name: 'Settings' }));
+
+      expect(await screen.findByRole('button', { name: 'Import' })).not.toHaveFocus();
+      expect(screen.getByRole('tab', { name: 'Settings' })).toHaveFocus();
+    });
+
+    it('the keyboard moved to the side panel\'s close button: it stays there as Settings shows', async () => {
+      const user = userEvent.setup();
+      const letGo = await importWhileRead(user, 'sidepanel');
+      const close = screen.getByRole('button', { name: /close/i });
+
+      act(() => { close.focus(); });
+      await letGo();
+
+      expect(await screen.findByRole('button', { name: 'Import' })).toBeInTheDocument();
+      expect(close).toHaveFocus();
+    });
+  });
+
   it('leaves Cmd+K alone while the editor is open', async () => {
     const user = userEvent.setup();
     await renderApp();
@@ -248,7 +333,9 @@ describe('App tab bar navigation', () => {
     await renderApp();
 
     await user.click(screen.getByRole('tab', { name: 'Settings' }));
-    await screen.findByRole('heading', { name: 'Settings', level: 1 });
+    // Settings' own reads done, so the reads counted after are the refresh's: its header shows from its
+    // first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+    await screen.findByRole('radiogroup', { name: 'Open in' });
     const promptCalls = storageMock.getPrompts.mock.calls.length;
     const categoryCalls = storageMock.getCategories.mock.calls.length;
 

@@ -1,4 +1,4 @@
-import { type FC, type RefCallback, useCallback, useLayoutEffect, useReducer, useRef } from 'react';
+import { type FC, type RefCallback, useCallback, useId, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
@@ -11,7 +11,7 @@ import type { CustomSite, CustomSiteConfiguration, SecurityWarning } from '../..
 import type { ToastType } from '../../types/components';
 import type { ShowToast } from '../../types/hooks';
 import { Logger, toError } from '../../utils';
-import { ignoreHeldEnter } from '../../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldSpace, keyboardOnAnElement } from '../../utils/keyboard';
 
 import AddCustomSiteForm from './AddCustomSiteForm';
 import AddMethodChooser from './AddMethodChooser';
@@ -167,6 +167,26 @@ interface SiteIntegrationSectionProps {
   onShowToast?: ShowToast;
 }
 
+/**
+ * The custom site whose row has the keyboard, on one of its controls or in its open menu, which a portal
+ * puts outside the row (the menu's button names it, aria-controls); null when no row has it. Read through
+ * the rows' ids, which start with `rowIdPrefix`
+ */
+const customSiteWithKeyboard = (rowIdPrefix: string): string | null => {
+  const active = document.activeElement;
+  const menu = active?.closest('[role="menu"]');
+  for (
+    let element = menu ? document.querySelector(`[aria-controls="${menu.id}"]`) : active;
+    element;
+    element = element.parentElement
+  ) {
+    if (element.id.startsWith(rowIdPrefix)) {
+      return element.id.slice(rowIdPrefix.length);
+    }
+  }
+  return null;
+};
+
 // The message an import shows for an encoder error
 const mapEncoderErrorToMessage = (error: ConfigurationEncoderError): string => {
   switch (error.code) {
@@ -276,7 +296,11 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // the site added, in the commit that closes the form, as the new Category row of the Prompt editor
   // gives it to the chip of the Category it created (When the control with the keyboard leaves,
   // My-Prompt-Manager-hwzy). Not to 'Add a custom site': adding the current tab's site turns that row
-  // off. With no switch to take it, it goes to that row if it can; moved out of the form, it stays
+  // off. With no switch to take it, it goes to that row if it can; moved out of the form, it stays.
+  // A configuration imported closes the import drawer and its preview the same way, the keyboard on
+  // Import Configuration or Replace & Import, and Preview Configuration, which opened the preview and
+  // would take it back, goes with the drawer: the switch of the site imported takes it, a site replaced
+  // keeping its row (My-Prompt-Manager-sd84)
   const customSiteSwitches = useRef(new Map<string, HTMLButtonElement>());
   const switchRefOf = useCallback((hostname: string): RefCallback<HTMLButtonElement> => (element) => {
     if (element) {
@@ -312,18 +336,60 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       return;
     }
     landOn.current = null;
-    const active = document.activeElement;
-    if (active !== null && active !== document.body && active.isConnected) {
+    if (keyboardOnAnElement()) {
       return;
     }
     const landing = [customSiteSwitches.current.get(hostname), addRowRef.current]
       .find((control) => control?.isConnected && !control.disabled);
     if (landing) {
-      // An Enter held on Add Site through a quick save would press the landing with its repeats: the
-      // switch would save the site off (PR #815 review)
+      // A key held on Add Site or on the import presses nothing where the keyboard lands. An Enter held
+      // through a quick save would press the switch with its repeats, saving the site off (PR #815
+      // review); so would a Space pressed on the busy "Adding Site..." or "Importing..." and still held,
+      // whose repeats arm the switch for the key let go, as on a custom site's row while its removal
+      // saves (My-Prompt-Manager-vx3b)
       ignoreHeldEnter();
+      ignoreHeldSpace();
       landing.focus();
     }
+  });
+
+  // A custom site's row that leaves with the keyboard hands it on (My-Prompt-Manager-2pfa): Remove gives
+  // the keyboard back to the row's ⋯ button, which keeps it while the removal saves, and the row then goes
+  // with it; so does a row another surface removes. It goes to the row that takes its place, as a deleted
+  // Category's row gives it to the next Category's: the ⋯ button of the custom site after it, else of the
+  // one before it; with no custom site left, 'Add a custom site', or the switch of the AI site above it,
+  // the last Platform's, while that one is off (the current tab's site already integrated). In the commit
+  // that removes the row, so it is never on the document. Whether a row that leaves has it is read while
+  // rendering, before the commit removes anything, through the rows' ids, as a ref is not read while
+  // rendering; with the keyboard elsewhere, or on no element, nothing moves
+  const customRowsId = useId();
+  const customRowIdOf = useCallback((hostname: string) => `${customRowsId}${hostname}`, [customRowsId]);
+  const withKeyboard = customSiteWithKeyboard(customRowsId);
+  const leavingWithKeyboard = withKeyboard !== null && !customSites.some((site) => site.hostname === withKeyboard)
+    ? withKeyboard
+    : null;
+  const customSitesShown = useRef(customSites);
+  useLayoutEffect(() => {
+    const before = customSitesShown.current;
+    customSitesShown.current = customSites;
+    if (leavingWithKeyboard === null || keyboardOnAnElement()) {
+      return;
+    }
+    const left = before.findIndex((site) => site.hostname === leavingWithKeyboard);
+    const stays = (site: CustomSite) => customSites.some((shown) => shown.hostname === site.hostname);
+    const neighbour = before.slice(left + 1).find(stays) ?? before.slice(0, Math.max(left, 0)).reverse().find(stays);
+    const addRow = addRowRef.current;
+    const landing = neighbour
+      ? document.getElementById(customRowIdOf(neighbour.hostname))?.querySelector<HTMLElement>('[aria-haspopup="menu"]')
+      : addRow && !addRow.disabled
+        ? addRow
+        : Array.from(addRow?.parentElement?.querySelectorAll<HTMLElement>('[role="switch"]') ?? []).at(-1);
+    // A key the row's control took while the removal saved, still held as the row goes, presses nothing
+    // where the keyboard lands: Enter or Space held on the ⋯ button, which opens its menu, or Space on the
+    // switch. An Enter's repeats would press the landing, a Space's arm it for the key let go
+    ignoreHeldEnter();
+    ignoreHeldSpace();
+    landing?.focus();
   });
 
   /**
@@ -442,6 +508,9 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       }
 
       importDispatch({ type: 'CONFIRM_SUCCESS' });
+      // The preview, a modal, has the keyboard, or no element has it after a press on its backdrop: the
+      // switch of the site imported takes it as the preview goes (My-Prompt-Manager-sd84)
+      landOn.current = pendingImport.config.hostname;
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
       return undefined;
@@ -536,6 +605,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
           exportingHostname={importState.exportingHostname}
           savingSites={savingSites}
           switchRefOf={switchRefOf}
+          rowIdOf={customRowIdOf}
         />
 
         {/* Opens the way to add a custom site: by hand, or from a configuration code. While Add Site

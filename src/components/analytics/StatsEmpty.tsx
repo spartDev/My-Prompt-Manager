@@ -1,5 +1,6 @@
 import type { FC } from 'react';
 
+import { FILL_EDGE_FORCED_COLORS, GHOST_BAR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 
 export interface StatsEmptyProps {
@@ -18,8 +19,8 @@ const GHOST_TILE = 'p-3.5 rounded-group border-[1.5px] border-dashed border-ghos
 const GhostTile: FC<{ label: string; bar: string; delayIndex: number }> = ({ label, bar, delayIndex }) => (
   <div className={GHOST_TILE} style={{ animationDelay: `${String(MOTION.cardDelay + (delayIndex + 1) * MOTION.cardStagger)}ms` }}>
     <h2 className="text-xs font-semibold text-tertiary">{label}</h2>
-    {/* The value to come: the color of a strong border, as a fill */}
-    <div aria-hidden="true" className={`h-2.5 mt-2.5 mb-[9px] rounded-full bg-(--border-color-strong) ${bar}`} />
+    {/* The value to come: the color of a strong border, as a fill; a dashed edge in forced colors, as the other ghosts */}
+    <div aria-hidden="true" data-testid="stats-ghost-tile-bar" className={`h-2.5 mt-2.5 mb-[9px] rounded-full bg-(--border-color-strong) ${GHOST_BAR_FORCED_COLORS} ${bar}`} />
     <p className="text-xs text-tertiary">No data yet</p>
   </div>
 );
@@ -39,7 +40,7 @@ const StatsEmpty: FC<StatsEmptyProps> = ({ days, libraryEmpty, onGoToLibrary, on
       <section
         aria-labelledby="stats-hero-label"
         data-testid="stats-hero"
-        className="mt-3.5 px-[18px] pt-[18px] pb-3.5 rounded-hero bg-inverse text-on-inverse-strong shadow-hero"
+        className={`mt-3.5 px-[18px] pt-[18px] pb-3.5 rounded-hero bg-inverse text-on-inverse-strong shadow-hero ${FILL_EDGE_FORCED_COLORS}`}
       >
         <h2 id="stats-hero-label" className="text-[13px] font-semibold text-on-inverse">Prompts used</h2>
         <p className="mt-1.5 text-[46px] leading-none font-extrabold tracking-[-0.045em] text-on-inverse-dim" data-testid="stats-total">0</p>

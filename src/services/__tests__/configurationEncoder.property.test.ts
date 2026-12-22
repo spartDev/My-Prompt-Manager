@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { anyText, pastedText, runs, SPACES } from '../../test/arbitraries';
 import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
+import { tokenizeCss } from '../../utils/cssTokenizer';
 import { keepsAttribute, keepsIdentifier, keepsLabel, selectorKeepsOnlyKeptValues } from '../../utils/pickedValues';
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../configurationEncoder';
 
@@ -48,6 +49,9 @@ const selector: fc.Arbitrary<string> = fc.oneof(
       'form textarea[name="q"]',
       '.composer .send',
       'main [data-testid="composer"]',
+      'textarea[data-placeholder="/api/*"]',
+      '#curl\\(1\\)',
+      'div[data-content="composer"]',
       '   '
     )
   },
@@ -251,12 +255,16 @@ const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): Eleme
 
 /**
  * The selector as the encoder must keep it: trimmed; left out when it names an id or an attribute's
- * value that a pick does not keep (My-Prompt-Manager-je37), but for one over the 300 characters
- * isSelectorSafe reads, which is kept to be refused
+ * value that a pick does not keep (My-Prompt-Manager-je37), outside a comment or a url() not quoted,
+ * where the browser reads neither, but for one over the 300 characters isSelectorSafe reads, which is
+ * kept to be refused
  */
 const expectedSelector = (selector: unknown): string => {
   const typed = cleaned(selector) ?? '';
-  return typed.length > 300 || selectorKeepsOnlyKeptValues(typed) ? typed : '';
+  const read = tokenizeCss(typed)
+    .map((token) => (['comment', 'url', 'bad-url'].includes(token.type) ? ' ' : token.source))
+    .join('');
+  return typed.length > 300 || selectorKeepsOnlyKeptValues(read) ? typed : '';
 };
 
 /**
@@ -294,8 +302,10 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
 
 /**
  * Selectors the encoder takes: no script, no event handler, no control character, no "<" but in a quoted
- * value or escaped, 300 characters at most. A code leaves out the last two, whose id and data- value a
- * pick does not keep (expectedSelector)
+ * value, a comment or a url(), or escaped, 300 characters at most. A comment, a url(), an attribute
+ * whose name holds "on", "on…=" with no "<" before it, an id holding a script word, its punctuation
+ * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb). A code leaves
+ * out the rows from `#a\<b` on, whose id or data- value a pick does not keep (expectedSelector)
  */
 const SAFE_SELECTORS = [
   '#prompt-textarea',
@@ -304,8 +314,22 @@ const SAFE_SELECTORS = [
   'form textarea[name="q"]',
   '.composer .send',
   'main [data-testid="composer"]',
+  'main /* the composer */ textarea',
+  'main /* box #1, the [big] one */ textarea',
+  'div[data-component="composer"]',
+  'div[aria-controls="composer"]',
+  'textarea[placeholder="/files/*"]',
+  'textarea[aria-label="url(x)"]',
+  'textarea[placeholder="Expected behavior: it works"]',
   '#a\\<b',
-  'textarea[data-placeholder="Ask <anything>"]'
+  'textarea[data-placeholder="Ask <anything>"]',
+  'textarea[data-placeholder="/api/*"]',
+  'textarea[data-placeholder="url(x)"]',
+  '#curl\\(1\\)',
+  'div[data-content="composer"]',
+  '#javascript\\:void\\(0\\)',
+  'div[data-href="/c?conversation=1"]',
+  'textarea[data-placeholder="Expected behavior: it works"]'
 ];
 
 /**
@@ -342,7 +366,20 @@ const UNSAFE_SELECTORS = [
   'div.onclick=run',
   'p:not("a<b)',
   `p[type="a${String.fromCharCode(0)}b"]`,
-  'p[type="x"]/*"*/<b/*"*/'
+  'p[type="x"]/*"*/<b/*"*/',
+  // Script where the browser reads it: an event handler however compared, or after a "<" in a value not
+  // quoted or anywhere in the selector as typed; a scheme spelled with an escape, or split by a tab an
+  // escape writes; behavior: outside a quoted value
+  'div[onclick~=run]',
+  'div[title=\\<img\\ src\\=x\\ onerror\\=alert\\(1\\)\\>]',
+  '[title="<details "] /* open ontoggle=alert(1) */ > p',
+  'a[href="java\\73 cript:alert(1)"]',
+  'a[href="java\\9 script:alert(1)"]',
+  'div behavior: url(a.htc)',
+  // The same, in a label, whose value a pick keeps
+  '[aria-label="<details "] /* open ontoggle=alert(1) */ > p',
+  'a[aria-label="java\\73 cript:alert(1)"]',
+  'a[aria-label="java\\9 script:alert(1)"]'
 ];
 
 /** Hostnames that are not a public domain */

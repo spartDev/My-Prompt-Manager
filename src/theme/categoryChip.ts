@@ -5,8 +5,25 @@
  * listed in manifest.json web_accessible_resources (guard: tests/e2e/content/custom-site-chunks.spec.ts).
  */
 
-// Default color for new categories (WCAG AA compliant)
+// Ocean Blue: what the chip rule draws for a color that is not #RRGGBB. A Category with no color is grey
+// (NO_CATEGORY_COLOR), and a new one takes nextCategoryColor
 export const DEFAULT_CATEGORY_COLOR = '#2563EB';
+
+/**
+ * The color of a Category with no color, stored without one ('' included) or no longer stored
+ * (My-Prompt-Manager-pvb5): grey, the tertiary text token, as the Prompt selector draws its dot. A CSS
+ * color, not a hex, so it follows the theme by itself. Display only: it is never stored
+ */
+export const NO_CATEGORY_COLOR = 'var(--text-color-tertiary)';
+
+/**
+ * The initial on a swatch of NO_CATEGORY_COLOR, the Category sheet's preview: the card's color, 5.30:1
+ * on the grey in light and 6.14:1 in dark, where white would be 2.66:1
+ */
+export const NO_CATEGORY_COLOR_TEXT = 'var(--background-color-card)';
+
+/** The color a Category is drawn in: its own, or grey (NO_CATEGORY_COLOR) when it has none */
+export const categoryColorOf = (color: string | undefined): string => color || NO_CATEGORY_COLOR;
 
 const isHexColor = (color: string): boolean => /^#[0-9A-F]{6}$/i.test(color);
 
@@ -67,3 +84,26 @@ export const getSoftBadgeColors = (
   }
   return { background, text };
 };
+
+/** The colors of a Category chip in one mode: its background and its text */
+export interface CategoryChipColors {
+  background: string;
+  text: string;
+}
+
+/**
+ * The chip of a Category with no color, on the tokens: the grey at the chip's 13%, its name in
+ * text-secondary, the grey darkened in light and lightened in dark as the chip rule does a color. 6.05:1
+ * in light and 6.58:1 in dark on the grey over the card (src/theme/__tests__/tokens.test.ts). Each token
+ * follows the theme, so it is one value for both modes
+ */
+const NO_COLOR_CHIP: CategoryChipColors = {
+  background: `color-mix(in srgb, ${NO_CATEGORY_COLOR} ${String(Math.round(SOFT_BADGE_ALPHA * 100))}%, transparent)`,
+  text: 'var(--text-color-secondary)'
+};
+
+/** A Category's chip in light and dark: its own color's (getSoftBadgeColors), or grey when it has none */
+export const getCategoryChipColors = (color: string | undefined): { light: CategoryChipColors; dark: CategoryChipColors } =>
+  color
+    ? { light: getSoftBadgeColors(color, 'light'), dark: getSoftBadgeColors(color, 'dark') }
+    : { light: NO_COLOR_CHIP, dark: NO_COLOR_CHIP };

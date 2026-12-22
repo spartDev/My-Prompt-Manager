@@ -11,7 +11,9 @@
  *   inside): back in the sheet, on its control that had the keyboard (Writing's sheet), or on the name
  *   with typing going on there (the New category sheet).
  * - Enter held on Undo: its repeats press nothing, neither the Category's row (its sheet) nor the
- *   editor's Content (a line break).
+ *   editor's title (a save: Enter in a field submits the form). Over the editor the Notification is in
+ *   the room under its bar (My-Prompt-Manager-apyz), so Undo comes right before the title in the reading
+ *   order, reached by Shift+Tab from it, and right after Save.
  * - An Undo that merges the deleted Category into the Category holding its name (My-Prompt-Manager-yqhd:
  *   Drafts and a zero-width space deleted beside drafts): the list waits with the keyboard while the
  *   Prompts go back, then drafts' row, the Category they went into, has it, :focus-visible; the landing
@@ -27,13 +29,14 @@
  *   category". Popup and side panel 320.
  * - Escape on Undo (My-Prompt-Manager-3k82), which brings nothing back: in Categories, the list of
  *   Categories takes the keyboard, :focus-visible, and Work stays deleted; in the editor on a new Prompt,
- *   an Escape held on Undo gives the Content the keyboard back, and its repeats neither ask "Discard
- *   changes?" nor close the editor, while a fresh Escape asks.
+ *   a change typed, an Escape held on Undo gives the title the keyboard back, and its repeats neither ask
+ *   "Discard changes?" nor close the editor, while a fresh Escape asks.
  * - Undo pressed while the editor saves (My-Prompt-Manager-b9y9), the write of the Prompts held from an
- *   init script, Undo reached by Tab from Save: Delete prompt, the editor's control that had the keyboard
- *   before Undo, aria-disabled while the save runs, takes it back; the write let go, the editor closes and
- *   its way back takes the keyboard (Edit, which opened it, or All once the Undo's reads have replaced the
- *   cards); the write refused, the failure shows and Delete prompt keeps it.
+ *   init script, Undo reached by Tab from Save: Save, "Saving…", the editor's control that had the
+ *   keyboard before Undo, aria-disabled while the save runs, takes it back; the write let go, the editor
+ *   closes and its way back gives the keyboard to Edit, which opened it: the Undo's write and read run
+ *   behind the cards, which stay (My-Prompt-Manager-21d9); the write refused, the failure shows and Save
+ *   keeps it.
  *
  * In each, an in-page probe (tests/e2e/utils/keyboardProbe.ts) reads document.activeElement at every
  * frame and every change of the document from the press of Undo, and never finds it on the document.
@@ -55,9 +58,9 @@
  * undo-into-default-empty-then-starter ("Add category" with it after a starter) and
  * undo-into-default-empty-after-error ("Create a category" with it after Error Loading Data); for Escape on
  * Undo, undo-escape-list-<theme>.png (the list with the keyboard) and undo-escape-editor-<theme>.png (the
- * Content with it, the editor open); for Undo while the editor saves, undo-while-saving-<theme>.png (Delete
- * prompt with the keyboard, Save "Saving…") and undo-while-saving-failed-<theme>.png (the failure shown,
- * Delete prompt with the keyboard).
+ * title with it, the editor open); for Undo while the editor saves, undo-while-saving-<theme>.png (Save,
+ * "Saving…", with the keyboard) and undo-while-saving-failed-<theme>.png (the failure shown, Save with
+ * the keyboard).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -367,7 +370,7 @@ test.describe('Undo of a deleted Category: the keyboard (My-Prompt-Manager-zqfe)
       await expect(page.getByRole('dialog', { name: 'Edit category', exact: true })).toBeVisible();
     });
 
-    test(`in the editor on a new Prompt, Enter held on Undo (${theme}): the Content takes the keyboard back, and the repeats add no line break to it`, async ({ page, storage, extensionId }) => {
+    test(`in the editor on a new Prompt, Enter held on Undo (${theme}): the title takes the keyboard back, and the repeats neither save the Prompt nor change it`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme);
       await deleteWorkFromTheKeyboard(page);
@@ -382,19 +385,26 @@ test.describe('Undo of a deleted Category: the keyboard (My-Prompt-Manager-zqfe)
       const content = page.getByRole('textbox', { name: 'Content', exact: true });
       await content.focus();
       await page.keyboard.type('Line one');
-      await tabToUndo(page);
+      // Undo, in the room under the editor's bar, comes right before the title
+      await title.focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(undoButton(page)).toBeFocused();
 
       await page.keyboard.down('Enter');
       await expect(page.getByTestId('toast')).toHaveCount(0);
-      await expect(content).toBeFocused();
+      await expect(title).toBeFocused();
+      // Enter in the title submits the form: a repeat that reached it would save the Prompt
       await page.keyboard.down('Enter');
       await page.keyboard.down('Enter');
       await page.keyboard.up('Enter');
       await page.waitForTimeout(500);
 
       await expect(page.getByTestId('editor-sheet')).toHaveCount(1);
-      await expect(content).toBeFocused();
+      await expect(page.getByTestId('editor-sheet').getByRole('button', { name: 'Save', exact: true })).toBeVisible();
+      await expect(title).toBeFocused();
+      await expect(title).toHaveValue('My draft');
       await expect(content).toHaveValue('Line one');
+      expect(await storage.getPrompts()).toHaveLength(PROMPTS.length);
     });
   }
 });
@@ -431,7 +441,7 @@ test.describe('Escape on Undo of a deleted Category: the keyboard (My-Prompt-Man
       await expectNeverOnTheDocument(page, `the list of Categories, Escape on Undo (${theme})`);
     });
 
-    test(`in the editor on a new Prompt, Escape held on Undo (${theme}): the Content takes the keyboard back, and the repeats neither ask "Discard changes?" nor close the editor; a fresh Escape asks`, async ({ page, storage, extensionId }) => {
+    test(`in the editor on a new Prompt, Escape held on Undo (${theme}): the title takes the keyboard back, and the repeats neither ask "Discard changes?" nor close the editor; a fresh Escape asks`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       await openPopup(page, extensionId, theme);
       await deleteWorkFromTheKeyboard(page);
@@ -443,7 +453,10 @@ test.describe('Escape on Undo of a deleted Category: the keyboard (My-Prompt-Man
       const content = page.getByRole('textbox', { name: 'Content', exact: true });
       await content.focus();
       await page.keyboard.type('Line one');
-      await tabToUndo(page);
+      // Undo, in the room under the editor's bar, comes right before the title
+      await title.focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(undoButton(page)).toBeFocused();
       await watchTheKeyboard(page);
       // Any dialog that shows from here, even one a later repeat closes again (Escape on "Discard changes?")
       await page.evaluate(() => {
@@ -456,8 +469,8 @@ test.describe('Escape on Undo of a deleted Category: the keyboard (My-Prompt-Man
 
       await page.keyboard.down('Escape');
       await expect(page.getByTestId('toast')).toHaveCount(0);
-      await expect(content).toBeFocused();
-      // The key's auto-repeat, on the Content now, then the key let go. One repeat: a second would press
+      await expect(title).toBeFocused();
+      // The key's auto-repeat, on the title now, then the key let go. One repeat: a second would press
       // Escape on the "Discard changes?" a first one opened, and close it again
       await page.keyboard.down('Escape');
       await page.keyboard.up('Escape');
@@ -467,10 +480,10 @@ test.describe('Escape on Undo of a deleted Category: the keyboard (My-Prompt-Man
       expect(await page.evaluate(() => (window as Window & { __dialogSeen?: boolean }).__dialogSeen)).toBe(false);
       await expect(page.getByRole('dialog', { name: 'Discard changes?' })).toHaveCount(0);
       await expect(page.getByTestId('editor-sheet')).toHaveCount(1);
-      await expect(content).toBeFocused();
+      await expect(title).toBeFocused();
       await expect(content).toHaveValue('Line one');
       await shoot(page, `undo-escape-editor-${theme}.png`);
-      await expectNeverOnTheDocument(page, `the Content, Escape held on Undo (${theme})`);
+      await expectNeverOnTheDocument(page, `the title, Escape held on Undo (${theme})`);
 
       await page.keyboard.press('Escape');
 
@@ -539,7 +552,11 @@ const tabToUndoNotingTheControlBefore = async (page: Page): Promise<Locator> => 
 test.describe('Undo pressed while the editor saves: the keyboard (My-Prompt-Manager-b9y9)', () => {
   for (const theme of ['light', 'dark'] as const) {
     for (const outcome of ['works', 'fails'] as const) {
-      test(`the save ${outcome} (${theme}): the editor's control that had the keyboard before Undo takes it back as Undo leaves and keeps it while the save runs; never on the document`, async ({ page, storage, extensionId }) => {
+      test(`the save ${outcome} (${theme}): the editor's control that had the keyboard before Undo takes it back as Undo leaves and keeps it while the save runs; never on the document`, async ({ page, storage, extensionId, extensionErrors }) => {
+        if (outcome === 'fails') {
+          extensionErrors.allow('Failed to save prompt', 'the test refuses the held write of the Prompts');
+          extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
+        }
         await page.addInitScript(holdTheNextPromptsWrite);
         await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
         await openPopup(page, extensionId, theme);
@@ -563,9 +580,9 @@ test.describe('Undo pressed while the editor saves: the keyboard (My-Prompt-Mana
         await expect.poll(() => page.evaluate(() => (window as Window & { __heldPromptsWrite?: HeldPromptsWrite }).__heldPromptsWrite?.held === true)).toBe(true);
         const saving = page.getByTestId('editor-sheet').getByRole('button', { name: 'Saving…', exact: true });
         await expect(saving).toBeFocused();
-        // Tab, through the editor's controls that wait, to Undo
+        // Tab to Undo, right after Save in the room under the editor's bar (My-Prompt-Manager-apyz)
         const before = await tabToUndoNotingTheControlBefore(page);
-        await expect(before).toHaveText('Delete prompt');
+        await expect(before).toHaveText('Saving…');
         await expect(before).toHaveAttribute('aria-disabled', 'true');
         await watchTheKeyboard(page);
 
@@ -585,23 +602,22 @@ test.describe('Undo pressed while the editor saves: the keyboard (My-Prompt-Mana
           await expect(page.getByTestId('editor-sheet').getByRole('button', { name: 'Save', exact: true })).toBeVisible();
           await expect(before).toBeFocused();
           await expect(before).not.toHaveAttribute('aria-disabled', 'true');
-          // "This looks familiar", back once the save has ended, pushes it below the fold
-          await before.scrollIntoViewIfNeeded();
+          // Save, in the bar, never scrolls away
           await shoot(page, `undo-while-saving-failed-${theme}.png`);
           await expectNeverOnTheDocument(page, `the editor's control before Undo, the save refused (${theme})`);
         } else {
           // Saved, then the editor closes, Work back. Its way back (My-Prompt-Manager-dfai): Edit, which opened
-          // it, if still there; the Undo's reads, let go with the save's write, show the Library's loading
-          // state in place of the cards, so its Edit is a new element by then, and the active Library
-          // filter's pill, All, takes the keyboard
+          // it. The Undo's write and read, let go with the save's write, run behind the cards, which stay the
+          // same elements (My-Prompt-Manager-21d9); before, they showed the Library's loading state in place
+          // of the cards, its Edit was a new element by then, and All took the keyboard
           await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
           await expect.poll(async () => (await storage.getCategories()).map((category) => category.name)).toContain('Work');
           await expect(page.getByRole('radiogroup', { name: 'Library filter' }).getByRole('radio', { name: 'Work' })).toBeVisible();
           await expect.poll(async () => (await storage.getPrompts()).find((prompt) => prompt.id === 'summarize')?.content).toContain(' more');
-          const openerStays = (await page.locator('[data-opener]').count()) > 0;
-          test.info().annotations.push({ type: 'way back', description: openerStays ? 'Edit, its opener' : 'All, the opener replaced by the Undo\'s reads' });
-          const wayBack = openerStays ? page.locator('[data-opener]') : page.getByRole('radiogroup', { name: 'Library filter' }).getByRole('radio', { name: 'All' });
+          const wayBack = page.locator('[data-opener]');
+          await expect(wayBack).toHaveCount(1);
           await expect(wayBack).toBeFocused();
+          expect(await isFocusVisible(wayBack)).toBe(true);
           await expectNeverOnTheDocument(page, `the editor's control before Undo, then the editor's way back (${theme})`);
         }
       });

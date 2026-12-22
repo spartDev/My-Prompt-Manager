@@ -229,7 +229,8 @@ test.describe('Settings', () => {
     }).toBe('light');
   });
 
-  test('keeps previous theme when storage update fails', async ({ page, storage, extensionId }) => {
+  test('keeps previous theme when storage update fails', async ({ page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Failed to update theme', 'the test refuses the write of the settings, so the theme chosen is not saved');
     await seedLibrary(storage, {
       settings: {
         ...DEFAULT_SETTINGS,
@@ -254,7 +255,11 @@ test.describe('Settings', () => {
       }) as typeof chrome.storage.local.set;
     });
 
+    // The theme kept is what storage and the radios held before the click: wait for the refusal itself,
+    // or the test could end before the write is even tried
+    const refused = page.waitForEvent('console', { predicate: (message) => message.type() === 'error' && message.text().includes('Failed to update theme') });
     await page.getByRole('radio', { name: 'Light' }).click();
+    await refused;
 
     await expect.poll(async () => {
       const snapshot = await storage.get<{ settings?: { theme?: string } }>('settings');

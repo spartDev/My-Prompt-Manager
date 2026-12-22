@@ -72,7 +72,8 @@ test.describe('Settings import report', () => {
       await expect(report).toHaveCount(0);
     });
 
-    test(`says how many Prompts were imported when a write failure stops the import (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`says how many Prompts were imported when a write failure stops the import (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Import failed', 'the test rejects the third write of the Prompts, which stops the import');
       await seedLibrary(storage, { settings: { theme } });
       await openSettings(page, extensionId, theme);
 

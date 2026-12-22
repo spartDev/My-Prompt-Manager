@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useActionState, useEffect, useId, useRef, useState } from 'react';
+import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { formatCharacterCount } from '../constants/validation';
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
@@ -10,6 +10,7 @@ import { type Category, DEFAULT_CATEGORY, type Prompt } from '../types';
 import type { PromptEditorProps } from '../types/components';
 import { type FieldErrors, Logger, toError, validatePromptFields } from '../utils';
 import { cn } from '../utils/cn';
+import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from '../utils/keyboard';
 import { extractVariables } from '../utils/promptVariables';
 
 import ConfirmDialog from './ConfirmDialog';
@@ -17,8 +18,15 @@ import CategoryChips from './editor/CategoryChips';
 import LookalikeCallout from './editor/LookalikeCallout';
 import { useShareCodeImport } from './editor/useShareCodeImport';
 import VariableTextarea from './editor/VariableTextarea';
+import NotificationSlot, { NOTIFICATION_SLOT } from './NotificationSlot';
 
 type EditorMode = 'write' | 'import';
+
+/** Why a save was refused, and which refusal in a row it is, the first being 1 */
+interface Refusal {
+  errors: FieldErrors;
+  count: number;
+}
 
 /** No Library given: one array, so the Lookalike search is not restarted at each render */
 const NO_PROMPTS: readonly Prompt[] = [];
@@ -41,9 +49,9 @@ const CheckIcon: FC = () => (
 
 /**
  * The one editor for writing a new Prompt, opening a Share code, and editing a Prompt. One header
- * bar (Cancel, the heading, Save), then the title, the Category chips, the text with its Variables
- * highlighted, and the list of those Variables. Cmd/Ctrl+S saves; Escape is Cancel, which asks
- * before discarding changes.
+ * bar (Cancel, the heading, Save), the room of a Notification under it while one shows, then the
+ * title, the Category chips, the text with its Variables highlighted, and the list of those Variables.
+ * Cmd/Ctrl+S saves; Escape is Cancel, which asks before discarding changes.
  */
 const PromptEditor: FC<PromptEditorProps> = ({
   prompt,
@@ -54,7 +62,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
   onSubmit,
   onClose,
   onDelete,
-  onCreateCategory
+  onCreateCategory,
+  notification
 }) => {
   const isEdit = prompt !== undefined;
   const titleId = useId();
@@ -65,7 +74,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const shareCodeStatusId = useId();
   const saveRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const contentRef = useRef<HTMLTextAreaElement>(null);
   const calloutRef = useRef<HTMLElement>(null);
+  const calloutId = useId();
   const formId = useId();
 
   // The title takes the keyboard as the editor opens, while the sheet is still rising. It must not
@@ -80,10 +91,25 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const [title, setTitle] = useState(prompt?.title ?? initialTitle);
   const [content, setContent] = useState(prompt?.content ?? '');
   const [category, setCategory] = useState(prompt?.category ?? initialCategory);
+  // A chip the user picked, or a Category they created here: the chip is theirs from then on, and a read
+  // that moves the Prompt edited to another Category leaves it as it is (below)
+  const [categoryPicked, setCategoryPicked] = useState(false);
+  const pickCategory = (name: string): void => {
+    setCategoryPicked(true);
+    setCategory(name);
+  };
   const [saved, setSaved] = useState(false);
   const [confirming, setConfirming] = useState<'discard' | 'delete' | null>(null);
   // Keep both: no more "This looks familiar" until the editor closes
   const [keepBoth, setKeepBoth] = useState(false);
+  // Keep both leaves with the callout it hides, and the Content takes the keyboard it had (below): the
+  // repeats of an Enter held on it add no line break there (My-Prompt-Manager-3keq)
+  const pressKeepBoth = () => {
+    if (calloutRef.current?.contains(document.activeElement) === true) {
+      ignoreHeldEnter();
+    }
+    setKeepBoth(true);
+  };
 
   const [importCategory, setImportCategory] = useState(DEFAULT_CATEGORY);
   // A Share code naming a Category of the Library imports into it; otherwise into the default one
@@ -116,14 +142,20 @@ const PromptEditor: FC<PromptEditorProps> = ({
       // What the editor opened with (a title and a Category from the Library) is not a change
       : title !== initialTitle || content !== '' || category !== initialCategory;
 
-  const [errors, submitAction, isPending] = useActionState(
-    async (_previous: FieldErrors | null, formData: FormData): Promise<FieldErrors | null> => {
+  const [refusal, submitAction, isPending] = useActionState(
+    async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
+      const refuse = (errors: FieldErrors): Refusal => {
+        // An Enter still held is this refusal, not one more at each repeat, each read out again
+        // (My-Prompt-Manager-tsvu). An Enter pressed afterwards, in the Content too, repeats as usual
+        ignoreHeldEnter();
+        return { errors, count: (previous?.count ?? 0) + 1 };
+      };
       let data: { title: string; content: string; category: string };
 
       if (isImport) {
         if (!shareCode.decoded || shareCode.error) {
           Logger.warn('Import refused: no Share code that can be opened', { component: 'PromptEditor', mode: 'import' });
-          return { general: shareCode.error || 'Paste a valid Share code to import' };
+          return refuse({ general: shareCode.error || 'Paste a valid Share code to import' });
         }
         data = { title: shareCode.decoded.title, content: shareCode.decoded.content, category: importCategory };
       } else {
@@ -137,7 +169,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
           ...(isEdit && { promptId: prompt.id, requireTitle: true })
         });
         if (Object.keys(fieldErrors).length > 0) {
-          return fieldErrors;
+          return refuse(fieldErrors);
         }
       }
 
@@ -157,7 +189,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
       if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
         Logger.warn('Form validation failed: No changes to save', { component: 'PromptEditor', promptId: prompt.id });
-        return { general: 'No changes to save' };
+        return refuse({ general: 'No changes to save' });
       }
 
       const context = {
@@ -182,7 +214,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
         }
       });
       if (outcome.failure !== undefined) {
-        return { general: outcome.failure };
+        return refuse({ general: outcome.failure });
       }
 
       // Save shows "Saved" for a moment, still locked, then the editor closes (effect below). The
@@ -192,6 +224,11 @@ const PromptEditor: FC<PromptEditorProps> = ({
     },
     null
   );
+  const errors = refusal?.errors;
+  // The reasons under the Title and the Content are alerts, but not when Write a new prompt instead brings
+  // them back with their fields: a screen reader read them out at the refusal (My-Prompt-Manager-tsvu)
+  const [refusalLeft, setRefusalLeft] = useState<Refusal | null>(null);
+  const fieldErrorRole = refusal === refusalLeft ? undefined : 'alert';
 
   // The latest onClose, so the pause below is not restarted by each render of the parent
   const onCloseRef = useRef(onClose);
@@ -208,10 +245,41 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const locked = isPending || saved;
   // Save shows the spinner and "Saving…" until the save has ended, or its failure's hold has passed
   const saving = isPending && !saved;
+
+  // The Category the Prompt edited is stored in, as the chip last followed it. A read that moves the Prompt
+  // (the Undo of its deleted Category, landing while the editor is open) moves the chip with it unless the
+  // user picked one: the chip shows where Save puts the Prompt, and Save does not undo that Undo
+  // (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write, before its read
+  // lands, which writes the chip as it was (My-Prompt-Manager-s4jk). Not while the save runs or Saved
+  // shows: the chip stays the Category written
+  const [followedCategory, setFollowedCategory] = useState(prompt?.category);
+  if (prompt !== undefined && prompt.category !== followedCategory && !locked) {
+    setFollowedCategory(prompt.category);
+    if (!categoryPicked) {
+      setCategory(prompt.category);
+    }
+  }
+
   // Nothing to point out once dismissed, while saving (the Library then holds this very Prompt) and
   // while a Share code is imported instead
   const found = useLookalike(content, library, prompt?.id);
   const lookalike = keepBoth || locked || isImport ? null : found;
+  // "This looks familiar" can leave with the keyboard on Keep both: pressed, or with a read of the Library
+  // that takes its Lookalike away (an Undo's, its landing having given Keep both the keyboard back, that
+  // finds the Prompt pointed out deleted, or edited below 60% alike, in another window). The Content, the
+  // field the callout is about, just before it in the Tab order, then takes the keyboard in the commit that
+  // removes the callout, the caret where the user left it, so it is never on the document
+  // (My-Prompt-Manager-3keq). Whether the callout has it is read while rendering, before the commit removes
+  // anything, through its id as a ref is not read while rendering, as LibraryFilterBar reads its row. The
+  // effect runs at every commit: it moves the keyboard only from a callout that had it to no element, so
+  // a commit that keeps the callout (another Lookalike, a Notification in the room) leaves it on Keep
+  // both, and with the keyboard on another control or on none, nothing moves
+  const keyboardInCallout = document.getElementById(calloutId)?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (keyboardInCallout && !keyboardOnAnElement()) {
+      contentRef.current?.focus();
+    }
+  });
   const saveBlocked = isImport && (!shareCode.decoded || !!shareCode.error || shareCode.validating);
 
   const requestClose = () => {
@@ -230,9 +298,17 @@ const PromptEditor: FC<PromptEditorProps> = ({
     if (confirming !== null || event.defaultPrevented) { return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      // "This looks familiar" leaves as the save starts, Keep both with it: the keyboard goes with the
-      // press to Save, which says "Saving…" and keeps it, never to the document (My-Prompt-Manager-l5g8)
-      if (event.target instanceof Node && calloutRef.current?.contains(event.target)) {
+      // Held, the shortcut is one press: its repeats, kept from Chrome's own Save as the press is, save
+      // nothing, so a save refused is refused, and read out, once (My-Prompt-Manager-tsvu)
+      if (event.repeat) { return; }
+      // The keyboard goes with the press to Save, which says "Saving…" and keeps it, never to the document,
+      // when the key comes from a part that the save takes away: "This looks familiar", which leaves as
+      // the save starts, Keep both with it (My-Prompt-Manager-l5g8), and the Notification's room, whose
+      // pill leaves it for the storage warning a refused save opens, Undo with it: the warning gives the
+      // keyboard back to Save as it closes (My-Prompt-Manager-apyz)
+      const fromCallout = event.target instanceof Node && calloutRef.current?.contains(event.target) === true;
+      const fromNotification = event.target instanceof Element && event.target.closest(NOTIFICATION_SLOT) !== null;
+      if (fromCallout || fromNotification) {
         saveRef.current?.focus();
       }
       // Pressing Save submits exactly like a click, through the form's action
@@ -245,6 +321,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
       // The key stops here: React renders "Discard changes?" before the event goes on, and the
       // dialog's own Escape listener on the document would close it at once
       event.stopPropagation();
+      // Held, its repeats reach nothing until it is let go (My-Prompt-Manager-yvip): from Keep editing they
+      // would close "Discard changes?", the keyboard back in the field; from the control that opened the
+      // editor, which takes the keyboard back as it closes, they would close the Notification, its Undo with it
+      ignoreHeldEscape();
       requestClose();
     }
   };
@@ -262,6 +342,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const switchMode = (next: EditorMode) => {
     if (locked) { return; }
     if (next === 'write') { shareCode.reset(); }
+    else { setRefusalLeft(refusal); }
     setMode(next);
   };
 
@@ -276,55 +357,68 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
   return (
     <div ref={rootRef} className="h-full flex flex-col bg-card">
-      {/* Seamless until the editor scrolls, like every Section header (scroll-edge-top) */}
-      <header className="shrink-0 grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-3 bg-card border-b border-transparent scroll-edge-top">
-        <button
-          type="button"
-          onClick={requestClose}
-          aria-disabled={locked ? true : undefined}
-          aria-keyshortcuts="Escape"
-          className={cn(
-            'justify-self-start h-9 px-3 rounded-full text-sm font-semibold text-accent transition-colors focus-interactive',
-            locked ? 'cursor-wait' : 'hover:bg-muted'
-          )}
-        >
-          Cancel
-        </button>
-        <h1 className="text-base font-extrabold text-primary tracking-tight">
-          {isEdit ? 'Edit prompt' : 'New prompt'}
-        </h1>
-        <button
-          ref={saveRef}
-          type="submit"
-          form={formId}
-          // Import without a Share code that opens stays disabled: that is not a save running
-          disabled={saveBlocked && !locked}
-          aria-disabled={locked ? true : undefined}
-          // A press, Enter in a field (the form's implicit submission clicks Save) and Cmd+S, which
-          // clicks it too, save nothing more while it is busy
-          onClick={(event) => { if (locked) { event.preventDefault(); } }}
-          aria-keyshortcuts="Meta+S Control+S"
-          title={isImport ? 'Import (⌘S)' : 'Save (⌘S)'}
-          className={cn(
-            'justify-self-end h-9 inline-flex items-center gap-1.5 rounded-full text-sm font-bold transition-save focus-primary disabled:cursor-not-allowed',
-            // Busy, it gives 4px a side of its padding to the spinner, as the Category sheet's buttons do:
-            // at 320 px its column is narrower than "Saving…", and the heading moves less to make room
-            saving ? 'px-3' : 'px-4',
-            saved ? 'bg-success-subtle text-success' : 'bg-accent text-on-accent',
-            locked ? 'cursor-wait' : 'hover:bg-accent-hover disabled:opacity-50 active:scale-94'
-          )}
-        >
-          {saved && <CheckIcon />}
-          {/* The spinner of the Loading State, in the label's color and not read out */}
-          {saving && (
-            <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
-          )}
-          {saveLabel}
-        </button>
-      </header>
+      {/* Seamless until the editor scrolls, like every Section header (scroll-edge-top): the line comes
+          under the Notification's room, where the form scrolls away */}
+      <div className="shrink-0 bg-card border-b border-transparent scroll-edge-top">
+        <header className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-3">
+          <button
+            type="button"
+            onClick={requestClose}
+            aria-disabled={locked ? true : undefined}
+            aria-keyshortcuts="Escape"
+            className={cn(
+              'justify-self-start h-9 px-3 rounded-full text-sm font-semibold text-accent transition-colors focus-interactive',
+              locked ? 'cursor-wait' : 'hover:bg-muted'
+            )}
+          >
+            Cancel
+          </button>
+          <h1 className="text-base font-extrabold text-primary tracking-tight">
+            {isEdit ? 'Edit prompt' : 'New prompt'}
+          </h1>
+          <button
+            ref={saveRef}
+            type="submit"
+            form={formId}
+            // Import without a Share code that opens stays disabled: that is not a save running
+            disabled={saveBlocked && !locked}
+            aria-disabled={locked ? true : undefined}
+            // A press, Enter in a field (the form's implicit submission clicks Save) and Cmd+S, which
+            // clicks it too, save nothing more while it is busy
+            onClick={(event) => { if (locked) { event.preventDefault(); } }}
+            aria-keyshortcuts="Meta+S Control+S"
+            title={isImport ? 'Import (⌘S)' : 'Save (⌘S)'}
+            className={cn(
+              'justify-self-end h-9 inline-flex items-center gap-1.5 rounded-full text-sm font-bold transition-save focus-primary disabled:cursor-not-allowed',
+              // Busy, it gives 4px a side of its padding to the spinner, as the Category sheet's buttons do:
+              // at 320 px its column is narrower than "Saving…", and the heading moves less to make room
+              saving ? 'px-3' : 'px-4',
+              saved ? 'bg-success-subtle text-success' : 'bg-accent text-on-accent',
+              locked ? 'cursor-wait' : 'hover:bg-accent-hover disabled:opacity-50 active:scale-94'
+            )}
+          >
+            {saved && <CheckIcon />}
+            {/* The spinner of the Loading State, in the label's color and not read out */}
+            {saving && (
+              <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+            )}
+            {saveLabel}
+          </button>
+        </header>
 
+        {/* The Notification, under the bar: a floating pill lay over Cancel, the heading and Save at 320px
+            (My-Prompt-Manager-apyz). The bar's 12px above it, 12px under it, 16px from each side at its
+            widest; the form gives way below, and the room stays while the editor does */}
+        {notification !== undefined && (
+          <NotificationSlot testId="editor-notification" className="px-4 pb-3">{notification}</NotificationSlot>
+        )}
+      </div>
+
+      {/* Keyed on the count of refusals, as the reasons under the Title and the Content are: a screen reader
+          reads an alert out as it enters the page, not the same one left in place by a save refused again
+          (My-Prompt-Manager-705w) */}
       {errors?.general && (
-        <div role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
+        <div key={refusal?.count} role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
           {errors.general}
         </div>
       )}
@@ -350,7 +444,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 className="w-full p-0 bg-transparent border-0 outline-none text-2xl font-extrabold tracking-tight text-primary placeholder:text-tertiary forced-colors:focus:outline-solid forced-colors:focus:outline-2 forced-colors:focus:outline-[Highlight]"
               />
               {errors?.title && (
-                <p id={titleErrorId} className="text-sm font-medium text-danger">{errors.title}</p>
+                <p key={refusal?.count} id={titleErrorId} role={fieldErrorRole} className="text-sm font-medium text-danger">{errors.title}</p>
               )}
               {titleNearLimit && (
                 <p className={cn('text-xs font-medium', title.length > PROMPT_LIMITS.title ? 'text-danger' : 'text-tertiary')}>
@@ -428,7 +522,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 label="Category"
                 categories={categories}
                 value={category}
-                onChange={setCategory}
+                onChange={pickCategory}
                 onCreateCategory={onCreateCategory}
                 onCreating={noteCreate}
                 locked={locked}
@@ -436,6 +530,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
               <div className="flex flex-col gap-1">
                 <VariableTextarea
+                  ref={contentRef}
                   id={contentId}
                   name="content"
                   ariaLabel="Content"
@@ -447,16 +542,17 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   describedBy={errors?.content ? contentErrorId : undefined}
                 />
                 {errors?.content && (
-                  <p id={contentErrorId} className="text-sm font-medium text-danger">{errors.content}</p>
+                  <p key={refusal?.count} id={contentErrorId} role={fieldErrorRole} className="text-sm font-medium text-danger">{errors.content}</p>
                 )}
               </div>
 
               {lookalike && (
                 <LookalikeCallout
                   ref={calloutRef}
+                  id={calloutId}
                   lookalike={lookalike}
                   yours={content}
-                  onKeepBoth={() => { setKeepBoth(true); }}
+                  onKeepBoth={pressKeepBoth}
                 />
               )}
 

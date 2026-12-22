@@ -385,7 +385,11 @@ describe('ConfigurationEncoder', () => {
       ['an id with "<", escaped', '#a\\<b'],
       ['a data- attribute whose quoted value holds a tag', 'textarea[data-placeholder="Ask <anything>"]'],
       // Read before isSelectorSafe: an unsafe selector that names such a value is left out, not refused
-      ['a script address in an attribute', 'a[href="javascript:alert(1)"]']
+      ['a script address in an attribute', 'a[href="javascript:alert(1)"]'],
+      // My-Prompt-Manager-b9sb takes a comment and a url() in a selector: a quote in one opens no quoted
+      // value for the browser, so neither hides the draft from the rule
+      ['a draft after a comment that reads as another value', `textarea[data-draft/*="true"]*/="${DRAFT}"]`],
+      ['a draft after a url() that reads as a label', `:is(url([aria-label="),[data-draft="i] ${DRAFT}"])`]
     ])('leaves out a selector that names %s, and the fingerprint places the button', async (_name, selector) => {
       const encoded = await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint));
 
@@ -676,6 +680,105 @@ describe('ConfigurationEncoder', () => {
 
       expect(decoded.positioning?.description).toBeUndefined();
       expect(decoded.positioning?.selector).toBe('#prompt-input');
+    });
+  });
+
+  // My-Prompt-Manager-b9sb: after 13zv, a selector holding "/*" or "url(" anywhere, or "on", letters and
+  // "=" anywhere, data-content= or a value's "conversation=" included, was refused, though the browser
+  // reads no comment, no url() and no event handler in it: the Custom site's code could not be exported,
+  // and a code of it was refused at import. An id holding a script word, its punctuation escaped as the
+  // picker escaped it, names an element and runs nothing, and a placeholder holding "behavior:" is a
+  // value no browser reads as CSS. Release 2.0.1 exported the url(), "/*", id and "behavior:" rows (its
+  // own patterns refused on…= and "behaviour:")
+  describe('a selector whose "/*", "url(", "on…=" or script word the browser reads as none', () => {
+    /** Where a code keeps the selector (selectorKeepsOnlyKeptValues): a value a pick keeps, a label or a comment */
+    const KEPT_SELECTORS = [
+      'div[data-component="composer"]',
+      'div[aria-controls="composer"]',
+      'textarea[placeholder="/files/*"]',
+      'textarea[aria-label="url(x)"]',
+      'textarea[aria-label="/c?conversation=1"]',
+      'textarea[placeholder="Expected behavior: it works"]',
+      'textarea[placeholder="Expected behaviour: it works"]',
+      'main /* the composer */ textarea',
+      'main /* box #1, the [big] one */ textarea'
+    ];
+
+    /**
+     * What a pick wrote before My-Prompt-Manager-je37: each names an id or a data- value a pick no longer
+     * keeps, so a code leaves it out, and the fingerprint such a pick stored with it places the button
+     */
+    const SELECTORS_LEFT_OUT = [
+      'textarea[data-placeholder="/api/*"]',
+      'textarea[data-placeholder="url(x)"]',
+      '#curl\\(1\\)',
+      'div[data-content="composer"]',
+      '#javascript\\:void\\(0\\)',
+      '#vbscript\\:main',
+      '#expression\\(x\\)',
+      '#behaviour\\:x',
+      'div[data-href="/c?conversation=1"]',
+      'div[data-q="month=12"]',
+      'textarea[data-placeholder="Expected behavior: it works"]',
+      'textarea[data-placeholder="Expected behaviour: it works"]'
+    ];
+
+    /**
+     * A code as Release 2.0.1 writes one, made without the encoder: version 1.0, the checksum the first
+     * 16 hex digits of the SHA-256 of the canonical payload
+     */
+    const codeAsReleasesWriteIt = async (selector: string, fingerprint?: ElementFingerprint): Promise<string> => {
+      const payload: Omit<EncodedCustomSitePayloadV1, 'c'> = {
+        v: '1.0',
+        h: 'example.com',
+        n: 'Example Site',
+        p: { s: selector, pl: 'after', ...(fingerprint && { fp: fingerprint }) }
+      };
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalizePayloadForTest(payload)));
+      const checksum = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 16);
+      return compressToEncodedURIComponent(JSON.stringify({ ...payload, c: checksum }));
+    };
+
+    /** A fingerprint a pick stored with its selector, holding only what a code keeps */
+    const fingerprint: ElementFingerprint = {
+      primary: { ariaLabel: 'Write a message' },
+      secondary: { tagName: 'textarea' },
+      content: {},
+      context: {},
+      attributes: {},
+      meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+    };
+
+    it.each(KEPT_SELECTORS)('exported, then imported: %s', async (selector) => {
+      const code = await ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
+
+      expect((await ConfigurationEncoder.decode(code)).positioning?.selector).toBe(selector);
+    });
+
+    it.each(KEPT_SELECTORS)('imported from a code in the form an earlier Release writes: %s', async (selector) => {
+      const decoded = await ConfigurationEncoder.decode(await codeAsReleasesWriteIt(selector));
+
+      expect(decoded).toEqual({
+        hostname: 'example.com',
+        displayName: 'Example Site',
+        positioning: { mode: 'custom', selector, placement: 'after' }
+      });
+    });
+
+    it.each(SELECTORS_LEFT_OUT)('exported without it, and with its fingerprint: %s', async (selector) => {
+      const code = await ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after', fingerprint } });
+
+      expect((await ConfigurationEncoder.decode(code)).positioning).toEqual({ mode: 'custom', selector: '', placement: 'after', fingerprint });
+    });
+
+    it.each(SELECTORS_LEFT_OUT)('imported without it, and with its fingerprint, from a code in the form an earlier Release writes: %s', async (selector) => {
+      const decoded = await ConfigurationEncoder.decode(await codeAsReleasesWriteIt(selector, fingerprint));
+
+      expect(decoded).toEqual({
+        hostname: 'example.com',
+        displayName: 'Example Site',
+        positioning: { mode: 'custom', selector: '', placement: 'after', fingerprint }
+      });
     });
   });
 });

@@ -1,18 +1,23 @@
 /**
- * E2E: a Prompt too large to share says why and what to do (My-Prompt-Manager-lmur).
+ * E2E: a Prompt too large to share says why and what to do (My-Prompt-Manager-lmur), both whole at every
+ * width from 320 to 400px (My-Prompt-Manager-nsfd).
  *
  * A Prompt of 20,000 CJK characters, the most content Admission admits, makes a Share code
  * of some 81,000 characters, twice the longest one may be (PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX): the
  * encoder refuses it, with the code size_limit_exceeded. No retry can mend that, so the Notification
- * says "Prompt too large to share" and "Shorten it.", where it said "Couldn't share Prompt" and
- * "Please try again.".
+ * says "Too large to share" and "Shorten it.", where it said "Couldn't share Prompt" and "Please try
+ * again.". "Prompt too large to share" left "Shorten it." cut in a side panel 360 to 375px wide, 43.8 of
+ * its 59.7px drawn at 360px (My-Prompt-Manager-nsfd).
  *
  * Share is pressed with Enter and keeps the keyboard. The Notification is a failure (`role="alert"`),
  * held under the pointer while it is read as drawn, light and dark:
- * - in the popup (400 x 600) and a side panel 400 x 600: on one line, neither text cut;
+ * - in the popup (400 x 600) and a side panel 360, 368 and 400 x 600: on one line, neither text cut;
  * - in a side panel 320 x 600: laid out whole (My-Prompt-Manager-2dqm), the sub on a line of its own
  *   under the message, every line inside the pill.
  * In the side panel no pixel of the close button hit-tests to the Notification.
+ *
+ * Then a side panel resized from 320 to 400px, 8px at a time, the Notification held by stopping the page's
+ * timers: neither text cut at any width.
  *
  * Screenshots, with the measures beside them, `<surface>-<width>-<theme>.png` and `.json`, in
  * SHARE_TOO_LARGE_SCREENSHOTS (test-results/share-too-large when unset).
@@ -24,15 +29,17 @@ import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 
 import { PROMPT_LIMITS } from '../../../src/services/promptAdmission';
-import { expect, test } from '../fixtures/extension';
+import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import type { ExtensionErrors } from '../fixtures/extension-errors';
 import { animationsDone } from '../utils/animations';
 import { readWhileHovering } from '../utils/hover';
+import { stopPageTimers } from '../utils/pageClock';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = process.env.SHARE_TOO_LARGE_SCREENSHOTS ?? 'test-results/share-too-large';
 
 const HEIGHT = 600;
-const MESSAGE = 'Prompt too large to share';
+const MESSAGE = 'Too large to share';
 const SUB = 'Shorten it.';
 const TITLE = 'Field notes, Kyoto';
 
@@ -172,29 +179,67 @@ const expectWhole = (text: TextAsDrawn | null, pill: Box, label: string, expecte
 const CASES = [
   { surface: 'popup', width: 400, whole: false },
   { surface: 'sidepanel', width: 320, whole: true },
+  { surface: 'sidepanel', width: 360, whole: false },
+  { surface: 'sidepanel', width: 368, whole: false },
   { surface: 'sidepanel', width: 400, whole: false }
 ] as const;
 
+/** The side panel's widths, 320 to 400px: laid out whole under 360px, on one line from it */
+const WIDTHS = Array.from({ length: 11 }, (_, index) => 320 + index * 8);
+
+/** How far a text runs past its box across, in px, 0 when it is whole: what an ellipsis takes the place of */
+const cutOf = (text: TextAsDrawn | null): number =>
+  text === null ? Number.NaN : Math.max(0, text.overflowX, ...text.lines.map((line) => Math.round((line.right - text.box.right) * 10) / 10));
+
+/** The Library with one Prompt, too large to share, its Share pressed with Enter: the button and the Notification */
+const shareTooLarge = async (
+  { page, storage, extensionId, extensionErrors }: { page: Page; storage: ExtensionStorage; extensionId: string; extensionErrors: ExtensionErrors },
+  { surface, width, theme }: { surface: 'popup' | 'sidepanel'; width: number; theme: 'light' | 'dark' }
+): Promise<{ share: Locator; notification: Locator }> => {
+  // The encoder logs the refusal, then the card logs the Share it stops
+  extensionErrors.allow('Failed to encode prompt - size limit exceeded', 'the test shares a Prompt too large to share');
+  extensionErrors.allow('Share failed', 'the same refusal, as the card reports it');
+  await seedLibrary(storage, {
+    prompts: [createPromptSeed({ id: 'too-large', title: TITLE, content: tooLargeToShare(), category: 'Uncategorized' })],
+    settings: { theme }
+  });
+  await page.setViewportSize({ width, height: HEIGHT });
+  await page.goto(`chrome-extension://${extensionId}/src/${surface}.html`);
+  await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
+  await expect(page.getByTestId('prompt-card')).toHaveCount(1);
+
+  const share = page.getByTestId('prompt-card').getByRole('button', { name: `Share ${TITLE}` });
+  await share.focus();
+  await page.keyboard.press('Enter');
+  const notification = page.getByRole('alert').filter({ hasText: MESSAGE });
+  await expect(notification).toBeVisible();
+  return { share, notification };
+};
+
 test.describe('A Prompt too large to share: why and what to do, never "try again"', () => {
+  test('neither text cut at any width of the side panel from 320 to 400px', async ({ page, storage, extensionId, extensionErrors }) => {
+    await page.clock.install();
+    await shareTooLarge({ page, storage, extensionId, extensionErrors }, { surface: 'sidepanel', width: 400, theme: 'light' });
+    await stopPageTimers(page);
+
+    const read: { width: number; message: number; sub: number }[] = [];
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: HEIGHT });
+      // The layout of this width: the sub under the message under 360px, beside it from 360px
+      await expect(page.getByTestId('toast-text')).toHaveCSS('flex-direction', width < 360 ? 'column' : 'row');
+      await animationsDone(page);
+      const { message, sub } = await pillAsDrawn(page);
+      read.push({ width, message: cutOf(message), sub: cutOf(sub) });
+    }
+    test.info().annotations.push({ type: 'cut at each width (px)', description: JSON.stringify(read) });
+    expect(read.filter(({ message, sub }) => message !== 0 || sub !== 0), 'the widths where a text is cut').toEqual([]);
+  });
+
   for (const theme of ['light', 'dark'] as const) {
     for (const { surface, width, whole } of CASES) {
       const layout = whole ? 'the sub on a line of its own under the message' : 'on one line';
-      test(`"${MESSAGE}" and "${SUB}", both whole, ${layout} (${surface} ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId }) => {
-        await seedLibrary(storage, {
-          prompts: [createPromptSeed({ id: 'too-large', title: TITLE, content: tooLargeToShare(), category: 'Uncategorized' })],
-          settings: { theme }
-        });
-        await page.setViewportSize({ width, height: HEIGHT });
-        await page.goto(`chrome-extension://${extensionId}/src/${surface}.html`);
-        await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
-        await expect(page.getByTestId('prompt-card')).toHaveCount(1);
-
-        const share = page.getByTestId('prompt-card').getByRole('button', { name: `Share ${TITLE}` });
-        await share.focus();
-        await page.keyboard.press('Enter');
-
-        const notification = page.getByRole('alert').filter({ hasText: MESSAGE });
-        await expect(notification).toBeVisible();
+      test(`"${MESSAGE}" and "${SUB}", both whole, ${layout} (${surface} ${String(width)} x ${String(HEIGHT)}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+        const { share, notification } = await shareTooLarge({ page, storage, extensionId, extensionErrors }, { surface, width, theme });
         await expect(notification).not.toContainText(/try again/i);
         // The refusal comes before Share is ever busy: it keeps the keyboard
         await expect(share).toBeFocused();

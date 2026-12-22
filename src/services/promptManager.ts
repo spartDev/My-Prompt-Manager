@@ -3,6 +3,7 @@ import {
   DEFAULT_CATEGORY,
   type ErrorType,
   type Prompt,
+  type PromptIdAsRead,
   type SortDirection, 
   type SortOrder,
   VALIDATION_LIMITS
@@ -70,7 +71,13 @@ export class PromptManager {
     }
   }
 
-  async updatePrompt(id: string, updates: { title?: string; content?: string; category?: string }): Promise<Prompt> {
+  // `asRead`: what the read the id came from said of it, so StorageManager refuses an id given since to another
+  // Prompt than the one chosen (PromptChangedError, My-Prompt-Manager-2jk9)
+  async updatePrompt(
+    id: string,
+    updates: { title?: string; content?: string; category?: string },
+    asRead?: PromptIdAsRead
+  ): Promise<Prompt> {
     try {
       // Validate updates
       const validationError = this.validatePromptData(updates);
@@ -98,7 +105,7 @@ export class PromptManager {
         cleanUpdates.category = updates.category;
       }
 
-      return await this.storageManager.updatePrompt(id, cleanUpdates);
+      return await this.storageManager.updatePrompt(id, cleanUpdates, asRead);
     } catch (error) {
       throw this.handleError(error);
     }

@@ -27,6 +27,8 @@ interface SiteRowProps {
   saving?: boolean;
   /** The ref of the switch: a custom site just added takes the keyboard there */
   switchRef?: Ref<HTMLButtonElement>;
+  /** The row's id: a custom site's, so the list knows whether a row it removes has the keyboard */
+  rowId?: string;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
   placement?: {
     status: RepairStatus;
@@ -63,7 +65,8 @@ const PlacementNotice: FC<{ name: string } & NonNullable<SiteRowProps['placement
 
 /**
  * One site in the AI sites group: its logo, name and domain, and the switch that turns the extension on
- * there. A site that is off shows its logo greyed and dimmed.
+ * there. A site that is off shows its logo greyed and dimmed; in forced colors a Platform's is greyed
+ * alone, at full strength (PLATFORM_LOGO_FORCED_COLORS, src/theme/forcedColors.ts).
  */
 const SiteRow: FC<SiteRowProps> = ({
   hostname,
@@ -77,6 +80,7 @@ const SiteRow: FC<SiteRowProps> = ({
   exporting = false,
   saving = false,
   switchRef,
+  rowId,
   placement
 }) => {
   const labelId = useId();
@@ -105,6 +109,7 @@ const SiteRow: FC<SiteRowProps> = ({
   return (
     <SettingsRow
       testId="site-row"
+      id={rowId}
       label={name}
       labelId={labelId}
       detail={detail}

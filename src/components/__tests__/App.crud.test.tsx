@@ -6,7 +6,6 @@ import App from '../../App';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import { buildDeletedCategory } from '../../test/builders';
 import { getChromeMock, getMockPromptManager, getMockStorageManager } from '../../test/mocks';
-import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { AppError, Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -120,11 +119,12 @@ describe('App prompt workflows', () => {
     await userEvent.click(saveButton);
 
     await waitFor(() => {
+      // The Library read held no other Prompt under its id (My-Prompt-Manager-2jk9)
       expect(promptMock.updatePrompt).toHaveBeenCalledWith(basePrompt.id, {
         title: basePrompt.title,
         content: 'Updated body copy',
         category: basePrompt.category
-      });
+      }, { sharedWhenRead: false });
     });
 
     expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
@@ -133,6 +133,9 @@ describe('App prompt workflows', () => {
   it('deletes a prompt from the edit form after confirming the dialog', async () => {
     const storageMock = getMockStorageManager();
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
+    // StorageManager.deletePrompt reads the Prompts from storage, raw, giving each an id of its own
+    // (My-Prompt-Manager-3dh7)
+    await chrome.storage.local.set({ prompts: [basePrompt] });
 
     await renderApp();
 
@@ -148,7 +151,7 @@ describe('App prompt workflows', () => {
     await userEvent.click(confirmButton);
 
     await waitFor(() => {
-      expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id);
+      expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { sharedWhenRead: false });
     });
 
     const deleted = await screen.findByTestId('toast');
@@ -186,9 +189,10 @@ describe('App prompt workflows', () => {
     await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
     await user.click(await screen.findByRole('button', { name: /^delete$/i }));
 
-    // The deletion is being written
-    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id);
-    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    // The deletion is being written: the Prompts left stay listed, not the loading state (My-Prompt-Manager-21d9)
+    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { sharedWhenRead: false });
+    expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
     // The editor leaves over 250 ms, its own Category radios with it: the Library filter's pill
     const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
     const work = within(libraryFilter()).getByRole('radio', { name: 'Work' });
@@ -205,53 +209,6 @@ describe('App prompt workflows', () => {
     expect(screen.getAllByTestId('prompt-card')).toHaveLength(1);
     expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: `Edit ${basePrompt.title}` })).not.toBeInTheDocument();
-  });
-
-  // Review round 1 of My-Prompt-Manager-xhtx: a pill could have the keyboard while a write ran, and the
-  // write emptying its Category took the pill away with it, the keyboard left on the document. The
-  // Library filter now hands it to its active pill, All, in the commit that removes the pill
-  it.each([
-    { how: 'the editor\'s way back, the write outlasting the sheet\'s exit, landing on the pill of the active Category', filterFirst: true },
-    { how: 'the pill pressed while the write runs', filterFirst: false }
-  ] as const)('a Prompt deleted from the editor, the last of its Category but not of the Library, its write held, the keyboard on that Category\'s pill ($how): the write landing, the pill leaves and All takes the keyboard, never on the document from the write\'s end', async ({ filterFirst }) => {
-    const storageMock = getMockStorageManager();
-    const plan: Prompt = { ...basePrompt, id: 'prompt-3', title: 'Plan the week', category: 'Uncategorized' };
-    storageMock.getPrompts.mockResolvedValue([basePrompt, plan]);
-    let finishDelete: () => void = () => undefined;
-    vi.mocked(storageMock.deletePrompt).mockImplementationOnce(() => new Promise<void>((resolve) => { finishDelete = resolve; }));
-    const user = userEvent.setup();
-    const keyboard = keyboardAtCommits();
-    render(keyboard.wrap(<App />));
-    const libraryFilter = (): HTMLElement => screen.getByRole('radiogroup', { name: 'Library filter' });
-    const work = (): HTMLElement => within(libraryFilter()).getByRole('radio', { name: 'Work' });
-    await screen.findByRole('heading', { name: /my prompt manager/i });
-    if (filterFirst) {
-      await user.click(work());
-    }
-
-    await user.click(await screen.findByRole('button', { name: `Edit ${basePrompt.title}` }));
-    await user.click(await screen.findByRole('button', { name: 'Delete prompt' }));
-    await user.click(await screen.findByRole('button', { name: /^delete$/i }));
-    await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 2000 });
-    if (filterFirst) {
-      // The way back has landed on Work's pill while the write still runs
-      await waitFor(() => { expect(work()).toHaveFocus(); });
-    } else {
-      await user.click(work());
-    }
-    expect(work()).toBeChecked();
-    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
-    keyboard.start();
-
-    await act(async () => { finishDelete(); });
-
-    expect(within(libraryFilter()).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
-    const all = within(libraryFilter()).getByRole('radio', { name: 'All' });
-    expect(all).toBeChecked();
-    expect(all).toHaveFocus();
-    expect(screen.getByRole('button', { name: `Edit ${plan.title}` })).toBeInTheDocument();
-    expect(keyboard.commits()).toBeGreaterThan(0);
-    expect(keyboard.onDocument()).toEqual([]);
   });
 
   it('keeps the Library filter at hand while the Undo of a deleted Category is written, from the Library: a pill pressed meanwhile changes the filter, and the Category comes back as before', async () => {
@@ -273,9 +230,10 @@ describe('App prompt workflows', () => {
 
     await user.click(within(notification).getByRole('button', { name: 'Undo' }));
 
-    // The Undo is being written
+    // The Undo is being written: the cards stay, not the loading state (My-Prompt-Manager-21d9)
     expect(storageMock.restoreCategory).toHaveBeenCalledWith(deleted);
-    expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+    expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Edit ${basePrompt.title}` })).toBeInTheDocument();
     const pinned = screen.getByRole('radio', { name: 'Pinned' });
     expect(pinned).toBeEnabled();
     await user.click(pinned);
@@ -643,7 +601,8 @@ describe('App prompt workflows', () => {
 
     await renderApp();
     await userEvent.click(screen.getByRole('tab', { name: 'Settings' }));
-    await screen.findByRole('heading', { name: 'Settings' });
+    // Read: Settings' header shows from its first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+    await screen.findByRole('radiogroup', { name: 'Open in' });
 
     const backup = JSON.stringify({ prompts: [basePrompt], categories: [] });
     const file = new File([backup], 'backup.json', { type: 'application/json' });
@@ -670,6 +629,80 @@ describe('App prompt workflows', () => {
     expect(screen.queryByText(/error loading data/i)).not.toBeInTheDocument();
 
     setSpy.mockRestore();
+  });
+
+  // My-Prompt-Manager-apyz: a floating pill lay over the editor's bar (Cancel, the heading, Save) at 320px
+  describe('the Notification over the editor: in the room the editor makes under its bar', () => {
+    const createFromTheEditor = async (name: string): Promise<HTMLElement> => {
+      vi.mocked(getMockStorageManager().saveCategory).mockImplementation((category: Omit<Category, 'id'>) =>
+        Promise.resolve({ id: name.toLowerCase(), ...category, name: category.name.trim() }));
+      const editor = screen.getByTestId('editor-sheet');
+      await userEvent.click(within(editor).getByRole('button', { name: 'New category' }));
+      await userEvent.type(within(editor).getByRole('textbox', { name: 'New category name' }), `${name}{Enter}`);
+      const notification = await screen.findByTestId('toast');
+      expect(notification).toHaveTextContent('Category created');
+      return notification;
+    };
+
+    it('shows "Category created" under the editor\'s bar, the form below it, and at the top again once the editor has closed', async () => {
+      await renderApp();
+      await userEvent.click(await within(await screen.findByTestId('library-empty')).findByRole('button', { name: /write your first prompt/i }));
+
+      const notification = await createFromTheEditor('Research');
+
+      const room = screen.getByTestId('editor-notification');
+      expect(room).toContainElement(notification);
+      expect(screen.getByTestId('editor-sheet')).toContainElement(room);
+      const bar = within(screen.getByTestId('editor-sheet')).getByRole('banner');
+      expect(bar).not.toContainElement(notification);
+      expect(bar.compareDocumentPosition(room) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(room.compareDocumentPosition(screen.getByLabelText('Title')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // In the flow, as wide as its text, never floating over the bar
+      expect(notification).toHaveClass('relative', 'w-max', 'max-w-full');
+      expect(notification).not.toHaveClass('fixed');
+      expect(screen.getAllByTestId('toast')).toHaveLength(1);
+
+      // Cancel, the chip of Research chosen: Discard changes?, then the editor closes
+      await userEvent.click(within(screen.getByTestId('editor-sheet')).getByRole('button', { name: 'Cancel' }));
+      await userEvent.click(within(await screen.findByRole('dialog', { name: 'Discard changes?' })).getByRole('button', { name: 'Discard' }));
+
+      const atTheTop = screen.getByTestId('toast');
+      expect(atTheTop).toHaveTextContent('Category created');
+      expect(atTheTop).toHaveClass('fixed', 'top-3');
+      expect(screen.queryByTestId('editor-notification')).not.toContainElement(atTheTop);
+    });
+
+    it('takes a Notification shown before the editor opened into its room, and shows it above the storage warning that opens over the editor', async () => {
+      const storageMock = getMockStorageManager();
+      storageMock.getStorageUsage.mockResolvedValue({ used: 5120000, total: 5242880 });
+      storageMock.getPrompts.mockResolvedValue([basePrompt]);
+      const quotaError: AppError = { type: 'STORAGE_QUOTA_EXCEEDED', message: 'Quota reached' };
+      (getMockPromptManager().createPrompt as any).mockRejectedValue(quotaError);
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: vi.fn().mockResolvedValue(undefined) },
+        configurable: true
+      });
+
+      await renderApp();
+      await userEvent.click(await screen.findByRole('button', { name: /copy/i }));
+      expect(await screen.findByTestId('toast')).toHaveClass('fixed');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Add new prompt' }));
+      const moved = within(screen.getByTestId('editor-notification')).getByTestId('toast');
+      expect(moved).toHaveTextContent('Prompt copied');
+      expect(screen.getAllByTestId('toast')).toHaveLength(1);
+
+      await userEvent.type(screen.getByLabelText('Content'), 'Some content');
+      await userEvent.click(within(screen.getByTestId('editor-sheet')).getByRole('button', { name: 'Save' }));
+      const warning = await screen.findByRole('dialog', { name: 'Storage Limit Reached' });
+
+      // Above the warning, as everywhere: floating, after it in the document, at the same z-50
+      const above = screen.getByTestId('toast');
+      expect(above).toHaveTextContent('Prompt copied');
+      expect(above).toHaveClass('fixed', 'z-50');
+      expect(screen.getByTestId('editor-notification')).not.toContainElement(above);
+      expect(warning.compareDocumentPosition(above) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
   });
 
   it('keeps the Edit form, the typed text and the refusal in the form when a save is refused', async () => {

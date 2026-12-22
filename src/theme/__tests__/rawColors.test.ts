@@ -33,6 +33,8 @@ const MIGRATED = [
   'components/ConfirmDialog.tsx',
   'components/StorageWarning.tsx',
   'components/ToastContainer.tsx',
+  // My-Prompt-Manager-apyz: the room of the Notification, shared by the Welcome and the Prompt editor
+  'components/NotificationSlot.tsx',
   'components/ErrorBoundary.tsx',
   // My-Prompt-Manager-el4.5.1: Categories
   'components/CategoryManager.tsx',

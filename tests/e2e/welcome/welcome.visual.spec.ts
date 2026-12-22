@@ -22,7 +22,7 @@
  *
  * Files: <screen>-<surface>-<theme>.png, screen step1, step2, step3 or exit, surface popup or
  * sidepanel, in WELCOME_VISUAL_DIR (test-results/welcome-visual when unset; Playwright empties
- * test-results at each run, so give a folder of your own to keep them). docs/TESTING.md says how they
+ * test-results at each run, so give a folder of your own to keep them). docs/testing/e2e.md says how they
  * are set beside the mockup and published with scripts/pr-assets.sh.
  */
 import fs from 'node:fs/promises';

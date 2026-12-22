@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
+import type { CustomSite } from '../../types';
 import { usePickerWindow } from '../usePickerWindow';
 
 const activeTabAt = (url: string) => {
@@ -38,6 +39,28 @@ describe('usePickerWindow: whether the site of the current tab is integrated', (
       expect(result.current.currentTabState.currentTabUrl).toBe(url);
     });
     expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(false);
+  });
+
+  // My-Prompt-Manager-2pfa: the tab's own custom site removed, "Add a custom site" is on in the commit
+  // that removes its row, which hands it the keyboard the row had
+  it('follows the custom sites of each render: the tab\'s own site removed, it is no longer integrated in that render; added back, it is again', async () => {
+    activeTabAt('https://wiki.example.com/start');
+    const own: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+    const { result, rerender } = renderHook(
+      ({ customSites }: { customSites: CustomSite[] }) => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites }),
+      { initialProps: { customSites: [own] } }
+    );
+    await waitFor(() => {
+      expect(result.current.currentTabState.currentTabUrl).toBe('https://wiki.example.com/start');
+    });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
+
+    rerender({ customSites: [] });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(false);
+
+    rerender({ customSites: [own] });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
   });
 
   describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {
@@ -117,5 +140,147 @@ describe('usePickerWindow: Pick Element while the Element picker starts', () => 
     expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
     expect(result.current.pickerState.pickingElement).toBe(true);
     expect(result.current.pickerState.pickerError).toBeNull();
+  });
+});
+
+// My-Prompt-Manager-ovxt: on a page Chrome lets no extension into, Pick Element asked Chrome for that
+// page's origin, which Chrome cannot grant, and said "Permission denied. Please grant access...", as
+// though the user had refused something they were never offered
+describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of', () => {
+  const outOfReach =
+    'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
+
+  // As Chrome answers this extension: an origin of a web page not granted yet, granted when asked; any
+  // other an invalid pattern, which both calls reject
+  const asChromeAnswers = (granted: boolean) => ({ origins }: chrome.permissions.Permissions) =>
+    (origins ?? []).every((origin) => /^https?:\/\//.test(origin))
+      ? Promise.resolve(granted)
+      : Promise.reject(new Error(`Invalid value for origin pattern ${String(origins)}`));
+
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    vi.mocked(chrome.permissions.contains).mockImplementation(asChromeAnswers(false) as never);
+    vi.mocked(chrome.permissions.request).mockImplementation(asChromeAnswers(true) as never);
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true } as never);
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  const expectNothingAskedNorStarted = () => {
+    expect(chrome.permissions.contains).not.toHaveBeenCalled();
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+  };
+
+  // Chrome grants this extension http and https origins alone (the manifest's optional_host_permissions),
+  // and refuses every extension the Web Store's hosts whatever it holds (extension_urls::IsWebstoreDomain)
+  it.each([
+    ['this extension’s own page, the popup opened in a tab', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/src/popup.html'],
+    ['another extension’s page', 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'],
+    ['Chrome’s Extensions page', 'chrome://extensions/'],
+    ['the New Tab page', 'chrome://newtab/'],
+    ['the Chrome Web Store', 'https://chromewebstore.google.com/detail/my-prompt-manager/abc'],
+    ['the Chrome Web Store’s former address', 'https://chrome.google.com/webstore/category/extensions'],
+    ['the Chrome Web Store, its host written with a trailing dot', 'https://chromewebstore.google.com./'],
+    ['a file on the computer', 'file:///Users/me/notes.html'],
+    ['a blank page', 'about:blank'],
+    ['a page’s source', 'view-source:https://chat.example.com/'],
+    ['a data: page', 'data:text/html,<p>hello</p>']
+  ])('on %s (%s), in the side panel: says Chrome keeps extensions out, not "Permission denied", and asks Chrome nothing', async (_page, url) => {
+    activeTabAt(url);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(result.current.pickerState.pickerError).toBe(outOfReach);
+    expect(result.current.pickerState.pickingElement).toBe(false);
+    expectNothingAskedNorStarted();
+  });
+
+  it('in the action popup: says so, opens no picker window and keeps the popup open', async () => {
+    activeTabAt('chrome://extensions/');
+    const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(result.current.pickerState.pickerError).toBe(outOfReach);
+    expectNothingAskedNorStarted();
+    expect(close).not.toHaveBeenCalled();
+    close.mockRestore();
+  });
+
+  it('in the picker window, whose original tab is one of those pages: says so', async () => {
+    window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=7');
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ id: 7, url: 'https://chromewebstore.google.com/' } as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(result.current.pickerState.pickerError).toBe(outOfReach);
+    expectNothingAskedNorStarted();
+  });
+
+  // Only the Web Store's own hosts: Google's other sites, and plain http, are sites Chrome can grant
+  it.each([
+    ['https://mail.google.com/mail/u/0/', 'https://mail.google.com/*'],
+    ['https://chromewebstore.google.com.example.com/', 'https://chromewebstore.google.com.example.com/*'],
+    ['http://localhost:3000/chat', 'http://localhost/*']
+  ])('on %s, asks Chrome for %s and starts the picker once granted', async (url, origin) => {
+    activeTabAt(url);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
+    expect(result.current.pickerState.pickerError).toBeNull();
+  });
+});
+
+// My-Prompt-Manager-79c8: the page the element was picked on comes with the pick, for Add Site to refuse
+// one made on another site's page
+describe('usePickerWindow: the element picked', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    vi.mocked(chrome.tabs.query).mockResolvedValue([] as never);
+    vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
+  });
+
+  /** Sends the hook's listener ELEMENT_PICKER_RESULT, as the service worker forwards a pick */
+  const pickerResult = (data: Record<string, unknown>) => {
+    const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
+      | ((message: { type: string; data: unknown }) => void)
+      | undefined;
+    expect(listener, 'the hook listens for the pick').toBeDefined();
+    act(() => { listener?.({ type: 'ELEMENT_PICKER_RESULT', data }); });
+  };
+
+  it('comes with the hostname of the page it was picked on, which a reset forgets', () => {
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    expect(result.current.pickerState.pickedHostname).toBeNull();
+
+    pickerResult({ selector: '#notes', elementType: 'textarea', hostname: 'chat.example.com' });
+
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#notes', pickedHostname: 'chat.example.com' });
+
+    act(() => { result.current.resetPickerState(); });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '', elementFingerprint: null, pickedHostname: null });
+  });
+
+  it('a pick that names no page has no hostname, and one picked since takes its own', () => {
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    pickerResult({ selector: '#notes', hostname: 'chat.example.com' });
+
+    pickerResult({ selector: '#composer' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#composer', pickedHostname: null });
+
+    pickerResult({ selector: '#composer', hostname: '' });
+    expect(result.current.pickerState.pickedHostname).toBeNull();
+
+    pickerResult({ selector: '#prompt', hostname: 'www.example.org' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#prompt', pickedHostname: 'www.example.org' });
   });
 });

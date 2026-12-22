@@ -2,7 +2,8 @@
  * CategoryBadge Component
  *
  * The Category chip of a Library card: a pale tint of the Category's color with text in that color,
- * AA-compliant in light and dark mode (getSoftBadgeColors). Display only: it is not a control.
+ * AA-compliant in light and dark mode (getSoftBadgeColors); grey, from the tokens, for a Category with no
+ * color (getCategoryChipColors, My-Prompt-Manager-pvb5). Display only: it is not a control.
  *
  * Usage:
  *   <CategoryBadge category={category} />
@@ -10,7 +11,7 @@
 
 import type { CSSProperties, FC } from 'react';
 
-import { DEFAULT_CATEGORY_COLOR, getSoftBadgeColors } from '../constants/colors';
+import { getCategoryChipColors } from '../constants/colors';
 import type { Category } from '../types';
 import { cn } from '../utils/cn';
 
@@ -22,9 +23,7 @@ interface CategoryBadgeProps {
 }
 
 export const CategoryBadge: FC<CategoryBadgeProps> = ({ category, className = '' }) => {
-  const color = category.color || DEFAULT_CATEGORY_COLOR;
-  const light = getSoftBadgeColors(color, 'light');
-  const dark = getSoftBadgeColors(color, 'dark');
+  const { light, dark } = getCategoryChipColors(category.color);
   const softStyle = {
     '--badge-bg': light.background,
     '--badge-fg': light.text,

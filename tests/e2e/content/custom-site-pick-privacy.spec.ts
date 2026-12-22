@@ -32,6 +32,7 @@ import lzString from 'lz-string';
 import type { CustomSite, ElementFingerprint } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { fillAddress } from '../utils/customSiteAddress';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 test.use({ extensionPath: CUSTOM_SITE_EXTENSION_PATH });
@@ -140,7 +141,7 @@ const addSiteByPicking = async (context: BrowserContext, extensionId: string, st
   const section = settings.getByRole('region', { name: 'AI sites' });
   await section.getByRole('button', { name: /Add a custom site/ }).click();
   await section.getByRole('button', { name: /Manual Configuration/ }).click();
-  await section.getByLabel('Website URL *').fill(CUSTOM_SITE_HOSTNAME);
+  await fillAddress(section.getByLabel('Website URL *'), CUSTOM_SITE_HOSTNAME);
   // The active tab of this window is Settings: Pick Element must find the stand-in's tab instead
   await settings.evaluate((host) => {
     const query = chrome.tabs.query.bind(chrome.tabs);

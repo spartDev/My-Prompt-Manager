@@ -15,9 +15,10 @@ import type { Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
-import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, insertionSweep, tabToUndo, undoButton } from '../fixtures/insertion-flow';
+import { expectInsertionFlow, expectKeyboardInsertionFlow, fieldText, insertionPill, insertionSweep, notePillTimes, pillTimes, tabToUndo, undoButton } from '../fixtures/insertion-flow';
 import { expectSelectorOpen, openPlatform, PLATFORM_FIELD, PLATFORM_FIXTURES, type PlatformFixture, promptRow, promptsButton } from '../fixtures/platform-pages';
 import { holdHover } from '../utils/hover';
+import { CLOCK_TOLERANCE_MS } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/prompt-insertion';
@@ -77,6 +78,7 @@ test.describe('Insertion on each Platform', () => {
 test.describe('Insertion confirmation: time and motion', () => {
   test('the pill stays 2.8s, longer while it is hovered, and the sweep is drawn in the shadow root over the field', async ({ context, storage }) => {
     await seed(storage);
+    await notePillTimes(context);
     const page = await openPlatform(context, 'claude');
     // Room above the input field for the pill
     await page.addStyleTag({ content: 'main { margin-top: 120px; }' });
@@ -84,7 +86,6 @@ test.describe('Insertion confirmation: time and motion', () => {
     const input = field(page, 'claude');
 
     await insertByTyping(page, 'claude', 'review');
-    const shown = Date.now();
     const pill = insertionPill(page);
 
     // The pill is a status, above the field on its right; the sweep covers the field exactly
@@ -103,9 +104,14 @@ test.describe('Insertion confirmation: time and motion', () => {
     await expect(insertionSweep(page)).toHaveAttribute('aria-hidden', 'true');
     expect(await page.evaluate(() => document.querySelector('.mpm-sweep, .mpm-inserted'))).toBeNull();
 
-    // It leaves by itself, not before 2.8s
+    // It leaves by itself, not before 2.8s: from the moment it is put in the shadow root to the one it
+    // is taken out, on the page's own clock (a span of Date.now() in the test can be fooled by a step of
+    // the system clock, My-Prompt-Manager-3n11)
     await expect(pill).toBeHidden({ timeout: 5000 });
-    expect(Date.now() - shown).toBeGreaterThanOrEqual(2800);
+    const [stay] = await pillTimes(page);
+    expect(stay, 'the pill noted').toBeDefined();
+    expect(stay.hiddenAt, 'the pill taken out of the shadow root').toBeDefined();
+    expect((stay.hiddenAt ?? 0) - stay.shownAt).toBeGreaterThanOrEqual(2800 - CLOCK_TOLERANCE_MS);
 
     // Hovered, it stays; it leaves 2.8s after the pointer has gone
     await insertByTyping(page, 'claude', 'review', ' //');
