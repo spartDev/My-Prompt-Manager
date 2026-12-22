@@ -11,7 +11,7 @@ import { isHostnameEnabled, onSiteSettingsChanged, type SiteSettings } from '../
 import type { CustomSite } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
-import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, textBeforeCaret } from '../selector/inputText';
+import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
 import type { SelectorLibrary } from '../selector/selectorData';
 import type { InsertionResult, Prompt } from '../types/index';
 import { BAR_SEARCH_DEPTH, fitPromptsPill, syncPromptsPillTheme, UIElementFactory } from '../ui/element-factory';
@@ -484,7 +484,8 @@ export class PromptLibraryInjector {
   /**
    * Opens the Prompt selector when the user types `//` in the input field, at its start or after
    * a space or a line break (so the `//` of a URL opens nothing). The two characters are removed
-   * first, as Backspace would, and the rest of the field is left as it is.
+   * first, as Backspace would, and the rest of the field is left as it is. A field that takes no
+   * Prompt keeps its `//`: nothing in it is read.
    */
   private listenForSelectorTrigger(): void {
     // While the // is taken out, and until the reads the slash's other events set have run, those
@@ -504,7 +505,10 @@ export class PromptLibraryInjector {
       const typedSlash = event instanceof KeyboardEvent
         ? event.key === '/' && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey
         : event instanceof InputEvent && event.data === '/' && !event.isComposing;
-      if (!typedSlash) {
+      // A password, a checkbox or a Send button, which a Custom site's selector can name, takes no
+      // Prompt: the // stays there, and the field is not read. Nor is a text field locked for now,
+      // in which the key writes nothing: it is asked again at the next slash (My-Prompt-Manager-ljuc)
+      if (!typedSlash || !takesPrompt(field)) {
         return;
       }
       // Once the Platform has handled the character itself: its editor is then up to date. Each
@@ -513,7 +517,9 @@ export class PromptLibraryInjector {
       // event after it: only the read set by its beforeinput sees the //. A read that comes
       // after the // was taken out, or after the selector opened, does nothing
       this.later(() => {
-        const before = field.isConnected ? textBeforeCaret(field) : null;
+        // By its kind alone, which the page may have changed meanwhile (a password masked again): a
+        // field it locks as it hears the character has the // all the same
+        const before = field.isConnected && takesPromptByKind(field) ? textBeforeCaret(field) : null;
         if (before === null || !endsWithSelectorTrigger(before) || this.selector.isOpen || removing) {
           return;
         }

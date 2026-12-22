@@ -19,6 +19,7 @@ import {
   removeTypedTrigger,
   selectInsertionPoint,
   takesPrompt,
+  takesPromptByKind,
   textAround,
   textBeforeCaret
 } from '../inputText';
@@ -1163,6 +1164,16 @@ describe('takesPrompt', () => {
     const readOnly = Object.assign(inputOf('text'), { readOnly: true });
 
     expect([takesPrompt(disabled), takesPrompt(readOnly)]).toEqual([false, false]);
+  });
+
+  // My-Prompt-Manager-ljuc: a // is not taken from a field for good because the page locks it for now
+  it('tells a text field locked for now, which takes a Prompt by its kind, from one that never takes any', () => {
+    const readOnly = Object.assign(inputOf('text'), { readOnly: true });
+    const password = inputOf('password');
+
+    expect([takesPromptByKind(readOnly), takesPromptByKind(password)]).toEqual([true, false]);
+    password.type = 'text';
+    expect(takesPromptByKind(password)).toBe(true);
   });
 
   it('refuses an element that is neither a text field nor editable: a <button>, a <div>', () => {

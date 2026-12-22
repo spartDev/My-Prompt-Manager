@@ -89,22 +89,28 @@ const isTextControl = (element: Element): element is HTMLTextAreaElement | HTMLI
 const PROMPT_INPUT_TYPES: ReadonlySet<string> = new Set(['text', 'search', 'url', 'tel', 'email']);
 
 /**
- * Whether the user can type a Prompt in `field`: a <textarea>, or an <input> of PROMPT_INPUT_TYPES,
- * that is neither disabled (a disabled <fieldset> around it included, which `:disabled` matches)
- * nor read-only, or an editable element. Any other element takes no Prompt, such as a Send button
- * a Custom site's selector names. The strategies fail the Insertion there before they change
- * anything (PlatformStrategy.takesPrompt), and the Prompt selector, as it starts to close, gives the
- * keyboard to another control, since the next Enter or Space would press that Send button.
+ * Whether `field` is of a kind that takes a Prompt: a <textarea>, an <input> of PROMPT_INPUT_TYPES,
+ * or an editable element. The type is read at each call: a "Show password" button changes it.
  */
-export function takesPrompt(field: Element): boolean {
+export function takesPromptByKind(field: Element): boolean {
   if (isTextControl(field)) {
-    if (field.matches(':disabled') || field.readOnly) {
-      return false;
-    }
     return field instanceof HTMLTextAreaElement || PROMPT_INPUT_TYPES.has(field.type);
   }
   // An editable element as DefaultStrategy and the base restore() tell one, plaintext-only included
   return field instanceof HTMLElement && (field.isContentEditable || field.getAttribute('contenteditable') === 'true');
+}
+
+/**
+ * Whether the user can type a Prompt in `field`: one of a kind that takes a Prompt
+ * (takesPromptByKind), and not locked for now: neither disabled (a disabled <fieldset> around it
+ * included, which `:disabled` matches) nor read-only. Any other element takes no Prompt, such as a
+ * Send button a Custom site's selector names. The strategies fail the Insertion there before they
+ * change anything (PlatformStrategy.takesPrompt), the Prompt selector, as it starts to close, gives
+ * the keyboard to another control, since the next Enter or Space would press that Send button, and
+ * a `//` typed there is left alone (listenForSelectorTrigger in core/injector.ts).
+ */
+export function takesPrompt(field: Element): boolean {
+  return takesPromptByKind(field) && !(isTextControl(field) && (field.matches(':disabled') || field.readOnly));
 }
 
 /** The element's tag name as an HTML page gives it: a page served as XHTML keeps it lowercase ('br') */

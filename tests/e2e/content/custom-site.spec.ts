@@ -34,6 +34,10 @@
  * gives the keyboard to its full editor, it stays there; given to its Send button, it goes to the
  * Prompts button, and Enter sends no form (My-Prompt-Manager-ofp0).
  *
+ * On a page whose picked element is a password (My-Prompt-Manager-ljuc), // typed in it stays in it
+ * and opens nothing. It opens the selector while the page shows that password as text, and in a
+ * read-only field once it is unlocked: the / key changes nothing in it before.
+ *
  * On a page served as application/xhtml+xml, whose tag names stay lowercase, the <textarea> takes
  * the keyboard back after Escape, and a Prompt chosen from the Prompts button arrives Verbatim. What
  * is typed as the selector closes goes in the draft, at its caret, and so does a Prompt. Its <textarea>
@@ -173,6 +177,18 @@ const openCustomSite = async (context: BrowserContext, theme: 'light' | 'dark' =
   const target = await context.newPage();
   await target.setViewportSize({ width: 800, height: 760 });
   await target.goto(CUSTOM_SITE_URL);
+  return target;
+};
+
+/** The custom site, its input field written as `field`, with the Prompts button in view */
+const openWithField = async (context: BrowserContext, field: string): Promise<Page> => {
+  const target = await context.newPage();
+  await target.setViewportSize({ width: 800, height: 760 });
+  await target.route(CUSTOM_SITE_URL, async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody('light').replace(FIELD_MARKUP.textarea, field) });
+  });
+  await target.goto(CUSTOM_SITE_URL);
+  await expect(target.locator(ICON)).toBeVisible();
   return target;
 };
 
@@ -650,18 +666,6 @@ test.describe('Content script on a custom site whose input field is contentedita
 // Insertion was said to have failed. A page that locked its field on focus took the Prompt, with a
 // use counted. One that selects everything on focus lost the whole draft to the Prompt
 test.describe('Content script on a custom site whose input field has a will of its own', () => {
-  /** The custom site, its input field written as `field`, with the Prompts button in view */
-  const openWithField = async (context: BrowserContext, field: string): Promise<Page> => {
-    const target = await context.newPage();
-    await target.setViewportSize({ width: 800, height: 760 });
-    await target.route(CUSTOM_SITE_URL, async (route) => {
-      await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody('light').replace(FIELD_MARKUP.textarea, field) });
-    });
-    await target.goto(CUSTOM_SITE_URL);
-    await expect(target.locator(ICON)).toBeVisible();
-    return target;
-  };
-
   const refused = [
     {
       name: 'a Prompt of several lines, in a text <input>,',
@@ -826,6 +830,77 @@ test.describe('Content script on a custom site whose input field has a will of i
 
       await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
       expect(await fieldText(notes)).toBe(`Review ${summarize.content}this diff`);
+    });
+  }
+});
+
+// My-Prompt-Manager-ljuc: // opened the selector from a password, took the two characters out of it,
+// and only then was the Insertion refused
+test.describe('Content script on a custom site whose picked element takes no Prompt', () => {
+  const pickedSite: CustomSite = {
+    ...customSite,
+    positioning: { mode: 'custom', selector: '#notes', placement: 'after' },
+  };
+  const openPicked = async (context: BrowserContext, storage: ExtensionStorage, field: string) => {
+    await seedLibrary(storage, { prompts: [summarize], settings: { theme: 'light' } });
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [pickedSite] } });
+    const target = await openWithField(context, field);
+    return { target, notes: target.locator('#notes'), selector: promptSelector(target) };
+  };
+  /** Types `text` in the field, and gives the selector the time it takes to open after a // */
+  const typeIn = async (target: Page, field: Locator, text: string) => {
+    await field.click();
+    await target.keyboard.type(text);
+    await target.waitForTimeout(500);
+  };
+
+  test('// typed in a password stays in it, and opens the selector while the page shows the password as text', async ({ context, storage }) => {
+    const { target, notes, selector } = await openPicked(context, storage, '<input id="notes" type="password" aria-label="Password">');
+
+    await typeIn(target, notes, '//');
+    await expect(selector).toBeHidden();
+    expect(await fieldText(notes)).toBe('//');
+    await expect(notes).toBeFocused();
+    await typeIn(target, notes, 'a //');
+    await expect(selector).toBeHidden();
+    expect(await fieldText(notes)).toBe('//a //');
+
+    // What a "Show password" button does, then does again
+    await notes.evaluate((input) => { (input as HTMLInputElement).type = 'text'; });
+    await notes.fill('');
+    await target.keyboard.type('//');
+    await expect(selector).toBeVisible();
+    expect(await fieldText(notes)).toBe('');
+    await target.keyboard.press('Escape');
+    await expect(selector).toBeHidden();
+    await notes.evaluate((input) => { (input as HTMLInputElement).type = 'password'; });
+    await typeIn(target, notes, '//');
+    await expect(selector).toBeHidden();
+    expect(await fieldText(notes)).toBe('//');
+  });
+
+  for (const { name, field } of [
+    { name: 'a read-only <textarea>', field: '<textarea id="notes" readonly>Draft //</textarea>' },
+    { name: 'a read-only text <input>', field: '<input id="notes" type="text" value="Draft //" aria-label="Message" readonly>' },
+  ]) {
+    test(`the / key in ${name} that ends with a // changes nothing, and // opens the selector once the field is unlocked`, async ({ context, storage }) => {
+      const { target, notes, selector } = await openPicked(context, storage, field);
+      await notes.evaluate((element) => {
+        const control = element as HTMLTextAreaElement | HTMLInputElement;
+        control.focus();
+        control.setSelectionRange(control.value.length, control.value.length);
+      });
+
+      await target.keyboard.press('/');
+      await target.waitForTimeout(500);
+      await expect(selector).toBeHidden();
+      expect(await fieldText(notes)).toBe('Draft //');
+
+      await notes.evaluate((element) => { element.removeAttribute('readonly'); });
+      await notes.fill('Draft ');
+      await target.keyboard.type('//');
+      await expect(selector).toBeVisible();
+      expect(await fieldText(notes)).toBe('Draft ');
     });
   }
 });
