@@ -7,7 +7,7 @@ import { useRadioGroup } from '../../hooks/useRadioGroup';
 import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import { cn } from '../../utils/cn';
-import { ignoreHeldEscape } from '../../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape } from '../../utils/keyboard';
 
 export interface CategoryChipsProps {
   /** Visible label of the group, also its accessible name */
@@ -170,6 +170,8 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     if (!newName.trim()) {
       setCreateError('Category name is required');
       setBlankRefusals(count => count + 1);
+      // An Enter held is one refusal, not one more at each repeat, each read out again
+      ignoreHeldEnter();
       return;
     }
     setCreateError(null);

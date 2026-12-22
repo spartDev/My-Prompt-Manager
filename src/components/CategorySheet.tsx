@@ -8,6 +8,7 @@ import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
 import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../theme/forcedColors';
 import { cn, formatCount, toError } from '../utils';
+import { ignoreHeldEnter } from '../utils/keyboard';
 
 export interface CategorySheetProps {
   mode: CategorySheetMode;
@@ -155,7 +156,11 @@ const CategorySheet: FC<CategorySheetProps> = ({
             message: toError(err).message || 'Failed to save category',
             count: (previous?.count ?? 0) + 1
           };
-          return () => { refused = reason; };
+          return () => {
+            // An Enter still held is this refusal, not one more at each repeat, each read out again
+            ignoreHeldEnter();
+            refused = reason;
+          };
         }
       });
       return refused;

@@ -1,8 +1,10 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
+import { alertsReadOut } from '../../test/utils/alertsReadOut';
 import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import CategoryManager from '../CategoryManager';
@@ -262,6 +264,29 @@ describe('CategorySheet while its write runs', () => {
       expect(primary).toHaveAccessibleName('Create');
       expect(primary).toHaveFocus();
     }
+  });
+
+  // My-Prompt-Manager-tsvu: a key held is one refusal, not one per repeat. The key is held past the end of the
+  // first refusal's busy state, when its repeats would press Create again
+  it.each([
+    { from: 'Create', control: () => button('Create') },
+    { from: 'the name', control: () => screen.getByRole('textbox', { name: 'Category name' }) }
+  ])('refuses the name once while Enter is held on $from; let go and pressed again, it is a new refusal, a new alert', async ({ control }) => {
+    const reason = 'Category with name "Research" already exists';
+    const onSubmit = vi.fn(() => Promise.reject(new Error(reason)));
+    render(<CategorySheet {...sheetProps({ onSubmit })} />);
+    const readOut = alertsReadOut();
+    act(() => { control().focus(); });
+
+    await userEvent.setup({ delay: 50 }).keyboard(`{Enter>${String((3 * RETRY_FAILURE_HOLD_MS) / 50)}/}`);
+    await waitFor(() => { expect(button('Create')).toHaveAccessibleName('Create'); }, { timeout: 3000 });
+    expect(readOut()).toEqual([reason]);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => { expect(readOut()).toEqual([reason, reason]); }, { timeout: 3000 });
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(control()).toHaveFocus();
   });
 
   it('ends the busy state of a create that works at once: a success is not held', async () => {

@@ -144,7 +144,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
   const [refusal, submitAction, isPending] = useActionState(
     async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
-      const refuse = (errors: FieldErrors): Refusal => ({ errors, count: (previous?.count ?? 0) + 1 });
+      const refuse = (errors: FieldErrors): Refusal => {
+        // An Enter still held is this refusal, not one more at each repeat, each read out again
+        // (My-Prompt-Manager-tsvu). An Enter pressed afterwards, in the Content too, repeats as usual
+        ignoreHeldEnter();
+        return { errors, count: (previous?.count ?? 0) + 1 };
+      };
       let data: { title: string; content: string; category: string };
 
       if (isImport) {
@@ -293,6 +298,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
     if (confirming !== null || event.defaultPrevented) { return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
+      // Held, the shortcut is one press: its repeats, kept from Chrome's own Save as the press is, save
+      // nothing, so a save refused is refused, and read out, once (My-Prompt-Manager-tsvu)
+      if (event.repeat) { return; }
       // The keyboard goes with the press to Save, which says "Saving…" and keeps it, never to the document,
       // when the key comes from a part that the save takes away: "This looks familiar", which leaves as
       // the save starts, Keep both with it (My-Prompt-Manager-l5g8), and the Notification's room, whose
