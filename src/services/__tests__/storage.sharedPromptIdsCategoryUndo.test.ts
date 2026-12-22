@@ -962,4 +962,27 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
       () => new Map(prompts.map(({ id }, at) => [id, at]))
     );
   });
+
+  // The same under one id, the ids above being each its own: Undo compared each Prompt with each that bore the id at the
+  // deletion (Copilot 5024651417 and Codex 5024896054 on PR #920). Counted, not timed: each comparison reads the time
+  // of the move of one it recorded. 5 to 7 reads a Prompt; 1,000 with the table of every pair it built before
+  it.each([
+    { label: 'copies', text: () => 'Copy', deleted: 0 },
+    { label: 'copies, the first deleted since', text: () => 'Copy', deleted: 1 },
+    { label: 'each with its own text', text: (at: number) => `Text ${String(at)}`, deleted: 0 },
+    { label: 'each with its own text, the first deleted since', text: (at: number) => `Text ${String(at)}`, deleted: 1 }
+  ])('compares each of 1,000 Prompts under one id, created at one time, with a few of those recorded, not with all: $label', ({ text, deleted }) => {
+    let reads = 0;
+    const left = Array.from({ length: 1_000 }, (_, at) => ({
+      id: SHARED, title: text(at), content: text(at), createdAt: 1_700_000_000_000, updatedAt: 1_700_000_100_000
+    }));
+    const recorded = left.map(bearer => ({ ...bearer, get movedAt() { reads += 1; return NOW; } }));
+    const moves = left.map(({ id, updatedAt }) => ({ id, updatedAt, movedAt: NOW }));
+    const prompts = left.slice(deleted).map(bearer => ({ ...bearer, updatedAt: NOW, inDefault: true }));
+
+    const matched = matchMoves(moves, prompts, recorded);
+
+    expect([...matched]).toEqual(prompts.map((_, at) => [at, moves[0]]));
+    expect(reads).toBeLessThan(20 * recorded.length);
+  });
 });

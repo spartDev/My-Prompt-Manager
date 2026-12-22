@@ -452,26 +452,35 @@ const isAsLeft = (prompt: Found, bearer: Bearer): boolean =>
  * deletion left a bearer is that one, or its copy; any other, edited since, can be any. Undefined when they
  * cannot all be bearers: one was added under the id since, or one edited since passes for another, given its text
  * at the very time of its last edit.
+ *
+ * Each Prompt is compared only with the bearers it can be, never with every one: a table of each Prompt with each
+ * bearer made the Undo of 5,000 copies under one id, their texts filling the quota, take 4.7 s in Chromium, 100 MB for
+ * the table, synchronously, both storage locks held (Copilot 5024651417 and Codex 5024896054 on PR #920).
  */
 const bearersEachCanBe = (found: readonly Found[], bearers: readonly Bearer[]): Bearer[][] | undefined => {
-  const canBe = found.map(prompt => {
-    const asLeft = bearers.map(bearer => isAsLeft(prompt, bearer));
-    return asLeft.includes(true) ? asLeft : bearers.map(() => true);
-  });
+  // What isAsLeft compares, of each bearer: a Prompt that has none of them was edited since
+  const left = new Set(bearers.map(({ title, content, updatedAt, movedAt }) => JSON.stringify([movedAt ?? updatedAt, title, content])));
+  const edited = found.map(({ title, content, updatedAt }) => !left.has(JSON.stringify([updatedAt, title, content])));
+  const canBe = (rank: number, at: number): boolean => edited[rank] || isAsLeft(found[rank], bearers[at]);
   // The first bearer each can be, once those before it have theirs, and, from the end, the last one
   const first: number[] = [];
-  for (const can of canBe) {
-    const at = can.indexOf(true, (first.at(-1) ?? -1) + 1);
-    if (at === -1) {
+  let next = 0;
+  for (const rank of found.keys()) {
+    while (next < bearers.length && !canBe(rank, next)) { next += 1; }
+    if (next === bearers.length) {
       return undefined;
     }
-    first.push(at);
+    first.push(next);
+    next += 1;
   }
-  const last: number[] = [];
-  for (const can of [...canBe].reverse()) {
-    last.unshift(can.lastIndexOf(true, (last[0] ?? bearers.length) - 1));
+  const last = [...first];
+  next = bearers.length - 1;
+  for (let rank = found.length - 1; rank >= 0; rank -= 1) {
+    while (!canBe(rank, next)) { next -= 1; }
+    last[rank] = next;
+    next -= 1;
   }
-  return canBe.map((can, rank) => bearers.filter((_, at) => can[at] && at >= first[rank] && at <= last[rank]));
+  return found.map((_, rank) => bearers.slice(first[rank], last[rank] + 1).filter((_bearer, at) => canBe(rank, first[rank] + at)));
 };
 
 /**
