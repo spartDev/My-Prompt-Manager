@@ -373,16 +373,9 @@ describe('PromptEditor - line breaks the fields cannot hold, in a Prompt restore
   const contentField = () => screen.getByLabelText<HTMLTextAreaElement>('Content');
   const stored = async () => (await chrome.storage.local.get('prompts')).prompts as Prompt[];
 
-  /** Restores `text` over RESTORED from a Backup and opens it in the editor, whose Save writes it to the Library */
-  const openRestored = async (text: Partial<Prompt> = {}, library: Prompt[] = []) => {
-    await chrome.storage.local.set({ prompts: [], categories: defaultCategories });
-    const manager = StorageManager.getInstance();
-    const refused = vi.fn();
-    await manager.importPrompts([{ ...RESTORED, ...text }], { imported: () => undefined, refused });
-    expect(refused).not.toHaveBeenCalled();
-    const [prompt] = await manager.getPrompts();
-    expect(prompt).toEqual({ ...RESTORED, ...text });
-
+  /** Opens the Prompt the Library holds in the editor, whose Save writes it to the Library */
+  const openStored = async (library: Prompt[] = []) => {
+    const [prompt] = await StorageManager.getInstance().getPrompts();
     let saving: Promise<Prompt> | undefined;
     const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
       saving = PromptManager.getInstance().updatePrompt(prompt.id, data);
@@ -394,6 +387,16 @@ describe('PromptEditor - line breaks the fields cannot hold, in a Prompt restore
       await act(async () => { await saving; });
     };
     return { ...form, onSubmit, save };
+  };
+
+  /** Restores RESTORED, with `text` in it, from a Backup, and opens it in the editor */
+  const openRestored = async (text: Partial<Prompt> = {}, library: Prompt[] = []) => {
+    await chrome.storage.local.set({ prompts: [], categories: defaultCategories });
+    const refused = vi.fn();
+    await StorageManager.getInstance().importPrompts([{ ...RESTORED, ...text }], { imported: () => undefined, refused });
+    expect(refused).not.toHaveBeenCalled();
+    expect(await stored()).toEqual([{ ...RESTORED, ...text }]);
+    return openStored(library);
   };
 
   /** Cancel closes the editor at once: it finds nothing to lose */
@@ -476,7 +479,7 @@ describe('PromptEditor - line breaks the fields cannot hold, in a Prompt restore
     expect(await stored()).toEqual([expect.objectContaining({ title: 'Notes', content: RESTORED.content })]);
   });
 
-  it('counts, and holds to the limit, the text Save writes: as stored while not edited, as the field holds it once edited', async () => {
+  it('counts the text Save writes: as stored while not edited, as the field holds it once edited', async () => {
     // At the limit as stored, the \r of its one \r\n counted; one character shorter in the field
     const content = `a\r\n${'b'.repeat(PROMPT_LIMITS.content - 3)}`;
     const { user, save } = await openRestored({ content });
@@ -488,6 +491,29 @@ describe('PromptEditor - line breaks the fields cannot hold, in a Prompt restore
     await save();
 
     expect((await stored())[0].content).toBe(`a\n${'b'.repeat(PROMPT_LIMITS.content - 3)}c`);
+  });
+
+  it('holds to the limit the text Save writes: over it only by a \\r, an edit of the title is refused, and one of the content is saved', async () => {
+    // Admission refuses it: a hand edit, or an earlier Release, left it stored
+    const rest = 'b'.repeat(PROMPT_LIMITS.content - 3);
+    const overTheLimit = { ...RESTORED, content: `a\r\n${rest}b` };
+    await chrome.storage.local.set({ prompts: [overTheLimit], categories: defaultCategories });
+    const { user, save, onSubmit } = await openStored();
+    expect(screen.getByText('20,001/20,000 characters')).toBeInTheDocument();
+
+    await user.type(titleField(), ' 12');
+    await save();
+    expect(await screen.findByRole('alert', {}, { timeout: REFUSAL_RENDER_TIMEOUT_MS })).toHaveTextContent('Content cannot exceed 20,000 characters');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(await stored()).toEqual([overTheLimit]);
+
+    await user.click(contentField());
+    await user.keyboard('{Backspace}');
+    await user.paste('c');
+    expect(screen.getByText('20,000/20,000 characters')).toBeInTheDocument();
+    await save();
+
+    expect(await stored()).toEqual([expect.objectContaining({ title: `${SHOWN.title} 12`, content: `a\n${rest}c` })]);
   });
 
   it('is compared with the Library as Save writes it: the Prompt of the very same text is 100% like it, typed in and put back too', async () => {
