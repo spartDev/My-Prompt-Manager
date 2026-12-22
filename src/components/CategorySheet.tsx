@@ -8,6 +8,7 @@ import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
 import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../theme/forcedColors';
 import { cn, formatCount, toError } from '../utils';
+import { ignoreHeldEnter } from '../utils/keyboard';
 
 export interface CategorySheetProps {
   mode: CategorySheetMode;
@@ -46,10 +47,11 @@ export interface CategorySheetProps {
   id?: string;
 }
 
-/** A refusal, shown under the name until the name changes */
+/** A refusal, shown under the name until the name changes, and which one in a row it is, the first being 1 */
 interface Refusal {
   name: string;
   message: string;
+  count: number;
 }
 
 const CloseIcon = (
@@ -149,8 +151,16 @@ const CategorySheet: FC<CategorySheetProps> = ({
           await latest.onSubmit();
           return undefined;
         } catch (err) {
-          const reason = { name: latest.name, message: toError(err).message || 'Failed to save category' };
-          return () => { refused = reason; };
+          const reason = {
+            name: latest.name,
+            message: toError(err).message || 'Failed to save category',
+            count: (previous?.count ?? 0) + 1
+          };
+          return () => {
+            // An Enter still held is this refusal, not one more at each repeat, each read out again
+            ignoreHeldEnter();
+            refused = reason;
+          };
         }
       });
       return refused;
@@ -259,8 +269,10 @@ const CategorySheet: FC<CategorySheetProps> = ({
                 shownRefusal ? 'border-error' : 'border-input'
               )}
             />
+            {/* Keyed on the count of refusals: a screen reader reads an alert out as it enters the page, not the
+                same one left in place by a name refused again (My-Prompt-Manager-tsvu) */}
             {shownRefusal && (
-              <p id={errorId} role="alert" className="text-xs font-medium text-danger">
+              <p key={refusal?.count} id={errorId} role="alert" className="text-xs font-medium text-danger">
                 {shownRefusal}
               </p>
             )}

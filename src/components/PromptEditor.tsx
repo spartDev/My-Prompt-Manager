@@ -144,7 +144,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
   const [refusal, submitAction, isPending] = useActionState(
     async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
-      const refuse = (errors: FieldErrors): Refusal => ({ errors, count: (previous?.count ?? 0) + 1 });
+      const refuse = (errors: FieldErrors): Refusal => {
+        // An Enter still held is this refusal, not one more at each repeat, each read out again
+        // (My-Prompt-Manager-tsvu). An Enter pressed afterwards, in the Content too, repeats as usual
+        ignoreHeldEnter();
+        return { errors, count: (previous?.count ?? 0) + 1 };
+      };
       let data: { title: string; content: string; category: string };
 
       if (isImport) {
@@ -220,6 +225,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
     null
   );
   const errors = refusal?.errors;
+  // The reasons under the Title and the Content are alerts, but not when Write a new prompt instead brings
+  // them back with their fields: a screen reader read them out at the refusal (My-Prompt-Manager-tsvu)
+  const [refusalLeft, setRefusalLeft] = useState<Refusal | null>(null);
+  const fieldErrorRole = refusal === refusalLeft ? undefined : 'alert';
 
   // The latest onClose, so the pause below is not restarted by each render of the parent
   const onCloseRef = useRef(onClose);
@@ -289,6 +298,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
     if (confirming !== null || event.defaultPrevented) { return; }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
+      // Held, the shortcut is one press: its repeats, kept from Chrome's own Save as the press is, save
+      // nothing, so a save refused is refused, and read out, once (My-Prompt-Manager-tsvu)
+      if (event.repeat) { return; }
       // The keyboard goes with the press to Save, which says "Saving…" and keeps it, never to the document,
       // when the key comes from a part that the save takes away: "This looks familiar", which leaves as
       // the save starts, Keep both with it (My-Prompt-Manager-l5g8), and the Notification's room, whose
@@ -330,6 +342,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
   const switchMode = (next: EditorMode) => {
     if (locked) { return; }
     if (next === 'write') { shareCode.reset(); }
+    else { setRefusalLeft(refusal); }
     setMode(next);
   };
 
@@ -401,8 +414,9 @@ const PromptEditor: FC<PromptEditorProps> = ({
         )}
       </div>
 
-      {/* Keyed on the count of refusals: a screen reader reads an alert out as it enters the page, not the
-          same one left in place by a save refused again (My-Prompt-Manager-705w) */}
+      {/* Keyed on the count of refusals, as the reasons under the Title and the Content are: a screen reader
+          reads an alert out as it enters the page, not the same one left in place by a save refused again
+          (My-Prompt-Manager-705w) */}
       {errors?.general && (
         <div key={refusal?.count} role="alert" className="shrink-0 px-5 py-3 text-sm font-medium text-danger bg-danger-subtle border-b border-danger">
           {errors.general}
@@ -430,7 +444,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 className="w-full p-0 bg-transparent border-0 outline-none text-2xl font-extrabold tracking-tight text-primary placeholder:text-tertiary forced-colors:focus:outline-solid forced-colors:focus:outline-2 forced-colors:focus:outline-[Highlight]"
               />
               {errors?.title && (
-                <p id={titleErrorId} className="text-sm font-medium text-danger">{errors.title}</p>
+                <p key={refusal?.count} id={titleErrorId} role={fieldErrorRole} className="text-sm font-medium text-danger">{errors.title}</p>
               )}
               {titleNearLimit && (
                 <p className={cn('text-xs font-medium', title.length > PROMPT_LIMITS.title ? 'text-danger' : 'text-tertiary')}>
@@ -528,7 +542,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   describedBy={errors?.content ? contentErrorId : undefined}
                 />
                 {errors?.content && (
-                  <p id={contentErrorId} className="text-sm font-medium text-danger">{errors.content}</p>
+                  <p key={refusal?.count} id={contentErrorId} role={fieldErrorRole} className="text-sm font-medium text-danger">{errors.content}</p>
                 )}
               </div>
 

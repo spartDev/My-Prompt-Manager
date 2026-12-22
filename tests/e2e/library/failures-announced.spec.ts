@@ -13,14 +13,23 @@
  * - A save of the Prompt editor refused twice (My-Prompt-Manager-705w), its write refused by the patch, in the
  *   popup (400 x 500) and a side panel 320 x 600, light and dark: the second refusal's alert is a new element,
  *   the same text read out again, the keyboard on Save from the first press.
+ * - A field refused three times in a row (My-Prompt-Manager-tsvu), on the same surfaces, light and dark: each
+ *   refusal's alert is a new element, read out once, the field's description the reason once, the keyboard where
+ *   the refusal was pressed: a name already taken in the Category sheet (Create twice, then Enter in the name), a
+ *   blank name in the editor's new Category row (Add twice, then Enter in the name), and the Title and the
+ *   Content cleared in an edit, an alert each (Save twice, then Enter in the Title).
+ * - A key held about a second on each of them, on "No changes to save", and Cmd/Ctrl+S held in the Content, in
+ *   the popup: one refusal, read out once; let go and pressed again, a new one. An Enter held in the Content
+ *   after a refusal still adds its line breaks. No theme or width changes what a key does: light, 400 px.
  *
  * Screenshots in FAILURES_ANNOUNCED_SCREENSHOTS (test-results/failures-announced when unset):
- * load-error-<opening|undo>-<surface>-<theme>.png and save-refused-again-<surface>-<theme>.png.
+ * load-error-<opening|undo>-<surface>-<theme>.png, save-refused-again-<surface>-<theme>.png and
+ * <category-name|new-category-row|title-and-content>-refused-again-<surface>-<theme>.png.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
@@ -115,6 +124,15 @@ const shoot = async (page: Page, name: string): Promise<void> => {
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `${name}.png`) });
 };
 
+/** The editor, open on the Prompt of the Library */
+const openEditor = async (page: Page): Promise<Locator> => {
+  await page.getByRole('button', { name: 'Edit Draft email', exact: false }).first().press('Enter');
+  const sheet = page.getByTestId('editor-sheet');
+  await expect(sheet.getByRole('heading', { name: 'Edit prompt', exact: true })).toBeVisible();
+  await animationsDone(page);
+  return sheet;
+};
+
 /** Error Loading Data as a screen reader finds it: its heading and its message in an alert, read out once */
 const expectReadOutOnce = async (page: Page): Promise<void> => {
   await expect(page.locator('body')).toMatchAriaSnapshot(`
@@ -200,10 +218,7 @@ test.describe('A save of the Prompt editor refused again is read out again (My-P
         extensionErrors.allow('Failed to submit prompt form', 'the test refuses the write of the Prompt, so its save fails');
         await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
         await open(page, extensionId, surface, theme, 'go through');
-        await page.getByRole('button', { name: 'Edit Draft email', exact: false }).first().press('Enter');
-        const sheet = page.getByTestId('editor-sheet');
-        await expect(sheet.getByRole('heading', { name: 'Edit prompt', exact: true })).toBeVisible();
-        await animationsDone(page);
+        const sheet = await openEditor(page);
         await sheet.getByLabel('Content', { exact: true }).fill('Another text');
         await setProbe(page, { writes: 'refused' });
         const save = sheet.getByRole('button', { name: 'Save', exact: true });
@@ -228,4 +243,177 @@ test.describe('A save of the Prompt editor refused again is read out again (My-P
       });
     }
   }
+});
+
+/** A field that a press refuses, and the reason under it */
+interface RefusedField { field: Locator; reason: string }
+
+/**
+ * Presses Enter on `control` twice, then in the first field: each press refuses the same fields again. Each
+ * refusal puts a new alert under each field, read out once, the field described by it once, the keyboard where
+ * the press was
+ */
+const expectEachRefusalReadOutOnce = async (page: Page, scope: Locator, control: Locator, refused: RefusedField[]): Promise<void> => {
+  const alerts = scope.getByRole('alert');
+  const pressedFrom = [control, control, refused[0].field];
+  for (const [refusals, from] of pressedFrom.entries()) {
+    await from.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(scope.locator('[data-refused-before]'), 'the alerts of the refusal before, gone').toHaveCount(0);
+    await expect(alerts).toHaveText(refused.map(({ reason }) => reason));
+    await expect(from).toBeFocused();
+    for (const { field, reason } of refused) {
+      await expect(field).toHaveAttribute('aria-invalid', 'true');
+      await expect(field).toHaveAccessibleDescription(reason);
+      expect(await announced(page, reason)).toEqual(Array.from({ length: refusals + 1 }, () => ({ role: 'alert', text: reason })));
+    }
+    await alerts.evaluateAll((elements) => { elements.forEach((element) => { element.setAttribute('data-refused-before', ''); }); });
+  }
+};
+
+test.describe('A field refused again is read out again (My-Prompt-Manager-tsvu)', () => {
+  const surfaces: Surface[] = [
+    { name: 'popup-400', file: 'popup', width: 400, height: 500 },
+    { name: 'sidepanel-320', file: 'sidepanel', width: 320, height: 600 }
+  ];
+  for (const surface of surfaces) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`a name already taken, in the Category sheet (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme, 'go through');
+        await page.getByTestId('tab-categories').press('Enter');
+        await page.getByRole('button', { name: 'Add category', exact: true }).press('Enter');
+        const sheet = page.getByRole('dialog', { name: 'New category', exact: true });
+        const name = sheet.getByRole('textbox', { name: 'Category name', exact: true });
+        await expect(name).toBeFocused();
+        await animationsDone(page);
+        await name.fill('Work');
+
+        await expectEachRefusalReadOutOnce(page, sheet, sheet.getByRole('button', { name: 'Create', exact: true }), [
+          { field: name, reason: 'Category with name "Work" already exists' }
+        ]);
+        await shoot(page, `category-name-refused-again-${surface.name}-${theme}`);
+      });
+
+      test(`a blank name, in the editor's new Category row (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme, 'go through');
+        const sheet = await openEditor(page);
+        await sheet.getByRole('button', { name: 'New category', exact: true }).press('Enter');
+        const name = sheet.getByLabel('New category name', { exact: true });
+        await expect(name).toBeFocused();
+
+        await expectEachRefusalReadOutOnce(page, sheet, sheet.getByRole('button', { name: 'Add', exact: true }), [
+          { field: name, reason: 'Category name is required' }
+        ]);
+        await shoot(page, `new-category-row-refused-again-${surface.name}-${theme}`);
+      });
+
+      test(`the Title and the Content, cleared in an edit (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme } });
+        await open(page, extensionId, surface, theme, 'go through');
+        const sheet = await openEditor(page);
+        const title = sheet.getByLabel('Title', { exact: true });
+        const content = sheet.getByLabel('Content', { exact: true });
+        await title.fill('');
+        await content.fill('');
+
+        await expectEachRefusalReadOutOnce(page, sheet, sheet.getByRole('button', { name: 'Save', exact: true }), [
+          { field: title, reason: 'Title is required' },
+          { field: content, reason: 'Content is required' }
+        ]);
+        await shoot(page, `title-and-content-refused-again-${surface.name}-${theme}`);
+      });
+    }
+  }
+});
+
+test.describe('A key held on a refused field is one refusal (My-Prompt-Manager-tsvu)', () => {
+  const popup: Surface = { name: 'popup-400', file: 'popup', width: 400, height: 500 };
+  const REPEATS = 30;
+
+  /** A key held about a second: its press, then its repeats at about the default rate of Windows, one every 33 ms */
+  const hold = async (page: Page, key: string, repeats = REPEATS): Promise<void> => {
+    for (let down = 0; down <= repeats; down += 1) {
+      await page.keyboard.down(key);
+      await page.waitForTimeout(33);
+    }
+    await page.keyboard.up(key);
+  };
+
+  /**
+   * Holds Enter, or Cmd/Ctrl+S, on `control`: the reasons are read out once. Pressed again, once more: the
+   * second reading is awaited, so one more that a repeat had left on its way would be counted
+   */
+  const expectOneRefusalWhileHeld = async (page: Page, control: Locator, reasons: string[], keys: 'Enter' | 'ControlOrMeta+s' = 'Enter'): Promise<void> => {
+    await control.focus();
+    if (keys === 'Enter') {
+      await hold(page, 'Enter');
+    } else {
+      await page.keyboard.down('ControlOrMeta');
+      await hold(page, 's');
+      await page.keyboard.up('ControlOrMeta');
+    }
+    for (const reason of reasons) {
+      expect(await announced(page, reason), `${reason}, read out while the key is held`).toHaveLength(1);
+    }
+
+    await page.keyboard.press(keys);
+    for (const reason of reasons) {
+      await expect.poll(async () => (await announced(page, reason))?.length, `${reason}, read out at the next press`).toBe(2);
+    }
+    await expect(control).toBeFocused();
+  };
+
+  test.beforeEach(async ({ page, storage, extensionId }) => {
+    await seedLibrary(storage, { prompts: PROMPTS, categories: CATEGORIES, settings: { theme: 'light' } });
+    await open(page, extensionId, popup, 'light', 'go through');
+  });
+
+  for (const from of ['the button', 'the field'] as const) {
+    test(`a name already taken, in the Category sheet: Enter held on ${from}`, async ({ page }) => {
+      await page.getByTestId('tab-categories').press('Enter');
+      await page.getByRole('button', { name: 'Add category', exact: true }).press('Enter');
+      const sheet = page.getByRole('dialog', { name: 'New category', exact: true });
+      const name = sheet.getByRole('textbox', { name: 'Category name', exact: true });
+      await animationsDone(page);
+      await name.fill('Work');
+
+      await expectOneRefusalWhileHeld(page, from === 'the field' ? name : sheet.getByRole('button', { name: 'Create', exact: true }), ['Category with name "Work" already exists']);
+    });
+
+    test(`a blank name, in the editor's new Category row: Enter held on ${from}`, async ({ page }) => {
+      const sheet = await openEditor(page);
+      await sheet.getByRole('button', { name: 'New category', exact: true }).press('Enter');
+      const name = sheet.getByLabel('New category name', { exact: true });
+
+      await expectOneRefusalWhileHeld(page, from === 'the field' ? name : sheet.getByRole('button', { name: 'Add', exact: true }), ['Category name is required']);
+    });
+
+    test(`the Title and the Content, cleared in an edit: Enter held on ${from}`, async ({ page }) => {
+      const sheet = await openEditor(page);
+      const title = sheet.getByLabel('Title', { exact: true });
+      await title.fill('');
+      await sheet.getByLabel('Content', { exact: true }).fill('');
+
+      await expectOneRefusalWhileHeld(page, from === 'the field' ? title : sheet.getByRole('button', { name: 'Save', exact: true }), ['Title is required', 'Content is required']);
+    });
+
+    test(`"No changes to save": Enter held on ${from}`, async ({ page }) => {
+      const sheet = await openEditor(page);
+
+      await expectOneRefusalWhileHeld(page, from === 'the field' ? sheet.getByLabel('Title', { exact: true }) : sheet.getByRole('button', { name: 'Save', exact: true }), ['No changes to save']);
+    });
+  }
+
+  test('the Content cleared: Cmd/Ctrl+S held in it is one refusal; an Enter held in it then adds a line break at each repeat', async ({ page }) => {
+    const sheet = await openEditor(page);
+    const content = sheet.getByLabel('Content', { exact: true });
+    await content.fill('');
+    await expectOneRefusalWhileHeld(page, content, ['Content is required'], 'ControlOrMeta+s');
+
+    await hold(page, 'Enter', 4);
+    await expect(content).toHaveValue('\n'.repeat(5));
+  });
 });
