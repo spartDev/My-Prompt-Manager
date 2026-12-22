@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { useBusyButton } from '../../../hooks/useBusyButton';
+import { runPermissionRequest } from '../../../hooks/usePermissionRequest';
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
@@ -1766,6 +1767,127 @@ describe('AddCustomSiteForm', () => {
 
       expect(url).toHaveValue('');
       expect(screen.getByLabelText('Display Name')).toHaveValue('Example');
+    });
+  });
+
+  // My-Prompt-Manager-uhbg: the side panel follows its window's active tab (usePickerWindow). The form is
+  // filled in once, then no tab changes it
+  describe('The active tab changes while the form is open', () => {
+    const WIKI = { currentTabUrl: 'https://wiki.example.com/start', currentTabTitle: 'Wiki', isCurrentSiteIntegrated: false };
+    const NOTES = { currentTabUrl: 'https://notes.example.com/', currentTabTitle: 'Notes', isCurrentSiteIntegrated: false };
+    const CLAUDE = { currentTabUrl: 'https://claude.ai/new', currentTabTitle: 'Claude', isCurrentSiteIntegrated: true };
+    const NO_ADDRESS = { currentTabUrl: null, currentTabTitle: null, isCurrentSiteIntegrated: false };
+
+    const renderOn = (currentTabState: FormProps['currentTabState'], overrides: Partial<FormProps> = {}) => {
+      const { rerender, props } = renderForm({ currentTabState, ...overrides });
+      return {
+        props,
+        /** The form's props change: another tab activated, a pick started */
+        change: (changed: Partial<FormProps>) => { rerender(<FormWithItsBusyState {...props} {...overrides} {...changed} />); }
+      };
+    };
+    const expectForm = (address: string, name: string) => {
+      expect(screen.getByLabelText('Website URL *')).toHaveValue(address);
+      expect(screen.getByLabelText('Display Name')).toHaveValue(name);
+    };
+
+    it('filled from the tab it opened on, it stays that site\'s, untouched or not: neither its fields nor a note change', () => {
+      const { change } = renderOn(WIKI);
+
+      change({ currentTabState: NOTES });
+      expectForm('https://wiki.example.com/start', 'Wiki');
+      change({ currentTabState: CLAUDE });
+      expectForm('https://wiki.example.com/start', 'Wiki');
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      change({ currentTabState: { ...WIKI, currentTabTitle: '(1) Wiki' } });
+      expectForm('https://wiki.example.com/start', 'Wiki');
+    });
+
+    it('opened with nothing to offer, it is filled once, from the first tab at a site it can add', () => {
+      const { change } = renderOn(NO_ADDRESS);
+      expectForm('', '');
+      change({ currentTabState: CLAUDE });
+      expectForm('', '');
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (claude.ai) is already integrated');
+
+      change({ currentTabState: NOTES });
+      expectForm('https://notes.example.com/', 'Notes');
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+
+      change({ currentTabState: WIKI });
+      expectForm('https://notes.example.com/', 'Notes');
+    });
+
+    it.each([
+      ['the address', 'Website URL *'],
+      ['the name', 'Display Name']
+    ])('once the user has typed in %s, emptied again or not, a tab changes nothing', (_field, label) => {
+      const { change } = renderOn(CLAUDE);
+      fireEvent.change(screen.getByLabelText(label), { target: { value: 'Mine' } });
+      const [address, name] = label === 'Display Name' ? ['', 'Mine'] : ['Mine', ''];
+
+      change({ currentTabState: NOTES });
+      expectForm(address, name);
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('claude.ai');
+
+      fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
+      change({ currentTabState: WIKI });
+      expectForm('', '');
+    });
+
+    it('while another control asks Chrome for a site, a tab changes nothing', async () => {
+      const { change } = renderOn(NO_ADDRESS);
+      let answer: () => void = () => undefined;
+      let request: Promise<void> = Promise.resolve();
+      act(() => { request = runPermissionRequest(() => new Promise<void>((resolve) => { answer = resolve; })); });
+
+      change({ currentTabState: CLAUDE });
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      change({ currentTabState: NOTES });
+      expectForm('', '');
+
+      // Ended, the form, still untouched, is filled from the tab the user is on
+      await act(async () => {
+        answer();
+        await request;
+      });
+      expectForm('https://notes.example.com/', 'Notes');
+    });
+
+    it.each([
+      ['while a pick starts', { startingPicker: true, pickingElement: true }],
+      ['while a pick runs on the page', { startingPicker: false, pickingElement: true }]
+    ])('%s, and once it has ended, a tab changes nothing', (_when, picking) => {
+      const { change } = renderOn(CLAUDE);
+      fireEvent.click(screen.getByRole('button', { name: 'Pick Element' }));
+      const pickerState = { ...defaultPickerState, ...picking };
+
+      change({ currentTabState: CLAUDE, pickerState });
+      change({ currentTabState: NOTES, pickerState });
+      expectForm('', '');
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('claude.ai');
+
+      // The element picked on claude.ai: the address of another site is not put beside it
+      change({ currentTabState: NOTES, pickerState: { ...defaultPickerState, customSelector: '.chat', pickedHostname: 'claude.ai' } });
+      expectForm('', '');
+    });
+
+    it('once Add Site is pressed, and while it runs, a tab changes nothing', () => {
+      const { change } = renderOn(NO_ADDRESS);
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      expect(screen.getByRole('alert')).toHaveTextContent('Please enter a URL');
+      change({ currentTabState: NOTES });
+      expectForm('', '');
+      expect(screen.getByRole('alert')).toHaveTextContent('Please enter a URL');
+    });
+
+    it('its own site added from another surface: the note says so, as before', () => {
+      const { change } = renderOn(WIKI);
+
+      change({ currentTabState: { ...WIKI, isCurrentSiteIntegrated: true } });
+
+      expectForm('https://wiki.example.com/start', 'Wiki');
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
     });
   });
 

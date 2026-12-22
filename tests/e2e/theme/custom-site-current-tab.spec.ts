@@ -7,23 +7,35 @@
  * is filled in as before. The Chrome Web Store is one of those pages, but Chrome lets no debugger on it:
  * Playwright loses its browser there, so the unit tests of usePickerWindow alone cover it.
  *
+ * The side panel stays open as the user goes from tab to tab. Settings read the current tab once per visit;
+ * it follows the active tab now: "Add a custom site" turns on or off, with the reason of the tab the user
+ * is on, without leaving Settings, and the form is filled from that tab as it opens. Filled, or used, it is
+ * for that site: no tab changes it. Turned off with the keyboard on it, the row hands it to the switch
+ * above, never to the document (My-Prompt-Manager-uhbg).
+ *
  * The label of Pick Element sits on one line, in a row no wider than its card: at 320 px it was cut in two
  * (My-Prompt-Manager-5w61).
  *
  * In the popup (popup.html, 400 x 500) and a side panel 320 x 700, light and dark. Screenshots in
  * CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS (test-results/custom-site-current-tab when unset):
- * nothing-to-offer-<surface>-<theme>.png, filled-<surface>-<theme>.png and pick-element-<surface>-<theme>.png.
+ * nothing-to-offer-<surface>-<theme>.png, filled-<surface>-<theme>.png, pick-element-<surface>-<theme>.png,
+ * integrated-sidepanel-<theme>.png, tab-switched-sidepanel-<theme>.png and turned-off-sidepanel-<theme>.png.
  */
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import { type CustomSite, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = process.env.CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS ?? 'test-results/custom-site-current-tab';
 
-/** A Custom site already added */
+/** A Custom site already added, open in a tab */
 const WIKI: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+const WIKI_URL = `https://${WIKI.hostname}/start`;
 /** Two sites not added */
 const CHAT = { url: 'https://chat.example.com/', title: 'Chat Example' };
 const NOTES = { url: 'https://notes.example.com/', title: 'Notes Example' };
@@ -159,4 +171,119 @@ test.describe('The form on a page Chrome keeps extensions out of', () => {
       });
     }
   }
+});
+
+test.describe('The side panel as the user goes from tab to tab', () => {
+  const REASON = `Current site (${WIKI.hostname}) is already integrated`;
+
+  for (const theme of THEMES) {
+    test(`"Add a custom site" turns on and off with the tab, and the form is for the tab it opened on (${theme})`, async ({ context, page, storage, extensionId }) => {
+      await serveTheSites(context);
+      const wiki = await openTab(context, WIKI_URL);
+      const section = await openSettings(page, storage, extensionId, 'sidepanel', theme);
+      await expect(addRow(section)).toBeDisabled();
+      await expect(addRow(section)).toContainText(REASON);
+      await addRow(section).scrollIntoViewIfNeeded();
+      await screenshot(page, `integrated-sidepanel-${theme}`);
+
+      // Another tab
+      const chat = await openTab(context, CHAT.url);
+      await expect(addRow(section)).toBeEnabled();
+      await expect(addRow(section)).not.toContainText('already integrated');
+      await screenshot(page, `tab-switched-sidepanel-${theme}`);
+
+      // That tab closed: Chrome activates the one beside it
+      await chat.close();
+      await expect(addRow(section)).toBeDisabled();
+      await expect(addRow(section)).toContainText(REASON);
+
+      // The same tab at another address, then back
+      await wiki.goto(CHAT.url);
+      await expect(addRow(section)).toBeEnabled();
+      await wiki.goto(WIKI_URL);
+      await expect(addRow(section)).toBeDisabled();
+
+      // The form, filled from the tab it opens on, stays that site's
+      const notes = await openTab(context, NOTES.url);
+      await expect(addRow(section)).toBeEnabled();
+      await openTheForm(section);
+      await expectTheForm(section, NOTES);
+      await openTab(context, CHAT.url);
+      await wiki.bringToFront();
+      await expect(addRow(section)).toBeDisabled();
+      await expectTheForm(section, NOTES);
+      await expect(section.getByText(/The current website/)).toHaveCount(0);
+      await notes.bringToFront();
+      await expect(addRow(section)).toBeEnabled();
+      await expectTheForm(section, NOTES);
+    });
+
+    test(`turned off with the keyboard on it, "Add a custom site" hands it to the switch above (${theme})`, async ({ context, page, storage, extensionId }) => {
+      await serveTheSites(context);
+      const wiki = await openTab(context, WIKI_URL);
+      await openTab(context, CHAT.url);
+      const section = await openSettings(page, storage, extensionId, 'sidepanel', theme);
+      await expect(addRow(section)).toBeEnabled();
+      await addRow(section).focus();
+      await watchTheKeyboard(page);
+
+      await wiki.bringToFront();
+
+      await expect(addRow(section)).toBeDisabled();
+      await expect(section.getByRole('switch', { name: 'Wiki' })).toBeFocused();
+      await expectNeverOnTheDocument(page, 'the switch of the row above');
+      await screenshot(page, `turned-off-sidepanel-${theme}`);
+    });
+  }
+
+  test('a fast series of switches: the last tab wins', async ({ context, page, storage, extensionId }) => {
+    await serveTheSites(context);
+    await openTab(context, WIKI_URL);
+    await openTab(context, CHAT.url);
+    await openTab(context, NOTES.url);
+    const section = await openSettings(page, storage, extensionId, 'sidepanel', 'light');
+    const switchThrough = (urls: string[]) => page.evaluate(async (addresses) => {
+      const tabs = await chrome.tabs.query({ currentWindow: true });
+      await Promise.all(addresses.map((url) => chrome.tabs.update(tabs.find((tab) => tab.url === url)?.id ?? -1, { active: true })));
+    }, urls);
+
+    await switchThrough([CHAT.url, WIKI_URL, NOTES.url, CHAT.url, WIKI_URL]);
+    await expect(addRow(section)).toBeDisabled();
+    await expect(addRow(section)).toContainText(REASON);
+
+    await switchThrough([NOTES.url, WIKI_URL, NOTES.url, WIKI_URL, CHAT.url]);
+    await openTheForm(section);
+    await expectTheForm(section, CHAT);
+  });
+
+  test('a tab whose page is still loading, with no address yet, offers nothing; the form open on it is filled once the page has come', async ({ context, page, storage, extensionId }) => {
+    await serveTheSites(context);
+    // A server of the test's own, not a route: Playwright routes nothing of a tab the extension opens until it has attached to it
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => { answer = resolve; });
+    const server = createServer((_request, response) => {
+      void answered.then(() => { response.end('<!DOCTYPE html><title>Slow Example</title><p>Here</p>'); });
+    });
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+    try {
+      const slowUrl = `http://localhost:${String((server.address() as AddressInfo).port)}/`;
+      await openTab(context, WIKI_URL);
+      const section = await openSettings(page, storage, extensionId, 'sidepanel', 'light');
+      await expect(addRow(section)).toBeDisabled();
+
+      await page.evaluate((url) => chrome.tabs.create({ url, active: true }), slowUrl);
+
+      await expect(addRow(section)).toBeEnabled();
+      await openTheForm(section);
+      expect(await activeTabUrl(page), 'the address of a tab whose page has not come').toBe('');
+      await expectTheForm(section, { url: '', title: '' });
+
+      answer();
+      await expect(section.getByLabel('Website URL *')).toHaveValue(slowUrl);
+    } finally {
+      answer();
+      server.closeAllConnections();
+      server.close();
+    }
+  });
 });

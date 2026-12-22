@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
+import { followedTabs } from '../../test/helpers/followed-tabs';
 import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
 import type { CustomSite } from '../../types';
 import { permissionRequestUnderWay } from '../usePermissionRequest';
@@ -142,6 +143,126 @@ describe('usePickerWindow: the current tab on a page Chrome keeps extensions out
     await waitFor(() => {
       expect(result.current.currentTabState).toMatchObject({ currentTabUrl: url, currentTabTitle: 'Copilot' });
     });
+  });
+});
+
+// My-Prompt-Manager-uhbg: Settings read the current tab once per visit
+describe('usePickerWindow: the side panel follows the active tab of its window', () => {
+  const WIKI = { id: 1, url: 'https://wiki.example.com/start', title: 'Wiki' };
+  const NOTES = { id: 2, url: 'https://notes.example.com/', title: 'Notes' };
+  const CLAUDE = { id: 3, url: 'https://claude.ai/new', title: 'Claude' };
+  const customSites: CustomSite[] = [{ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 }];
+
+  let tabs: ReturnType<typeof followedTabs>;
+  beforeEach(() => { tabs = followedTabs(WIKI); });
+  afterEach(() => {
+    tabs.restore();
+    window.history.replaceState(null, '', '/');
+  });
+
+  const renderInThe = async (context: 'popup' | 'sidepanel') => {
+    const hook = renderHook(() => usePickerWindow({ context, interfaceMode: 'sidepanel', siteConfigs: {}, customSites }));
+    await act(async () => { await Promise.resolve(); });
+    return hook;
+  };
+
+  it('another tab activated: its address, its title and whether its site is integrated take the place of the last one\'s', async () => {
+    const { result } = await renderInThe('sidepanel');
+    expect(result.current.currentTabState).toMatchObject({ currentTabUrl: WIKI.url, isCurrentSiteIntegrated: true });
+
+    await tabs.switchTo(NOTES);
+    expect(result.current.currentTabState).toEqual({
+      currentTabUrl: NOTES.url, currentTabTitle: 'Notes', isCurrentSiteIntegrated: false, currentSiteHostname: 'notes.example.com'
+    });
+
+    // The tab closed, Chrome activates another
+    await tabs.switchTo(CLAUDE);
+    expect(result.current.currentTabState).toMatchObject({ currentTabUrl: CLAUDE.url, currentTabTitle: 'Claude', isCurrentSiteIntegrated: true });
+  });
+
+  it('the active tab goes to another address, then its page gives its title: both followed', async () => {
+    const { result } = await renderInThe('sidepanel');
+
+    await tabs.updateActive({ url: 'https://other.example.com/', title: 'other.example.com', status: 'loading' });
+    expect(result.current.currentTabState).toMatchObject({ currentTabUrl: 'https://other.example.com/', isCurrentSiteIntegrated: false });
+
+    await tabs.updateActive({ title: 'Other' });
+    expect(result.current.currentTabState.currentTabTitle).toBe('Other');
+  });
+
+  it.each([
+    ['a tab whose page has no address yet', { id: 4, url: '', pendingUrl: 'https://notes.example.com/' }],
+    ['a tab whose address Chrome does not give', { id: 4 }],
+    ['the New Tab page', { id: 4, url: 'chrome://newtab/', title: 'New Tab' }]
+  ])('%s activated: nothing is offered, the last tab\'s site no longer described; then its address, once it has one', async (_tab, tab) => {
+    const { result } = await renderInThe('sidepanel');
+
+    await tabs.switchTo(tab);
+    expect(result.current.currentTabState).toEqual({
+      currentTabUrl: null, currentTabTitle: null, isCurrentSiteIntegrated: false, currentSiteHostname: 'this website'
+    });
+
+    await tabs.updateActive({ url: NOTES.url, title: 'Notes', status: 'loading' });
+    expect(result.current.currentTabState).toMatchObject({ currentTabUrl: NOTES.url, currentTabTitle: 'Notes' });
+  });
+
+  it('a fast series of switches: the last one wins, whatever the order Chrome answers in', async () => {
+    const { result } = await renderInThe('sidepanel');
+    const answers: ((tab: { id: number }) => void)[] = [];
+    vi.mocked(chrome.tabs.query).mockImplementation((() => new Promise((resolve) => { answers.push((tab) => { resolve([tab]); }); })) as never);
+
+    await tabs.switchTo(NOTES);
+    await tabs.switchTo(CLAUDE);
+    await act(async () => { answers[1](CLAUDE); await Promise.resolve(); });
+    await act(async () => { answers[0](NOTES); await Promise.resolve(); });
+
+    expect(answers).toHaveLength(2);
+    expect(result.current.currentTabState.currentTabUrl).toBe(CLAUDE.url);
+  });
+
+  it('a read Chrome refuses after a switch: nothing is offered, rather than the last tab', async () => {
+    const { result } = await renderInThe('sidepanel');
+    vi.mocked(chrome.tabs.query).mockRejectedValue(new Error('Tabs cannot be queried right now') as never);
+
+    await tabs.switchTo(NOTES);
+
+    expect(result.current.currentTabState).toMatchObject({ currentTabUrl: null, currentTabTitle: null, isCurrentSiteIntegrated: false });
+  });
+
+  it('reads its own window alone, and nothing for a tab in the background or a change of neither address nor title', async () => {
+    await renderInThe('sidepanel');
+    vi.mocked(chrome.tabs.query).mockClear();
+
+    await tabs.sendOnly('onUpdated', NOTES.id, { url: NOTES.url }, { ...NOTES, active: false });
+    await tabs.sendOnly('onUpdated', WIKI.id, { status: 'complete' }, { ...WIKI, active: true });
+    expect(chrome.tabs.query).not.toHaveBeenCalled();
+
+    // A tab activated in another window: its own is read again, never that one
+    await tabs.sendOnly('onActivated', { tabId: 9, windowId: 2 });
+    expect(vi.mocked(chrome.tabs.query).mock.calls).toEqual([[{ active: true, currentWindow: true }]]);
+  });
+
+  it('Settings left: no listener stays, and a read still under way changes nothing', async () => {
+    const { result, unmount } = await renderInThe('sidepanel');
+    expect(tabs.listening()).toEqual({ onActivated: 1, onUpdated: 1 });
+    let answer: (tabs: unknown[]) => void = () => undefined;
+    vi.mocked(chrome.tabs.query).mockImplementation((() => new Promise((resolve) => { answer = resolve; })) as never);
+    await tabs.switchTo(NOTES);
+
+    unmount();
+    await act(async () => { answer([NOTES]); await Promise.resolve(); });
+
+    expect(tabs.listening()).toEqual({ onActivated: 0, onUpdated: 0 });
+    expect(result.current.currentTabState.currentTabUrl).toBe(WIKI.url);
+  });
+
+  it('the popup and the picker window follow no tab', async () => {
+    await renderInThe('popup');
+    expect(tabs.listening()).toEqual({ onActivated: 0, onUpdated: 0 });
+
+    window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=7');
+    await renderInThe('sidepanel');
+    expect(tabs.listening()).toEqual({ onActivated: 0, onUpdated: 0 });
   });
 });
 

@@ -6,7 +6,7 @@ The Custom Websites section lets you bring My Prompt Manager to any AI site that
 
 ## Before You Start
 - Open the extension settings and scroll to **AI sites**. Custom sites are listed after the AI platforms.
-- Go to the site you want to add first. The form fills in its address and name for you from the tab you are on: the one the popup opens over, or, in the side panel, the one in front when Settings opens. It never fills them from another tab, nor from a page that is not a website, such as a new tab or the Chrome Web Store.
+- Go to the site you want to add first. The form fills in its address and name for you from the tab you are on: the one the popup opens over, or, in the side panel, the one in front when you open the form. It never fills them from another tab, nor from a page that is not a website, such as a new tab or the Chrome Web Store: with the side panel, go to the site from there and an untouched form fills in.
 - Decide whether you want to configure the site yourself or import settings that someone else shared.
 
 ## Option 1: Add Manually

@@ -147,7 +147,6 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   const { requestPermissionForOrigin } = useSitePermissions();
 
   const { isPickerWindow, originalUrl, originalHostname } = pickerWindowState;
-  const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = currentTabState;
   const { startingPicker, pickingElement, pickerError, customSelector, elementFingerprint, pickedHostname } = pickerState;
 
   // One request for a site's permission at a time in this page (usePermissionRequest): while another
@@ -159,15 +158,29 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   const pickWaits = adding || pickingElement || requestUnderWay;
 
   // The address and the name are filled in once, from the page the form is for, as soon as it is known:
-  // the picker window's original page, or the current tab. Not once the user has typed in the address:
-  // an address emptied to type another stayed empty only for a moment, the fill putting the current
-  // tab's back, and the name with it (My-Prompt-Manager-nzbl)
-  const [addressTyped, setAddressTyped] = useState(false);
+  // the picker window's original page, or the current tab. Not once the user has used the form (typed in
+  // the address or the name, pressed Pick Element or Add Site): an address emptied to type another stayed
+  // empty only for a moment, the fill putting the current tab's back, and the name with it
+  // (My-Prompt-Manager-nzbl)
+  const [used, setUsed] = useState(false);
   const filled = useRef(false);
+
+  // The current tab as the form knows it. In the side panel the user goes from tab to tab with the form
+  // open (usePickerWindow): opened on a page with no site to add, the form follows the tab until one fills
+  // it in; filled or used, it is for that site, and a tab activated since, or another address of the tab,
+  // changes nothing in it, its note included. Nor while a pick, Add Site or another control's request to
+  // Chrome runs. What its own tab says goes on being read: its site added meanwhile from another surface
+  // shows the note (My-Prompt-Manager-uhbg)
+  const [formTab, setFormTab] = useState(currentTabState);
+  const keepsItsTab = used || newSiteUrl !== '' || pickWaits;
+  if (formTab !== currentTabState && (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl)) {
+    setFormTab(currentTabState);
+  }
+  const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = formTab;
 
   // Auto-populate URL field in picker window mode
   useEffect(() => {
-    if (filled.current || addressTyped) {
+    if (filled.current || used) {
       return;
     }
     if (isPickerWindow && originalUrl) {
@@ -186,11 +199,11 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         }
       }
     }
-  }, [isPickerWindow, originalUrl, originalHostname, addressTyped]);
+  }, [isPickerWindow, originalUrl, originalHostname, used]);
 
   // Auto-populate URL and title fields with current tab when available
   useEffect(() => {
-    if (filled.current || addressTyped) {
+    if (filled.current || used) {
       return;
     }
     if (currentTabUrl && !isCurrentSiteIntegrated) {
@@ -213,7 +226,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         }
       }
     }
-  }, [currentTabUrl, currentTabTitle, isCurrentSiteIntegrated, addressTyped]);
+  }, [currentTabUrl, currentTabTitle, isCurrentSiteIntegrated, used]);
 
   /**
    * Validates input, requests site permission, and adds a new custom site.
@@ -382,7 +395,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 value={newSiteUrl}
                 onChange={(e) => {
                   setNewSiteUrl(e.target.value);
-                  setAddressTyped(true);
+                  setUsed(true);
                   setRefusal(null);
                 }}
                 // The press holds the address while Chrome asks: an edit now would show, then be lost
@@ -395,8 +408,8 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 }`}
               />
 
-              {/* Auto-fill indicator: never once the user has typed an address, which no fill replaces */}
-              {!isPickerWindow && currentTabUrl && !isCurrentSiteIntegrated && !newSiteUrl && !addressTyped && (
+              {/* Auto-fill indicator: never once the user has used the form, which no fill then replaces */}
+              {!isPickerWindow && currentTabUrl && !isCurrentSiteIntegrated && !newSiteUrl && !used && (
                 <div className="mt-2 p-2 bg-accent-subtle border border-accent rounded-lg">
                   <div className="flex items-center gap-2">
                     <svg
@@ -463,6 +476,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 value={newSiteName}
                 onChange={(e) => {
                   setNewSiteName(e.target.value);
+                  setUsed(true);
                 }}
                 readOnly={adding}
                 placeholder="My Website (optional)"
@@ -493,6 +507,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 // Picking again is a way past an element picked on another site's page: its reason goes,
                 // as it goes when the address is edited
                 setRefusal((current) => (current?.kind === 'pickedElsewhere' ? null : current));
+                setUsed(true);
                 void onStartElementPicker();
               }}
               aria-disabled={pickWaits ? true : undefined}
@@ -689,6 +704,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
               if (addSiteWaits || permissionRequestUnderWay()) {
                 return;
               }
+              setUsed(true);
               void handleAddSite();
             }}
             aria-disabled={addSiteWaits ? true : undefined}
