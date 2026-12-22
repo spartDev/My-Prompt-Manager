@@ -290,18 +290,21 @@ test.describe('A Custom site selector, read by Chromium', () => {
 
     // Each known pseudo-class, then what a declaration holds and no selector does, as Internet Explorer would
     // read the value of behavior:: a url (quoted, escaped or broken too, or split by a comment, a space, a form
-    // feed, an escaped space, an escaped "(" or a tab an escape writes; url( after a colon too), a "(" that
-    // opens no function, a function after no colon, a brace, a ";" or a "!"; or a url as the argument of a
-    // functional one. And then what a selector holds, a url in a quoted value or a comment, or a name or an
-    // id holding "url", too
+    // feed, an escaped space, an escaped "(" or a tab an escape writes; url( after a colon, or after a comment
+    // that ends a name, whole or split by another, too), a "(" that opens no function, a function after no colon, a brace, a ";" or a
+    // "!"; or a url as the argument of a functional one. And then what a selector holds, a url in a quoted
+    // value or a comment, or a name, an id, a class or a value holding "url" or ending with "url(", too
     const DECLARATION_TAILS = [
       ' url(a.htc)', 'url(a.htc)', ',url(a.htc)', ' url("a.htc")', ' u\\72l(a.htc)', ' url(a"b)', ' url(#default#VML)',
       ' url/**/(a.htc)', ' u/**/rl(a.htc)', ' ur/**/l(a.htc)', ' u/**/r/**/l/**/(a.htc)', ' url/**/(#default#VML)', ' url (a.htc)',
       ' url\f(a.htc)', ' url\\ (a.htc)', ' url\\9(a.htc)', ' u\\72l/**/(a.htc)', ' \\75rl/**/(a.htc)', ' url\\28 a.htc)',
-      ' ur/**/l\\28 a.htc)', ':URL("a.htc")', ':url\\20(a.htc)', ':ur\\9 l(a.htc)', ' (a.htc)', ' x(a.htc)',
-      ';behavior:url(a.htc)', ' ;x:url(a.htc)', ';x:y', '}', '{x}', ' !important'
+      ' ur/**/l\\28 a.htc)', ':URL("a.htc")', ':url\\20(a.htc)', ':ur\\9 l(a.htc)', ' a/**/url(a.htc)', ' a/**/u/**/rl\\28 a.htc)',
+      ' (a.htc)', ' x(a.htc)', ';behavior:url(a.htc)', ' ;x:url(a.htc)', ';x:y', '}', '{x}', ' !important'
     ];
-    const SELECTOR_TAILS = [' > textarea', '.x', ', p', '[data-x="url(a.htc)"]', ' /* url(a.htc) */', ' > url-box', '#curl\\(1\\)'];
+    const SELECTOR_TAILS = [
+      ' > textarea', '.x', ', p', '[data-x="url(a.htc)"]', ' /* url(a.htc) */', ' > url-box', '#curl\\(1\\)', ' .curl\\(1\\)',
+      ' [data-x=curl\\(1\\)]'
+    ];
     const withTails = (prefixes: readonly string[], tails: readonly string[]): string[] =>
       prefixes.flatMap((prefix) =>
         NAMES.flatMap((name) => known.flatMap((pseudoClass) => tails.map((tail) => `${prefix}${name}:${pseudoClass}${tail}`)))
@@ -344,9 +347,9 @@ test.describe('A Custom site selector, read by Chromium', () => {
     expect(withSelectorTails.filter((selector, index) => !isSelectorSafe(selector) || !selectorTailParses[index])).toEqual([]);
 
     // 2,656 selectors, 2,176 taken, and 128 refused that Chromium parses: `before`, `:before` (pseudo-elements),
-    // `/**/hover` (a comment after the colon) and `-webkit-any(p)` (a vendor prefix), 32 each; 88,832
-    // declarations, all refused, none parsed, and 128 inside :is() or :where(), refused; 15,232 selectors with
-    // a tail, all taken and parsed (Chromium 158, 2026-12-17)
+    // `/**/hover` (a comment after the colon) and `-webkit-any(p)` (a vendor prefix), 32 each; 95,360
+    // declarations, all refused, none parsed, and 128 inside :is() or :where(), refused; 19,584 selectors with
+    // a tail, all taken and parsed (Chromium 158, 2026-12-22)
     test.info().annotations.push({
       type: 'behavior: before a colon',
       description: JSON.stringify({

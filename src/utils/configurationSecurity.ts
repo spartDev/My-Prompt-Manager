@@ -190,8 +190,26 @@ const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
 const sanitizeText = (value: unknown, maxLength = Number.POSITIVE_INFINITY): string =>
   typeof value === 'string' ? value.trim().slice(0, maxLength).trimEnd() : '';
 
-/** CSS whitespace at either end of the text: a space, a tab, a line feed, a carriage return or a form feed */
-const CSS_WHITESPACE_AT_ENDS = /^[ \t\n\r\f]+|[ \t\n\r\f]+$/g;
+/** The whitespace of CSS: a space, a tab, a line feed, a carriage return or a form feed */
+const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
+
+/**
+ * The text without the CSS whitespace at either end, found by one scan from each end, so the time grows
+ * with the text's length. A regular expression for the end (`[ \t\n\r\f]+$`) retries from each space of a
+ * run that something follows: its time grew with the square of the length, 10.7 s for "a", 80,000 spaces
+ * and "b", which an imported configuration code reaches before the selector's length is checked
+ */
+const trimCssWhitespace = (text: string): string => {
+  let start = 0;
+  let end = text.length;
+  while (start < end && CSS_WHITESPACE.has(text.charAt(start))) {
+    start += 1;
+  }
+  while (end > start && CSS_WHITESPACE.has(text.charAt(end - 1))) {
+    end -= 1;
+  }
+  return text.slice(start, end);
+};
 
 /**
  * The selector as typed, trimmed of CSS whitespace only (My-Prompt-Manager-t917): the browser reads U+00A0,
@@ -201,7 +219,7 @@ const CSS_WHITESPACE_AT_ENDS = /^[ \t\n\r\f]+|[ \t\n\r\f]+$/g;
  * find it.
  */
 const sanitizeSelector = (value: unknown): string =>
-  typeof value === 'string' && value.trim() !== '' ? value.replace(CSS_WHITESPACE_AT_ENDS, '') : '';
+  typeof value === 'string' && value.trim() !== '' ? trimCssWhitespace(value) : '';
 
 const sanitizeTextValue = (value: unknown, maxLength = 200): string | undefined => {
   const sanitized = sanitizeText(value, maxLength);
@@ -451,12 +469,18 @@ const isDeclarationToken = (token: CssToken, previous: CssToken | undefined): bo
 };
 
 /**
- * A url's opening, "url" then "(", spaces between them too, in any case, in the reading with a comment as
- * nothing (`readingOf`): a url token reads so (`url(a.htc)`, broken too), and so do `url(` before a quoted
- * value, escapes read (`u\72l(`, `\75rl(`), and a url split by a comment, a space, an escaped space or "(",
- * or a tab an escape writes (`u/**\/rl(`, `url (`, `url\ (`, `url\28 `, `ur\9 l(`)
+ * A url's opening: "url" where a name starts, then "(", spaces between them too, in any case. It is looked for
+ * in the reading (`readingOf`) with a comment as a line break and the tabs and line breaks an escape writes
+ * kept: each is nothing inside "url" and ends the name before it, so one test finds a url after a comment and
+ * split by another (`a/**\/u/**\/rl\28 `), which neither a comment as nothing nor one as a space shows. A url
+ * token reads so (`url(a.htc)`, broken too), and so do `url(` before a quoted value, escapes read (`u\72l(`,
+ * `\75rl(`), and a url split by a comment, a space, an escaped space or "(", or a tab an escape writes
+ * (`u/**\/rl(`, `url (`, `url\ (`, `url\28 `, `ur\9 l(`). Not "url" right after a code point of a name: the end
+ * of a longer name, a class's or a value's (`.curl\(1\)`, `[data-x=curl\(1\)]`), which the browser reads as no
+ * url. Internet Explorer read names as CSS 2.1 does, where U+0080 to U+009F are part of none, so "url" after
+ * one of those is a url
  */
-const URL_OPENING = /url\s*\(/i;
+const URL_OPENING = /(?<![-\w\u00A0-\u{10FFFF}])u[\t\n\r]*r[\t\n\r]*l\s*\(/iu;
 
 /**
  * The selector's text for the behavior: check, each token from `read`, but a quoted value as nothing but its
@@ -483,10 +507,10 @@ const behaviorText = (tokens: readonly CssToken[], read: (token: CssToken) => st
  * way stays refused (`div behavio\9 r:url(a.htc)`). A pseudo-class makes a selector only of a selector's
  * text: in one that holds a declaration's, behavior: is refused before any name (`behavior:hover url(a.htc)`,
  * `div{behavior:active}`), in each text read. A declaration's text is a token of one (`isDeclarationToken`),
- * or a url's opening (`URL_OPENING`) in the reading with a comment as nothing, outside a quoted value, which
- * shows a url split by a comment, a space or an escape (`behavior:hover u/**\/rl(a.htc)`,
- * `behavior:hover url\28 a.htc)`): the reading with a comment as a space shows none that this one does not,
- * and a comment's own text, which no browser reads, is none (`behavior:hover /* url(a.htc) *\/`)
+ * or a url's opening (`URL_OPENING`) outside a quoted value, split by a comment, a space or an escape, or after
+ * a comment that ends a name, too (`behavior:hover u/**\/rl(a.htc)`, `behavior:hover url\28 a.htc)`,
+ * `behavior:hover a/**\/url(a.htc)`). A comment's own text, which no browser reads, is none
+ * (`behavior:hover /* url(a.htc) *\/`)
  */
 const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
   const readingWithComment = (comment: string) => (token: CssToken): string => (token.type === 'comment' ? comment : readingOf(token));
@@ -496,7 +520,8 @@ const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
     behaviorText(tokens, readingWithComment(' '), pseudoClasses).replace(URL_DROPPED_CHARACTERS, '')
   ];
   const holdsDeclaration =
-    tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) || URL_OPENING.test(texts(false)[1]);
+    tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) ||
+    URL_OPENING.test(behaviorText(tokens, readingWithComment('\n'), false));
   return texts(!holdsDeclaration).some((text) => IE_BEHAVIOR.test(text));
 };
 

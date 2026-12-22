@@ -278,6 +278,10 @@ describe('isSelectorSafe: script patterns', () => {
     ['behavior: before a pseudo-class, then a url whose "u" is escaped, split by a comment', 'behavior:hover \\75rl/**/(a.htc)'],
     ['behavior: before a pseudo-class, then a url whose "(" is escaped', 'behavior:hover url\\28 a.htc)'],
     ['behavior: before a pseudo-class, then a url split by a comment, its "(" escaped', 'behavior:hover ur/**/l\\28 a.htc)'],
+    ['behavior: before a pseudo-class, then a url after a comment that ends a name', 'behavior:hover a/**/url(a.htc)'],
+    ['behavior: before a pseudo-class, then a url after a comment that ends a name, split by another', 'behavior:hover a/**/u/**/rl\\28 a.htc)'],
+    ['behavior: before a pseudo-class, then a url after a tab an escape writes', 'behavior:hover:a\\9 url(a.htc)'],
+    ['behavior: before a pseudo-class, then a url after U+0085, part of no name in CSS 2.1', 'behavior:hover:\u0085url(a.htc)'],
     ['behavior: before a pseudo-class, then url( in capitals after a colon', 'behavior:hover:URL("a.htc")'],
     ['behavior: before a pseudo-class, then url( after a colon, an escaped space before its "("', 'behavior:hover:url\\20(a.htc)'],
     ['behavior: before a pseudo-class, then url( after a colon, split by a tab an escape writes', 'behavior:hover:ur\\9 l(a.htc)'],
@@ -315,6 +319,12 @@ describe('isSelectorSafe: script patterns', () => {
     ['behavior: before a pseudo-class, a url in a comment', 'behavior:hover /* url(a.htc) */'],
     ['behavior: before a pseudo-class, after an id holding "url(" escaped, as the Element picker writes it', '#curl\\(1\\) behavior:hover'],
     ['behavior: before a functional pseudo-class inside another', 'behavior:not(:is(p)) > textarea'],
+    // and "url(" at the end of a longer name, a class's or a value's, which the browser reads as no url
+    ['behavior: before a pseudo-class, then a class whose name ends with "url(", escaped', '.behavior:hover .curl\\(1\\)'],
+    ['behavior: before a pseudo-class, then a value not quoted that ends with "url(", escaped', '.behavior:hover [data-x=curl\\(1\\)]'],
+    ['behavior: before a pseudo-class, then a class with "url(" after a "-"', '.behavior:hover .my-url\\(1\\)'],
+    ['behavior: before a pseudo-class, then a class with "url(" after a digit', '.behavior:hover .v2url\\(1\\)'],
+    ['behavior: before a pseudo-class, then a class with "url(" after a code point from U+00A0 on', '.behavior:hover .\u00A0url\\(1\\)'],
     // and behavior: at the end of a longer name is no property: a class holding a colon, escaped
     ['behavior: after "-"', '.chat-behavior\\:open'],
     ['behavior: after a letter', '.chatbehavior\\:open'],

@@ -1,6 +1,7 @@
 import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { expectCostRatioUnder } from '../../test/utils/costRatio';
 import type {
   CustomSite,
   CustomSiteConfiguration,
@@ -487,6 +488,24 @@ describe('ConfigurationEncoder', () => {
       });
 
       expect(sanitizedConfig.positioning?.selector).toBe('');
+    });
+
+    // My-Prompt-Manager-t917: the regular expression that trimmed the selector's end retried from each space
+    // of a run that something follows, so its time grew with the square of the length (10.7 s for "a",
+    // 80,000 spaces and "b"), and an imported code reaches the trim before the selector's length is checked
+    it('a selector of 10,000 spaces between two letters costs no more to clean than one of 10,000 letters', async () => {
+      const clean = (selector: string): string | undefined =>
+        ConfigurationEncoder.validate({
+          hostname: 'example.com',
+          displayName: 'Example Site',
+          positioning: { mode: 'custom', selector: ` \t${selector}\f\n`, placement: 'after', fingerprint: sampleFingerprint }
+        }).sanitizedConfig.positioning?.selector;
+      const spaces = `a${' '.repeat(10_000)}b`;
+      const letters = 'a'.repeat(spaces.length);
+
+      expect(clean(spaces)).toBe(spaces);
+      // 0.97 to 1.01 at loads of 24 to 38 on 10 cores; 7,900 to 8,200 with that regular expression
+      await expectCostRatioUnder(20, () => clean(spaces), () => clean(letters));
     });
   });
 
