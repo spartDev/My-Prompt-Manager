@@ -17,6 +17,7 @@ import { readInputText, textAround, textBeforeCaret } from '../../selector/input
 import type { PlatformStrategy } from '../base-strategy';
 import { ChatGPTStrategy } from '../chatgpt-strategy';
 import { ClaudeStrategy } from '../claude-strategy';
+import { CopilotStrategy } from '../copilot-strategy';
 import { DefaultStrategy } from '../default-strategy';
 import { GeminiStrategy } from '../gemini-strategy';
 import { MistralStrategy } from '../mistral-strategy';
@@ -116,6 +117,9 @@ const FIELDS: { name: string; strategy: () => PlatformStrategy; make: () => HTML
   { name: 'ClaudeStrategy, its editor', strategy: () => new ClaudeStrategy('claude.ai'), make: editorOf('ProseMirror') },
   { name: 'GeminiStrategy, its editor', strategy: () => new GeminiStrategy('gemini.google.com'), make: editorOf('ql-editor') },
   { name: 'GeminiStrategy, its Quill instance', strategy: () => new GeminiStrategy('gemini.google.com'), make: quillEditor },
+  { name: 'ChatGPTStrategy, its <textarea>', strategy: () => new ChatGPTStrategy('chatgpt.com'), make: control('textarea') },
+  { name: 'CopilotStrategy, its <textarea>', strategy: () => new CopilotStrategy('copilot.microsoft.com'), make: control('textarea') },
+  { name: 'MistralStrategy, its <textarea>', strategy: () => new MistralStrategy('chat.mistral.ai'), make: control('textarea') },
   { name: 'ChatGPTStrategy, its editor', strategy: () => new ChatGPTStrategy('chatgpt.com'), make: editable(editorCommand) },
   { name: 'MistralStrategy, its editor', strategy: () => new MistralStrategy('chat.mistral.ai'), make: editable(editorCommand) }
 ];
