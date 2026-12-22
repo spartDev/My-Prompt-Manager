@@ -183,6 +183,9 @@ export class ClaudeStrategy extends PlatformStrategy {
 
       // Wait a tiny bit for focus
       await new Promise(resolve => setTimeout(resolve, 50));
+      if (this.writingStopped) {
+        return { success: false, error: 'The site was turned off' };
+      }
 
       const result = this.insertEditableText(targetEl, content, 'claude');
       if (!result.success) {

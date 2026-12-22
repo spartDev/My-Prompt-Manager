@@ -286,6 +286,9 @@ export class GeminiStrategy extends PlatformStrategy {
 
         // Wait for focus to settle
         await new Promise(resolve => setTimeout(resolve, GEMINI_FOCUS_DELAY_MS));
+        if (this.writingStopped) {
+          return { success: false, error: 'The site was turned off' };
+        }
 
         const result = this.insertEditableText(element, content, 'gemini');
         if (result.success) {

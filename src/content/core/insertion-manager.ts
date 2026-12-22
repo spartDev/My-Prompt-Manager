@@ -146,10 +146,11 @@ export class PlatformInsertionManager {
 
   /**
    * Cleans up resources and platform manager
+   * @param siteOff - The site was turned off: an Insertion still waiting writes nothing
    */
-  cleanup(): void {
+  cleanup({ siteOff = false }: { siteOff?: boolean } = {}): void {
     try {
-      this.platformManager.cleanup();
+      this.platformManager.cleanup({ siteOff });
     } catch (error) {
       warn('Error during platform manager cleanup', { error });
     }

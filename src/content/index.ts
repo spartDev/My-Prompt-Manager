@@ -29,6 +29,7 @@ window.__promptLibraryInjected = true;
  * Initialize the extension with proper error handling
  */
 async function initializeExtension(): Promise<void> {
+  let instance: PromptLibraryInjector | null = null;
   try {
     // Prevent multiple initializations
     if (isInitialized) {
@@ -55,11 +56,19 @@ async function initializeExtension(): Promise<void> {
     }
 
     // Create new injector instance
-    promptLibraryInstance = new PromptLibraryInjector();
+    instance = new PromptLibraryInjector();
+    promptLibraryInstance = instance;
     
     // Initialize with async site enablement checking
     // CSS injection now happens ONLY for enabled sites inside the injector
-    await promptLibraryInstance.initialize();
+    await instance.initialize();
+
+    // Cleaned up while it started (the page was left): nothing runs, and the page starts again when
+    // it is shown again from the back/forward cache
+    if (promptLibraryInstance !== instance) {
+      debug('Cleaned up during the initialization');
+      return;
+    }
     
     // Mark as initialized
     isInitialized = true;
@@ -71,6 +80,11 @@ async function initializeExtension(): Promise<void> {
       url: window.location.href,
       hostname: window.location.hostname
     });
+
+    // The start of an instance already cleaned up: the one that replaced it, if any, goes on
+    if (instance !== null && promptLibraryInstance !== instance) {
+      return;
+    }
 
     // Reset initialization flag on error
     isInitialized = false;

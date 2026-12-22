@@ -1,0 +1,611 @@
+/**
+ * What a cleanup of the injector stops (My-Prompt-Manager-1cwo, bwcs, 3zqx and ggif). A cleanup is the
+ * page being left (`cleanup()`), an in-page navigation, which cleans up then starts again, or the site
+ * turned off in Settings (a partial cleanup, which keeps following the Site settings). Whatever was
+ * waiting then, a read of storage, a timer, a `//` or an Insertion, ends there: it sets nothing up on
+ * the page, opens nothing and writes nothing. What a start sets up after it runs once.
+ *
+ * The real injector, Prompt selector controller and strategies, on the storage fake of
+ * src/test/setup.ts. The timers are fake: a queued one runs only when a test says so.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { DefaultStrategy } from '../../platforms/default-strategy';
+import { PlatformManager } from '../../platforms/platform-manager';
+import { ThemeManager } from '../../utils/theme-manager';
+import { PromptLibraryInjector } from '../injector';
+
+vi.mock('../../utils/logger', () => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+  isDebugMode: vi.fn().mockReturnValue(false),
+  refreshDebugMode: vi.fn(),
+  showDebugNotification: vi.fn()
+}));
+
+vi.mock('../../selector/font', () => ({
+  SELECTOR_FONT_FAMILY: 'MPM Schibsted Grotesk',
+  loadSelectorFont: vi.fn().mockResolvedValue(true)
+}));
+
+const setURL = (url: string): void => {
+  (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+};
+
+/** Turns Claude on or off as its switch in Settings does: in the Site settings in storage, which the content script follows */
+const switchClaude = (on: boolean): Promise<void> =>
+  chrome.storage.local.set({ promptLibrarySettings: { platformChoices: { 'claude.ai': on }, customSites: [], debugMode: false } });
+
+const prompt = { id: 'p1', title: 'Summarize', content: 'Summarize this thread.', category: 'Uncategorized', createdAt: 1, updatedAt: 1 };
+
+/** The listeners on the page's document and window, and of the extension's events, added and not removed since */
+let listening: { on: string; type: string; listener: unknown; capture: boolean }[];
+/** The mutation observers that watch the page */
+let watching: Set<MutationObserver>;
+let injector: PromptLibraryInjector;
+/** Gives the events of the extension and the reads of storage, which outlive a test, what they did before it */
+let putBack: (() => void)[];
+
+const captureOf = (options: unknown): boolean =>
+  typeof options === 'boolean' ? options : Boolean((options as AddEventListenerOptions | undefined)?.capture);
+
+const noteListeners = (on: string, target: EventTarget): void => {
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  vi.spyOn(target, 'addEventListener').mockImplementation((type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | AddEventListenerOptions) => {
+    listening.push({ on, type, listener, capture: captureOf(options) });
+    add(type, listener, options);
+  });
+  vi.spyOn(target, 'removeEventListener').mockImplementation((type: string, listener: EventListenerOrEventListenerObject | null, options?: boolean | EventListenerOptions) => {
+    const at = listening.findIndex((entry) => entry.on === on && entry.type === type && entry.listener === listener && entry.capture === captureOf(options));
+    if (at >= 0) {
+      listening.splice(at, 1);
+    }
+    remove(type, listener, options);
+  });
+};
+
+const noteExtensionEvent = (on: string, event: { addListener: unknown; removeListener: unknown }): void => {
+  const add = vi.mocked(event.addListener as (listener: unknown) => void);
+  const remove = vi.mocked(event.removeListener as (listener: unknown) => void);
+  const adding = add.getMockImplementation() ?? (() => undefined);
+  const removing = remove.getMockImplementation() ?? (() => undefined);
+  putBack.push(() => {
+    add.mockImplementation(adding);
+    remove.mockImplementation(removing);
+  });
+  add.mockImplementation((listener) => {
+    listening.push({ on, type: 'event', listener, capture: false });
+    adding(listener);
+  });
+  remove.mockImplementation((listener) => {
+    listening = listening.filter((entry) => entry.on !== on || entry.listener !== listener);
+    removing(listener);
+  });
+};
+
+/** The page's listeners of these types, each as `target type` */
+const listenersOf = (...types: string[]): string[] =>
+  listening.filter(({ type }) => types.includes(type)).map(({ on, type }) => `${on} ${type}`).sort();
+
+/** All that runs in the page for the content script, and its Prompts buttons */
+const running = () => ({
+  listeners: listening.map(({ on, type, capture }) => `${on} ${type}${capture ? ' (capture)' : ''}`).sort(),
+  observers: watching.size,
+  timers: vi.getTimerCount(),
+  themeObservers: (ThemeManager.getInstance() as unknown as { observers: Set<unknown> }).observers.size,
+  buttons: buttons().length
+});
+const buttons = (): HTMLElement[] => [...document.querySelectorAll<HTMLElement>('[data-prompt-library-icon]')];
+
+/** Lets what waits for a promise go on, with no timer run */
+const settle = async (): Promise<void> => {
+  for (let turn = 0; turn < 100; turn++) {
+    await Promise.resolve();
+  }
+};
+
+/** Holds the `nth` read of storage from now on, once it has read, until `resume` */
+const holdRead = (nth: number): { held: () => boolean; resume: () => void } => {
+  const fake = vi.mocked(chrome.storage.local.get).getMockImplementation();
+  const read = fake as unknown as (keys: unknown) => Promise<Record<string, unknown>>;
+  putBack.push(() => { vi.mocked(chrome.storage.local.get).mockImplementation(fake as NonNullable<typeof fake>); });
+  let resume: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  let reads = 0;
+  let held = false;
+  vi.mocked(chrome.storage.local.get).mockImplementation(async (keys: unknown) => {
+    reads += 1;
+    const mine = reads === nth;
+    const result = await read(keys);
+    if (mine) {
+      held = true;
+      await gate;
+    }
+    return result;
+  });
+  return { held: () => held, resume };
+};
+
+const FIELD_BOX = { x: 0, y: 0, top: 100, left: 100, right: 500, bottom: 150, width: 400, height: 50, toJSON: () => ({}) };
+/** Claude's composer. `shown` false: in the page, but not laid out yet */
+const composer = ({ shown = true } = {}): HTMLElement => {
+  const field = document.createElement('div');
+  field.className = 'ProseMirror';
+  field.setAttribute('contenteditable', 'true');
+  field.setAttribute('role', 'textbox');
+  let laidOut = shown;
+  field.getBoundingClientRect = () => (laidOut ? FIELD_BOX : { ...FIELD_BOX, width: 0, height: 0 });
+  return Object.assign(field, { show: () => { laidOut = true; } });
+};
+
+/** Types the second slash of a `//` at the end of the field: the character is written, then heard */
+const typeSlashes = (field: HTMLElement, draft = 'Draft //'): void => {
+  field.textContent = draft;
+  document.getSelection()?.collapse(field.firstChild, draft.length);
+  field.dispatchEvent(new InputEvent('input', { data: '/', inputType: 'insertText', bubbles: true, composed: true }));
+};
+
+const start = async (): Promise<void> => {
+  await injector.initialize();
+  await settle();
+};
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  setURL('https://claude.ai/new');
+  document.body.innerHTML = '';
+  listening = [];
+  watching = new Set();
+  putBack = [];
+  noteListeners('document', document);
+  noteListeners('window', window);
+  noteExtensionEvent('runtime.onMessage', chrome.runtime.onMessage);
+  noteExtensionEvent('storage.onChanged', chrome.storage.onChanged);
+  const Observer = globalThis.MutationObserver;
+  vi.stubGlobal('MutationObserver', class extends Observer {
+    observe(target: Node, options?: MutationObserverInit): void {
+      watching.add(this);
+      super.observe(target, options);
+    }
+    disconnect(): void {
+      watching.delete(this);
+      super.disconnect();
+    }
+  });
+  await chrome.storage.local.set({ prompts: [prompt] });
+  ThemeManager.getInstance();
+  await settle();
+  injector = new PromptLibraryInjector();
+});
+
+afterEach(() => {
+  injector.cleanup();
+  ThemeManager.getInstance().cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  for (const restore of putBack.reverse()) {
+    restore();
+  }
+  document.body.innerHTML = '';
+});
+
+describe('A cleanup while the injector starts', () => {
+  // The Site settings, whether the site is on, the Custom site of this host, the element picked for the button
+  it.each([1, 2, 3, 4])('during its read %i of storage, it leaves nothing on the page once the read is done', async (nth) => {
+    document.body.append(composer());
+    const idle = running();
+    const read = holdRead(nth);
+
+    const starting = injector.initialize();
+    await settle();
+    expect(read.held()).toBe(true);
+    injector.cleanup();
+    read.resume();
+    await starting;
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(running()).toEqual(idle);
+    expect((injector as unknown as { state: { isInitialized: boolean } }).state.isInitialized).toBe(false);
+  });
+
+  it.each([1, 2, 3, 4])('during its read %i of storage, then a start again, as an in-page navigation does: the site is set up once', async (nth) => {
+    document.body.append(composer());
+    // What one start leaves running, on the same page
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const once = running();
+    expect(once.buttons).toBe(1);
+    injector.cleanup();
+
+    const read = holdRead(nth);
+    const first = injector.initialize();
+    await settle();
+    expect(read.held()).toBe(true);
+    injector.cleanup();
+    const second = injector.initialize();
+    await settle();
+    read.resume();
+    await Promise.all([first, second]);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(running()).toEqual(once);
+  });
+
+  it('a start that resumes after a newer one read the site turned off sets nothing up, and leaves it off', async () => {
+    document.body.append(composer());
+    await switchClaude(false);
+    await start();
+    const off = running();
+    // Turned on, the start waits for the Custom site's read, the first the change makes
+    const read = holdRead(1);
+    await switchClaude(true);
+    await settle();
+    expect(read.held()).toBe(true);
+
+    injector.cleanup();
+    await switchClaude(false);
+    await start();
+    read.resume();
+    await settle();
+    // Before any timer runs: the detections of a site just turned on are not set either
+    expect(running()).toEqual(off);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(listenersOf('focusin', 'keydown', 'beforeinput', 'input', 'popstate')).toEqual([]);
+    expect(running()).toEqual(off);
+    // It still follows the Site settings: turned on, the button comes
+    await switchClaude(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(buttons()).toHaveLength(1);
+  });
+
+  it('a change of the Site settings queued before the cleanup is not handled over the start that follows, which reads them itself', async () => {
+    document.body.append(composer());
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const once = running();
+    await switchClaude(false);
+    await settle();
+
+    // The start on the site turned on again waits, and two changes with it: off, then on
+    const read = holdRead(1);
+    await switchClaude(true);
+    await settle();
+    expect(read.held()).toBe(true);
+    await switchClaude(false);
+    await switchClaude(true);
+    injector.cleanup();
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const [button] = buttons();
+    expect(button).toBeDefined();
+    read.resume();
+    await settle();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(running()).toEqual(once);
+    // Neither taken away by the first change nor placed again by the second
+    expect(buttons()[0]).toBe(button);
+  });
+});
+
+describe('The timers a cleanup stops', () => {
+  /** How often the page is searched for Claude's field from now on */
+  const countSearches = (): (() => number) => {
+    const searches = vi.spyOn(document, 'querySelectorAll');
+    return () => searches.mock.calls.filter(([selector]) => selector.includes('.ProseMirror')).length;
+  };
+
+  it('a full cleanup leaves no timer, the detection\'s retries on a page with no field included', async () => {
+    const idle = running();
+    await start();
+    // The retry, and the watch of the page's address
+    expect(vi.getTimerCount()).toBe(idle.timers + 2);
+
+    injector.cleanup();
+
+    expect(vi.getTimerCount()).toBe(idle.timers);
+    const searches = countSearches();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(searches()).toBe(0);
+  });
+
+  it('a site turned on then off at once leaves no timer: neither the retries nor the detections of a site just turned on', async () => {
+    await switchClaude(false);
+    await start();
+    const off = running();
+
+    await switchClaude(true);
+    await settle();
+    document.body.append(document.createElement('p'));
+    await settle();
+    // The retry, the watch of the page's address, the two detections of a site just turned on, the one of the page's change
+    expect(vi.getTimerCount()).toBe(off.timers + 5);
+    await switchClaude(false);
+    await settle();
+
+    expect(vi.getTimerCount()).toBe(off.timers);
+    expect(running()).toEqual({ ...off, listeners: expect.arrayContaining(off.listeners) });
+  });
+
+  it('a start again after a cleanup searches the page once per retry, not once per start', async () => {
+    await start();
+    injector.cleanup();
+    await start();
+    const searches = countSearches();
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    // Each search looks for the field with a Platform's selector, then with the catch-all ones: one names .ProseMirror
+    expect(searches()).toBe(1);
+  });
+
+  it('the restart an in-page navigation set does not start the injector again once the page is left', async () => {
+    document.body.append(composer());
+    const idle = running();
+    await start();
+    setURL('https://claude.ai/chat/1');
+    // The address is read every second; the restart comes a second later
+    await vi.advanceTimersByTimeAsync(1000);
+    injector.cleanup();
+
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(running()).toEqual(idle);
+  });
+
+  it('two in-page navigations in a row start it over, and the site is set up once', async () => {
+    document.body.append(composer());
+    await start();
+    await vi.advanceTimersByTimeAsync(5000);
+    const once = running();
+    const cleanup = vi.spyOn(injector, 'cleanup');
+
+    setURL('https://claude.ai/chat/1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.advanceTimersByTimeAsync(500);
+    setURL('https://claude.ai/chat/2');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(cleanup).toHaveBeenCalled();
+    expect(running()).toEqual(once);
+    // And the next navigation still starts it over
+    cleanup.mockClear();
+    setURL('https://claude.ai/chat/3');
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(running()).toEqual(once);
+  });
+});
+
+describe('The Prompts button is placed as soon as before, though the detections are grouped', () => {
+  /** Runs the clock by steps of 10 ms until the button shows, `limit` ms at most: how long it took */
+  const buttonAfter = async (limit = 3000): Promise<number> => {
+    for (let elapsed = 0; elapsed <= limit; elapsed += 10) {
+      if (buttons().length > 0) {
+        return elapsed;
+      }
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    return Number.POSITIVE_INFINITY;
+  };
+
+  beforeEach(async () => {
+    await start();
+    // Between two retries of the detection: only the page's changes can place the button within 300 ms
+    await vi.advanceTimersByTimeAsync(600);
+    expect(buttons()).toHaveLength(0);
+  });
+
+  it('100 ms after the field comes in a page at rest', async () => {
+    document.body.append(composer());
+
+    expect(await buttonAfter()).toBe(100);
+  });
+
+  it('100 ms at most after the field comes in a page that keeps changing', async () => {
+    document.body.append(document.createElement('p'));
+    await vi.advanceTimersByTimeAsync(50);
+    document.body.append(composer());
+
+    expect(await buttonAfter()).toBeLessThanOrEqual(100);
+  });
+
+  it('a field laid out only after the detection that waited when it came is seen by the next one', async () => {
+    document.body.append(document.createElement('p'));
+    await vi.advanceTimersByTimeAsync(50);
+    const field = composer({ shown: false });
+    document.body.append(field);
+    // The detection of the first change runs at 100 ms, the field laid out at 120 ms
+    await vi.advanceTimersByTimeAsync(70);
+    expect(buttons()).toHaveLength(0);
+    (field as unknown as { show(): void }).show();
+
+    expect(await buttonAfter()).toBeLessThanOrEqual(80);
+  });
+
+  it('a page that never rests is still searched every 100 ms: the field is not waited for until it does', async () => {
+    let changes = 0;
+    const streaming = setInterval(() => {
+      changes += 1;
+      if (changes === 10) {
+        document.body.append(composer());
+      } else {
+        document.body.append(document.createElement('p'));
+      }
+    }, 20);
+    try {
+      expect(await buttonAfter()).toBeLessThanOrEqual(300);
+    } finally {
+      clearInterval(streaming);
+    }
+  });
+});
+
+describe('A // typed as the site is turned off', () => {
+  const selectorHost = (): HTMLElement | null => document.getElementById('mpm-prompt-selector');
+  let field: HTMLElement;
+
+  beforeEach(async () => {
+    field = composer();
+    document.body.append(field);
+    await start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(buttons()).toHaveLength(1);
+  });
+
+  it('opens the Prompt selector on a site that stays on', async () => {
+    typeSlashes(field);
+    // The clock moves on at each look
+    await vi.waitFor(() => { expect(selectorHost()).not.toBeNull(); });
+    expect(field.textContent).toBe('Draft ');
+  });
+
+  it('opens nothing and stays in the field, when it was heard but not read yet', async () => {
+    typeSlashes(field);
+    await switchClaude(false);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(field.textContent).toBe('Draft //');
+    expect(selectorHost()).toBeNull();
+    expect(listenersOf('keydown', 'paste', 'drop', 'compositionstart', 'pointerdown')).toEqual([]);
+  });
+
+  it('whose selector still opens: its listeners go with the site, not with the opening', async () => {
+    const read = holdRead(1);
+    typeSlashes(field);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    expect(read.held()).toBe(true);
+    expect(listenersOf('paste', 'drop', 'compositionstart', 'pointerdown')).toEqual([
+      'document compositionstart', 'document drop', 'document paste', 'document pointerdown'
+    ]);
+
+    await switchClaude(false);
+    await settle();
+
+    expect(listenersOf('keydown', 'paste', 'drop', 'compositionstart', 'pointerdown')).toEqual([]);
+    read.resume();
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(selectorHost()).toBeNull();
+  });
+
+  it('that the editor was asked to remove and left is not removed another way', async () => {
+    // A Lexical editor that cancels the Backspaces it is sent, and draws nothing
+    field.setAttribute('data-lexical-editor', 'true');
+    const sent = vi.fn((event: Event) => { event.preventDefault(); });
+    field.addEventListener('beforeinput', sent);
+    typeSlashes(field);
+    await vi.advanceTimersByTimeAsync(0);
+    await settle();
+    // Asked, the editor has until the next frame
+    expect(sent).toHaveBeenCalledTimes(2);
+
+    await switchClaude(false);
+    await settle();
+    vi.useRealTimers();
+    await new Promise((resolve) => { setTimeout(resolve, 250); });
+
+    expect(field.textContent).toBe('Draft //');
+    expect(selectorHost()).toBeNull();
+  });
+});
+
+describe('An Insertion as the site is turned off', () => {
+  let field: HTMLElement;
+
+  /** The user has chosen the Prompt, its selector has closed: Claude's strategy waits 50 ms before it writes */
+  const choosePrompt = (): Promise<void> => {
+    const controller = (injector as unknown as { selector: { insert(...args: unknown[]): Promise<void> } }).selector;
+    return controller.insert(prompt, { promptId: prompt.id, values: null }, field, null, false);
+  };
+  const usesReported = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .filter(([message]) => (message as unknown as { type?: string }).type === 'PROMPT_USAGE_INCREMENT');
+
+  beforeEach(async () => {
+    field = composer();
+    field.textContent = 'Draft ';
+    document.body.append(field);
+    await start();
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.mocked(chrome.runtime.sendMessage).mockClear();
+  });
+
+  it('writes the Prompt on a site that stays on', async () => {
+    const inserting = choosePrompt();
+    await vi.advanceTimersByTimeAsync(50);
+    await inserting;
+
+    expect(field.textContent).toBe('Draft Summarize this thread.');
+    expect(usesReported()).toHaveLength(1);
+  });
+
+  it('writes nothing once the site is off, counts no use, and its listeners go with the site', async () => {
+    const inserting = choosePrompt();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(listenersOf('paste', 'drop', 'compositionstart', 'pointerdown')).toHaveLength(4);
+
+    await switchClaude(false);
+    await settle();
+
+    // Each claim on its own: one that fails does not hide the others
+    expect.soft(listenersOf('keydown', 'paste', 'drop', 'compositionstart', 'pointerdown')).toEqual([]);
+    const focus = vi.spyOn(field, 'focus');
+    await vi.advanceTimersByTimeAsync(1000);
+    await inserting;
+    expect.soft(field.textContent).toBe('Draft ');
+    expect.soft(focus).not.toHaveBeenCalled();
+    expect.soft(usesReported()).toHaveLength(0);
+  });
+
+  it('still writes the Prompt when an in-page navigation starts the injector over meanwhile: the user asked for it', async () => {
+    const inserting = choosePrompt();
+    await vi.advanceTimersByTimeAsync(20);
+
+    injector.cleanup();
+    await start();
+    await vi.advanceTimersByTimeAsync(1000);
+    await inserting;
+
+    expect(field.textContent).toBe('Draft Summarize this thread.');
+    expect(usesReported()).toHaveLength(1);
+  });
+});
+
+describe('A Custom site whose settings change while it is on', () => {
+  const HOST = 'notes.example.org';
+  const store = (site: Record<string, unknown>): Promise<void> => chrome.storage.local.set({
+    promptLibrarySettings: {
+      platformChoices: {},
+      customSites: [{ hostname: HOST, displayName: 'Notes', enabled: true, dateAdded: 1, ...site }],
+      debugMode: false
+    }
+  });
+
+  it('stops the strategies from writing when it is turned off, not when it is edited, which starts it over', async () => {
+    const stopWriting = vi.spyOn(DefaultStrategy.prototype, 'stopWriting');
+    const cleanedUp = vi.spyOn(PlatformManager.prototype, 'cleanup');
+    setURL(`https://${HOST}/`);
+    await store({});
+    injector = new PromptLibraryInjector();
+    await start();
+
+    await store({ positioning: { mode: 'custom', selector: '#toolbar', placement: 'after' } });
+    await settle();
+    expect(cleanedUp).toHaveBeenCalledTimes(1);
+    expect(stopWriting).not.toHaveBeenCalled();
+
+    await store({ enabled: false });
+    await settle();
+    expect(cleanedUp).toHaveBeenCalledTimes(2);
+    expect(stopWriting).toHaveBeenCalledTimes(1);
+  });
+});

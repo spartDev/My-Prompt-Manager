@@ -6,6 +6,7 @@ import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getPlatformByHostname, type PlatformDefinition } from '../../../config/platforms';
+import type { SiteSettings } from '../../../services/siteSettings';
 import type { InsertionResult } from '../../types/index';
 import type { UIElementFactory } from '../../ui/element-factory';
 import { PlatformStrategy } from '../base-strategy';
@@ -551,6 +552,52 @@ describe('PlatformManager', () => {
       expect(cleanupSpy).toHaveBeenCalled();
       expect(manager.getStrategies()).toHaveLength(0);
       expect(manager.getActiveStrategy()).toBeNull();
+    });
+
+    it('drops an initialization that still reads storage, and the next one reads the Custom site again (My-Prompt-Manager-1cwo)', async () => {
+      const { getSettings } = await import('../../utils/storage');
+      const settings = (selector: string): SiteSettings => ({
+        platformChoices: {},
+        customSites: [{ hostname: 'example.com', displayName: 'Site', enabled: true, dateAdded: 1, positioning: { mode: 'custom', selector, placement: 'after' } }],
+        debugMode: false
+      });
+      const freshManager = new PlatformManager();
+      vi.mocked(getSettings).mockResolvedValueOnce(settings('#before'));
+      const reading = freshManager.initializeStrategies();
+
+      freshManager.cleanup();
+      let answer: () => void = () => undefined;
+      vi.mocked(getSettings).mockImplementationOnce(() => new Promise((resolve) => { answer = () => { resolve(settings('#after')); }; }));
+      const readingAgain = freshManager.initializeStrategies();
+      await reading;
+      // The dropped one ended: a third shares the read of the second, still going on
+      const reads = vi.mocked(getSettings).mock.calls.length;
+      const sharing = freshManager.initializeStrategies();
+      expect(getSettings).toHaveBeenCalledTimes(reads);
+      answer();
+      await Promise.all([readingAgain, sharing]);
+      expect(freshManager.getCustomSiteConfig()?.positioning?.selector).toBe('#after');
+      expect(freshManager.getStrategies().length).toBeGreaterThan(0);
+
+      freshManager.cleanup();
+      vi.mocked(getSettings).mockResolvedValueOnce(settings('#before'));
+      const dropped = freshManager.initializeStrategies();
+      freshManager.cleanup();
+      await dropped;
+      expect(freshManager.getStrategies()).toHaveLength(0);
+      expect(freshManager.getAllSelectors()).toEqual([]);
+      expect(freshManager.getCustomSiteConfig()).toBeNull();
+    });
+
+    it('tells the strategies to write nothing more when the site is turned off, and only then', () => {
+      const strategies = [new TestStrategy(), new TestStrategy()];
+      const stopped = strategies.map((strategy) => vi.spyOn(strategy, 'stopWriting'));
+      manager.registerStrategy(strategies[0]);
+      manager.cleanup();
+      manager.registerStrategy(strategies[1]);
+      manager.cleanup({ siteOff: true });
+
+      expect(stopped.map((spy) => spy.mock.calls.length)).toEqual([0, 1]);
     });
 
     it('should handle strategy cleanup errors gracefully', async () => {

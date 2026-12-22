@@ -55,6 +55,11 @@ messages (`src/content/index.ts`), and holds the addresses stored with the eleme
 each Custom site's, in the Site settings it follows, and, once its site was on, its Platform's
 placement repair, which a turn-off leaves loaded (only `cleanup` disposes of it).
 
+A clean-up can come while a start still reads storage: `src/content/index.ts` calls `cleanup()` on
+`pagehide` and `beforeunload`, whether or not the start has ended. The injector counts its clean-ups
+(`teardowns`): a start compares the count after each read and goes no further when it changed, and
+both clean-ups clear the timers set with `later()` (My-Prompt-Manager-1cwo).
+
 That needs a content script in the tab. A Platform's tabs get one from the manifest when they load,
 on or off. A tab left open across an extension update while its Platform was off keeps only the old
 script, which no longer receives storage changes. It gets a fresh one from a click on the extension
