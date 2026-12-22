@@ -34,8 +34,9 @@ export interface WelcomeHostProps {
    */
   onPacksChange?: (packs: readonly string[]) => void;
   /**
-   * While true, a Pack toggle does nothing: App sets it while the Packs selected are being added, so
-   * the selection on screen stays the one a refusal's Try again adds (My-Prompt-Manager-5lf)
+   * While true, nothing the user does changes the step or the Packs selected: App sets it while the
+   * Packs selected are being added, so a refusal's Notification shows on the last step, which it belongs
+   * to (My-Prompt-Manager-0sip), over the selection its Try again adds (My-Prompt-Manager-5lf)
    */
   packsLocked?: boolean;
   /** The Notification over the Welcome, which the frame shows under its header (WelcomeFrame's notification) */
@@ -56,9 +57,9 @@ export interface WelcomeHostProps {
  * step earlier than the step left on screen; after Back (or ArrowLeft), one step later; after Skip or
  * a dot, the step the user moved from. A Pack toggled records the step with the new selection, and
  * says it to onPacksChange; that write lost, the Welcome reopens on the same step with the selection
- * from before the toggle (the Packs last recorded, else those selected by default). While
- * packsLocked, a toggle does nothing. The primary button of the last step finishes, with the Packs
- * selected. The close button records nothing: the step shown is already recorded, or being recorded.
+ * from before the toggle (the Packs last recorded, else those selected by default). The primary button
+ * of the last step finishes, with the Packs selected. While packsLocked, none of these does anything.
+ * The close button records nothing: the step shown is already recorded, or being recorded.
  * (src/components/__tests__/App.launch.test.tsx, "a write of the Welcome lost to a popup closed early")
  */
 const WelcomeHost: FC<WelcomeHostProps> = ({ step, packs, saveStep, finishWelcome, onFinish = finishWelcome, onStepChange, onPacksChange, packsLocked = false, notification, context = 'popup' }) => {
@@ -68,6 +69,9 @@ const WelcomeHost: FC<WelcomeHostProps> = ({ step, packs, saveStep, finishWelcom
 
   const apply = useCallback(
     (action: WelcomeAction) => {
+      if (packsLocked) {
+        return;
+      }
       const before = current.current;
       const { state: after, finish } = transition(before, action);
       if (finish) {
@@ -88,16 +92,14 @@ const WelcomeHost: FC<WelcomeHostProps> = ({ step, packs, saveStep, finishWelcom
         onPacksChange?.(after.selectedPacks);
       }
     },
-    [onFinish, saveStep, onStepChange, onPacksChange]
+    [packsLocked, onFinish, saveStep, onStepChange, onPacksChange]
   );
 
   const togglePack = useCallback(
     (id: string) => {
-      if (!packsLocked) {
-        apply({ type: 'togglePack', id });
-      }
+      apply({ type: 'togglePack', id });
     },
-    [apply, packsLocked]
+    [apply]
   );
 
   const close = useCallback(() => {
@@ -111,6 +113,7 @@ const WelcomeHost: FC<WelcomeHostProps> = ({ step, packs, saveStep, finishWelcom
       primaryLabel={primaryLabelOf(state)}
       onAction={apply}
       onClose={close}
+      stepLocked={packsLocked}
       context={context}
       notification={notification}
     >

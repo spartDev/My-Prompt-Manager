@@ -29,7 +29,8 @@
  * the starter arriving before the Category that comes back.
  *
  * Escape in a dialog under the Notification (My-Prompt-Manager-lvsq): a Category sheet, busy or not, and
- * the editor's confirmations keep it, and the Notification keeps its Undo; the next Escape closes it.
+ * the editor's confirmations keep it, and the Notification keeps its Undo; the next Escape closes it. So do
+ * the empty search field and a custom site's ⋯ menu (My-Prompt-Manager-rwsc).
  * Held in the editor or in a filled search field, which keep it too, its repeats reach nothing until it is
  * let go, and the Notification keeps its Undo (My-Prompt-Manager-yvip).
  *
@@ -42,6 +43,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
+import { SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import type { StorageManager } from '../../services/storage';
 import { getMockPromptManager, getMockStorageManager } from '../../test/mocks';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
@@ -1638,5 +1640,77 @@ describe('App: an Escape held in the editor or the search field under the Notifi
     expect(search).toHaveValue('');
     expect(search).toHaveFocus();
     expect(within(screen.getByTestId('toast')).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  });
+});
+
+// My-Prompt-Manager-rwsc: outside every dialog, the empty search field and an open menu are layers too. Each used
+// its Escape and let it go on to the window, where the Notification closes on Escape: one press, two layers
+describe("App: Escape in the empty search field or in a custom site's ⋯ menu under the Notification of a deleted Category (My-Prompt-Manager-rwsc)", () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  const expectTheNotificationWithItsUndo = (): void => {
+    const notification = screen.getByTestId('toast');
+    expect(notification).toHaveTextContent('Category deleted');
+    expect(within(notification).getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  };
+
+  describe.each([
+    ['pressed', '{Escape}'],
+    ['held, two repeats then let go', '{Escape>3/}']
+  ])('Escape %s', (_how, keys) => {
+    it('in the empty search field: the field lets go of the keyboard, and the Notification keeps its Undo; the next Escape closes it', async () => {
+      await seed();
+      const user = userEvent.setup();
+      await renderApp(keyboardAtCommits());
+      await deleteWork(user);
+      await user.click(screen.getByRole('tab', { name: 'Library' }));
+      const search = await screen.findByRole('searchbox', { name: 'Search prompts' });
+      await user.click(search);
+      expect(search).toHaveValue('');
+      expect(search).toHaveFocus();
+      expectTheNotificationWithItsUndo();
+
+      await user.keyboard(keys);
+
+      expect(search).not.toHaveFocus();
+      expectTheNotificationWithItsUndo();
+
+      // The keyboard outside every layer that keeps it, the next Escape closes the Notification
+      await user.keyboard('{Escape}');
+      expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
+    });
+
+    it("in a custom site's ⋯ menu: the menu closes alone, its button has the keyboard, and the Notification keeps its Undo; the next Escape closes it", async () => {
+      await seed();
+      await chrome.storage.local.set({
+        [SITE_SETTINGS_KEY]: {
+          enabledSites: ['chatgpt.com', 'wiki.example.com'],
+          customSites: [{ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 }]
+        }
+      });
+      const user = userEvent.setup();
+      await renderApp(keyboardAtCommits());
+      await deleteWork(user);
+      await user.click(screen.getByRole('tab', { name: 'Settings' }));
+      const button = await screen.findByRole('button', { name: 'More actions for Wiki' });
+      act(() => { button.focus(); });
+      await user.keyboard('{Enter}');
+      const menu = screen.getByRole('menu', { name: 'Wiki actions' });
+      await waitFor(() => { expect(menu).toContainElement(document.activeElement as HTMLElement | null); });
+      expectTheNotificationWithItsUndo();
+
+      await user.keyboard(keys);
+
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(button).toHaveFocus();
+      expectTheNotificationWithItsUndo();
+
+      // The menu closed, the next Escape, from its button, closes the Notification
+      await user.keyboard('{Escape}');
+      expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
+      expect(button).toHaveFocus();
+    });
   });
 });
