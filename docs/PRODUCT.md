@@ -8,7 +8,7 @@ People who use AI chats for their work, often more than one, and keep retyping t
 
 ## The moment that counts
 
-**The right Prompt arrives in the chat.** A user is active once they have copied or inserted a Prompt into an AI chat (the owner's brief for the Welcome, ticket My-Prompt-Manager-ojz). Between two options, take the one that brings the user closer to that moment, even when the other is truer to a mockup.
+**The right Prompt arrives in the chat.** A user is active once they have copied or inserted a Prompt into an AI chat (the owner's brief for the Welcome, ticket My-Prompt-Manager-ojz). An Insertion is that moment; a copy is on the clipboard, one paste short of it. Between two options, take the one that brings the user closer to that moment, even when the other is truer to a mockup.
 
 A feature brings it closer in one of four ways. Say which one:
 
@@ -24,11 +24,13 @@ A feature brings it closer in one of four ways. Say which one:
 | Promise | Decided in |
 |---|---|
 | A saved Prompt is Verbatim: read, shown, copied and inserted as the user wrote it | `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md` |
-| The Library stays on the user's device: no account, no server, and the extension sends nothing to anyone | `privacy-policy.md` |
-| What leaves (a Share code, a configuration code, a Backup) leaves by the user's own action | `privacy-policy.md` |
+| The Library stays on the user's device: no account, no server, and no network request by the extension | `privacy-policy.md` |
+| What leaves (a Prompt inserted or copied, a Share code, a configuration code, a Backup) leaves by the user's own action | `privacy-policy.md` |
 | An update never disables the extension: a new host is one the user grants, not one the manifest requires | `src/test/guardrails/manifestHosts.test.ts`, ticket My-Prompt-Manager-totf |
 | An update keeps what the user stored and chose, and a new Platform is on for everyone | `CONTEXT.md`, Platform choices |
 | Everything works in light and dark, at 320 px, by keyboard and with a screen reader | `docs/DESIGN_GUIDELINES.md` |
+
+One limit to know before you shape anything shown inside a site's page: that site's scripts can read it, as they can the titles and Categories in the Prompt selector (`privacy-policy.md`, The chat sites).
 
 ## Refusals
 
