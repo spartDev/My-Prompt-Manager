@@ -48,7 +48,7 @@ Done when the owner has picked one, and you hold their words.
 bd create --type=epic --title="<the outcome, in the user's terms>" --description="<the frame>" --design-file=<file> --acceptance="<every scenario passes; every target has its measured value; the finished journey was walked>"
 ```
 
-The design file holds the chosen variant with the owner's words and the page's link, today's journey, the answer to each rabbit hole, the scenarios and the slices. The scenarios are a numbered table, "I do" and "I see", each one a Playwright test by name. Cover the plain path, the user who updates with an old Library, an empty Library, a refused or failed write, and the keyboard alone.
+The design file holds the chosen variant with the owner's words and the page's link, today's journey, the answer to each rabbit hole, the scenarios and the slices. The scenarios are a numbered table, "I do" and "I see", each one a Playwright test by name. Cover the plain path, the user who updates with an old Library, an empty Library, a refused or failed write, the keyboard alone, and what a screen reader hears (the axe audit and the announcement specs that `docs/testing/e2e.md` names show how).
 
 The slices are the child tickets to come, in order. Each is a vertical slice: at its end the user can do something they could not, through every layer, and it could ship alone. The first slice is the thinnest whole journey; the next ones widen it. A slice that crosses two domains stays one ticket with both `agent:` labels ("Shared tickets" in `.claude/agents/alan.md` says how it is built). The slice that introduces a term adds it to `CONTEXT.md`; the one that makes a choice hard to undo (a storage format, a permission, a host) writes its ADR in `docs/adr/`.
 
@@ -61,8 +61,8 @@ Done when the owner's yes is in the notes, every scenario belongs to a slice's t
 
 ## 5. Walk the finished journey
 
-An agent that built none of it runs every scenario by hand in the built extension, measures every target, and takes the screenshots in light and dark. It judges against the frame's outcome and misses, not against the tickets, and sets each number beside step 2's.
+An agent that built none of it runs every scenario by hand in the built extension, and measures every target. For what the user sees, it takes the screenshots in light and dark, at the popup's width and at 320 px, and reads in the accessibility tree the name and role of each new control and the text of each announcement. It judges against the frame's outcome and misses, not against the tickets, and sets each number beside step 2's.
 
 A target or an outcome that falls short goes to the owner with three choices: fix it within the appetite, cut it, or accept it. What the owner accepts is written in the epic.
 
-Done when the epic's notes hold the numbers before and after, the screenshots, and the Release notes line of the Feature as `CONTEXT.md` defines one. Then the epic closes on that proof.
+Done when the epic's notes hold the numbers before and after, the screenshots, what the accessibility tree says, and the Release notes line of the Feature as `CONTEXT.md` defines one. Then the epic closes on that proof.
