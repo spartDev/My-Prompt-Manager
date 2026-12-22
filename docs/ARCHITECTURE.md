@@ -116,11 +116,11 @@ export declare abstract class PlatformStrategy {
   protected config?: PlatformConfig;
   // The hostname given (dependency injection for testing), window.location.hostname otherwise
   protected hostname: string;
-  // The site was turned off: a strategy that waits before it writes reads it after the wait
+  // The site was turned off, or the page left: a strategy that waits before it writes reads it after the wait
   protected writingStopped: boolean;
 
   constructor(name: string, priority: number, config?: PlatformConfig, hostname?: string);
-  // Called by PlatformManager.cleanup({ siteOff: true })
+  // Called by PlatformManager.cleanup({ stopWriting: true })
   stopWriting(): void;
 
   // Picks the strategy that inserts into the element and undoes it, not whether the Prompts button shows
@@ -146,7 +146,7 @@ An Insertion goes where the caret is (see `CONTEXT.md`, Insertion). The focus is
 
 Where the icon goes is not a strategy's business: `PlatformManager.getIconPlacement()` returns the active Platform's `iconPlacement` chain from `src/config/platforms.ts`, and the injector resolves it with `resolveIconPlacement()` and `placeAtAnchor()` of `src/content/core/icon-placement.ts`.
 
-A strategy whose `insert()` or `restore()` waits for the Platform's editor before it writes (Claude's, Gemini's and the Lexical ones) reads `writingStopped` after the wait, and fails without writing when it is set: the user turned the site off meanwhile. A start over on the site (an in-page navigation, an edit of the Custom site) does not set it, so the Insertion the user asked for ends.
+A strategy whose `insert()` or `restore()` waits for the Platform's editor before it writes (Claude's, Gemini's and the Lexical ones) reads `writingStopped` after each wait, and fails without writing when it is set: the user turned the site off or left the page meanwhile. An edit of the Custom site does not set it, and an in-page navigation starts over only once the Insertion is done, so the Insertion the user asked for ends.
 
 **Benefits**:
 - Easy to add new platforms without modifying existing code (Open/Closed Principle)

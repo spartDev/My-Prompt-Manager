@@ -1970,7 +1970,7 @@ export class PromptLibraryInjector {
     this.eventManager.cleanup();
     // A site turned off: an Insertion that waits for the Platform's editor writes nothing. A start over
     // on the site lets it end, as the user asked for it
-    this.platformManager.cleanup({ siteOff: !this.state.isSiteEnabled });
+    this.platformManager.cleanup({ stopWriting: !this.state.isSiteEnabled });
 
     // Clear caches
     this.selectorCache.clear();
@@ -2051,7 +2051,9 @@ export class PromptLibraryInjector {
 
     // Clean up managers
     this.eventManager.cleanup();
-    this.platformManager.cleanup();
+    // The page is left: shown again from the back/forward cache, it gets no Prompt that waited to be
+    // written. An in-page navigation waits for that Prompt before it cleans up (startOver)
+    this.platformManager.cleanup({ stopWriting: true });
 
     // Clear caches
     this.selectorCache.clear();

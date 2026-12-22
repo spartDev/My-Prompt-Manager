@@ -158,20 +158,24 @@ export class PromptSelectorController {
   }
 
   /**
-   * True while the user is in the middle of something here: the selector opens or is open, the
-   * Platform takes a Prompt or an Undo, or the confirmation with its Undo shows. Not over an input
-   * field the page took away or hid (it navigated to another one), nor once the page took the host.
+   * True while the user is in the middle of something here: the selector opens or is open, a Prompt
+   * chosen or an Undo is on its way to the field, or the confirmation shows. Not over an input field
+   * the page took away or hid (it navigated to another one), nor once the page took the host.
    */
   get isInUse(): boolean {
-    if (this.loading !== null || this.writing > 0) {
+    if (this.loading !== null || this.writing > 0 || this.store.getState().pending !== null) {
       return true;
     }
-    const target = this.session?.target ?? this.feedback?.target;
-    if (!target || !this.host?.isConnected) {
+    const shown = this.session ?? this.feedback;
+    if (!shown || !this.host?.isConnected) {
       return false;
     }
-    const { width, height } = boxOf(target);
-    return width > 0 && height > 0;
+    // "Couldn't insert", said of a field that is gone
+    if (!shown.target) {
+      return true;
+    }
+    const { width, height } = boxOf(shown.target);
+    return width > 0 && height > 0 && window.getComputedStyle(shown.target).visibility !== 'hidden';
   }
 
   /** Opens the selector over `target`, or closes it when it is open: a second click on the button. */
