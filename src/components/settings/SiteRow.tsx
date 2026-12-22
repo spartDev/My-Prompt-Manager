@@ -65,7 +65,8 @@ const PlacementNotice: FC<{ name: string } & NonNullable<SiteRowProps['placement
 
 /**
  * One site in the AI sites group: its logo, name and domain, and the switch that turns the extension on
- * there. A site that is off shows its logo greyed and dimmed.
+ * there. A site that is off shows its logo greyed and dimmed; in forced colors a Platform's is greyed
+ * alone, at full strength (PLATFORM_LOGO_FORCED_COLORS, src/theme/forcedColors.ts).
  */
 const SiteRow: FC<SiteRowProps> = ({
   hostname,
