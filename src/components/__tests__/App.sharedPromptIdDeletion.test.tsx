@@ -13,11 +13,15 @@
  * and opened from Analytics on such an id, the editor gives the keyboard to the Analytics content as it closes; the
  * read as a refused editor closes puts nothing back over a Save made while it ran (Copilot on PR #887).
  *
+ * While storage still refuses their new ids, each card's Save, Delete and Pin reach its own Prompt, by its rank
+ * among those under the id; the second's deleted both, under the first's title, and its Save and Pin wrote the first
+ * (My-Prompt-Manager-idcm).
+ *
  * StorageManager is the real one over the test storage, full but for a few bytes (leaveRoom).
  */
 import { act, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
@@ -40,10 +44,24 @@ const prompt = (id: string, title: string, content: string): Prompt => ({
 });
 
 const weekly = prompt(SHARED, 'Weekly report', '  Summarize my week in five lines.\n');
-const standup = prompt(SHARED, 'Standup notes', 'List what I did yesterday.');
+// Created after Weekly report, as two Prompts are: what a card passes on of its id tells them apart by it. Never used
+// before it was created, which a write would correct, in more bytes
+const standup: Prompt = { ...prompt(SHARED, 'Standup notes', 'List what I did yesterday.'), createdAt: 1_700_000_010_000, lastUsedAt: 1_700_000_010_000 };
 const old = prompt('old', 'Old notes', 'O'.repeat(300));
 
+/** What the editor says of a Save refused as the Library was updated since its card was read */
+const SAVE_REFUSED = 'Prompt not saved: the Library was updated. Copy your changes, then Cancel and edit it again.';
+
 const storedPrompts = async (): Promise<Prompt[]> => (await chrome.storage.local.get('prompts')).prompts as Prompt[];
+
+/**
+ * Resolves once the Library read after a refused write has landed under the card titled `title`, which shows a
+ * Prompt whose id another Prompt bears too: its card, keyed by the id and the rank, is another element then.
+ * Until then, its Edit opens nothing (My-Prompt-Manager-idcm)
+ */
+const cardReadAgain = async (title: string, before: HTMLElement): Promise<void> => {
+  await waitFor(() => { expect(screen.getByRole('button', { name: `Edit ${title}` })).not.toBe(before); });
+};
 
 /** Delete prompt in the editor of the card titled `title`, then Delete in its confirmation; resolves once the editor is gone */
 const deleteFromItsEditor = async (user: ReturnType<typeof userEvent.setup>, title: string): Promise<void> => {
@@ -202,7 +220,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
       await user.click(editor.getByRole('button', { name: 'Save' }));
 
-      expect(await editor.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      expect(await editor.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(editor.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
       // Nothing written: Weekly report keeps its title and its text, Verbatim
       expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
@@ -216,10 +234,12 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       expect(editor.getByRole('radio', { name: 'Docs' })).toBeChecked();
       expect(reads.mock.calls.length).toBe(readsBefore);
 
+      const staleCard = screen.getByRole('button', { name: 'Edit Standup notes' });
       await user.click(editor.getByRole('button', { name: 'Cancel' }));
       await user.click(await screen.findByRole('button', { name: 'Discard' }));
       await waitForElementToBeRemoved(screen.queryByTestId('editor-sheet'), { timeout: 3000 });
       expect(reads.mock.calls.length).toBe(readsBefore + 1);
+      await cardReadAgain('Standup notes', staleCard);
       await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
       const again = within(await screen.findByTestId('editor-sheet'));
       await user.clear(again.getByLabelText('Title'));
@@ -230,6 +250,79 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
         { title: weekly.title, content: weekly.content },
         { title: 'Standup notes, edited', content: standup.content }
+      ]);
+    });
+
+    // The read as the refused editor closes still running, the second card pressed again: the editor opened on the card
+    // as the read before had it, and that read, landing under it, gave Standup notes the id of its own the editor did
+    // not know, so "This looks familiar" pointed at Standup notes itself, 100% like it (Copilot on PR #887). That card
+    // opens nothing until the read has landed; then its editor opens on the Prompt as stored (My-Prompt-Manager-idcm)
+    it('the second card pressed again before the read as the refused editor closed has landed: nothing opens; once it has, its editor, with no Lookalike of itself', async () => {
+      const user = await splitByAnEarlierDeletion([weekly, standup, old, review]);
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+      const refused = within(await screen.findByTestId('editor-sheet'));
+      await user.clear(refused.getByLabelText('Title'));
+      await user.type(refused.getByLabelText('Title'), 'Standup');
+      await user.click(refused.getByRole('button', { name: 'Save' }));
+      expect(await refused.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
+      await waitFor(() => { expect(refused.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
+      // The read as the editor closes reads the Prompts at once, and lands only once released
+      const storage = StorageManager.getInstance();
+      let release = (): void => undefined;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      vi.mocked(storage.getPrompts).mockImplementationOnce(async () => {
+        const read = await StorageManager.prototype.getPrompts.call(storage);
+        await released;
+        return read;
+      });
+      await user.click(refused.getByRole('button', { name: 'Cancel' }));
+      await user.click(await screen.findByRole('button', { name: 'Discard' }));
+      await waitForElementToBeRemoved(screen.queryByTestId('editor-sheet'), { timeout: 3000 });
+
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+
+      expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument();
+
+      await act(async () => {
+        release();
+        await released;
+        await new Promise(resolve => { setTimeout(resolve, 0); });
+      });
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+      const again = within(await screen.findByTestId('editor-sheet'));
+      expect(again.getByLabelText('Title')).toHaveValue('Standup notes');
+      // Past the pause before the editor looks for a Lookalike
+      await act(async () => { await new Promise(resolve => { setTimeout(resolve, 600); }); });
+      expect(screen.queryByRole('region', { name: 'This looks familiar' })).not.toBeInTheDocument();
+      await user.type(again.getByLabelText('Content'), ' Today too.');
+      await user.click(again.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
+      expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
+        { title: weekly.title, content: weekly.content },
+        { title: standup.title, content: `${standup.content} Today too.` }
+      ]);
+    });
+
+    // A Pin pressed on the second card, the id it carries given since to Weekly report alone: it pinned Weekly report
+    // (My-Prompt-Manager-idcm). Refused, the Library read again, and pressed again, it pins Standup notes
+    it('pinning the second card: refused, nothing pinned, the Library read again; pinned again, Standup notes alone', async () => {
+      const user = await splitByAnEarlierDeletion([weekly, standup, old, review]);
+      const staleCard = screen.getByRole('button', { name: 'Edit Standup notes' });
+
+      await user.click(screen.getByRole('button', { name: 'Pin Standup notes' }));
+
+      expect(await notification()).toEqual({ message: 'Prompt not pinned', sub: 'Library updated, try again' });
+      expect(screen.getByTestId('toast')).toHaveAttribute('data-type', 'warning');
+      expect((await storedPrompts()).map(({ pinned }) => pinned)).toEqual([undefined, undefined]);
+      await cardReadAgain('Standup notes', staleCard);
+
+      await user.click(screen.getByRole('button', { name: 'Pin Standup notes' }));
+
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Unpin Standup notes' })).toHaveAttribute('aria-pressed', 'true'); });
+      expect(screen.getByRole('button', { name: 'Pin Weekly report' })).toHaveAttribute('aria-pressed', 'false');
+      expect((await storedPrompts()).map(({ title, pinned }) => ({ title, pinned }))).toEqual([
+        { title: weekly.title, pinned: undefined },
+        { title: standup.title, pinned: true }
       ]);
     });
 
@@ -247,7 +340,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(refused.getByLabelText('Title'));
       await user.type(refused.getByLabelText('Title'), 'Standup');
       await user.click(refused.getByRole('button', { name: 'Save' }));
-      expect(await refused.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      expect(await refused.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(refused.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
       // The next read reads the Prompts at once, and lands only once released
       const storage = StorageManager.getInstance();
@@ -325,7 +418,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(editor.getByLabelText('Title'));
       await user.type(editor.getByLabelText('Title'), 'Standup');
       await user.click(editor.getByRole('button', { name: 'Save' }));
-      expect(await editor.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      expect(await editor.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(editor.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
 
       act(() => { editor.getByRole('button', { name: 'Cancel' }).focus(); });
@@ -345,6 +438,147 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
         { title: weekly.title, content: weekly.content },
         { title: standup.title, content: standup.content }
       ]);
+    });
+  });
+
+  // Storage still too full for any read to give Standup notes its own id: both cards carry the shared one, which names
+  // Weekly report to a writer that has nothing else. Delete prompt in the second card's editor deleted both, with no
+  // Undo, under "Prompt deleted", "Weekly report"; its Save was refused at each press, as if the Library had changed;
+  // its Pin pinned Weekly report; and a write was shown on both cards, Weekly report twice until the next read
+  // (My-Prompt-Manager-idcm). Each card's write reaches its own Prompt, by its rank among those under the id
+  describe('while storage still refuses their new ids: each card writes its own Prompt (My-Prompt-Manager-idcm)', () => {
+    /**
+     * The Library read with storage full, then storage 20 bytes from the quota, too few for Standup notes' new id, 24
+     * bytes more: both cards carry the shared one, and every writer's read keeps it. Room for a Pin, 14 bytes at most
+     */
+    const atTheQuota = async (usage: UsageEvent[] = []): Promise<ReturnType<typeof userEvent.setup>> => {
+      window.location.search = '';
+      await chrome.storage.local.set({ categories, prompts: [weekly, standup, old], ...(usage.length > 0 ? { [USAGE_STORAGE_KEY]: usage } : {}) });
+      const fullToTheByte = refuseGrowthOf('prompts');
+      const user = userEvent.setup();
+      render(<App />);
+      await screen.findByRole('button', { name: 'Edit Standup notes' });
+      fullToTheByte();
+      await leaveRoom(20);
+      expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'old']);
+      return user;
+    };
+
+    /** The titles the Library's cards show, in any order */
+    const cardTitles = (): string[] =>
+      screen.getAllByRole('button', { name: /^Edit / }).map(button => (button.getAttribute('aria-label') ?? '').replace(/^Edit /, '')).sort();
+
+    it('editing the second card: saved on Standup notes alone, Weekly report Verbatim, each on its own card', async () => {
+      const user = await atTheQuota();
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+      const editor = within(await screen.findByTestId('editor-sheet'));
+      // Shorter: the write fits
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Standup');
+
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+
+      expect(await notification()).toEqual({ message: 'Prompt saved', sub: 'Standup' });
+      await editorGone();
+      expect((await storedPrompts()).map(({ id, title, content }) => ({ id, title, content }))).toEqual([
+        { id: SHARED, title: weekly.title, content: weekly.content },
+        { id: SHARED, title: 'Standup', content: standup.content },
+        { id: 'old', title: old.title, content: old.content }
+      ]);
+      expect(cardTitles()).toEqual(['Old notes', 'Standup', 'Weekly report']);
+    });
+
+    it('editing the first card: saved on Weekly report alone, and the Library shows each Prompt once, not the one saved on both cards', async () => {
+      const user = await atTheQuota();
+      await user.click(screen.getByRole('button', { name: 'Edit Weekly report' }));
+      const editor = within(await screen.findByTestId('editor-sheet'));
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Weekly');
+
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+
+      expect(await notification()).toEqual({ message: 'Prompt saved', sub: 'Weekly' });
+      await editorGone();
+      expect(cardTitles()).toEqual(['Old notes', 'Standup notes', 'Weekly']);
+      expect((await storedPrompts()).map(({ title, content }) => ({ title, content }))).toEqual([
+        { title: 'Weekly', content: weekly.content },
+        { title: standup.title, content: standup.content },
+        { title: old.title, content: old.content }
+      ]);
+    });
+
+    it.each([
+      { card: 'the second', chosen: standup, left: weekly },
+      { card: 'the first', chosen: weekly, left: standup }
+    ])('deleting $card card from its editor: that Prompt alone deleted, the Notification naming it; the other stays, Verbatim', async ({ chosen, left }) => {
+      const user = await atTheQuota();
+
+      await deleteFromItsEditor(user, chosen.title);
+
+      expect(await notification()).toEqual({ message: 'Prompt deleted', sub: chosen.title });
+      expect(screen.getByTestId('toast')).toHaveAttribute('data-type', 'success');
+      expect(cardTitles()).toEqual([left.title, 'Old notes'].sort());
+      expect((await storedPrompts()).map(({ id, title, content }) => ({ id, title, content }))).toEqual([
+        { id: SHARED, title: left.title, content: left.content },
+        { id: 'old', title: old.title, content: old.content }
+      ]);
+    });
+
+    it('pinning the second card: Standup notes alone pinned, Weekly report not, each on its own card', async () => {
+      const user = await atTheQuota();
+
+      await user.click(screen.getByRole('button', { name: 'Pin Standup notes' }));
+
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Unpin Standup notes' })).toHaveAttribute('aria-pressed', 'true'); });
+      expect(screen.getByRole('button', { name: 'Pin Weekly report' })).toHaveAttribute('aria-pressed', 'false');
+      expect(cardTitles()).toEqual(['Old notes', 'Standup notes', 'Weekly report']);
+      expect((await storedPrompts()).map(({ title, pinned }) => ({ title, pinned }))).toEqual([
+        { title: weekly.title, pinned: undefined },
+        { title: standup.title, pinned: true },
+        { title: old.title, pinned: undefined }
+      ]);
+      expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
+    });
+
+    // Opened from the Library on an id another card bears too, the editor gives the keyboard back to the card's Edit as
+    // it closes, the card being its own (listKeys): the Analytics content takes it only in Analytics, where the Most
+    // used row of the id can show another Prompt by then (closeEditor, probe P6b of the review of My-Prompt-Manager-2jk9)
+    it('Cancel in the second card\'s editor, opened from the Library: the keyboard back on its Edit', async () => {
+      const user = await atTheQuota();
+      await user.click(screen.getByRole('button', { name: 'Edit Standup notes' }));
+      const editor = within(await screen.findByTestId('editor-sheet'));
+
+      await user.click(editor.getByRole('button', { name: 'Cancel' }));
+
+      await editorGone();
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Edit Standup notes' })).toHaveFocus(); });
+    });
+
+    // Opened from Analytics' Most used on the row of the shared id, which shows the last Prompt that bears it, Standup
+    // notes: Delete prompt deletes Standup notes alone, and that row, the same element, shows Weekly report. Given to
+    // the first Most used row left, as when the Prompt opened has gone, the keyboard was on that row, and Enter opened
+    // Weekly report, a Prompt the user did not choose: the Analytics content takes it, as for Cancel (closeEditor)
+    it('Delete prompt in the editor opened from Analytics\' Most used: Standup notes alone deleted, the keyboard on the Analytics content, where Enter opens no Prompt', async () => {
+      const use = (): UsageEvent => ({ promptId: SHARED, timestamp: Date.now(), platform: 'claude', categoryId: null });
+      const user = await atTheQuota([use(), use()]);
+      await user.click(screen.getByRole('tab', { name: 'Analytics' }));
+      const row = await screen.findByRole('button', { name: 'Standup notes, 2 uses. Open' });
+      act(() => { row.focus(); });
+      await user.keyboard('{Enter}');
+      const editor = within(await screen.findByTestId('editor-sheet'));
+      expect(editor.getByLabelText('Title')).toHaveValue('Standup notes');
+
+      await user.click(editor.getByRole('button', { name: 'Delete prompt' }));
+      await user.click(await screen.findByRole('button', { name: /^delete$/i }));
+      await editorGone();
+
+      expect(await notification()).toEqual({ message: 'Prompt deleted', sub: 'Standup notes' });
+      // The row of the shared id shows Weekly report now
+      expect(await screen.findByRole('button', { name: 'Weekly report, 2 uses. Open' })).toBeInTheDocument();
+      await waitFor(() => { expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus(); });
+      await user.keyboard('{Enter}');
+      expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument();
+      expect((await storedPrompts()).map(({ title }) => title)).toEqual(['Weekly report', 'Old notes']);
     });
   });
 
@@ -378,6 +612,16 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await screen.findByRole('button', { name: 'Edit Standup notes' });
       fullToTheByte();
       const giveRoom = await leaveRoom(10);
+      // The deletion stamps each Prompt it moves with the time (moveCategoryPrompts), which Chrome writes a byte shorter
+      // for each 0 it ends in: 3 Prompts, a time ending in 0000, and it freed 12 bytes more, room for Standup notes'
+      // new id, so the cards no longer carried the shared one, 1 run in 22 (My-Prompt-Manager-idcm). A time that ends
+      // in no 0 keeps the room this test sets
+      const clock = Date.now.bind(Date);
+      const now = vi.spyOn(Date, 'now').mockImplementation(() => {
+        const time = clock();
+        return time % 10 === 0 ? time + 1 : time;
+      });
+      onTestFinished(() => { now.mockRestore(); });
 
       await user.click(screen.getByRole('tab', { name: 'Categories' }));
       await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
@@ -447,27 +691,32 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       ]);
     });
 
-    // The second card's editor follows nothing, and storage still refuses Standup notes' new id after the Undo: the id
-    // names Weekly report in every read, and Save wrote the second card's title and text, in the Uncategorized its chip
-    // still showed, over Weekly report, out of the Work the Undo brought back (Copilot 4957573483 on PR #887)
-    it('on the second card, storage still refusing the new id: Save refused, Weekly report Verbatim, in Work', async () => {
+    // Storage still refuses Standup notes' new id after the Undo: the id names Weekly report in every read, and Save
+    // wrote the second card's title and text, in the Uncategorized its chip still showed, over Weekly report, out of the
+    // Work the Undo brought back (Copilot 4957573483 on PR #887). My-Prompt-Manager-2jk9 refused that Save, at each
+    // press, and its words were false: the Library had not changed, storage was full. The editor now follows the Prompt
+    // of the card's rank, and Save writes it (My-Prompt-Manager-idcm)
+    it('on the second card, storage still refusing the new id: the chip follows Standup notes into Work, and Save writes it alone, Weekly report Verbatim', async () => {
       const { user } = await deleteWorkThenEdit('Standup notes');
 
       await undoFromTheEditor(user);
 
       expect((await storedPrompts()).map(({ id }) => id)).toEqual([SHARED, SHARED, 'review']);
+      expect.soft(chosenChip(), 'the chip once the Undo has landed').toBe('Work');
+      // A shorter title: a write that fits
       const editor = within(screen.getByTestId('editor-sheet'));
       await user.clear(editor.getByLabelText('Title'));
       await user.type(editor.getByLabelText('Title'), 'Standup');
       await user.click(editor.getByRole('button', { name: 'Save' }));
-      await waitFor(() => { expect(screen.queryByRole('alert') ?? screen.queryByText('Prompt saved')).not.toBeNull(); });
 
+      expect(await screen.findByText('Prompt saved')).toBeInTheDocument();
       expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
         { title: weekly.title, content: weekly.content, category: 'Work' },
-        { title: standup.title, content: standup.content, category: 'Work' },
+        { title: 'Standup', content: standup.content, category: 'Work' },
         { title: review.title, content: review.content, category: 'Work' }
       ]);
-      expect(editor.getByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+      expect(screen.getByRole('button', { name: 'Edit Weekly report' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit Standup' })).toBeInTheDocument();
     });
 
     // What Edit noted of the id is what Save and Delete pass on: a read that lands while the editor is open, here the
@@ -502,7 +751,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
         await user.click(editor.getByRole('button', { name: 'Save' }));
 
-        expect(await editor.findByRole('alert')).toHaveTextContent('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        expect(await editor.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
         expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual(unchanged);
       });
 

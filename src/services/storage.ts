@@ -17,6 +17,7 @@ import { AsyncMutex } from '../utils/asyncMutex';
 import { ensureStorageAvailable } from '../utils/chromeStorage';
 import { toError } from '../utils/error';
 import * as Logger from '../utils/logger';
+import { findAsRead } from '../utils/promptIdAsRead';
 import {
   checkQuotaAvailability,
   isQuotaRefusal,
@@ -76,13 +77,14 @@ class StorageError extends Error implements AppError {
 const refusal = (message: string): StorageError => new StorageError({ type: 'VALIDATION_ERROR', message });
 
 /**
- * A deletion or an edit refused because the id it was given named two Prompts or more in the read it came from,
- * made while storage was too full for the new ids, and names one only now, each later one given an id of its
- * own since: by the writer's own read (deletePrompt, My-Prompt-Manager-ejjq), or by an earlier one, of an
- * earlier write of the same window or of another window (splitSinceRead, My-Prompt-Manager-2jk9). The id names
- * the first of them, and which one was meant cannot be told. Nothing is written; the caller reads the Prompts
- * again, each now with an id of its own, and the user chooses again. Typed, so App tells it from a failure: the
- * Prompt was not deleted or not saved, and the Library is read again.
+ * A write to one Prompt (an edit, a deletion, a pin, a use counted) refused because the id it was given named two
+ * Prompts or more in the read it came from, made while storage was too full for their new ids, and the Prompts
+ * under it in storage are no longer those of that read: given ids of their own since, by the writer's own read
+ * (deletePrompt, My-Prompt-Manager-ejjq) or by an earlier one, of the same window or of another
+ * (My-Prompt-Manager-2jk9), or one deleted, or one in another's place (findAsRead, My-Prompt-Manager-idcm). Its
+ * rank among them no longer tells which one was meant. Nothing is written; the caller reads the Prompts again,
+ * each now as stored, and the user chooses again. Typed, so App tells it from a failure: the Prompt was not
+ * saved, deleted or pinned, and the Library is read again.
  */
 export class PromptChangedError extends StorageError {
   constructor(id: string) {
@@ -92,14 +94,22 @@ export class PromptChangedError extends StorageError {
 }
 
 /**
- * The id was shared in the read it came from (`asRead`) and names one Prompt only among `prompts`, as a writer
- * reads them under the PROMPTS lock: the later Prompts that bore it were given ids of their own since, and the id
- * names the first, which may not be the one chosen (PromptChangedError, My-Prompt-Manager-2jk9). An id still
- * shared in storage, its new ids refused again, is not: the writer finds the Prompts under it as it did before
- * the repair. An id under no Prompt is not either: the writer says it is not found.
+ * The index among `prompts`, as a writer reads them under the PROMPTS lock, of the Prompt a caller means by `id`
+ * and what its read said of it (`asRead`, findAsRead): refused when the Prompts under the id are no longer those
+ * of that read (PromptChangedError), and when no Prompt bears it (not found). While two Prompts share an id, each
+ * is found by its rank among them, the stored order being one no writer changes (docs/SERVICES_AND_HOOKS.md,
+ * My-Prompt-Manager-idcm); without `asRead`, the first.
  */
-const splitSinceRead = (prompts: readonly StoredPrompt[], id: string, asRead: PromptIdAsRead | undefined): boolean =>
-  asRead?.sharedWhenRead === true && prompts.filter(prompt => prompt.id === id).length === 1;
+const indexAsRead = (prompts: readonly StoredPrompt[], id: string, asRead: PromptIdAsRead | undefined): number => {
+  const found = findAsRead(prompts, id, asRead);
+  if (found.kind === 'changed') {
+    throw new PromptChangedError(id);
+  }
+  if (found.kind === 'missing') {
+    throw refusal(`Prompt with id ${id} not found`);
+  }
+  return found.index;
+};
 
 /** The `chrome.storage.local` keys of the Library and the settings; the Library's Prompts are under PROMPTS */
 export const STORAGE_KEYS = {
@@ -744,24 +754,18 @@ export class StorageManager {
   }
 
   /**
-   * Edits the Prompt with this id. Refused, nothing written, when the id was shared in the read the caller took
-   * it from (`asRead`) and names one Prompt only once this call has read the Prompts (PromptChangedError,
-   * My-Prompt-Manager-2jk9): the later ones were given ids of their own since, by this read or an earlier one,
-   * and the id names the first, whose title and text the edit of another card wrote over. Without `asRead`, or
-   * while storage still refuses the new ids, the id names them all, and the first is edited, as before the repair.
+   * Edits the Prompt the caller means by this id and what the read it took the id from said of it (`asRead`,
+   * indexAsRead): while two Prompts share the id, storage refusing their new ids, the one of the card's rank among
+   * them, so the edit of the second never writes over the first (My-Prompt-Manager-idcm). Refused, nothing
+   * written, when the Prompts under the id are no longer those of that read (PromptChangedError,
+   * My-Prompt-Manager-2jk9): given ids of their own since, by this call's read or an earlier one, the id names the
+   * first, whose title and text the edit of another card wrote over. Without `asRead`, the first.
    */
   updatePrompt(id: string, updates: PromptTextPatch, asRead?: PromptIdAsRead): Promise<Prompt> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const { prompts: existingPrompts, readBack } = await this.readPromptsToWrite();
-        if (splitSinceRead(existingPrompts, id, asRead)) {
-          throw new PromptChangedError(id);
-        }
-        const promptIndex = existingPrompts.findIndex(p => p.id === id);
-
-        if (promptIndex === -1) {
-          throw refusal(`Prompt with id ${id} not found`);
-        }
+        const promptIndex = indexAsRead(existingPrompts, id, asRead);
 
         // Admission: only the fields in the patch are checked; the rest is carried over.
         const admission = admitEdit(existingPrompts[promptIndex], updates, Date.now());
@@ -793,29 +797,28 @@ export class StorageManager {
   }
 
   /**
-   * Deletes the Prompt with this id. Refused, nothing deleted, when the id named two Prompts or more until
-   * this call's own read gave each later one an id of its own (PromptChangedError, My-Prompt-Manager-ejjq):
-   * the list that gave the id was read while storage refused the new ids, and either Prompt could be the one
-   * meant. Before, the first was deleted, even when the user had chosen the other, which was then hidden
-   * until the next read (CodeRabbit 4948034938). Refused too when the id was shared in the read the caller took
-   * it from (`asRead`) and an earlier read gave the later ones their ids, of an earlier write of the same window
-   * or of another window (My-Prompt-Manager-2jk9): the id names the first alone, which was deleted, with no
-   * Undo. The caller reads again and the user chooses again. While storage still refuses the new ids, the id
-   * names them all, and all are deleted, as before the repair.
+   * Deletes the Prompt the caller means by this id and what the read it took the id from said of it (`asRead`,
+   * indexAsRead), and that one only: while two Prompts share the id, storage refusing their new ids, the one of
+   * the card's rank among them; before, both were deleted, whichever card was chosen, with no Undo
+   * (My-Prompt-Manager-idcm). Refused, nothing deleted, when the id named two Prompts or more until this call's
+   * own read gave each later one an id of its own (PromptChangedError, My-Prompt-Manager-ejjq): the list that gave
+   * the id was read while storage refused the new ids, and the first was deleted, even when the user had chosen
+   * the other, which was then hidden until the next read (CodeRabbit 4948034938). Refused too when the Prompts
+   * under the id are no longer those of the caller's read, given their ids by an earlier read, of the same
+   * window or of another (My-Prompt-Manager-2jk9), or one deleted since: the id names another Prompt than the
+   * one chosen, which was deleted, with no Undo. The caller reads again and the user chooses again. Without
+   * `asRead`, the first.
    */
   deletePrompt(id: string, asRead?: PromptIdAsRead): Promise<void> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const read = await this.readPromptsRepairing();
         const existingPrompts = readPrompts(read.entries);
-        if (read.split.has(id) || splitSinceRead(existingPrompts, id, asRead)) {
+        if (read.split.has(id)) {
           throw new PromptChangedError(id);
         }
-        const filteredPrompts = existingPrompts.filter(p => p.id !== id);
-        
-        if (filteredPrompts.length === existingPrompts.length) {
-          throw refusal(`Prompt with id ${id} not found`);
-        }
+        const promptIndex = indexAsRead(existingPrompts, id, asRead);
+        const filteredPrompts = existingPrompts.filter((_prompt, index) => index !== promptIndex);
 
         // Not checked against the quota: a deletion is how the user makes room, though its write, as
         // every write through writePrompts, gives the Prompts stored before 1.8.0 their usage fields
@@ -827,15 +830,18 @@ export class StorageManager {
     });
   }
 
-  incrementUsageCount(id: string): Promise<Prompt> {
+  /**
+   * Counts a use on the Prompt the Prompt selector inserted, which its id and what the selector's read said of it
+   * (`asRead`, indexAsRead) name: while two Prompts share the id, the one of its rank among them. Refused, nothing
+   * counted, when the Prompts under the id are no longer those of that read (PromptChangedError): the use would
+   * count on another Prompt (My-Prompt-Manager-idcm). Without `asRead`, as the content script of a Release before
+   * it reports a use, the first.
+   */
+  incrementUsageCount(id: string, asRead?: PromptIdAsRead): Promise<Prompt> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const existingPrompts = readPrompts(await this.readPromptsWithOwnIds());
-        const promptIndex = existingPrompts.findIndex(p => p.id === id);
-
-        if (promptIndex === -1) {
-          throw refusal(`Prompt with id ${id} not found`);
-        }
+        const promptIndex = indexAsRead(existingPrompts, id, asRead);
 
         const updatedPrompt = recordUse(existingPrompts[promptIndex], Date.now());
 
@@ -855,17 +861,18 @@ export class StorageManager {
     });
   }
 
-  // Pinning is a personal preference, not an edit: it leaves updatedAt untouched.
-  // The pin is read under the lock, so rapid toggles never act on a stale value.
-  togglePinned(id: string): Promise<Prompt> {
+  /**
+   * Pins or unpins the Prompt the caller means by this id and what its read said of it (`asRead`, indexAsRead):
+   * while two Prompts share the id, the one of the card's rank among them, never the first for the second's card
+   * (My-Prompt-Manager-idcm). Refused, nothing written, when the Prompts under the id are no longer those of that
+   * read (PromptChangedError). Pinning is a personal preference, not an edit: it leaves updatedAt untouched. The
+   * pin is read under the lock, so rapid toggles never act on a stale value.
+   */
+  togglePinned(id: string, asRead?: PromptIdAsRead): Promise<Prompt> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
       try {
         const existingPrompts = readPrompts(await this.readPromptsWithOwnIds());
-        const promptIndex = existingPrompts.findIndex(p => p.id === id);
-
-        if (promptIndex === -1) {
-          throw refusal(`Prompt with id ${id} not found`);
-        }
+        const promptIndex = indexAsRead(existingPrompts, id, asRead);
 
         const updatedPrompt = togglePin(existingPrompts[promptIndex]);
 

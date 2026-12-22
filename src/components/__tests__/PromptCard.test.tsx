@@ -48,7 +48,7 @@ describe('PromptCard - Basic Rendering', () => {
     const onTogglePin = vi.fn();
     render(<PromptCard {...mockProps} onTogglePin={onTogglePin} />);
     await userEvent.click(screen.getByRole('button', { name: 'Pin Test Prompt' }));
-    expect(onTogglePin).toHaveBeenCalledWith('1');
+    expect(onTogglePin).toHaveBeenCalledWith(mockPrompt);
   });
 
   it('should open the prompt for editing from the card', async () => {

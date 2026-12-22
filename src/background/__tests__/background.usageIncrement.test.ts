@@ -132,3 +132,130 @@ describe('background: an Insertion counted while Clear All Data runs', () => {
     expect((await chrome.storage.local.get('prompts')).prompts).toEqual([expect.objectContaining({ title: 'User story' })]);
   });
 });
+
+/**
+ * Two Prompts stored under one id, storage too full for a read to give the later one an id of its own: the Prompt
+ * selector's read holds both under it, and the Insertion of the second, reported by its id alone, counted on the
+ * first (My-Prompt-Manager-idcm). The message carries what that read said of the id (`asRead`): the use counts on
+ * the Prompt of its rank, or nowhere when the read is out of date. A message without it, from a content script of
+ * an earlier Release still running in an open tab, counts on the first, as before.
+ */
+describe('background: an Insertion of one of two Prompts under one id (My-Prompt-Manager-idcm)', () => {
+  const SHARED = 'shared';
+  const weekly = { ...prompt(SHARED), title: 'Weekly report', createdAt: 1_700_000_000_000, usageCount: 2, lastUsedAt: 1_700_000_200_000 };
+  const standup = { ...prompt(SHARED), title: 'Standup notes', createdAt: 1_700_000_010_000, usageCount: 2, lastUsedAt: 1_700_000_200_000 };
+  /** What the selector's read, both under the shared id, says of each */
+  const first = { bearers: 2, rank: 0, createdAt: weekly.createdAt };
+  const second = { bearers: 2, rank: 1, createdAt: standup.createdAt };
+
+  /** The Insertion of `promptId`, with what the selector's read said of it, `asRead`, when the message carries it */
+  const insertAsRead = (worker: MessageListener, promptId: string, asRead: unknown): Promise<unknown> =>
+    new Promise((resolve) => {
+      worker(
+        { type: 'PROMPT_USAGE_INCREMENT', data: { promptId, platform: 'claude', categoryId: DEFAULT_CATEGORY, asRead } },
+        { tab: CLAUDE_TAB },
+        resolve
+      );
+    });
+
+  /** A write to the test storage as it is, refused or not */
+  type Write = (items: Record<string, unknown>) => Promise<void>;
+
+  /**
+   * Storage that refuses Standup notes' new id, as a full one refuses the bytes it adds, and takes every other write,
+   * the use counted and its event among them. Returns the write that refuses nothing, for the test's own seeding
+   */
+  const refuseStandupsNewId = (): Write => {
+    const set = vi.mocked(chrome.storage.local.set);
+    const write = set.getMockImplementation() as unknown as Write;
+    set.mockImplementation((async (items: Record<string, unknown>) => {
+      const prompts: unknown = items.prompts;
+      if (Array.isArray(prompts) && prompts.some((entry: unknown) =>
+        typeof entry === 'object' && entry !== null && Reflect.get(entry, 'createdAt') === standup.createdAt && Reflect.get(entry, 'id') !== SHARED)) {
+        throw new Error('QUOTA_BYTES quota exceeded');
+      }
+      await write(items);
+    }) as never);
+    return write;
+  };
+
+  const storedPrompts = async (): Promise<Record<string, unknown>[]> =>
+    (await chrome.storage.local.get('prompts')).prompts as Record<string, unknown>[];
+
+  const usageEvents = async (): Promise<UsageEvent[]> =>
+    ((await chrome.storage.local.get(USAGE_STORAGE_KEY))[USAGE_STORAGE_KEY] as UsageEvent[] | undefined) ?? [];
+
+  let uninstall: () => void;
+  let writeAsIs: Write = async () => undefined;
+
+  beforeEach(async () => {
+    uninstall = installNavigatorLocks(new FakeLockManager());
+    await chrome.storage.local.set({
+      prompts: [weekly, standup],
+      categories: [{ id: 'default', name: DEFAULT_CATEGORY }],
+      settings: { defaultCategory: DEFAULT_CATEGORY, sortOrder: 'updatedAt' }
+    });
+    writeAsIs = refuseStandupsNewId();
+  });
+
+  afterEach(() => {
+    uninstall();
+  });
+
+  it('the second: counted on Standup notes alone, Weekly report as stored, and no event under the id, which names Weekly report once storage has room', async () => {
+    const worker = await startServiceWorker();
+
+    expect(await insertAsRead(worker, SHARED, second)).toEqual({ success: true });
+
+    const [weeklyAfter, standupAfter] = await storedPrompts();
+    expect(weeklyAfter).toEqual(weekly);
+    expect(standupAfter).toMatchObject({ id: SHARED, title: 'Standup notes', usageCount: 3 });
+    expect(await usageEvents()).toEqual([]);
+  });
+
+  it('the first: counted on Weekly report, its event recorded under the id, Standup notes as stored', async () => {
+    const worker = await startServiceWorker();
+
+    expect(await insertAsRead(worker, SHARED, first)).toEqual({ success: true });
+
+    const [weeklyAfter, standupAfter] = await storedPrompts();
+    expect(weeklyAfter).toMatchObject({ title: 'Weekly report', usageCount: 3 });
+    expect(standupAfter).toEqual(standup);
+    expect(await usageEvents()).toEqual([expect.objectContaining({ promptId: SHARED, platform: 'claude' })]);
+  });
+
+  it('the selector\'s read out of date, Standup notes under an id of its own since: counted nowhere, nothing recorded', async () => {
+    const own = { ...standup, id: 'standup-own' };
+    await writeAsIs({ prompts: [weekly, own] });
+    const worker = await startServiceWorker();
+
+    for (const asRead of [first, second]) {
+      expect(await insertAsRead(worker, SHARED, asRead)).toEqual({ success: false, error: expect.any(String) });
+    }
+
+    expect(await storedPrompts()).toEqual([weekly, own]);
+    expect(await usageEvents()).toEqual([]);
+  });
+
+  it('a message of an earlier Release, with no asRead: counted on the first and recorded, as before', async () => {
+    const worker = await startServiceWorker();
+
+    expect(await insert(worker, SHARED)).toEqual({ success: true });
+
+    const [weeklyAfter, standupAfter] = await storedPrompts();
+    expect(weeklyAfter).toMatchObject({ title: 'Weekly report', usageCount: 3 });
+    expect(standupAfter).toEqual(standup);
+    expect(await usageEvents()).toHaveLength(1);
+  });
+
+  it('an asRead that is not one: counted on the first, as with none, and logged', async () => {
+    const worker = await startServiceWorker();
+    const logger = await import('../../utils/logger');
+
+    expect(await insertAsRead(worker, SHARED, { bearers: 2, rank: 5, createdAt: standup.createdAt })).toEqual({ success: true });
+
+    expect((await storedPrompts())[0]).toMatchObject({ title: 'Weekly report', usageCount: 3 });
+    expect((await storedPrompts())[1]).toEqual(standup);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(expect.stringContaining('in a shape not known'), expect.objectContaining({ promptId: SHARED }));
+  });
+});

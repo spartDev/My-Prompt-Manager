@@ -11,16 +11,22 @@ export interface Prompt {
 }
 
 /**
- * What the read of the Library a screen shows said of the id it gives a writer of one Prompt (deletePrompt,
- * updatePrompt of StorageManager), so the writer finds the Prompt by more than its id (My-Prompt-Manager-2jk9)
+ * What the read of the Library a screen shows said of the id it gives a writer of one Prompt (updatePrompt,
+ * deletePrompt, togglePinned and incrementUsageCount of StorageManager), so the writer finds the Prompt by more
+ * than its id (My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm). Made by promptIdAsRead, read by findAsRead
+ * (src/utils/promptIdAsRead.ts)
  */
 export interface PromptIdAsRead {
   /**
-   * Another Prompt of that read bore the id too: storage refused the read's new ids (My-Prompt-Manager-3dh7).
-   * Once storage holds the id under one Prompt only, given ids of their own since by any read, the id names the
-   * first of them, which may not be the one chosen, and the writer refuses it
+   * How many Prompts of that read bore the id: 1 for an id of its own, more while storage refused the read's new
+   * ids (My-Prompt-Manager-3dh7). Once storage holds another number of Prompts under it (a read gave the later
+   * ones ids of their own, a deletion took one), the writer refuses it
    */
-  readonly sharedWhenRead: boolean;
+  readonly bearers: number;
+  /** The Prompt's rank among them, in the stored order: 0 for the first, -1 for a Prompt not in that read */
+  readonly rank: number;
+  /** When the Prompt was created: the one of that rank in storage was created then, or another took its place */
+  readonly createdAt: number;
 }
 
 // Usage Analytics types

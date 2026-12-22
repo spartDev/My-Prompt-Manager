@@ -21,10 +21,11 @@ import {
   readSiteSettings,
   upgradeStoredSiteSettings,
 } from "../services/siteSettings";
-import { StorageManager } from "../services/storage";
+import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
 import type { ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
+import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
 
@@ -987,6 +988,8 @@ interface BackgroundMessage {
     tabId?: number;
     origins?: string[];
     promptId?: string;
+    /** PROMPT_USAGE_INCREMENT: what the Prompt selector's read said of `promptId` (handlePromptUsageIncrement) */
+    asRead?: unknown;
   };
 }
 
@@ -1174,8 +1177,22 @@ async function handleRequestPermission(
   }
 }
 
+/**
+ * An Insertion the content script reports (PROMPT_USAGE_INCREMENT): `promptId`, the Platform, the Prompt's Category,
+ * and, optionally, `asRead`, what the Prompt selector's read said of the id (`{ bearers, rank, createdAt }`,
+ * PromptIdAsRead, My-Prompt-Manager-idcm). The use counts on the Prompt the id and `asRead` name: while two Prompts
+ * share the id, storage refusing their new ids, the one of its rank among them. A message without `asRead`, from a
+ * content script of a Release before it still running in an open tab, or with one that is not a PromptIdAsRead,
+ * counts on the first, as before.
+ *
+ * The usage event is recorded under the id only when the id names the Prompt in every read, as it names the first
+ * of those that share it: Analytics counts an event on the Prompt its id names, and the later one takes an id of
+ * its own once storage has room, so its use under the shared id would count on the first. A later one's use is
+ * counted on the Prompt alone. A use whose Prompt the id and `asRead` no longer name, its read out of date
+ * (PromptChangedError), counts nowhere.
+ */
 async function handlePromptUsageIncrement(
-  data: { promptId?: string; platform?: PlatformType; categoryId?: string | null } | undefined,
+  data: { promptId?: string; platform?: PlatformType; categoryId?: string | null; asRead?: unknown } | undefined,
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
   const promptId = data?.promptId;
@@ -1187,15 +1204,38 @@ async function handlePromptUsageIncrement(
     return;
   }
 
+  const asRead = readPromptIdAsRead(data?.asRead);
+  if (data?.asRead !== undefined && asRead === undefined) {
+    Logger.warn("Insertion reported with what its read said of the id in a shape not known: counted on the first Prompt under it", {
+      component: "Background",
+      promptId,
+    });
+  }
+  const laterUnderItsId = asRead !== undefined && asRead.rank > 0;
+
   try {
-    // Record analytics event (parallel operations)
     const usageTracker = UsageTracker.getInstance();
-    await Promise.all([
-      storageManager.incrementUsageCount(promptId),
-      platform ? usageTracker.record(promptId, platform, categoryId) : Promise.resolve()
-    ]);
+    // The count and the event run side by side, the event once the count has found the Prompt, so a use the count
+    // refuses records none
+    const counted = storageManager.incrementUsageCount(promptId, asRead);
+    const recorded = platform && !laterUnderItsId
+      ? counted.then(
+        () => usageTracker.record(promptId, platform, categoryId),
+        (error: unknown) => (error instanceof PromptChangedError ? undefined : usageTracker.record(promptId, platform, categoryId))
+      )
+      : Promise.resolve();
+    await Promise.all([counted, recorded]);
     sendResponse({ success: true });
   } catch (error) {
+    if (error instanceof PromptChangedError) {
+      Logger.info("Use not counted: the Prompt inserted is no longer the one its id names", {
+        component: "Background",
+        promptId,
+        platform,
+      });
+      sendResponse({ success: false, error: getErrorMessage(error) });
+      return;
+    }
     Logger.error("Failed to increment prompt usage", toError(error), {
       component: "Background",
       promptId,
