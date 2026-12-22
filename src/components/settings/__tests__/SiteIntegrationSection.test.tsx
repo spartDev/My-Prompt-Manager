@@ -2047,7 +2047,8 @@ describe('SiteIntegrationSection - the side panel follows the active tab of its 
 
   it.each([
     ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x', 'Localhost'],
-    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret', 'Acme.example']
+    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret', 'Acme.example'],
+    ['https://acme.example.com/%D7%A9%D7%9C', '\u202aacme.example.com/\u05e9\u05dc\u202c', 'Acme.example']
   ])('open on a new tab, the form is filled by the site the user goes to in it, %s: never named after the address Chrome titles the page with, but after the page once it has a title', async (url, address, site) => {
     await renderPanel();
     await tabs.switchTo({ id: 5, url: 'chrome://newtab/', title: 'New Tab' });

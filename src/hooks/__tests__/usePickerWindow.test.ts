@@ -155,7 +155,8 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
     return result.current.currentTabState.currentTabTitle;
   };
 
-  // As Chromium 158 titles them, measured: "www." dropped, but where the domain starts with it
+  // As Chromium 158 titles them, measured: "www." dropped, but where the domain starts with it; and between
+  // two invisible marks, U+202A and U+202C, an address shown with right-to-left letters
   it.each([
     ['https://acme.example.com/', 'acme.example.com'],
     ['https://www.acme.example.com/', 'acme.example.com'],
@@ -165,6 +166,8 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
     ['https://www.xn--bcher-kva.example/x', 'b\u00fccher.example/x'],
     ['https://www.com/', 'www.com'],
     ['https://www.com/app', 'www.com/app'],
+    ['https://acme.example.com/%D7%A9%D7%9C', '\u202aacme.example.com/\u05e9\u05dc\u202c'],
+    ['https://xn--mgbh0fb.xn--kgbechtv/', '\u202a\u0645\u062b\u0627\u0644.\u0625\u062e\u062a\u0628\u0627\u0631\u202c'],
     ['http://localhost:3000/', 'localhost:3000'],
     ['https://xn--bcher-kva.example/', 'b\u00fccher.example'],
     ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x'],
