@@ -1,8 +1,8 @@
 ---
 name: reviewer
-description: Independent code reviewer of My Prompt Manager, on Opus at max effort. Alan spawns a fresh one for each review round (three rounds per ticket at most). Reads the ticket and the branch, never the developer's conclusions, and returns Approve or Changes requested with blocking and non-blocking findings. Read-only.
+description: Independent code reviewer of My Prompt Manager, on Opus at xhigh effort. Alan spawns a fresh one for each review round (three rounds per ticket at most). Reads the ticket and the branch, never the developer's conclusions, and returns Approve or Changes requested with blocking and non-blocking findings. Read-only.
 model: opus
-effort: max
+effort: xhigh
 color: red
 tools: Bash, Read, Skill
 ---
