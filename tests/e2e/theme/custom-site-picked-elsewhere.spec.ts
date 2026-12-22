@@ -25,6 +25,7 @@ import type { BrowserContext, Locator, Page, Worker } from '@playwright/test';
 import { type CustomSite, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { fillAddress } from '../utils/customSiteAddress';
 import { seedLibrary } from '../utils/storage';
 
 const SCREENSHOT_DIR = process.env.CUSTOM_SITE_PICKED_ELSEWHERE_SCREENSHOTS ?? 'test-results/custom-site-picked-elsewhere';
@@ -115,19 +116,6 @@ const linesOutside = (reason: Locator) =>
 
 const storedCustomSites = async (storage: ExtensionStorage): Promise<CustomSite[]> =>
   (await storage.get<{ promptLibrarySettings?: { customSites?: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings?.customSites ?? [];
-
-/**
- * Types an address in the Website URL field. The form fills that field once with the current tab's
- * address, if it is still empty, which can land in the middle of a fill: fill again until the field
- * holds the address alone. A copy of `fillAddress` in tests/e2e/theme/site-integration.spec.ts, which
- * My-Prompt-Manager-497j moves to tests/e2e/utils/customSiteAddress.ts
- */
-const fillAddress = async (field: Locator, address: string) => {
-  await expect(async () => {
-    await field.fill(address);
-    await expect(field).toHaveValue(address, { timeout: 1000 });
-  }).toPass();
-};
 
 /**
  * Opens the site in a tab of its own: a page with a textarea, served by the test. Opened after the

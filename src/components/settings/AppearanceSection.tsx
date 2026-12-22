@@ -1,6 +1,6 @@
 import { type FC, useId } from 'react';
 
-import { useThemeContext } from '../../contexts/ThemeContext';
+import { type Theme, useThemeContext } from '../../contexts/ThemeContext';
 
 import SegmentedControl from './SegmentedControl';
 import SettingsGroup from './SettingsGroup';
@@ -18,6 +18,11 @@ const INTERFACE_MODE_OPTIONS = [
 ] as const;
 
 interface AppearanceSectionProps {
+  /**
+   * The stored theme, once read: Settings shows its groups only then, so the control never shows a
+   * theme the user did not choose (My-Prompt-Manager-67dy)
+   */
+  theme: Theme;
   interfaceMode: 'popup' | 'sidepanel';
   onInterfaceModeChange: (mode: 'popup' | 'sidepanel') => void;
   /**
@@ -29,11 +34,12 @@ interface AppearanceSectionProps {
 
 /** The Appearance group: the theme, and how the toolbar icon opens the extension */
 const AppearanceSection: FC<AppearanceSectionProps> = ({
+  theme,
   interfaceMode,
   onInterfaceModeChange,
   interfaceModeChanging = false
 }) => {
-  const { theme, setTheme } = useThemeContext();
+  const { setTheme } = useThemeContext();
   const themeLabelId = useId();
   const modeLabelId = useId();
 

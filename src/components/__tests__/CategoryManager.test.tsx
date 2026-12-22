@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { buildPrompt } from '../../test/builders';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
 import type { AppError, Category } from '../../types';
 import CategoryManager from '../CategoryManager';
@@ -469,6 +470,68 @@ describe('CategoryManager', () => {
 
       await sheetGone();
       expect(props.onUpdateCategory).not.toHaveBeenCalled();
+    });
+
+    // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, and no color until a swatch is picked
+    describe('a Category with no color', () => {
+      const plain: Category = { id: 'plain', name: 'Plain' };
+      const swatchOf = (name: string): HTMLElement | null =>
+        screen.getByRole('button', { name: `Edit category ${name}` }).querySelector<HTMLElement>('[style*="background-color"]');
+
+      it('shows a grey swatch in its row, the tertiary text token, and keeps a grey border while its sheet is open', async () => {
+        const { user } = renderManager({ categories: [...baseCategories, plain] });
+
+        expect(swatchOf('Plain')?.style.backgroundColor).toBe('var(--text-color-tertiary)');
+        expect(swatchOf('Email')?.style.backgroundColor).toBe('#DB2777');
+        // In forced colors the grey, a token, is forced to an empty square; a Category's own color is kept
+        expect(swatchOf('Plain')).not.toHaveClass('forced-color-adjust-none');
+        expect(swatchOf('Plain')).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+        expect(swatchOf('Email')).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        expect(screen.getByRole('button', { name: 'Edit category Plain' }).style.boxShadow).toBe('inset 0 0 0 2px var(--text-color-tertiary)');
+      });
+
+      it('opens its sheet with no preset chosen and a grey preview', async () => {
+        const { user } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+
+        const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+        expect(within(sheet).queryAllByRole('button', { pressed: true })).toEqual([]);
+        expect(within(sheet).getByTestId('category-sheet-preview').style.backgroundColor).toBe('var(--text-color-tertiary)');
+      });
+
+      it('saves a new name with no color when no swatch is picked', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        await user.keyboard(' 2{Enter}');
+
+        await waitFor(() => { expect(props.onUpdateCategory).toHaveBeenCalledWith('plain', { name: 'Plain 2' }); });
+      });
+
+      it('saves nothing when nothing changed', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        await user.keyboard('{Enter}');
+
+        await sheetGone();
+        expect(props.onUpdateCategory).not.toHaveBeenCalled();
+      });
+
+      it('saves the swatch picked, Ocean Blue included', async () => {
+        const { user, props } = renderManager({ categories: [...baseCategories, plain] });
+
+        await user.click(screen.getByRole('button', { name: 'Edit category Plain' }));
+        const sheet = screen.getByRole('dialog', { name: 'Edit category' });
+        await user.click(within(sheet).getByRole('button', { name: 'Ocean Blue' }));
+        expect(within(sheet).getByRole('button', { name: 'Ocean Blue' })).toHaveAttribute('aria-pressed', 'true');
+        await user.click(within(sheet).getByRole('button', { name: 'Save' }));
+
+        expect(props.onUpdateCategory).toHaveBeenCalledWith('plain', { color: '#2563EB' });
+      });
     });
 
     it('keeps a custom color: no swatch is chosen and Save does not change it', async () => {

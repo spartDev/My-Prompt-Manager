@@ -162,7 +162,7 @@ describe('AnalyticsTab', () => {
 
     it('gives the keyboard to the first row left when asked to, once', () => {
       const onFocusTaken = vi.fn();
-      render(<AnalyticsTab prompts={PROMPTS.filter(p => p.id !== 'p1')} takeFocus onFocusTaken={onFocusTaken} />);
+      render(<AnalyticsTab prompts={PROMPTS.filter(p => p.id !== 'p1')} takeFocus="mostUsed" onFocusTaken={onFocusTaken} />);
 
       expect(screen.getAllByTestId('most-used-row')[0]).toHaveFocus();
       expect(screen.getAllByTestId('most-used-row')[0]).toHaveAccessibleName('Email Composer, 2 uses. Open');
@@ -170,9 +170,29 @@ describe('AnalyticsTab', () => {
     });
 
     it('gives the keyboard to the Analytics content when no row is left', () => {
-      render(<AnalyticsTab prompts={[unused]} takeFocus onFocusTaken={vi.fn()} />);
+      render(<AnalyticsTab prompts={[unused]} takeFocus="mostUsed" onFocusTaken={vi.fn()} />);
 
       expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+    });
+
+    // The Library read as the editor closes can give the row that opened it to another Prompt, keeping the element
+    // (Copilot 4956454321 on PR #887): asked for the content, the content takes it, never a row, once
+    it('gives the keyboard to the Analytics content itself when asked to, rows or not, once', () => {
+      const onFocusTaken = vi.fn();
+      render(<AnalyticsTab takeFocus="content" onFocusTaken={onFocusTaken} />);
+
+      expect(screen.getAllByTestId('most-used-row').length).toBeGreaterThan(0);
+      expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+      expect(onFocusTaken).toHaveBeenCalledTimes(1);
+    });
+
+    // Its edges are the Section's: its ring is drawn inside it, in the accent, at a keyboard focus only
+    it('draws the ring of the content inside it, at a keyboard focus', () => {
+      render(<AnalyticsTab />);
+
+      const content = screen.getByRole('main', { name: 'Analytics' });
+      expect(content).toHaveClass('focus-visible:outline-2', 'focus-visible:-outline-offset-2', 'focus-visible:outline-accent');
+      expect(content).not.toHaveClass('outline-none');
     });
 
     it('offers View all when more Prompts were used than the rows shown', () => {
@@ -503,23 +523,67 @@ describe('AnalyticsTab', () => {
       expect(confirm).toHaveFocus();
     });
 
-    it('keeps Tab inside the dialog while the clear is pending and both buttons are disabled', async () => {
-      mockUseUsageStats.mockReturnValue(createMockReturn({
-        clearHistory: vi.fn().mockReturnValue(new Promise<void>(() => { /* never settles: the clear stays pending */ }))
-      }));
+    /** The dialog open, Enter on Clear History from the keyboard, the clear left pending */
+    const clearFromTheKeyboard = async () => {
+      const clear = vi.fn().mockReturnValue(new Promise<void>(() => { /* never settles: the clear stays pending */ }));
+      mockUseUsageStats.mockReturnValue(createMockReturn({ clearHistory: clear }));
       const user = userEvent.setup();
-
       render(<AnalyticsTab />);
-
       await user.click(screen.getByRole('button', { name: /clear history/i }));
       const dialog = screen.getByRole('dialog', { name: 'Clear Usage History?' });
-      await user.click(within(dialog).getByRole('button', { name: 'Clear History' }));
-      expect(within(dialog).getByRole('button', { name: 'Clearing...' })).toBeDisabled();
-
       await user.tab();
-      expect(dialog.contains(document.activeElement)).toBe(true);
+      await user.keyboard('{Enter}');
+      return {
+        clear,
+        user,
+        dialog,
+        busy: within(dialog).getByRole('button', { name: 'Clearing...' }),
+        cancel: within(dialog).getByRole('button', { name: 'Cancel' })
+      };
+    };
+
+    it('keeps the keyboard on Clear History while the history is cleared: the spinner and "Clearing...", aria-disabled and never disabled, Cancel waiting with it, Tab and Shift+Tab between them (My-Prompt-Manager-bvm1)', async () => {
+      const { user, busy, cancel } = await clearFromTheKeyboard();
+
+      expect(busy).toHaveFocus();
+      for (const button of [busy, cancel]) {
+        expect(button).toHaveAttribute('aria-disabled', 'true');
+        expect(button).not.toBeDisabled();
+        expect(button).toHaveClass('cursor-wait');
+        expect(button.className).not.toMatch(/opacity|hover:/);
+      }
+      expect(busy.querySelector('.animate-spin')).not.toBeNull();
+      expect(cancel.querySelector('.animate-spin')).toBeNull();
+      expect(screen.getByTestId('modal-backdrop')).toHaveClass('cursor-wait');
+
       await user.tab({ shift: true });
-      expect(dialog.contains(document.activeElement)).toBe(true);
+      expect(cancel).toHaveFocus();
+      await user.tab();
+      expect(busy).toHaveFocus();
+    });
+
+    it('does nothing on a press of Clearing... or Cancel, Enter on either, or Escape while the history is cleared', async () => {
+      const { clear, user, dialog, busy, cancel } = await clearFromTheKeyboard();
+
+      await user.click(busy);
+      await user.keyboard('{Enter}');
+      await user.click(cancel);
+      await user.keyboard('{Enter}');
+      await user.keyboard('{Escape}');
+
+      expect(clear).toHaveBeenCalledTimes(1);
+      expect(dialog).toBeInTheDocument();
+      expect(cancel).toHaveFocus();
+    });
+
+    it('stays open on a click of its backdrop while the history is cleared, as on Escape (My-Prompt-Manager-bvm1)', async () => {
+      const { clear, dialog, busy } = await clearFromTheKeyboard();
+
+      fireEvent.click(screen.getByTestId('modal-backdrop'));
+
+      expect(dialog).toBeInTheDocument();
+      expect(busy).toHaveFocus();
+      expect(clear).toHaveBeenCalledTimes(1);
     });
 
     it('closes on Escape and returns focus to the Clear history button', async () => {

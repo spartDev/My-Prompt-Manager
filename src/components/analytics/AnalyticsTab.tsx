@@ -1,6 +1,7 @@
 import { type FC, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
+import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useDuplicateGroups } from '../../hooks/useDuplicateGroups';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { useUsageStats } from '../../hooks/useUsageStats';
@@ -29,6 +30,13 @@ import StatsEmpty from './StatsEmpty';
 import StatsHero from './StatsHero';
 import TidyUpCard from './TidyUpCard';
 
+/**
+ * Where App asks Analytics to put the keyboard (`takeFocus`): `mostUsed`, the first Most used row left, or the
+ * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, as the Library
+ * read when the editor closes can give the row that opened it to another Prompt
+ */
+export type AnalyticsLanding = 'mostUsed' | 'content';
+
 export interface AnalyticsTabProps {
   /** Callback when user wants to expand to full dashboard */
   onExpandDashboard?: () => void;
@@ -44,8 +52,8 @@ export interface AnalyticsTabProps {
   onGoToLibrary?: () => void;
   /** Opens the editor on a new Prompt, from the empty state of an empty Library */
   onAddNew?: () => void;
-  /** Take the keyboard (the Prompt opened from Most used has gone), then call onFocusTaken */
-  takeFocus?: boolean;
+  /** Take the keyboard where the landing says (AnalyticsLanding), then call onFocusTaken */
+  takeFocus?: AnalyticsLanding | null;
   onFocusTaken?: () => void;
   /**
    * The Notification in the room the Section makes for it under its header, or null while it has none:
@@ -63,7 +71,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   onReviewPrompts,
   onGoToLibrary,
   onAddNew,
-  takeFocus = false,
+  takeFocus = null,
   onFocusTaken,
   notification
 }) => {
@@ -83,21 +91,24 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
-  // The first Most used row left gets the keyboard, or the content when none is. In the commit that asks
-  // for it, the one that closes the editor after its Prompt was deleted, so the keyboard is never on the
-  // document in between (My-Prompt-Manager-dfai)
+  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the read
+  // that follows can change what a row opens (AnalyticsLanding). In the commit that asks for it, the one that
+  // closes the editor, so the keyboard is never on the document in between (My-Prompt-Manager-dfai)
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (!takeFocus || loading) { return; }
+    if (takeFocus === null || loading) { return; }
     const main = mainRef.current;
-    const row = main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button');
+    const row = takeFocus === 'mostUsed' ? main?.querySelector<HTMLElement>('section[aria-labelledby="most-used-title"] li button') : null;
     (row ?? main)?.focus();
     onFocusTaken?.();
   }, [takeFocus, loading, onFocusTaken]);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
-  const [isClearing, setIsClearing] = useState(false);
+  // Clear History keeps the keyboard while the history is cleared (Loading State, My-Prompt-Manager-bvm1):
+  // busy from the press, a press meanwhile doing nothing
+  const { busy: isClearing, run: runClear } = useBusyButton();
   const clearDialogRef = useRef<HTMLDivElement>(null);
   const clearCancelRef = useRef<HTMLButtonElement>(null);
+  // Cancel, Escape and the backdrop wait with it: closing would look like cancelling the clear
   const closeClearConfirm = useCallback(() => {
     if (!isClearing) {setShowClearConfirm(false);}
   }, [isClearing]);
@@ -108,18 +119,16 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     initialFocusRef: clearCancelRef
   });
 
-  // Handle clear history with confirmation
-  const handleClearHistory = async (): Promise<void> => {
-    setIsClearing(true);
-    try {
-      await clearHistory();
-      setShowClearConfirm(false);
-    } catch {
-      // Error is handled by the hook
-    } finally {
-      setIsClearing(false);
-    }
-  };
+  const handleClearHistory = (): Promise<void> =>
+    runClear(async (): Promise<BusyResult> => {
+      try {
+        await clearHistory();
+        setShowClearConfirm(false);
+      } catch {
+        // The hook shows the error: the tab says so in place of the dialog
+      }
+      return undefined;
+    });
 
   // The side panel's close button, at the top right of the Section header, as every Section has it
   const closeButton = context === 'sidepanel' && (
@@ -173,12 +182,14 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       </SectionHeader>
 
       {/* Content (Atelier 1C): the hero, Top platform and Top category, Most used, Tidy up; with no
-          Insertion in the period, their ghosts and Tidy up */}
+          Insertion in the period, their ghosts and Tidy up. It takes the keyboard where no Most used row can
+          (takeFocus), out of the Tab order, its ring drawn inside it as for the import preview's content, since
+          its edges are the Section's */}
       <main
         ref={mainRef}
         tabIndex={-1}
         aria-label="Analytics"
-        className="flex-1 overflow-auto custom-scrollbar px-4 pb-[18px] outline-none"
+        className="flex-1 overflow-auto custom-scrollbar px-4 pb-[18px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
         data-scroll-container
       >
         {loading && !stats ? (
@@ -247,17 +258,20 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
           className="fixed inset-0 z-50 flex items-center justify-center bg-backdrop backdrop-blur-sm"
           role="presentation"
         >
-          {/* Backdrop - closes modal on click */}
+          {/* Backdrop: closes the dialog on a click, but while the history is cleared */}
           <div
-            className="absolute inset-0"
-            onClick={() => { setShowClearConfirm(false); }}
+            className={`absolute inset-0 ${isClearing ? 'cursor-wait' : ''}`}
+            onClick={closeClearConfirm}
             aria-hidden="true"
             data-testid="modal-backdrop"
           />
+          {/* The panel, drawn by its fill alone, keeps an edge in forced colors (My-Prompt-Manager-bvm1),
+              with the focus on itself too, from a click on its text: there forced-colors:focus:outline-solid
+              undoes its focus:outline-none */}
           <div
             ref={clearDialogRef}
             tabIndex={-1}
-            className="relative z-10 bg-card rounded-xl p-6 max-w-sm mx-4 shadow-2xl focus:outline-none"
+            className={`relative z-10 bg-card rounded-xl p-6 max-w-sm mx-4 shadow-2xl focus:outline-none ${FILL_EDGE_FORCED_COLORS} forced-colors:focus:outline-solid`}
             role="dialog"
             aria-modal="true"
             aria-labelledby="clear-history-title"
@@ -273,21 +287,32 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
             <p className="text-sm text-secondary mb-6">
               This will permanently delete all your usage analytics data. This action cannot be undone.
             </p>
+            {/* While the history is cleared, both keep the keyboard at full strength, aria-disabled and never
+                disabled, with the busy cursor and no hover change (Loading State); Clear History shows the
+                spinner and its busy name, Cancel waits with it. Its busy name reaches 8px a side into its
+                padding: a wider one would widen it, and narrow Cancel, at 320 px */}
             <div className="flex gap-3">
               <button
                 ref={clearCancelRef}
-                onClick={() => { setShowClearConfirm(false); }}
-                className="flex-1 px-4 py-2 text-sm font-semibold text-secondary bg-card hover:bg-muted border border-strong rounded-xl transition-colors focus-secondary"
-                disabled={isClearing}
+                type="button"
+                onClick={closeClearConfirm}
+                aria-disabled={isClearing ? true : undefined}
+                className={`flex-1 px-4 py-2 text-sm font-semibold text-secondary bg-card border border-strong rounded-xl transition-colors focus-secondary ${isClearing ? 'cursor-wait' : 'hover:bg-muted'}`}
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={() => { void handleClearHistory(); }}
-                className="flex-1 px-4 py-2 text-sm font-semibold text-on-accent bg-danger hover:bg-danger-hover rounded-xl shadow-sm transition-colors focus-danger disabled:opacity-50"
-                disabled={isClearing}
+                aria-disabled={isClearing ? true : undefined}
+                className={`flex-1 px-4 py-2 text-sm font-semibold text-on-accent bg-danger rounded-xl shadow-sm transition-colors focus-danger ${isClearing ? 'cursor-wait' : 'hover:bg-danger-hover'}`}
               >
-                {isClearing ? 'Clearing...' : 'Clear History'}
+                {isClearing ? (
+                  <span className="-mx-2 flex items-center justify-center gap-2">
+                    <span aria-hidden="true" className="size-4 border-2 border-current/30 border-t-current rounded-full animate-spin" />
+                    Clearing...
+                  </span>
+                ) : 'Clear History'}
               </button>
             </div>
           </div>

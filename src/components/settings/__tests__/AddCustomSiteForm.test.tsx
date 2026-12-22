@@ -1553,6 +1553,26 @@ describe('AddCustomSiteForm', () => {
 
       expect(screen.getByLabelText('Website URL *')).toHaveValue('');
     });
+
+    // The current tab is read async (usePickerWindow), so it can come once an address is typed. Once the
+    // field holds text the form no longer fills it, which fillAddress of tests/e2e/utils/customSiteAddress.ts
+    // relies on: one fill more at most (My-Prompt-Manager-pyvt)
+    it('keeps an address typed before the current tab is read, and fills no name', async () => {
+      const user = userEvent.setup();
+      const { rerender, props } = renderForm();
+      const url = screen.getByLabelText('Website URL *');
+      await user.type(url, 'chat.example.com');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site Title', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(url).toHaveValue('chat.example.com');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('');
+    });
   });
 
   describe('Current Tab Indicators', () => {

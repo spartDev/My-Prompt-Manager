@@ -763,7 +763,7 @@ describe('LibraryView', () => {
         expect(screen.getAllByTestId('prompt-card')[0]).toBe(card);
       });
 
-      it('do not rise again when a pin only reorders them', () => {
+      it('keep their rise as it was when a pin only reorders them', () => {
         const { rerender } = render(<LibraryView {...defaultProps} prompts={library} searchWithDebounce={createMockSearchWithDebounce(library)} />);
         const before = riseOf();
 
@@ -774,28 +774,127 @@ describe('LibraryView', () => {
       });
 
       // Chrome starts a CSS animation over on a node moved in the document: a card a reorder moved, still
-      // wearing its rise, faded out and rose again (My-Prompt-Manager-gdfa)
-      it('leave their rise once the last card has risen, so a pin that reorders them plays none, and wear it again when the Prompts listed change', () => {
+      // wearing its rise, faded out and rose again (My-Prompt-Manager-gdfa). Each card leaves its rise at its
+      // own end, so a card that has risen never replays it, whatever its siblings do (My-Prompt-Manager-fbl4)
+      it('leave their rise each at its own end, so a pin that reorders a card that has risen plays none, and wear it again when the Prompts listed change', () => {
         const { rerender } = render(<LibraryView {...defaultProps} prompts={library} searchWithDebounce={createMockSearchWithDebounce(library)} />);
-        const items = () => screen.getAllByRole('listitem');
-        const last = () => items()[items().length - 1] as HTMLElement;
-        expect(riseOf().every(className => className.includes('animate-list-rise'))).toBe(true);
+        const item = (title: string) => screen.getByRole('heading', { level: 3, name: title }).closest('[role="listitem"]') as HTMLElement;
+        // The titles of the cards that wear a rise, in alphabetical order
+        const rising = () => screen.getAllByRole('listitem')
+          .filter(listItem => listItem.className.includes('animate-list-rise'))
+          .map(listItem => within(listItem).getByRole('heading', { level: 3 }).textContent)
+          .sort();
+        expect(rising()).toEqual(['Pinned One', 'Test Prompt', 'Used One']);
 
-        // Neither a card before the last, nor an animation inside the last card, nor keyframes of the other twin
-        fireEvent.animationEnd(items()[0] as HTMLElement, { animationName: 'card-rise' });
-        fireEvent.animationEnd(within(last()).getByTestId('prompt-card'), { animationName: 'card-rise' });
-        fireEvent.animationEnd(last(), { animationName: 'card-rise-again' });
-        expect(riseOf().every(className => className.includes('animate-list-rise'))).toBe(true);
+        // Neither an animation inside the card, nor keyframes of the other twin
+        fireEvent.animationEnd(within(item('Pinned One')).getByTestId('prompt-card'), { animationName: 'card-rise' });
+        fireEvent.animationEnd(item('Pinned One'), { animationName: 'card-rise-again' });
+        expect(rising()).toEqual(['Pinned One', 'Test Prompt', 'Used One']);
 
-        fireEvent.animationEnd(last(), { animationName: 'card-rise' });
-        expect(riseOf().some(className => className.includes('animate-list-rise'))).toBe(false);
+        fireEvent.animationEnd(item('Pinned One'), { animationName: 'card-rise' });
+        expect(rising()).toEqual(['Test Prompt', 'Used One']);
 
         const reordered = [used, pinned, ...defaultPrompts];
         rerender(<LibraryView {...defaultProps} prompts={reordered} searchWithDebounce={createMockSearchWithDebounce(reordered)} />);
-        expect(riseOf().some(className => className.includes('animate-list-rise'))).toBe(false);
+        expect(rising()).toEqual(['Test Prompt', 'Used One']);
+
+        fireEvent.animationEnd(item('Used One'), { animationName: 'card-rise' });
+        fireEvent.animationEnd(item('Test Prompt'), { animationName: 'card-rise' });
+        expect(rising()).toEqual([]);
 
         rerender(<LibraryView {...defaultProps} prompts={reordered} searchWithDebounce={createMockSearchWithDebounce([used, pinned])} />);
-        expect(riseOf().every(className => className.includes('animate-list-rise-again'))).toBe(true);
+        expect(rising()).toEqual(['Pinned One', 'Used One']);
+        expect(screen.getAllByRole('listitem').every(listItem => listItem.className.includes('animate-list-rise-again'))).toBe(true);
+      });
+
+      // A delay changed under a running rise moves it on or back at once: the bottom card pinned mid-rise went
+      // from 0.42 to full opacity in one frame (My-Prompt-Manager-fbl4)
+      it('keep the delay of their place when the list changed, when a pin reorders them, until the list changes again', () => {
+        const at = (minutes: number) => Date.UTC(2026, 0, 1, 12, minutes);
+        const titled = (title: string, minutes: number, isPinned = false): Prompt => ({
+          ...defaultPrompts[0], id: title.toLowerCase(), title, pinned: isPinned, createdAt: at(minutes), updatedAt: at(minutes)
+        });
+        // The list in the order given (sortPrompts is mocked): Charlie pinned comes first
+        const before = [titled('Alpha', 3), titled('Bravo', 2), titled('Charlie', 1)];
+        const afterPin = [titled('Charlie', 1, true), before[0], before[1]] as Prompt[];
+        const delays = () => Object.fromEntries(screen.getAllByRole('listitem').map(listItem => [
+          within(listItem).getByRole('heading', { level: 3 }).textContent, listItem.style.animationDelay
+        ]));
+        const { rerender } = render(<LibraryView {...defaultProps} prompts={before} searchWithDebounce={createMockSearchWithDebounce(before)} />);
+        expect(cardTitles()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+        expect(delays()).toEqual({ Alpha: '0ms', Bravo: '50ms', Charlie: '100ms' });
+
+        rerender(<LibraryView {...defaultProps} prompts={afterPin} searchWithDebounce={createMockSearchWithDebounce(afterPin)} />);
+        expect(cardTitles()).toEqual(['Charlie', 'Alpha', 'Bravo']);
+        expect(delays()).toEqual({ Alpha: '0ms', Bravo: '50ms', Charlie: '100ms' });
+
+        rerender(<LibraryView {...defaultProps} prompts={afterPin} searchWithDebounce={createMockSearchWithDebounce([afterPin[0], afterPin[2]] as Prompt[])} />);
+        expect(cardTitles()).toEqual(['Charlie', 'Bravo']);
+        expect(delays()).toEqual({ Charlie: '0ms', Bravo: '50ms' });
+      });
+
+      // Two Prompts share an id while storage refuses the read's new one (My-Prompt-Manager-3dh7): the second
+      // one's card is keyed `twin#2`. Once the first is deleted, the second takes the key `twin`, a card new to
+      // React, while the Prompts listed stay the same: no list change, so no rise, though the card is mounted anew
+      it('do not rise in a card keyed anew while the Prompts listed stay the same', () => {
+        const first: Prompt = { ...defaultPrompts[0], id: 'twin', title: 'Alpha' };
+        const second: Prompt = { ...defaultPrompts[0], id: 'twin', title: 'Bravo', pinned: true };
+        const pinnedOf = (prompts: Prompt[]) => (
+          <LibraryView {...defaultProps} prompts={prompts} searchWithDebounce={createMockSearchWithDebounce(prompts)} libraryFilter={{ kind: 'pinned' }} />
+        );
+        const { rerender } = render(pinnedOf([first, second]));
+        const before = screen.getByRole('listitem');
+        expect(cardTitles()).toEqual(['Bravo']);
+        expect(before.className).toMatch(/animate-list-rise/);
+        fireEvent.animationEnd(before, { animationName: 'card-rise' });
+        expect(before.className).not.toMatch(/animate-list-rise/);
+
+        rerender(pinnedOf([second]));
+
+        const after = screen.getByRole('listitem');
+        expect(cardTitles()).toEqual(['Bravo']);
+        expect(after).not.toBe(before);
+        expect(after.className).not.toMatch(/animate-list-rise/);
+      });
+
+      // Each card's end copied the cards that had risen before it: a list's rise cost work quadratic in its
+      // cards, most of them ending in one batch (every card from the ninth ends at once), 133 ms of copies at the
+      // 5,000 Prompts a Library holds (Copilot on PR #886, My-Prompt-Manager-fbl4). Counted as the cards' keys put
+      // into a Set while one batch of 200 ends runs: 20,300 with a copy at each end (20,100 the copies and the adds,
+      // 200 React's own check of the cards' keys as it renders them, in a development build), 400 now (the Set of
+      // the cards risen, built once at the batch's render, and React's check). The bound leaves room for a second
+      // render
+      it('take the ends of one batch of cards in work linear in the cards, not in their square', () => {
+        const count = 200;
+        const many = Array.from({ length: count }, (_, index) => ({ ...defaultPrompts[0], id: `p-${String(index)}`, title: `Prompt ${String(index)}` }));
+        // The sort read stays unanswered: the batch's render is the only one after the first
+        getSettings.mockReturnValue(new Promise(() => undefined));
+        render(<LibraryView {...defaultProps} prompts={many} searchWithDebounce={createMockSearchWithDebounce(many)} />);
+        const items = screen.getAllByRole('listitem');
+        expect(riseOf().every(className => className.includes('animate-list-rise'))).toBe(true);
+
+        const cardKey = /^p-\d+$/;
+        const realAdd = Set.prototype.add;
+        let keysPut = 0;
+        const add = vi.spyOn(Set.prototype, 'add').mockImplementation(function (this: Set<unknown>, value: unknown) {
+          if (typeof value === 'string' && cardKey.test(value)) { keysPut += 1; }
+          return realAdd.call(this, value);
+        });
+        try {
+          // The count sees a Set's copy as well as its add
+          new Set(['p-0']).add('p-1');
+          expect(keysPut).toBe(2);
+          keysPut = 0;
+          // One batch: React renders once, after every end
+          act(() => {
+            for (const item of items) { fireEvent.animationEnd(item, { animationName: 'card-rise' }); }
+          });
+        } finally {
+          add.mockRestore();
+        }
+
+        expect(riseOf().some(className => className.includes('animate-list-rise'))).toBe(false);
+        expect(keysPut).toBeLessThanOrEqual(4 * count);
       });
     });
 

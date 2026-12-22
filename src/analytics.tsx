@@ -3,8 +3,11 @@ import ReactDOM from 'react-dom/client';
 
 import { AnalyticsDashboard } from './components/analytics';
 import ErrorBoundary from './components/ErrorBoundary';
-import { ThemeProvider } from './contexts/ThemeContext';
+import { applyThemeCopy, ThemeProvider } from './contexts/ThemeContext';
 import './popup.css';
+
+// The theme's class before React's first commit, so no frame is drawn in another (My-Prompt-Manager-q813)
+applyThemeCopy();
 
 /**
  * Analytics page wrapper

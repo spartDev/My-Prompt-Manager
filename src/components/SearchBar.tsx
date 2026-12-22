@@ -2,6 +2,7 @@ import type { FC, KeyboardEvent } from 'react';
 import { memo, useRef } from 'react';
 
 import type { SearchBarProps } from '../types/components';
+import { ignoreHeldEscape } from '../utils/keyboard';
 import { isApplePlatform } from '../utils/modifierKey';
 
 /**
@@ -11,8 +12,8 @@ import { isApplePlatform } from '../utils/modifierKey';
  * colors, which drop the halo, as an outline of the pill in Highlight.
  *
  * Presentation only: it knows nothing of the search, and the shortcut itself is handled by the app.
- * Escape clears a filled field and keeps the keyboard in it; in an empty field it lets go of the
- * keyboard, and is left to the browser, which closes the popup.
+ * Escape clears a filled field and keeps the keyboard in it, the repeats of the key held reaching
+ * nothing; in an empty field it lets go of the keyboard, and is left to the browser, which closes the popup.
  */
 const SearchBar: FC<SearchBarProps> = ({
   value,
@@ -36,6 +37,9 @@ const SearchBar: FC<SearchBarProps> = ({
     if (filled) {
       event.preventDefault();
       event.stopPropagation();
+      // Held, its repeats reach nothing until it is let go (My-Prompt-Manager-yvip): they would find the
+      // field empty and let go of the keyboard, then reach the window, where the Notification closes on Escape
+      ignoreHeldEscape();
       onClear();
     } else {
       event.currentTarget.blur();

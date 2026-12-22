@@ -277,6 +277,106 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
         { id: SHARED, title: 'Standup notes' }
       ]);
     });
+
+    it('a caller that read the id twice and deletes by it while the new ids are still refused deletes both, as before the repair', async () => {
+      await seed([weekly, standup, review]);
+      refuseGrowthOf('prompts');
+
+      await storageManager.deletePrompt(SHARED, { sharedWhenRead: true });
+
+      expect((await storedPrompts()).map(({ id, title }) => ({ id, title }))).toEqual([{ id: 'review', title: 'Code review' }]);
+    });
+  });
+
+  // The list shown was read while storage refused the new ids, so it holds the shared id twice. A deletion of
+  // another Prompt frees room, and the read of a later write, a second deletion of another Prompt in the same
+  // window or a read of another window, gives Standup notes its id. The id the screen gives then names Weekly
+  // report alone: deleting Standup notes' card deleted Weekly report, with no Undo, and editing it wrote its
+  // title and text over Weekly report's (review round 1 of My-Prompt-Manager-ejjq, probes P9 and P10,
+  // My-Prompt-Manager-2jk9). The caller says its read held the id twice, and the write is refused
+  describe('when storage freed room and an earlier read gave them their ids, the list shown holding the shared id twice (My-Prompt-Manager-2jk9)', () => {
+    const old = stored('old', 'Old notes', { content: 'O'.repeat(300) });
+
+    /** The reviewer's state: the list shown read at the quota, Old notes deleted, then Code review, whose read writes the new id */
+    const splitByAnEarlierDeletion = async (): Promise<Prompt[]> => {
+      await seed([weekly, standup, old, review]);
+      await leaveRoom(10);
+      const shown = await storageManager.getPrompts();
+      expect(shown.map(prompt => prompt.id)).toEqual([SHARED, SHARED, 'old', 'review']);
+
+      await storageManager.deletePrompt('old');
+      await storageManager.deletePrompt('review');
+
+      const ids = (await storedPrompts()).map(prompt => prompt.id);
+      expect(ids[0]).toBe(SHARED);
+      expect(ids[1]).not.toBe(SHARED);
+      return shown;
+    };
+
+    /** The Prompts stored: Weekly report under the shared id, Standup notes under its own, each text Verbatim */
+    const bothAsStored = async (): Promise<void> => {
+      expect((await storedPrompts()).map(({ id, title, content }) => ({ id: id === SHARED ? SHARED : 'own', title, content }))).toEqual([
+        { id: SHARED, title: 'Weekly report', content: '  Weekly report, as written \n' },
+        { id: 'own', title: 'Standup notes', content: '  Standup notes, as written \n' }
+      ]);
+    };
+
+    it.each([
+      { card: 'the second', index: 1, title: 'Standup notes', left: 'Weekly report' },
+      { card: 'the first', index: 0, title: 'Weekly report', left: 'Standup notes' }
+    ])('deleting $card card: refused, nothing deleted; read again, the one chosen goes, the other stays Verbatim', async ({ index, title, left }) => {
+      const shown = await splitByAnEarlierDeletion();
+
+      const refused = storageManager.deletePrompt(shown[index].id, { sharedWhenRead: true });
+
+      await expect(refused).rejects.toBeInstanceOf(PromptChangedError);
+      await expect(refused).rejects.toMatchObject({ type: 'VALIDATION_ERROR' });
+      await bothAsStored();
+
+      const read = await storageManager.getPrompts();
+      await storageManager.deletePrompt(read.find(prompt => prompt.title === title)?.id ?? '', { sharedWhenRead: false });
+
+      expect((await storedPrompts()).map(({ title: name, content }) => ({ title: name, content }))).toEqual([
+        { title: left, content: `  ${left}, as written \n` }
+      ]);
+    });
+
+    it.each([
+      { card: 'the second', index: 1 },
+      { card: 'the first', index: 0 }
+    ])('editing $card card: refused, both stay as stored, Weekly report Verbatim', async ({ index }) => {
+      const shown = await splitByAnEarlierDeletion();
+
+      const refused = storageManager.updatePrompt(shown[index].id, { title: 'Edited', content: 'Edited text' }, { sharedWhenRead: true });
+
+      await expect(refused).rejects.toBeInstanceOf(PromptChangedError);
+      await bothAsStored();
+    });
+
+    it('the ids given by a read of another window: deleting and editing the second card refused alike', async () => {
+      await seed([weekly, standup, old]);
+      await leaveRoom(10);
+      const shown = await storageManager.getPrompts();
+      // Its read refused the new id; the deletion frees room
+      await storageManager.deletePrompt('old');
+      // The side panel, or the service worker counting a use, reads the Prompts now: their ids written
+      await context().getPrompts();
+
+      await expect(storageManager.deletePrompt(shown[1].id, { sharedWhenRead: true })).rejects.toBeInstanceOf(PromptChangedError);
+      await expect(storageManager.updatePrompt(shown[1].id, { title: 'Edited' }, { sharedWhenRead: true })).rejects.toBeInstanceOf(PromptChangedError);
+
+      await bothAsStored();
+    });
+
+    it('a card of an id its read held once is deleted and edited by it, as before', async () => {
+      await splitByAnEarlierDeletion();
+      const [first, second] = await storageManager.getPrompts();
+
+      await storageManager.updatePrompt(first.id, { title: 'Weekly report, edited' }, { sharedWhenRead: false });
+      await storageManager.deletePrompt(second.id, { sharedWhenRead: false });
+
+      expect((await storedPrompts()).map(({ id, title }) => ({ id, title }))).toEqual([{ id: SHARED, title: 'Weekly report, edited' }]);
+    });
   });
 
   describe('across contexts', () => {

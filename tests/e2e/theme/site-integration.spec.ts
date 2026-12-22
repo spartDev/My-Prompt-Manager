@@ -182,6 +182,29 @@ const allowTheServiceWorkersRequest = (context: BrowserContext, extensionId: str
 const answerPermission = (page: Page, granted: boolean) =>
   page.evaluate((answer) => { (window as unknown as HeldPermissions).__answerPermission(answer); }, granted);
 
+/** Enter and Space as Chrome's DevTools protocol describes a key, to send it as the keyboard does */
+const PROTOCOL_KEYS = {
+  ' ': { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32, text: ' ' },
+  Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r' }
+} as const;
+
+/**
+ * Two auto-repeats of `held`, then its keyup, with no keydown before: the key pressed on Chrome's
+ * permission prompt, which had the keyboard, so the page never heard it go down, and still held as the
+ * page has the keyboard back. On macOS Chrome's dialog buttons press on Space's keydown, so the prompt
+ * closes with the key down. `page.keyboard.down` would send a fresh press first; the protocol sends the
+ * repeats alone, as trusted events a button acts on
+ */
+const repeatsOfAKeyPressedOnThePrompt = async (page: Page, held: keyof typeof PROTOCOL_KEYS) => {
+  const cdp = await page.context().newCDPSession(page);
+  const { text, ...keyOf } = PROTOCOL_KEYS[held];
+  for (const _repeat of [1, 2]) {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', autoRepeat: true, text, unmodifiedText: text, ...keyOf });
+  }
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...keyOf });
+  await cdp.detach();
+};
+
 /**
  * Opens chat.example.com in a tab of its own, after the extension's page: the active tab of the window,
  * the page Pick Element starts on, as the page beside the side panel is. The test goes on in the
@@ -872,6 +895,51 @@ test.describe('Site integration Settings on the tokens', () => {
         expect(await storedCustomSites(storage, { enabled: true })).toEqual(['chat.example.com']);
       });
 
+      // Review of My-Prompt-Manager-xjcn, round 1: Chrome's prompt answered with a key the page never heard
+      // go down, still held as the switch of the site added takes the keyboard. With the guards turned on
+      // only for a key the page heard, a Space's repeats armed the switch and its keyup saved the site off.
+      // The guard waits for the next key the page hears, and turns on at a repeat of its own. The switch
+      // ignores an Enter's repeats itself (ignoreRepeatedEnter): Enter is covered all the same
+      for (const held of [' ', 'Enter'] as const) {
+        const keyName = held === ' ' ? 'Space' : 'Enter';
+
+        test(`${keyName} that answered Chrome's prompt, held unheard as the switch of the site added takes the keyboard: its repeats and its keyup press nothing, the site stays on; a fresh ${keyName} turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+          await holdPermissionRequests(page);
+          await allowTheServiceWorkersRequest(context, extensionId);
+          const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+          await (await openAddMethod(section, 'Manual Configuration')).click();
+
+          await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+          await section.getByLabel('Display Name').fill('Chat Example');
+          const addSite = section.getByRole('button', { name: 'Add Site', exact: true });
+          await addSite.evaluate((button) => { button.scrollIntoView({ block: 'center' }); });
+          await addSite.focus();
+          await page.keyboard.press('Enter');
+          await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+
+          // Allow, pressed on Chrome's prompt with the key: the page hears nothing of it
+          await answerPermission(page, true);
+          const added = section.getByRole('switch', { name: 'Chat Example', exact: true });
+          await expect(added).toBeFocused();
+
+          await repeatsOfAKeyPressedOnThePrompt(page, held);
+          // Long enough for a save the repeats or the key let go would have started to be made
+          await page.waitForTimeout(500);
+
+          await expect(added).toHaveAttribute('aria-checked', 'true');
+          await expect(added).toBeFocused();
+          expect(await storedCustomSites(storage, { enabled: true })).toEqual(['chat.example.com']);
+          await page.mouse.move(0, 0);
+          await animationsDone(page);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-prompt-${keyName.toLowerCase()}-held-${surface}-${theme}.png` });
+
+          // The guard ended with the key let go: a fresh press goes through
+          await page.keyboard.press(held);
+          await expect(added).toHaveAttribute('aria-checked', 'false');
+          await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
+        });
+      }
+
       // My-Prompt-Manager-tsut: while Add Site waited for Chrome, 'Add a custom site' took the form away and
       // a new form could ask Chrome again, and the fields stayed editable though the site added is what
       // they held at the press
@@ -1420,6 +1488,47 @@ test.describe('Site integration Settings on the tokens', () => {
 
           // A fresh Enter goes through
           await page.keyboard.press('Enter');
+          await expect(imported).toHaveAttribute('aria-checked', 'false');
+          await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
+        });
+      }
+
+      // Review of My-Prompt-Manager-xjcn, round 1: the import's landing, as Add Site's above. Chrome's prompt
+      // answered with a key the page never heard go down, still held as the switch of the site imported
+      // takes the keyboard: its repeats and its keyup press nothing
+      for (const held of [' ', 'Enter'] as const) {
+        const keyName = held === ' ' ? 'Space' : 'Enter';
+        const { sites, origins } = IMPORTS['Import Configuration'];
+
+        test(`${keyName} that answered Chrome's prompt for Import Configuration, held unheard as the switch of the site imported takes the keyboard: its repeats and its keyup press nothing, the site stays on; a fresh ${keyName} turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+          await holdPermissionRequests(page);
+          await allowSiteAccessWhenAsked(context, extensionId, [...origins]);
+          const section = await openSiteIntegration(page, storage, extensionId, theme, sites, surface);
+          const { drawer, dialog } = await openThePreview(section, 'Import Configuration');
+          await dialog.getByRole('button', { name: 'Import Configuration', exact: true }).focus();
+          await page.keyboard.press('Enter');
+          await expect.poll(() => permissionRequests(page)).toEqual([origins]);
+
+          // Allow, pressed on Chrome's prompt with the key: the page hears nothing of it
+          await answerPermission(page, true);
+          const imported = section.getByRole('switch', { name: 'Local chat', exact: true });
+          await expect(imported).toBeFocused();
+          await expect(dialog).toHaveCount(0);
+          await expect(drawer).toHaveCount(0);
+
+          await repeatsOfAKeyPressedOnThePrompt(page, held);
+          // Long enough for a save the repeats or the key let go would have started to be made
+          await page.waitForTimeout(500);
+
+          await expect(imported).toHaveAttribute('aria-checked', 'true');
+          await expect(imported).toBeFocused();
+          expect(await storedCustomSites(storage, { enabled: true })).toEqual(['custom-site.example']);
+          await page.mouse.move(0, 0);
+          await animationsDone(page);
+          await page.screenshot({ path: `${SCREENSHOT_DIR}/import-prompt-${keyName.toLowerCase()}-held-${surface}-${theme}.png` });
+
+          // The guard ended with the key let go: a fresh press goes through
+          await page.keyboard.press(held);
           await expect(imported).toHaveAttribute('aria-checked', 'false');
           await expect.poll(() => storedCustomSites(storage, { enabled: true })).toEqual([]);
         });
