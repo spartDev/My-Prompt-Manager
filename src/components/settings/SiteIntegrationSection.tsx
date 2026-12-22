@@ -61,8 +61,6 @@ function viewReducer(state: ViewState, action: ViewAction): ViewState {
 interface PendingImport {
   config: CustomSiteConfiguration;
   warnings: SecurityWarning[];
-  duplicate: boolean;
-  existingSite?: CustomSite;
 }
 
 interface ImportState {
@@ -79,6 +77,9 @@ interface ImportState {
   // (My-Prompt-Manager-xcyv); counted, so that each failure is a new alert
   importFailure: string | null;
   importFailures: number;
+  // The import's own save runs: the site it replaces, if any, as the save starts. Settings can show the site
+  // saved, from storage, before the save answers, and the preview never warns of that one
+  saving: { replaces: CustomSite | undefined } | null;
   previewOpen: boolean;
   pendingImport: PendingImport | null;
   exportingHostname: string | null;
@@ -90,6 +91,7 @@ type ImportAction =
   | { type: 'START_DECODE' }
   | { type: 'DECODE_SUCCESS'; payload: PendingImport }
   | { type: 'DECODE_FAILURE'; payload: string }
+  | { type: 'START_SAVE'; payload: CustomSite | undefined }
   | { type: 'CONFIRM_SUCCESS' }
   | { type: 'CONFIRM_FAILURE'; payload: string }
   | { type: 'CLOSE_PREVIEW' }
@@ -106,6 +108,7 @@ const importInitialState: ImportState = {
   isDecoding: false,
   importFailure: null,
   importFailures: 0,
+  saving: null,
   previewOpen: false,
   pendingImport: null,
   exportingHostname: null,
@@ -123,12 +126,14 @@ function importReducer(state: ImportState, action: ImportAction): ImportState {
       return { ...state, isDecoding: false, pendingImport: action.payload, previewOpen: true };
     case 'DECODE_FAILURE':
       return { ...state, isDecoding: false, error: action.payload, codeRefused: true };
+    case 'START_SAVE':
+      return { ...state, saving: { replaces: action.payload } };
     case 'CONFIRM_SUCCESS':
       return { ...importInitialState };
     case 'CONFIRM_FAILURE':
-      return { ...state, importFailure: action.payload, importFailures: state.importFailures + 1 };
+      return { ...state, saving: null, importFailure: action.payload, importFailures: state.importFailures + 1 };
     case 'CLOSE_PREVIEW':
-      return { ...state, previewOpen: false, pendingImport: null, importFailure: null };
+      return { ...state, previewOpen: false, pendingImport: null, saving: null, importFailure: null };
     case 'CLEAR':
       return { ...importInitialState, exportingHostname: state.exportingHostname };
     case 'START_EXPORT':
@@ -504,8 +509,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
   /**
    * Validates and prepares an imported configuration for preview.
-   * Decodes the configuration string, validates its structure, checks for duplicate
-   * hostnames and built-in site conflicts, and identifies any security warnings.
+   * Decodes the configuration string, validates its structure, checks for built-in site
+   * conflicts, and identifies any security warnings.
    */
   const handlePreviewImport = useCallback(async () => {
     if (!importState.code.trim()) {
@@ -519,7 +524,6 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     try {
       const decodedConfig = await ConfigurationEncoder.decode(importState.code.trim());
       const validation = ConfigurationEncoder.validate(decodedConfig);
-      const existingCustomSite = customSites.find((site) => site.hostname === validation.sanitizedConfig.hostname);
       const isBuiltIn = getPlatformByHostname(validation.sanitizedConfig.hostname) !== undefined
         || Object.prototype.hasOwnProperty.call(siteConfigs, validation.sanitizedConfig.hostname);
 
@@ -535,8 +539,6 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         payload: {
           config: validation.sanitizedConfig,
           warnings: validation.warnings.filter((warning) => warning.severity !== 'error'),
-          duplicate: Boolean(existingCustomSite),
-          existingSite: existingCustomSite,
         },
       });
     } catch (error) {
@@ -547,7 +549,16 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       importDispatch({ type: 'DECODE_FAILURE', payload: message });
       notify("Couldn't import configuration", 'error', message);
     }
-  }, [importState.code, customSites, siteConfigs, notify, openImportFlow]);
+  }, [importState.code, siteConfigs, notify, openImportFlow]);
+
+  // The site the configuration previewed would replace, worked out at each render from the sites as they are
+  // now, never kept from Preview: the other surface, or Add Site's grant, can add one while the preview is
+  // open (My-Prompt-Manager-uml4)
+  const previewedHostname = importState.pendingImport?.config.hostname;
+  const siteToReplace = importState.saving
+    ? importState.saving.replaces
+    : customSites.find((site) => site.hostname === previewedHostname);
+  const warnedOfReplacing = siteToReplace !== undefined;
 
   /**
    * Imports the configuration previewed: requests site permission, then saves the site. Run as the busy
@@ -570,6 +581,15 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: message }); };
       }
 
+      // Pressed as Import Configuration, and a site of this hostname added while Chrome asked: the user was
+      // not warned that the import replaces it. Nothing is saved; the preview now warns, and Replace &
+      // Import replaces it (My-Prompt-Manager-uml4)
+      const replaces = customSitesShown.current.find((site) => site.hostname === pendingImport.config.hostname);
+      if (replaces && !warnedOfReplacing) {
+        const message = 'A custom site for this hostname was added meanwhile. Nothing was imported.';
+        return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: message }); };
+      }
+
       // One write: the add replaces the site of the same hostname, so a save that fails leaves the
       // user's previous site as it was. Removed first, it was lost (My-Prompt-Manager-kgro)
       const siteData: Omit<CustomSite, 'dateAdded'> = {
@@ -579,6 +599,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         ...(pendingImport.config.positioning ? { positioning: pendingImport.config.positioning } : {}),
       };
 
+      importDispatch({ type: 'START_SAVE', payload: replaces });
       if (onAddCustomSite) {
         await Promise.resolve(onAddCustomSite(siteData));
       }
@@ -594,7 +615,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       Logger.error('Failed to import configuration', toError(error));
       return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
     }
-  }, [importState, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
+  }, [importState, warnedOfReplacing, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
 
   // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
   // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
@@ -738,8 +759,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         isOpen={importState.previewOpen}
         config={importState.pendingImport?.config ?? null}
         warnings={importState.pendingImport?.warnings ?? []}
-        duplicate={Boolean(importState.pendingImport?.duplicate)}
-        existingDisplayName={importState.pendingImport?.existingSite?.displayName}
+        duplicate={siteToReplace !== undefined}
+        existingDisplayName={siteToReplace?.displayName}
         onClose={() => {
           importDispatch({ type: 'CLOSE_PREVIEW' });
         }}

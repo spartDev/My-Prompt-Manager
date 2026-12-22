@@ -998,6 +998,100 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
   });
 });
 
+// My-Prompt-Manager-uml4: whether the site exists was read once, at Preview. A site of the same hostname saved
+// since, by the other surface or by Add Site's grant, was replaced by "Import Configuration" with no warning
+describe('SiteIntegrationSection - a site of the same hostname added once its code is previewed', () => {
+  const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+  const meanwhile: CustomSite = { ...wiki, displayName: 'Added meanwhile', dateAdded: 2 };
+
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('the button becomes Replace & Import, with the warning that names the site added; removed since, it is Import Configuration again', async () => {
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} />);
+    const { preview } = await previewTheCodeOf(wiki);
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} />);
+
+    expect(button).toHaveAccessibleName('Replace & Import');
+    expect(within(preview).getByRole('alert')).toHaveTextContent('A custom site named Added meanwhile already exists for this hostname.');
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[]} />);
+    expect(button).toHaveAccessibleName('Import Configuration');
+    expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
+  });
+
+  it('added while Chrome asks for Import Configuration: the grant replaces nothing and says so, the keyboard on Replace & Import, which then replaces it', async () => {
+    const answer = holdEachPermission();
+    const onAddCustomSite = vi.fn(noopAsync);
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    act(() => { button.focus(); });
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(button).toHaveAccessibleName('Importing...'); });
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />);
+    act(() => { answer(true); });
+
+    await waitFor(() => { expect(button).toHaveAccessibleName('Replace & Import'); });
+    expect(onAddCustomSite).not.toHaveBeenCalled();
+    expect(button).toHaveAccessibleDescription('A custom site for this hostname was added meanwhile. Nothing was imported.');
+    expect(within(preview).getByText('Existing Configuration')).toBeInTheDocument();
+    expect(button).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    act(() => { answer(true); });
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(1); });
+    expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com', displayName: 'Wiki' }));
+    await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+  });
+
+  // Settings shows what storage holds as soon as it changes, before the save answers
+  it.each([['works', false], ['fails', true]] as const)('the site the import saves shows before its save %s: never warned of as one added meanwhile', async (_, fails) => {
+    holdEachPermission();
+    let endSave = (): void => undefined;
+    const onAddCustomSite = vi.fn(() => new Promise<void>((resolve, reject) => {
+      endSave = () => { if (fails) { reject(new Error('storage')); } else { resolve(); } };
+    }));
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    await user.click(within(preview).getByRole('button', { name: 'Import Configuration' }));
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(1); });
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[wiki]} onAddCustomSite={onAddCustomSite} />);
+
+    expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
+    expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
+    act(() => { endSave(); });
+    if (fails) {
+      // What Settings shows is read again: with the site there after all, the next press replaces it
+      expect(await within(preview).findByText('Failed to import configuration. Please try again.')).toBeInTheDocument();
+      expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toBeInTheDocument();
+      expect(within(preview).getByText('Existing Configuration')).toBeInTheDocument();
+    } else {
+      await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+    }
+  });
+
+  it('pressed as Replace & Import, the site renamed while Chrome asks: the grant replaces it, as the user was warned', async () => {
+    const answer = holdEachPermission();
+    const onAddCustomSite = vi.fn(noopAsync);
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} customSites={[wiki]} onAddCustomSite={onAddCustomSite} />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    await user.click(within(preview).getByRole('button', { name: 'Replace & Import' }));
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />);
+    act(() => { answer(true); });
+
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(1); });
+  });
+});
+
 // My-Prompt-Manager-sd84: an import that worked closed the import drawer and its preview, and the keyboard
 // the preview had fell to the document: Preview Configuration, which opened the preview and would take it
 // back, went with the drawer. It goes to the switch of the site imported, as Add Site's form gives it to

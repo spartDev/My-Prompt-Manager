@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { useId, useRef } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useModalFocus } from '../../hooks/useModalFocus';
@@ -10,6 +10,10 @@ interface ConfigurationPreviewProps {
   isOpen: boolean;
   config: CustomSiteConfiguration | null;
   warnings: SecurityWarning[];
+  /**
+   * A custom site has this hostname now: the import replaces it, and the preview says so. It can turn true
+   * while the preview is open (My-Prompt-Manager-uml4)
+   */
   duplicate: boolean;
   existingDisplayName?: string;
   onClose: () => void;
@@ -33,6 +37,53 @@ interface ConfigurationPreviewProps {
   /** Counts the failures, so that each one puts a new alert in the page, which a screen reader announces */
   errorKey?: number;
 }
+
+interface ExistingConfigurationWarningProps {
+  /** The name of the custom site the import would replace; null when there is none */
+  existingName: string | null;
+  /** Counts the failures: one shown takes room from the content, so a late warning is brought back into view */
+  failures: number;
+}
+
+/**
+ * Says that the import replaces a custom site. That site can be added while the preview is open, by the
+ * other surface or by Add Site's grant: the warning is then an alert, read out as it enters, and is
+ * scrolled into view, as the content can hold it out of sight (My-Prompt-Manager-uml4)
+ */
+const ExistingConfigurationWarning: FC<ExistingConfigurationWarningProps> = ({ existingName, failures }) => {
+  const exists = existingName !== null;
+  // Whether the site was there as the preview opened, and has stayed: the warning is then no news
+  const [thereAtOpening, setThereAtOpening] = useState(exists);
+  if (thereAtOpening && !exists) {
+    setThereAtOpening(false);
+  }
+  const late = exists && !thereAtOpening;
+
+  const boxRef = useRef<HTMLDivElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a failure shown shrinks the content, which can push the warning out of view again
+  useLayoutEffect(() => {
+    if (late) {
+      boxRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [late, failures]);
+
+  if (!exists) {
+    return null;
+  }
+  return (
+    <div ref={boxRef} role={late ? 'alert' : undefined} className="scroll-my-5 rounded-lg border border-danger bg-danger-subtle p-3">
+      <div className="flex items-center gap-2 mb-2">
+        <svg className="w-4 h-4 text-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+        </svg>
+        <p className="text-xs font-semibold text-danger uppercase tracking-wide">Existing Configuration</p>
+      </div>
+      <p className="text-xs text-danger leading-relaxed">
+        A custom site named <strong className="font-semibold">{existingName}</strong> already exists for this hostname. Importing will replace the current configuration.
+      </p>
+    </div>
+  );
+};
 
 const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   isOpen,
@@ -61,6 +112,12 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
     }
   };
   const confirmWaits = isProcessing || waiting;
+
+  // Whether the button said Replace & Import as the press on it began. The site can be added between the
+  // pointer or Space going down on Import Configuration and coming up: the click then lands on Replace &
+  // Import, a replacement the user was not warned of, and does nothing. The next press does
+  // (My-Prompt-Manager-uml4)
+  const warnedAtPress = useRef<boolean | null>(null);
 
   // Close, the safe choice, takes the focus first; Tab and Shift+Tab wrap inside, Escape closes,
   // and the focus goes back to Preview Configuration when the dialog closes
@@ -204,19 +261,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
           )}
 
           {/* Duplicate Warning */}
-          {duplicate && (
-            <div className="rounded-lg border border-danger bg-danger-subtle p-3">
-              <div className="flex items-center gap-2 mb-2">
-                <svg className="w-4 h-4 text-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-                </svg>
-                <p className="text-xs font-semibold text-danger uppercase tracking-wide">Existing Configuration</p>
-              </div>
-              <p className="text-xs text-danger leading-relaxed">
-                A custom site named <strong className="font-semibold">{existingDisplayName ?? config.displayName}</strong> already exists for this hostname. Importing will replace the current configuration.
-              </p>
-            </div>
-          )}
+          <ExistingConfigurationWarning existingName={duplicate ? existingDisplayName ?? config.displayName : null} failures={errorKey} />
         </div>
 
         {/* Footer */}
@@ -243,9 +288,18 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
                 nothing once it ends (ignoreKeysHeldThroughWait): a fresh press does */}
             <button
               type="button"
-              onKeyDown={(event) => { ignoreKeysHeldThroughWait(event, confirmWaits); }}
+              onPointerDown={() => { warnedAtPress.current = duplicate; }}
+              onKeyDown={(event) => {
+                // A Space held goes on with the press it began
+                if (!event.repeat) {
+                  warnedAtPress.current = duplicate;
+                }
+                ignoreKeysHeldThroughWait(event, confirmWaits);
+              }}
               onClick={() => {
-                if (!confirmWaits) {
+                const warned = warnedAtPress.current ?? duplicate;
+                warnedAtPress.current = null;
+                if (!confirmWaits && (warned || !duplicate)) {
                   onConfirm();
                 }
               }}

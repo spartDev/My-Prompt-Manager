@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { type ComponentProps, type FC, useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSiteConfiguration, SecurityWarning } from '../../../types';
@@ -346,6 +346,93 @@ describe('ConfigurationPreview', () => {
   // My-Prompt-Manager-d24h: Replace & Import and Cancel were disabled while Chrome asked, and Chrome
   // takes the keyboard from a disabled button: it fell to the page. The Loading State of
   // docs/DESIGN_GUIDELINES.md instead: aria-disabled, at full strength, the keyboard kept
+  // My-Prompt-Manager-uml4: the site can be added while the preview is open, by the other surface or by Add
+  // Site's grant. The warning then comes late, in the content that scrolls: read out as it enters, and
+  // scrolled into view; and a press begun on Import Configuration does not replace that site
+  describe('A site added while the preview is open', () => {
+    const added = { ...defaultProps, duplicate: true, existingDisplayName: 'Added meanwhile' };
+    const warning = () => screen.getByText('Existing Configuration').closest('.border-danger');
+
+    beforeEach(() => { vi.spyOn(Element.prototype, 'scrollIntoView'); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('the warning is an alert, scrolled into view, and the button, now Replace & Import, keeps the keyboard', () => {
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} />);
+      const button = screen.getByRole('button', { name: 'Import Configuration' });
+      act(() => { button.focus(); });
+
+      rerender(<ConfigurationPreview {...added} />);
+
+      expect(screen.getByRole('alert')).toBe(warning());
+      expect(screen.getByRole('alert')).toHaveTextContent('A custom site named Added meanwhile already exists for this hostname. Importing will replace the current configuration.');
+      expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toEqual([warning()]);
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(button).toHaveAccessibleName('Replace & Import');
+      expect(button).toHaveFocus();
+    });
+
+    it('a site there as the preview opens: the warning is no alert, and nothing scrolls', () => {
+      render(<ConfigurationPreview {...added} />);
+
+      expect(warning()).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('a site removed, then added again: the warning is news again, an alert', () => {
+      const { rerender } = render(<ConfigurationPreview {...added} />);
+      rerender(<ConfigurationPreview {...defaultProps} />);
+      expect(screen.queryByText('Existing Configuration')).not.toBeInTheDocument();
+
+      rerender(<ConfigurationPreview {...added} />);
+
+      expect(screen.getByRole('alert')).toBe(warning());
+    });
+
+    it('a press of the pointer begun on Import Configuration and let go on Replace & Import confirms nothing; a fresh one does', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} />);
+      const button = screen.getByRole('button', { name: 'Import Configuration' });
+      await user.pointer({ keys: '[MouseLeft>]', target: button });
+
+      rerender(<ConfigurationPreview {...added} />);
+      await user.pointer({ keys: '[/MouseLeft]', target: button });
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+
+      await user.click(button);
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Space begun on Import Configuration, held, and let go on Replace & Import confirms nothing; a fresh one does', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} />);
+      const button = screen.getByRole('button', { name: 'Import Configuration' });
+      act(() => { button.focus(); });
+      await user.keyboard('[Space>]');
+
+      rerender(<ConfigurationPreview {...added} />);
+      // Its repeats too, then the key let go
+      act(() => { fireEvent.keyDown(button, { key: ' ', repeat: true }); });
+      await user.keyboard('[/Space]');
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+
+      await user.keyboard('[Space]');
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
+
+    it('a press begun on Replace & Import and let go once that site is removed imports: the user was warned of more', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...added} />);
+      const button = screen.getByRole('button', { name: 'Replace & Import' });
+      await user.pointer({ keys: '[MouseLeft>]', target: button });
+
+      rerender(<ConfigurationPreview {...defaultProps} />);
+      await user.pointer({ keys: '[/MouseLeft]', target: button });
+
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Processing State', () => {
     it('shows "Importing..." with the spinner of the Loading State, not read out', () => {
       render(<ConfigurationPreview {...defaultProps} isProcessing={true} />);
