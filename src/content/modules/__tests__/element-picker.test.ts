@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, onTestFinished, vi } from 'vitest';
 
 import { isDebugMode } from '../../utils/logger';
 import { ElementPicker } from '../element-picker';
@@ -115,6 +115,26 @@ describe('ElementPicker: the page unloading', () => {
     expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'ELEMENT_SELECTED', attempt: 'second' }));
     elementFromPoint.mockRestore();
     button.remove();
+  });
+
+  // The picker closes there without a pick: the form that asked stayed on "Picking..."
+  it('cancels the pick, by its start, as a click on a sensitive site closes the picker', () => {
+    const button = document.body.appendChild(document.createElement('button'));
+    const address = vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, hostname: 'www.example.gov', href: 'https://www.example.gov/' } as Location);
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+    onTestFinished(() => {
+      address.mockRestore();
+      elementFromPoint.mockRestore();
+      button.remove();
+      document.getElementById('mpm-security-warning')?.remove();
+    });
+    newPicker().activate('first');
+
+    button.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    expect(document.getElementById('mpm-element-picker-overlay')).toBeNull();
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({ type: 'PICKER_CANCELLED', attempt: 'first' });
   });
 
   it('sends nothing once the picker is closed', () => {

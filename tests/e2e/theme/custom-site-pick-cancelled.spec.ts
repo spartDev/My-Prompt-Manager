@@ -19,11 +19,18 @@
  * opened again picks afresh. Before, the picker stayed on the page, and the element clicked was dropped
  * with no word.
  *
+ * A click that gives the form no element ends "Picking..." as well: any click on a sensitive site, where the
+ * picker closes with its own warning, and one on the page's bare body, which has no selector.
+ *
+ * The action popup whose form is given up while Chrome asks for the site opens no picker window once Chrome
+ * has the answer, and stays open.
+ *
  * A key held on Cancel while the picker starts closes nothing once it has: Cancel waits, and a Space let go
  * then, or an Enter's repeat, would press it, the fields typed gone with the form.
  *
  * In a side panel 320 x 700 and the picker window of the action popup (popup.html?picker=true,
- * 400 x 500), light and dark; the last two, where nothing drawn differs with the theme, in light alone. Screenshots in CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS
+ * 400 x 500), light and dark; the rest, where nothing drawn differs with the theme, in light alone. Screenshots in
+ * CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS
  * (test-results/custom-site-pick-cancelled when unset): picking-<surface>-<theme>.png and
  * cancelled-<surface>-<theme>.png.
  */
@@ -220,6 +227,101 @@ test.describe('Add a custom site: the form given up while the picker is on the p
       await site.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       await page.bringToFront();
       await expect(section.getByRole('combobox', { name: 'Placement' })).toBeVisible();
+    });
+  }
+});
+
+test.describe('Add a custom site: a click that gives the form no element', () => {
+  for (const [where, siteUrl] of [['on a sensitive site', 'https://chat.example.gov/'], ["on the page's bare body", SITE_URL]] as const) {
+    test(`${where} ends Picking..., with no error, the fields typed kept`, async ({ context, page, storage, extensionId }) => {
+      await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'sidepanel' } });
+      await allowSiteAccessWhenAsked(context, extensionId, [`${siteUrl}*`]);
+      const background = await resolveBackgroundWorker(context);
+      await context.route(`${siteUrl}**`, async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!DOCTYPE html><html><head><title>Chat Example</title></head><body style="margin: 0; min-height: 100vh"><textarea id="notes" rows="6" cols="40"></textarea></body></html>'
+        });
+      });
+      const site = await context.newPage();
+      await site.goto(siteUrl);
+      await openSettings(page, background, extensionId, 'sidepanel', 'light');
+      const section = page.getByRole('region', { name: 'AI sites' });
+      await section.getByRole('button', { name: /Add a custom site/ }).click();
+      await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      const name = section.getByLabel('Display Name');
+      await name.fill(SITE_NAME);
+      await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+      const overlay = site.locator('#mpm-element-picker-overlay');
+      await expect(overlay).toHaveCount(1, { timeout: 15_000 });
+      await expect.poll(() => pickerSessionKeys(background), { message: 'the pick held by the service worker' }).toHaveLength(1);
+
+      await site.bringToFront();
+      const at = siteUrl === SITE_URL ? { x: 600, y: 400 } : { x: 60, y: 40 };
+      await site.mouse.move(at.x, at.y);
+      await site.mouse.click(at.x, at.y);
+      await expect(overlay).toHaveCount(0);
+
+      await page.bringToFront();
+      await expect(section.getByRole('button', { name: 'Picking...', exact: true })).toHaveCount(0);
+      await expect(section.getByRole('button', { name: 'Pick Element', exact: true })).toBeVisible();
+      await expect(section.getByRole('alert')).toHaveCount(0);
+      await expect(section.getByRole('combobox', { name: 'Placement' })).toHaveCount(0);
+      await expect(name).toHaveValue(SITE_NAME);
+      expect(await pickerSessionKeys(background), 'no pick left in the service worker').toEqual([]);
+    });
+  }
+});
+
+test.describe('Add a custom site: the action popup while Chrome asks for the site', () => {
+  for (const [form, opens] of [['Settings left', false], ['the form still there', true]] as const) {
+    test(`${form}: the site granted ${opens ? 'opens the picker window' : 'opens no picker window, and the popup stays'}`, async ({ context, page, storage, extensionId }) => {
+      await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
+      await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+      await openTheSite(context);
+      await page.setViewportSize(SURFACES.popup);
+      await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
+      // The answer to Chrome's prompt, held until the test gives it; the popup's own close, noted
+      await page.evaluate(() => {
+        const ask = chrome.permissions.request.bind(chrome.permissions);
+        const given = new Promise<void>((resolve) => { Object.assign(window, { __answer: resolve }); });
+        Object.assign(chrome.permissions, { request: async (permissions: chrome.permissions.Permissions) => {
+          const granted = await ask(permissions);
+          Object.assign(window, { __asked: true });
+          await given;
+          return granted;
+        } });
+        Object.assign(window, { close: () => { Object.assign(window, { __closed: true }); } });
+      });
+      const noted = () => page.evaluate(() => {
+        const { __asked: asked = false, __closed: closed = false } = window as unknown as { __asked?: boolean; __closed?: boolean };
+        return { asked, closed };
+      });
+      const pickerWindows = () => context.pages().filter((candidate) => candidate.url().includes('picker=true'));
+      await page.getByTestId('tab-settings').click();
+      const section = page.getByRole('region', { name: 'AI sites' });
+      await section.getByRole('button', { name: /Add a custom site/ }).click();
+      await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+      await expect.poll(noted).toEqual({ asked: true, closed: false });
+
+      if (!opens) {
+        await page.getByTestId('tab-library').click();
+        await expect(section).toHaveCount(0);
+      }
+      await page.evaluate(() => { (window as unknown as { __answer: () => void }).__answer(); });
+
+      if (opens) {
+        await expect.poll(() => pickerWindows().length, { message: 'picker windows' }).toBe(1);
+        await expect(pickerWindows()[0]?.getByRole('region', { name: 'AI sites' }) ?? section, 'the picker window, on Settings').toBeVisible();
+        await expect.poll(noted).toEqual({ asked: true, closed: true });
+      } else {
+        // The time a picker window takes to open, and more
+        await page.waitForTimeout(2_000);
+        expect(pickerWindows(), 'picker windows').toEqual([]);
+        expect(await noted()).toEqual({ asked: true, closed: false });
+      }
     });
   }
 });

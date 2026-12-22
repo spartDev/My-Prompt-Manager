@@ -615,29 +615,87 @@ describe('usePickerWindow: the pick a reset gives up (My-Prompt-Manager-nzbl)', 
     expect(stopsSent()).toEqual([{ pickId: givenUp }]);
   });
 
-  it.each([
-    ['in the side panel, starts no picker', 'sidepanel', undefined],
-    ['in the action popup, opens the picker window, whose own form picks', 'popup', 'OPEN_PICKER_WINDOW']
-  ] as const)('given up while Chrome asks for the site: the permission granted since, %s', async (_what, interfaceMode, opened) => {
-    const closed = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+  /** The messages that open a picker, or the window that picks */
+  const opened = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => (message as { type?: string }).type)
+    .filter((type) => type === 'START_ELEMENT_PICKER' || type === 'OPEN_PICKER_WINDOW');
+
+  /** Pick Element pressed on a site Chrome is asked for: the test answers for the user */
+  const askedForTheSite = async (interfaceMode: 'popup' | 'sidepanel') => {
     vi.mocked(chrome.permissions.contains).mockResolvedValue(false as never);
     vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true } as never);
     let answer: (granted: boolean) => void = () => undefined;
+    vi.mocked(chrome.permissions.request).mockReset();
     vi.mocked(chrome.permissions.request).mockImplementation((() => new Promise<boolean>((resolve) => { answer = resolve; })) as never);
-    const { result } = renderHook(() => usePickerWindow({ interfaceMode, siteConfigs: {}, customSites: [] }));
+    const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode, siteConfigs: {}, customSites: [] }));
     let start: Promise<void> = Promise.resolve();
     act(() => { start = result.current.startElementPicker(); });
     await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    return {
+      result,
+      unmount,
+      grant: () => act(async () => {
+        answer(true);
+        await start;
+      })
+    };
+  };
 
-    act(() => { result.current.resetPickerState(); });
-    await act(async () => {
-      answer(true);
-      await start;
-    });
+  // Copilot on PR #892: the action popup opened the picker window for a form that was gone, and closed
+  it.each([
+    ['the side panel', 'sidepanel', 'a reset'],
+    ['the side panel', 'sidepanel', 'Settings left'],
+    ['the action popup', 'popup', 'a reset'],
+    ['the action popup', 'popup', 'Settings left']
+  ] as const)('in %s (%s), given up by %s while Chrome asks for the site: the permission granted since opens nothing', async (_surface, interfaceMode, way) => {
+    const closed = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { result, unmount, grant } = await askedForTheSite(interfaceMode);
 
-    expect(sentPickId()).toBeUndefined();
-    expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.map(([message]) => (message as { type?: string }).type).find((type) => type === 'OPEN_PICKER_WINDOW')).toBe(opened);
-    expect(result.current.pickerState).toMatchObject({ startingPicker: false, pickingElement: false, pickerError: null });
+    if (way === 'a reset') {
+      act(() => { result.current.resetPickerState(); });
+    } else {
+      unmount();
+    }
+    await grant();
+
+    expect(opened()).toEqual([]);
+    expect(closed).not.toHaveBeenCalled();
+    expect(permissionRequestUnderWay()).toBe(false);
+    if (way === 'a reset') {
+      expect(result.current.pickerState).toMatchObject({ startingPicker: false, pickingElement: false, pickerError: null });
+    }
     closed.mockRestore();
+  });
+
+  it('in the action popup, its form still there once Chrome has the answer: the picker window opens, and the popup closes', async () => {
+    const closed = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    const { grant } = await askedForTheSite('popup');
+
+    await grant();
+
+    expect(opened()).toEqual(['OPEN_PICKER_WINDOW']);
+    expect(closed).toHaveBeenCalledTimes(1);
+    closed.mockRestore();
+  });
+});
+
+// The page's body itself, clicked where nothing covers it, has no selector: the picker closed on the page
+// and Pick Element stayed on "Picking..."
+describe('usePickerWindow: an element the page could name by no selector (My-Prompt-Manager-nzbl)', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+    vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
+  });
+
+  it('ends the pick, the element picked before kept', async () => {
+    const { result } = await pickingOnTab1();
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com', pickId: sentPickId() } });
+    await act(async () => { await result.current.startElementPicker(); });
+
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '', hostname: 'chat.example.com', pickId: sentPickId() } });
+
+    expect(result.current.pickerState).toMatchObject({ pickingElement: false, pickerError: null, customSelector: '#notes' });
   });
 });

@@ -1852,10 +1852,19 @@ async function handleElementSelected(
 
     // The page holds a start's picker before the service worker has its answer and stores its session,
     // which replaces an earlier pick's: that start ends first (My-Prompt-Manager-nzbl)
-    await [...pickerStarts].find((start) => start.attempt === attempt)?.ended;
+    const start = [...pickerStarts].find((candidate) => candidate.attempt === attempt);
+    await start?.ended;
     // Taken in one step: a start that lands meanwhile keeps its own session
     const session = tabId && attempt !== undefined ? await pickerSessions.take(tabId, attempt) : undefined;
     if (!tabId || !session) {
+      // That start ended with no session (its activation's answer lost), yet the element shows that the page
+      // held its picker: the pick it took the page from, of an activation sent earlier, has none left and ends
+      if (tabId && start?.tabId === tabId) {
+        const displaced = await pickerSessions.cancel(tabId, attempt, start.activation);
+        if (displaced?.pickId !== undefined) {
+          tellPickCancelled(tabId, displaced.pickId);
+        }
+      }
       sendResponse({ success: false, error: "No active picker session" });
       return;
     }
@@ -2033,6 +2042,12 @@ async function handleStopElementPicker(
     }
 
     await pickerSessions.removeUnchanged(sessions);
+    // The page that asked for each is told: a side panel picking on another tab as the picker window closes
+    for (const { tabId, pickId } of sessions.values()) {
+      if (pickId !== undefined) {
+        tellPickCancelled(tabId, pickId);
+      }
+    }
     sendResponse({ success: true });
   } catch (error) {
     Logger.error("Error stopping element picker", toError(error), {

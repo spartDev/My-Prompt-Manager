@@ -2,7 +2,7 @@
 
 The Element picker runs in the page the user picks on, so it keeps the user from picking a sensitive field, warns on a sensitive page, and sends back only what placing the Prompts button needs. All of it lives in `src/content/modules/element-picker.ts`, with the fingerprint in `src/content/utils/element-fingerprint.ts`. How a pick starts and travels: [ELEMENT_PICKER_IMPLEMENTATION.md](./ELEMENT_PICKER_IMPLEMENTATION.md).
 
-One test covers a safeguard: "should ignore sensitive IDs and attributes" in `src/content/utils/__tests__/element-fingerprint.test.ts` checks that a sensitive `id` and `data-testid` are left out of the fingerprint (section 3). Nothing tests the rest, the other values the fingerprint filters included: a change to them is checked by hand, on the pages each section names.
+Two tests cover a safeguard: "should ignore sensitive IDs and attributes" in `src/content/utils/__tests__/element-fingerprint.test.ts` checks that a sensitive `id` and `data-testid` are left out of the fingerprint (section 3), and "cancels the pick, by its start, as a click on a sensitive site closes the picker" in `src/content/modules/__tests__/element-picker.test.ts` that a click on a `.gov` site sends no pick (section 2). Nothing tests the rest, the other values the fingerprint filters included: a change to them is checked by hand, on the pages each section names.
 
 ## 1. Blocked elements
 
@@ -22,7 +22,7 @@ To block another kind of field, add a selector to `BLOCKED_SELECTORS`.
 
 The check runs on a click on an element that is not blocked, never at activation: on a sensitive page the picker opens and highlights as on any other.
 
-- **High** (a `SENSITIVE_DOMAINS` match): the warning "Warning: You are on a sensitive website. Element picker has been disabled for security reasons." shows, and the picker deactivates without a pick.
+- **High** (a `SENSITIVE_DOMAINS` match): the warning "Warning: You are on a sensitive website. Element picker has been disabled for security reasons." shows, and the picker deactivates without a pick. It sends `PICKER_CANCELLED`, as Escape does, so the form that asked leaves "Picking..." (My-Prompt-Manager-nzbl).
 - **Medium** (an `https:` URL matching `/login|signin|checkout|payment|account|profile|banking|financial/i`): the warning "Caution: This appears to be a sensitive page. Please ensure you are not selecting private information." shows, and the pick is sent in the same click. Nothing asks for a confirmation.
 - **Low**: the pick is sent.
 

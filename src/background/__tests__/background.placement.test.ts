@@ -1625,6 +1625,19 @@ describe('background: a pick cancelled on its page, told to the extension pages 
     expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'earlier')]);
   });
 
+  // The picker window closed ends every pick: a side panel's too, on another tab, which stayed on "Picking..."
+  it('tells each pick that a stop of every picker ends, the picker window closed', async () => {
+    const listener = await startServiceWorker();
+    await startOnSite(listener, 'side-panel-pick');
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, pickId: 'picker-window-pick' } });
+
+    expect(await send(listener, { type: 'STOP_ELEMENT_PICKER' })).toEqual({ success: true });
+
+    expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(toldCancelled()).toHaveLength(2);
+    expect(toldCancelled()).toEqual(expect.arrayContaining([pickCancelled(SITE_TAB.id, 'side-panel-pick'), pickCancelled(CLAUDE_TAB.id, 'picker-window-pick')]));
+  });
+
   it('tells them nothing for a start stopped as the picker window closes, which still answers that the picker was stopped', async () => {
     const listener = await startServiceWorker();
     const held = holdPickActivations();
@@ -2018,6 +2031,30 @@ describe('background: the element picked, sent to the extension pages', () => {
     expect(await second).toMatchObject({ success: false });
     expect(await picked).toEqual({ success: false, error: 'No active picker session' });
     expect(results()).toEqual([]);
+    // The element says the page held the second pick's picker: the first's was gone, and its page is told
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'first')]);
+    expect(await chrome.storage.session.get(null)).toEqual({});
+  });
+
+  it('refuses an element of a second pick whose activation fails once a third has replaced it: the third goes on', async () => {
+    const listener = await startServiceWorker();
+    await startNaming(listener, 'first');
+    const held = holdPickActivations();
+    const second = startNaming(listener, 'second');
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+    const picked = pick(listener);
+    const third = startNaming(listener, 'third');
+    await vi.waitFor(() => { expect(held).toHaveLength(2); });
+    held[1]?.answer();
+    expect(await third).toEqual({ success: true, tabId: SITE_TAB.id });
+
+    held[0]?.fail(new Error('The message port closed before a response was received.'));
+
+    expect(await second).toMatchObject({ success: false });
+    expect(await picked).toEqual({ success: false, error: 'No active picker session' });
+    expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'first')]);
+    expect(await pick(listener)).toEqual({ success: true });
+    expect(results()).toEqual([{ selector: '#notes', pickId: 'third' }]);
   });
 
   it('logs any other failure to send the result, as a warning', async () => {

@@ -632,6 +632,8 @@ export class ElementPicker {
           'Element picker has been disabled for security reasons.',
           this.currentElement
         );
+        // No pick comes from this site: the form that asked is told, as on Escape
+        void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt });
         this.deactivate();
         return;
       }

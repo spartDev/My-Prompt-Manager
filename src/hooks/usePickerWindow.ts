@@ -178,12 +178,17 @@ export function usePickerWindow({
           pickId?: unknown;
         } | undefined;
 
-        if (data?.selector && pickId.current !== null && data.pickId === pickId.current) {
+        if (data && pickId.current !== null && data.pickId === pickId.current) {
+          setPickingElement(false);
+          pickId.current = null;
+          // The page's body itself, which the page names by no selector: the pick has ended there, with no
+          // element for the form
+          if (!data.selector) {
+            return;
+          }
           setCustomSelector(data.selector);
           setElementFingerprint(data.fingerprint || null);
           setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
-          setPickingElement(false);
-          pickId.current = null;
 
           Logger.debug('Element picker result received', {
             component: 'usePickerWindow',
@@ -332,9 +337,9 @@ export function usePickerWindow({
         }
       }
 
-      // Its form given up meanwhile: no form of this page is left to take the element. The action popup's
-      // goes to the picker window's
-      if (givenUp.current !== givenUpBefore && (isPickerWindow || interfaceMode === 'sidepanel')) {
+      // Its form given up meanwhile: no form is left to take the element, and the action popup opens no
+      // picker window for it, nor closes
+      if (givenUp.current !== givenUpBefore) {
         return undefined;
       }
 
