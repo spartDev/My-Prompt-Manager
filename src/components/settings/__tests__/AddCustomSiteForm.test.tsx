@@ -1532,6 +1532,36 @@ describe('AddCustomSiteForm', () => {
       await waitFor(() => { expect(pressed()).toHaveBeenCalledTimes(1); });
     });
 
+    // Copilot on PR #892: Space presses a button on its keyup, so one pressed during the wait and let go
+    // after it would press the button: Cancel would close the form, the fields typed with it
+    it.each([
+      ['Cancel, while Pick Element starts', 'Cancel', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Add Site, while Pick Element starts', 'Add Site', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Pick Element, while it picks', 'Picking...', { pickingElement: true }, { pickingElement: false }]
+    ] as const)('a Space held on %s and let go once the wait ends presses nothing; a fresh Space does', async (_case, name, during, after) => {
+      const user = userEvent.setup();
+      const { props, rerender } = renderForm({ pickerState: { ...defaultPickerState, ...during } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const waiting = screen.getByRole('button', { name });
+      const pressed = {
+        Cancel: props.onCancel,
+        'Add Site': chrome.permissions.request,
+        'Picking...': props.onStartElementPicker
+      }[name];
+      act(() => { waiting.focus(); });
+      await user.keyboard('[Space>]');
+
+      rerender(<FormWithItsBusyState {...props} pickerState={{ ...defaultPickerState, ...after }} />);
+      expect(waiting).not.toHaveAttribute('aria-disabled');
+      await user.keyboard('[/Space]');
+
+      expect(pressed).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://newsite.com');
+
+      await user.keyboard('[Space]');
+      await waitFor(() => { expect(pressed).toHaveBeenCalledTimes(1); });
+    });
+
     it('started, it picks on the page: Add Site and Cancel are free, however long the pick takes', () => {
       renderForm({ pickerState: { ...defaultPickerState, startingPicker: false, pickingElement: true } });
 

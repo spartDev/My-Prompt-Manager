@@ -103,13 +103,15 @@ interface PickerStart {
    * unloading) or naming none, as its tab closing does: the user ended the pick there, which the
    * extension pages are told (ELEMENT_PICKER_CANCELLED), so the start answers success, never
    * PICKER_STOPPED, and the page that asked shows no failure for the user's own stop
-   * (My-Prompt-Manager-nzbl). A stop of every picker (STOP_ELEMENT_PICKER, the picker window closed),
-   * or the cancel of another attempt, sets nothing: its starts answer PICKER_STOPPED, which tells
-   * their pages
+   * (My-Prompt-Manager-nzbl). Set too as the page that asked ends its own pick (handleEndPick). A stop
+   * of every picker (STOP_ELEMENT_PICKER naming no pick, the picker window closed), or the cancel of
+   * another attempt, sets nothing: its starts answer PICKER_STOPPED, which tells their pages
    */
   cancelledOnPage?: boolean;
   /** Names its activation in the page, and its session */
   attempt: string;
+  /** Resolves once it has ended: its session stored, or none to be */
+  ended: Promise<void>;
   /** The name the extension page that asked gave its pick (pickIdOf), kept in its session */
   pickId?: string;
   /** The tab it activates the picker in, once known: a cancel there stops it too */
@@ -194,13 +196,14 @@ const pickerSessions = {
       return "stored";
     });
   },
-  /** Takes the tab's session for a pick: read and removed in one step */
-  take(tabId: number): Promise<PickerSession | undefined> {
+  /** Takes the tab's session for the pick of the start `attempt`, if it is that start's: read and removed in one step */
+  take(tabId: number, attempt: string): Promise<PickerSession | undefined> {
     return changePickerSessions(async () => {
       const session = await pickerSessions.get(tabId);
-      if (session) {
-        await chrome.storage.session.remove(pickerSessionKey(tabId));
+      if (session?.attempt !== attempt) {
+        return undefined;
       }
+      await chrome.storage.session.remove(pickerSessionKey(tabId));
       return session;
     });
   },
@@ -1013,7 +1016,7 @@ interface BackgroundMessage {
     | "REQUEST_PERMISSION"
     | "PROMPT_USAGE_INCREMENT"
     | "ICON_PLACEMENT_REPORTED";
-  /** PICKER_CANCELLED: the start whose picker the page cancelled */
+  /** PICKER_CANCELLED, ELEMENT_SELECTED: the start whose picker the page cancelled, or the element comes from */
   attempt?: string;
   data?: {
     /** START_ELEMENT_PICKER: the built-in Platform the pick places the icon for */
@@ -1028,7 +1031,7 @@ interface BackgroundMessage {
     tabId?: number;
     origins?: string[];
     promptId?: string;
-    /** START_ELEMENT_PICKER: the name the extension page gives its pick (pickIdOf) */
+    /** START_ELEMENT_PICKER: the name the extension page gives its pick (pickIdOf); STOP_ELEMENT_PICKER: the one pick to end */
     pickId?: unknown;
   };
 }
@@ -1052,7 +1055,7 @@ chrome.runtime.onMessage.addListener(
         break;
 
       case "ELEMENT_SELECTED":
-        void handleElementSelected(message.data, sender, sendResponse);
+        void handleElementSelected(message.data, message.attempt, sender, sendResponse);
         break;
 
       case "PICKER_CANCELLED":
@@ -1065,6 +1068,10 @@ chrome.runtime.onMessage.addListener(
         break;
 
       case "STOP_ELEMENT_PICKER":
+        if (message.data?.pickId !== undefined) {
+          void handleEndPick(message.data.pickId, sendResponse);
+          break;
+        }
         void handleStopElementPicker(undefined, sender, sendResponse);
         break;
 
@@ -1565,7 +1572,8 @@ const PICKER_TAB_CLOSED = "The tab was closed";
 /**
  * The answer to a start a stop ended while it activated in its tab: success when a cancel on that
  * tab's page stopped it, the user's own stop, which the extension pages are told of
- * (ELEMENT_PICKER_CANCELLED); PICKER_STOPPED when every picker was stopped (the picker window closed)
+ * (ELEMENT_PICKER_CANCELLED), or the page that asked did (handleEndPick); PICKER_STOPPED when every
+ * picker was stopped (the picker window closed)
  */
 function stoppedStartAnswer(start: PickerStart, tabId: number): { success: boolean; error?: string; tabId?: number } {
   return start.cancelledOnPage ? { success: true, tabId } : { success: false, error: PICKER_STOPPED };
@@ -1623,7 +1631,9 @@ async function handleStartElementPicker(
 ) {
   // Names this start's activation in the page, and its session
   const attempt = crypto.randomUUID();
-  const start: PickerStart = { stopped: false, attempt, activation: 0, ...(pickId !== undefined ? { pickId } : {}) };
+  let end: () => void = () => undefined;
+  const ended = new Promise<void>((resolve) => { end = resolve; });
+  const start: PickerStart = { stopped: false, attempt, activation: 0, ended, ...(pickId !== undefined ? { pickId } : {}) };
   pickerStarts.add(start);
   try {
     // Determine which tab to activate picker on
@@ -1823,22 +1833,28 @@ async function handleStartElementPicker(
     sendResponse({ success: false, error: getErrorMessage(error) });
   } finally {
     pickerStarts.delete(start);
+    end();
   }
 }
 
 /**
- * Handle element selection from content script
+ * Handle element selection from content script. `attempt` names the start whose picker it comes from, the
+ * page's word, so the element goes to that start's pick: one the tab's session is not of is refused
  */
 async function handleElementSelected(
   data: BackgroundMessage["data"],
+  attempt: string | undefined,
   sender: chrome.runtime.MessageSender,
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
   try {
     const tabId = sender.tab?.id;
 
+    // The page holds a start's picker before the service worker has its answer and stores its session,
+    // which replaces an earlier pick's: that start ends first (My-Prompt-Manager-nzbl)
+    await [...pickerStarts].find((start) => start.attempt === attempt)?.ended;
     // Taken in one step: a start that lands meanwhile keeps its own session
-    const session = tabId ? await pickerSessions.take(tabId) : undefined;
+    const session = tabId && attempt !== undefined ? await pickerSessions.take(tabId, attempt) : undefined;
     if (!tabId || !session) {
       sendResponse({ success: false, error: "No active picker session" });
       return;
@@ -1965,6 +1981,32 @@ async function handlePickerCancelled(
       component: "Background",
       tabId,
     });
+    sendResponse({ success: false, error: getErrorMessage(error) });
+  }
+}
+
+/**
+ * Ends the pick an extension page named `pickId`, whose form is gone (Settings left, STOP_ELEMENT_PICKER
+ * naming it, My-Prompt-Manager-nzbl), and that pick alone. Its start sends no activation if it has sent
+ * none; past that it ends first, as the page may hold its picker and the pick it replaced is told then.
+ * The page that asked is told nothing: it waits on that pick no more
+ */
+async function handleEndPick(pickId: unknown, sendResponse: (response?: { success: boolean; error?: string }) => void) {
+  try {
+    const start = [...pickerStarts].find((candidate) => candidate.pickId === pickId);
+    if (start?.activation === 0) {
+      start.cancelledOnPage = true;
+      start.stopped = true;
+    }
+    await start?.ended;
+    const sessions = [...await pickerSessions.snapshot()].filter(([, session]) => session.pickId === pickId);
+    for (const [tabId, session] of sessions) {
+      await deactivatePicker(tabId, session.attempt);
+    }
+    await pickerSessions.removeUnchanged(new Map(sessions));
+    sendResponse({ success: true });
+  } catch (error) {
+    Logger.error("Error ending a pick", toError(error), { component: "Background" });
     sendResponse({ success: false, error: getErrorMessage(error) });
   }
 }

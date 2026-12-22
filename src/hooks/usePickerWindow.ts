@@ -135,6 +135,8 @@ export function usePickerWindow({
   // pickId), until the page sends the element, its start fails or the pick ends on its tab: the element
   // or the end of another pick, on another tab or on this one, is not this pick's (My-Prompt-Manager-nzbl)
   const pickId = useRef<string | null>(null);
+  // Settings left for another Section, the form gone with it: a pick has nowhere to go
+  const left = useRef(false);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -206,6 +208,22 @@ export function usePickerWindow({
     chrome.runtime.onMessage.addListener(handleMessage);
     return () => {
       chrome.runtime.onMessage.removeListener(handleMessage);
+    };
+  }, []);
+
+  // Settings left while a pick is under way: it ends with the form its element was for, on the page too.
+  // Settings opened again knew nothing of it, and the element picked was dropped with no word
+  // (My-Prompt-Manager-nzbl)
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      if (pickId.current !== null) {
+        chrome.runtime.sendMessage({ type: 'STOP_ELEMENT_PICKER', data: { pickId: pickId.current } }).catch((error: unknown) => {
+          Logger.warn('Could not end the pick as Settings was left', { component: 'usePickerWindow', error: toError(error).message });
+        });
+        pickId.current = null;
+      }
     };
   }, []);
 
@@ -312,6 +330,12 @@ export function usePickerWindow({
             }
           }
         }
+      }
+
+      // Settings left meanwhile: no form of this page is left to take the element. The action popup's
+      // goes to the picker window's
+      if (left.current && (isPickerWindow || interfaceMode === 'sidepanel')) {
+        return undefined;
       }
 
       // Now that permission is handled, start the element picker. Its pick named first, by this page: the

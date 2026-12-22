@@ -472,6 +472,23 @@ describe('ConfigurationPreview', () => {
       await user.keyboard('{Enter}');
       expect(mockOnConfirm).toHaveBeenCalledTimes(1);
     });
+
+    // Copilot on PR #892: so would a Space, which presses the button as it is let go
+    it('a Space held on Replace & Import while it waits and let go once the wait ends presses nothing; a fresh Space does', async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} duplicate={true} waiting={true} />);
+      const replace = screen.getByRole('button', { name: 'Replace & Import' });
+      act(() => { replace.focus(); });
+      await user.keyboard('[Space>]');
+
+      rerender(<ConfigurationPreview {...defaultProps} duplicate={true} waiting={false} />);
+      expect(replace).not.toHaveAttribute('aria-disabled');
+      await user.keyboard('[/Space]');
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+
+      await user.keyboard('[Space]');
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
   });
 
   // My-Prompt-Manager-xcyv: a failed import's Notification and the drawer's alert paint under this modal,

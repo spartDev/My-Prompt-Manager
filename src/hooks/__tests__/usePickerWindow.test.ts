@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
 import type { CustomSite } from '../../types';
+import { permissionRequestUnderWay } from '../usePermissionRequest';
 import { usePickerWindow } from '../usePickerWindow';
 
 const activeTabAt = (url: string, id = 1) => {
@@ -484,5 +485,69 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     });
 
     expect(result.current.pickerState).toMatchObject({ pickingElement: false, startingPicker: false, pickerError: null });
+  });
+});
+
+// Copilot and CodeRabbit on PR #892: App unmounts Settings, and the form with it, for another Section. The
+// pick went on, on the page or still asking Chrome, and Settings opened again knew nothing of it: the
+// element picked was dropped with no word. The pick ends with the form it was for
+describe('usePickerWindow: Settings left while a pick is under way', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+    vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
+    vi.mocked(chrome.runtime.sendMessage).mockClear();
+  });
+
+  /** The messages sent to the service worker, but the START of a pick */
+  const sentBesidesStarts = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => message as { type?: string })
+    .filter((message) => message.type !== 'START_ELEMENT_PICKER');
+
+  it('while it picks on the page: the service worker is asked to end that pick, by its name', async () => {
+    const { unmount } = await pickingOnTab1();
+
+    unmount();
+
+    expect(sentBesidesStarts()).toEqual([{ type: 'STOP_ELEMENT_PICKER', data: { pickId: sentPickId() } }]);
+  });
+
+  it('while Chrome asks for the site: the permission granted since starts no picker', async () => {
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(false as never);
+    let answer: (granted: boolean) => void = () => undefined;
+    vi.mocked(chrome.permissions.request).mockImplementation((() => new Promise<boolean>((resolve) => { answer = resolve; })) as never);
+    const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    let start: Promise<void> = Promise.resolve();
+    act(() => { start = result.current.startElementPicker(); });
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+
+    unmount();
+    answer(true);
+    await start;
+
+    expect(sentPickId()).toBeUndefined();
+    expect(sentBesidesStarts()).not.toContainEqual(expect.objectContaining({ type: 'STOP_ELEMENT_PICKER' }));
+    expect(permissionRequestUnderWay()).toBe(false);
+  });
+
+  it('before the start has its answer: that pick ends too', async () => {
+    vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => new Promise(() => undefined)) as never);
+    const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    act(() => { void result.current.startElementPicker(); });
+    await waitFor(() => { expect(sentPickId()).toEqual(expect.any(String)); });
+
+    unmount();
+
+    expect(sentBesidesStarts()).toEqual([{ type: 'STOP_ELEMENT_PICKER', data: { pickId: sentPickId() } }]);
+  });
+
+  it('once the pick has ended, or with none started: nothing is asked', async () => {
+    const { unmount } = await pickingOnTab1();
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#notes', hostname: 'chat.example.com', pickId: sentPickId() } });
+    unmount();
+    renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] })).unmount();
+
+    expect(sentBesidesStarts()).toEqual([]);
   });
 });

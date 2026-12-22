@@ -101,6 +101,22 @@ describe('ElementPicker: the page unloading', () => {
     expect(chrome.runtime.sendMessage).toHaveBeenNthCalledWith(2, { type: 'PICKER_CANCELLED', attempt: 'second' });
   });
 
+  // The service worker sends the element to the pick of that start alone (Copilot on PR #892)
+  it('names the start whose picker the element clicked comes from, the last one that activated it', () => {
+    const picker = newPicker();
+    picker.activate('first');
+    picker.activate('second');
+    const button = document.body.appendChild(document.createElement('button'));
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+
+    button.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'ELEMENT_SELECTED', attempt: 'second' }));
+    elementFromPoint.mockRestore();
+    button.remove();
+  });
+
   it('sends nothing once the picker is closed', () => {
     const picker = newPicker();
     picker.activate();

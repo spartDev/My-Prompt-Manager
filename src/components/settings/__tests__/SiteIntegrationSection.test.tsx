@@ -730,6 +730,27 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
     await user.keyboard('{Enter}');
     expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
   });
+
+  // Copilot on PR #892: so would a Space, which presses the row as it is let go
+  it('a Space held on the row while it waits and let go once Chrome has answered presses nothing; a fresh Space opens the chooser', async () => {
+    const answer = holdThePermission();
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const row = getAddButton();
+    const { user, addSite } = await addASiteWithEnter('a.example.com');
+    await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+    act(() => { row.focus(); });
+    await user.keyboard('[Space>]');
+
+    await act(async () => { answer(false); await new Promise((resolve) => { setTimeout(resolve, 350); }); });
+    expect(row).not.toHaveAttribute('aria-disabled');
+    await user.keyboard('[/Space]');
+
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('a.example.com');
+
+    await user.keyboard('[Space]');
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
 });
 
 /**

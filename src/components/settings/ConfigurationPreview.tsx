@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 
 import { useModalFocus } from '../../hooks/useModalFocus';
 import type { CustomSiteConfiguration, SecurityWarning } from '../../types';
-import { ignoreRepeatedEnter } from '../../utils/keyboard';
+import { ignoreKeysHeldThroughWait } from '../../utils/keyboard';
 
 interface ConfigurationPreviewProps {
   isOpen: boolean;
@@ -239,11 +239,11 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
               Cancel
             </button>
             {/* Busy, or waiting for Add Site's request, it keeps the keyboard at full strength, with no
-                hover change, and a press does nothing; an Enter held through the wait imports nothing
-                once it ends (ignoreRepeatedEnter): a fresh press does */}
+                hover change, and a press does nothing; an Enter or a Space held through the wait imports
+                nothing once it ends (ignoreKeysHeldThroughWait): a fresh press does */}
             <button
               type="button"
-              onKeyDown={ignoreRepeatedEnter}
+              onKeyDown={(event) => { ignoreKeysHeldThroughWait(event, confirmWaits); }}
               onClick={() => {
                 if (!confirmWaits) {
                   onConfirm();

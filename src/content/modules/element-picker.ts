@@ -671,9 +671,11 @@ export class ElementPicker {
         fingerprintConfidence: fingerprint.meta.confidence
       });
       
-      // Send selection to background script with both fingerprint and fallback selector
+      // Send selection to background script with both fingerprint and fallback selector. Names the start
+      // whose picker it comes from, as a cancel does: the service worker gives it to that start's pick alone
       void chrome.runtime.sendMessage({
         type: 'ELEMENT_SELECTED',
+        attempt: this.attempt,
         data: {
           fingerprint, // NEW: Robust fingerprint
           selector, // Legacy fallback

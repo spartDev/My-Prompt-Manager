@@ -14,8 +14,15 @@
  * site's origin (allowed ahead of time with `allowSiteAccessWhenAsked`), the service worker injects the
  * content script and starts the picker, Escape is pressed on the site's page.
  *
+ * Settings left for another Section takes the form away, and its pick with it: the picker closes on the
+ * page (STOP_ELEMENT_PICKER naming the pick), and Settings opened again picks afresh. Before, the picker
+ * stayed on the page, and the element clicked was dropped with no word.
+ *
+ * A key held on Cancel while the picker starts closes nothing once it has: Cancel waits, and a Space let go
+ * then, or an Enter's repeat, would press it, the fields typed gone with the form.
+ *
  * In a side panel 320 x 700 and the picker window of the action popup (popup.html?picker=true,
- * 400 x 500), light and dark. Screenshots in CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS
+ * 400 x 500), light and dark; the last two, where nothing drawn differs with the theme, in light alone. Screenshots in CUSTOM_SITE_PICK_CANCELLED_SCREENSHOTS
  * (test-results/custom-site-pick-cancelled when unset): picking-<surface>-<theme>.png and
  * cancelled-<surface>-<theme>.png.
  */
@@ -163,5 +170,89 @@ test.describe('Add a custom site: a pick cancelled on the page', () => {
         await expect(section.getByRole('alert')).toHaveCount(0);
       });
     }
+  }
+});
+
+test.describe('Add a custom site: Settings left while the picker is on the page', () => {
+  for (const surface of ['sidepanel', 'popup'] as const) {
+    test(`the picker closes on the page, and Settings opened again picks afresh (${surface})`, async ({ context, page, storage, extensionId }) => {
+      await seedLibrary(storage, {
+        settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: surface === 'sidepanel' ? 'sidepanel' : 'popup' }
+      });
+      await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+      const background = await resolveBackgroundWorker(context);
+      const site = await openTheSite(context);
+      await openSettings(page, background, extensionId, surface, 'light');
+      const section = page.getByRole('region', { name: 'AI sites' });
+      const overlay = site.locator('#mpm-element-picker-overlay');
+      const pickAnElement = async () => {
+        await section.getByRole('button', { name: /Add a custom site/ }).click();
+        await section.getByRole('button', { name: /Manual Configuration/ }).click();
+        await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+        await expect(overlay).toHaveCount(1, { timeout: 15_000 });
+        await expect.poll(() => pickerSessionKeys(background), { message: 'the pick held by the service worker' }).toHaveLength(1);
+      };
+      await pickAnElement();
+
+      await page.getByTestId('tab-library').click();
+      await expect(section).toHaveCount(0);
+
+      await expect(overlay).toHaveCount(0);
+      await expect.poll(() => pickerSessionKeys(background), { message: 'no pick left in the service worker' }).toEqual([]);
+
+      await page.getByTestId('tab-settings').click();
+      await pickAnElement();
+      await site.bringToFront();
+      const box = await site.locator('#notes').boundingBox();
+      expect(box, 'the textarea').not.toBeNull();
+      if (!box) {
+        return;
+      }
+      await site.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await site.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await page.bringToFront();
+      await expect(section.getByRole('combobox', { name: 'Placement' })).toBeVisible();
+    });
+  }
+});
+
+test.describe('Add a custom site: a key held on Cancel while the picker starts', () => {
+  for (const held of [' ', 'Enter'] as const) {
+    test(`${held === ' ' ? 'Space' : 'Enter'} held through the wait closes nothing, the fields kept; a fresh press closes the form`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Failed to start element picker', "the test answers no to Chrome's permission prompt, so the start of the picker ends");
+      await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'sidepanel' } });
+      const background = await resolveBackgroundWorker(context);
+      await openTheSite(context);
+      await openSettings(page, background, extensionId, 'sidepanel', 'light');
+      // Chrome's prompt waits for the person, until the test refuses it: the picker's start lasts as long
+      await page.evaluate(() => {
+        const answered = new Promise<boolean>((resolve) => { Object.assign(window, { __refuse: () => { resolve(false); } }); });
+        Object.assign(chrome.permissions, { request: () => answered });
+      });
+      const section = page.getByRole('region', { name: 'AI sites' });
+      await section.getByRole('button', { name: /Add a custom site/ }).click();
+      await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      const name = section.getByLabel('Display Name');
+      await name.fill(SITE_NAME);
+      await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+      const cancel = section.getByRole('button', { name: 'Cancel', exact: true });
+      await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+      await page.bringToFront();
+      await cancel.focus();
+      await page.keyboard.down(held);
+
+      await page.evaluate(() => { (window as unknown as { __refuse: () => void }).__refuse(); });
+      await expect(cancel).not.toHaveAttribute('aria-disabled');
+      // The key's auto-repeat, then the key let go
+      await page.keyboard.down(held);
+      await page.keyboard.up(held);
+
+      await expect(cancel).toBeFocused();
+      await expect(name).toHaveValue(SITE_NAME);
+
+      await page.keyboard.press(held);
+      await expect(name).toHaveCount(0);
+      await expect(section.getByRole('button', { name: /Add a custom site/ })).toBeFocused();
+    });
   }
 });
