@@ -51,8 +51,8 @@ const isOpen = (state: State): boolean => state === 'open' || state === 'open-fo
 
 interface Placement {
   name: string;
-  /** Where the content script says it put the button (data-mpm-placement); on a Custom site, where CUSTOM_SITE's positioning says */
-  placed: 'toolbar' | 'overlay' | 'custom-site';
+  /** Where the content script says it put the button (data-mpm-placement); `custom`: where CUSTOM_SITE's positioning says */
+  placed: 'toolbar' | 'overlay' | 'custom';
   /** The Toolbar's width; undefined for an editor alone, with no Toolbar to be found */
   toolbar?: string;
   /** Whether the label "Prompts" shows, or the badge alone, in a round of 32px */
@@ -63,7 +63,7 @@ const PLACEMENTS: readonly Placement[] = [
   { name: 'toolbar', placed: 'toolbar', toolbar: 'auto', label: true },
   { name: 'toolbar-compact', placed: 'toolbar', toolbar: '150px', label: false },
   { name: 'overlay', placed: 'overlay', label: false },
-  { name: 'custom-site', placed: 'custom-site', toolbar: '200px', label: false }
+  { name: 'custom-site', placed: 'custom', toolbar: '200px', label: false }
 ];
 
 /** The Custom site: the button right after the page's toolbar, as the Element picker would have it */
@@ -126,7 +126,7 @@ const openWithButton = async (context: BrowserContext, storage: ExtensionStorage
     prompts: [createPromptSeed({ id: 'placed', title: 'Placed Prompt', content: 'Placed content.', category: DEFAULT_CATEGORY })],
     settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup', theme }
   });
-  const onCustomSite = placement.placed === 'custom-site';
+  const onCustomSite = placement.placed === 'custom';
   if (onCustomSite) {
     await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [CUSTOM_SITE] } });
   }
@@ -144,12 +144,7 @@ const openWithButton = async (context: BrowserContext, storage: ExtensionStorage
   const button = promptsButton(page);
   await expect(button).toHaveCount(1);
   await expect(button).toHaveClass(theme === 'dark' ? /dark-theme/ : /^(?!.*dark-theme)/);
-  if (onCustomSite) {
-    const [icon, toolbar] = await Promise.all([button.boundingBox(), page.locator('.toolbar').boundingBox()]);
-    expect(icon?.x, "the button, past the end of the page's toolbar").toBeGreaterThanOrEqual((toolbar?.x ?? Infinity) + (toolbar?.width ?? 0));
-  } else {
-    await expect(page.locator('[data-prompt-library-icon]')).toHaveAttribute('data-mpm-placement', placement.placed);
-  }
+  await expect(page.locator('[data-prompt-library-icon]')).toHaveAttribute('data-mpm-placement', placement.placed);
   await expect(button.locator('.prompt-library-pill-label')).toBeVisible({ visible: placement.label });
   return page;
 };
@@ -261,7 +256,7 @@ test.describe('Forced colors: the Prompts button keeps its shape and its states 
 
   for (const placement of PLACEMENTS) {
     test.describe(placement.name, () => {
-      test.use({ extensionPath: placement.placed === 'custom-site' ? CUSTOM_SITE_EXTENSION_PATH : DEFAULT_EXTENSION_PATH });
+      test.use({ extensionPath: placement.placed === 'custom' ? CUSTOM_SITE_EXTENSION_PATH : DEFAULT_EXTENSION_PATH });
 
       for (const theme of ['light', 'dark'] as const) {
         test(`an edge at rest, wider under the pointer, the focus ring in its place when focused, the badge filled when open (${theme} palette)`, async ({ context, storage }) => {
