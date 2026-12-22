@@ -988,11 +988,10 @@ export class ElementPicker {
   }
 
   /**
-   * Escape special characters in CSS identifiers
+   * The type selector of an element, escaped: a tag can hold a colon or a dot (`o:p`)
    */
-  private escapeCSSIdentifier(identifier: string): string {
-    // CSS identifier escape rules
-    return identifier.replace(/([!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
+  private typeSelector(element: Element): string {
+    return CSS.escape(element.tagName.toLowerCase());
   }
 
   /**
@@ -1019,7 +1018,7 @@ export class ElementPicker {
     if (!keepsIdentifier(element.id)) {
       return null;
     }
-    const selector = `#${this.escapeCSSIdentifier(element.id)}`;
+    const selector = `#${CSS.escape(element.id)}`;
     return this.matchesOnlyOne(selector, element) ? selector : null;
   }
 
@@ -1028,7 +1027,9 @@ export class ElementPicker {
    * fingerprint would keep it (src/utils/pickedValues.ts), an ancestor's id included: a page's token,
    * or a draft it copies into `data-draft`, goes into the selector only in a shape those rules keep
    * (a token such as `deadbeef123`, a draft that is only `true` or `false`). An id is used only when
-   * no other element of the page has it, the element's and an ancestor's alike
+   * no other element of the page has it, the element's and an ancestor's alike. Every name and value the
+   * page wrote is escaped (`CSS.escape`), and an id, a `data-` attribute or classes that do not find the
+   * element leave it to the next route, so the selector parses and finds it (My-Prompt-Manager-y3v6)
    */
   private generateSelector(element: Element): string {
     // Try ID first
@@ -1040,10 +1041,10 @@ export class ElementPicker {
     // Try data attributes as they're often more stable: a test id, or a switch
     const dataAttrs = Array.from(element.attributes)
       .filter(attr => attr.name.startsWith('data-') && keepsAttribute(attr.name, attr.value))
-      .map(attr => `[${attr.name}="${attr.value}"]`);
+      .map(attr => `[${CSS.escape(attr.name)}="${CSS.escape(attr.value)}"]`);
     
     if (dataAttrs.length > 0) {
-      const dataSelector = `${element.tagName.toLowerCase()}${dataAttrs[0]}`;
+      const dataSelector = `${this.typeSelector(element)}${dataAttrs[0]}`;
       if (this.matchesOnlyOne(dataSelector, element)) {
         return dataSelector;
       }
@@ -1058,7 +1059,7 @@ export class ElementPicker {
         .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
       if (classes.length > 0) {
-        const classSelector = `${element.tagName.toLowerCase()}.${classes.join('.')}`;
+        const classSelector = `${this.typeSelector(element)}.${classes.join('.')}`;
         if (this.matchesOnlyOne(classSelector, element)) {
           return classSelector;
         }
@@ -1070,7 +1071,7 @@ export class ElementPicker {
     let current: Element | null = element;
     
     while (current && current !== document.body && path.length < MAX_SELECTOR_PATH_DEPTH) { // Limit depth
-      let selector = current.tagName.toLowerCase();
+      let selector = this.typeSelector(current);
       
       // Only an id the fingerprint would keep, and that no other element has
       const ancestorIdSelector = this.uniqueIdSelector(current);
@@ -1094,7 +1095,7 @@ export class ElementPicker {
     }
     
     // If path is too generic, add more specificity
-    if (path.length === 1 && path[0] === element.tagName.toLowerCase()) {
+    if (path.length === 1 && path[0] === this.typeSelector(element)) {
       const parent = element.parentElement;
       if (parent) {
         const siblings = Array.from(parent.children);
