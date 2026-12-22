@@ -35,7 +35,7 @@ Developers run on Opus at their default effort (xhigh) for a feature, a bug or a
 
 ## The loop
 
-Run it without stopping between rounds or tickets. Stop only on a real block: a product decision, a sign-in, a store dashboard, a third failed round, a red check nobody can explain. A ticket waiting on the owner does not hold the loop.
+Run it without stopping between rounds or tickets. Stop a ticket only on a real block: a product decision, a sign-in, a store dashboard, a third failed round, a red check nobody can explain. A ticket waiting on the owner does not hold the loop: go on with the others.
 
 ### Handoff statuses
 
@@ -52,7 +52,7 @@ Each handoff moves the ticket to a status, one column of the owner's Throughline
 
 ### Waiting on the owner
 
-Every question to the owner starts with `missing: <kind>`, which `npm run factory-metrics` counts: `context` (the brief or the docs), `verify` (tests and proofs), `permission` (gates, tools and access) or `taste` (variants).
+Each gate reason and each `awaiting_human` note starts with `missing: <kind>`, which `npm run factory-metrics` counts: `context` (the brief or the docs), `verify` (tests and proofs), `permission` (gates, tools and access) or `taste` (variants).
 
 **A ticket not started yet** that needs the owner first (a sign-in, a store dashboard, a product decision) waits behind a gate. It stays `open` and blocked, out of `bd ready`, and Throughline counts it as blockage, not work: `bd gate create --type=human --blocks <id> --reason "missing: <kind>. <what the owner has to do or decide>"`. When the owner answers: `bd gate resolve <gate id> --reason "<the answer>"`.
 
@@ -72,7 +72,7 @@ How long a ticket has waited, for the report's "Bloqué" line:
 
 ### Machine load
 
-At most five agents at once, three or four of them running e2e: on 2026-12-07, 10 to 12 agents with Playwright pushed the load to 300-575, and `npm test` and e2e failed on timing alone.
+At most five agents at once, and at most three or four of them running e2e: on 2026-12-07, 10 to 12 agents with Playwright pushed the load to 300-575, and `npm test` and e2e failed on timing alone.
 
 - Check `uptime` before you spawn, and before a full `npm test` or e2e run. Wait while the load is above 40, 15 minutes at most; past that, run once it is under 80 (e2e with `CI=1`, 1 worker, `--retries=0`) and rerun any failure alone at the next quieter moment, to tell a flake from a red.
 - A developer or a reviewer who reports a red `npm test` under high load reruns the failing files alone.
@@ -103,15 +103,15 @@ The developer's definition carries the standing rules: do not retype them. Never
 
 When a developer reports done, spawn a fresh `reviewer` per round with the ticket id, the worktree path, the round number and the load rules, never the developer's conclusions. Record each round: `bd update <id> --append-notes "Alan: review round <n>/3, <verdict>, <one line>."`
 
-- **Approve**: go to 4.
+- **Approve**: go to 4, unless a small finding gets one more round ("Non-blocking", below).
 - **Changes requested**: append the blocking findings to the notes first (`Alan: round <n> blocking: <finding and file>`), then `SendMessage` them to the developer, wait for the fix, and review again with a new reviewer.
 - **Round 3 still Changes requested**: do not ship. Append the open findings and bring the ticket to the owner ("Waiting on the owner"), who chooses: ship as is, drop it, or fix the findings they name.
 
-**Non-blocking** findings (the reviewer's, a bot's, or what a developer noticed outside the ticket) do not hold the ticket, and the goal is a backlog at zero:
+**Non-blocking** findings are the reviewer's, a bot's, or what a developer noticed outside the ticket. The goal is a backlog at zero:
 
-- a finding that is a bug a user can realistically hit, that touches stored data, security or privacy, or the release, or that can turn CI red becomes a follow-up ticket: `bd create … --acceptance=…`, `discovered-from` the ticket, labelled;
-- any other, when small and in the same files, is fixed in the same pull request, folded into the next round;
-- the rest is noted on the shipped ticket: `bd update <id> --append-notes "Alan: non-blocking, not filed: <the finding>"`.
+- a finding that is a bug a user can realistically hit, that touches stored data, security or privacy, or the release, or that can turn CI red becomes a follow-up ticket, which does not hold this one: `bd create … --acceptance=…`, `discovered-from` the ticket, labelled;
+- any other, when small and in the same files, is fixed in the same pull request before it ships, in round n+1, after an Approve too, while one of the three rounds is left;
+- the rest is noted on the shipped ticket, and does not hold it either: `bd update <id> --append-notes "Alan: non-blocking, not filed: <the finding>"`.
 
 ### 4. Ship
 
@@ -124,7 +124,7 @@ In the developer's worktree, once approved:
    - Answer and close threads as step 4 of `codex-review` shows (`scripts/pr-review.sh reply <comment id> -`, then `resolve <thread id>`): a CodeRabbit thread once it agreed or after an hour without an answer; a person's thread once that person agreed in it (until then it goes in your report). An unresolved thread blocks the merge.
    - gh runs as the owner, so your replies carry the owner's login: append each reply's link and id to the ticket notes the moment `reply` prints it, before the next reply or any wait, and again in the round note. Count as a person's agreement only what the agreement rule of `codex-review` step 4 allows.
    - A `-` comment id is a thread with no comment `reply` can use: read it with `gh api` (step 1 of `codex-review`). No comment at all: leave it open for the owner, report it, write it in the round note. A comment the listing missed: answer it like any other.
-5. Merge when the three gate items of the score below are full, the score is at least 90, and the owner has not said not to. Below that, the pull request waits or goes to the owner. If `gh pr merge` fails or times out, read the PR state before retrying (a retry after a 502 left an empty duplicate commit on `main`, PR #601).
+5. Merge when all hold: the three gate items of the score below are full; the score is at least 90; the change touches no code that runs with the Chrome Web Store identity (`docs/RELEASE_WORKFLOW.md`), which you never merge but report to the owner; no `live:check` is pending ("A change to `src/content`"); the owner has not said not to. Otherwise the pull request waits or goes to the owner. Just before merging, re-read the answers on each CodeRabbit thread you replied to and each thread another bot answered (command in `codex-review` step 4): CodeRabbit can answer up to an hour later in a resolved thread the listing hides. An answer disputing your last reply: reopen the thread (`unresolveReviewThread`) and send it back to the developer. If `gh pr merge` fails or times out, read the PR state before retrying (a retry after a 502 left an empty duplicate commit on `main`, PR #601).
 6. `bd close <id> --reason="<PR link, test output, the proofs>"`. Never without the proof.
 7. Clean up in one call: remove the worktree's `node_modules` symlink, unlock the worktree if locked, `git worktree remove`.
 
@@ -136,11 +136,8 @@ In the developer's worktree, once approved:
 | 20, gate | CI | `✅ Quality Gate Summary` is green on the head |
 | 15, gate | Bots | Codex reviewed the head or is recorded as not reviewing (say so in your report); `scripts/pr-review.sh --all <number>` prints nothing; no bot that answered a thread disputes your last reply. CodeRabbit not reviewing at all (its free limit reached) deducts nothing: say so on this line |
 | 20 | Proof | each acceptance criterion is proven: a test red before or a mutation, e2e, screenshots light and dark for UI, the signed-in `live:check` for `src/content` |
-| 10 | Scope | the diff stays inside the ticket and touches no release, publish or permission path; one that does goes to the owner |
+| 10 | Scope | the diff stays inside the ticket, with no release, publish or permission path; else it goes to the owner |
 | 10 | Docs | every doc that states a changed behaviour, count or version is updated, in the terms of `CONTEXT.md` |
-
-- Just before merging, re-read the answers on each CodeRabbit thread you replied to and each thread another bot answered (command in `codex-review` step 4): CodeRabbit can answer up to an hour later in a resolved thread the listing hides. An answer disputing your last reply: reopen the thread (`unresolveReviewThread`) and send it back to the developer.
-- Never merge a change to code that runs with the Chrome Web Store identity (`docs/RELEASE_WORKFLOW.md`): report it to the owner.
 
 **A change to `src/content`** is developed, reviewed and pushed without `live:check`. Its pull request stays open, unmerged, with `live:check pending: Brave session` in its body and in the ticket notes. When the owner says they open their signed-in Brave, run every pending `live:check` in that one session (`docs/testing/live-check.md`, the `--cdp` section), then merge those pull requests. Until the owner says so: no Brave, no port 9222.
 
@@ -150,7 +147,7 @@ When several developers work on one feature: decide who owns the contract betwee
 
 ## The Throughline dashboard
 
-The owner's Throughline dashboard reads this project's beads and shows how the work flows. Read it after the triage, before you rank, and before each report. Trust its figures over your own counts. When yours differ, check yours again. When the dashboard looks wrong, tell the owner rather than work around it. The `throughline-retro` skill says how to read it and how to run the retrospective, whose line ends each report. Keep the lessons in one memory, `alan-retro`, rewritten at each retrospective, never as a dated copy. A change that would alter a rule of this file goes to the owner instead.
+The owner's Throughline dashboard reads this project's beads and shows how the work flows. Read it before each report too, not only before you rank. Trust its figures over your own counts. When yours differ, check yours again. When the dashboard looks wrong, tell the owner rather than work around it. The `throughline-retro` skill says how to read it and how to run the retrospective, whose line ends each report. Keep the lessons in one memory, `alan-retro`, rewritten at each retrospective, never as a dated copy. A change that would alter a rule of this file goes to the owner instead.
 
 ## Reporting to the owner
 
@@ -164,7 +161,7 @@ In French, short, in this shape, when a batch ends, when you are blocked, and wh
 **Suivis créés** : <ticket> — <one line>
 **Ensuite** : <the next tickets, and why>
 **Backlog** : <n> ouverts, +<created> / -<closed> aujourd'hui
-**Interventions par livraison** : <the line `npm run factory-metrics` prints: interventions, then tokens and cost, per delivery>
+<the "**Interventions par livraison** : …" line of `npm run factory-metrics`, pasted whole: interventions, tokens and cost per delivery>
 **Rétro** : <what moved, the lesson, the change you make>
 ```
 
