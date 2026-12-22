@@ -467,4 +467,55 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.selector).toBe('#prompt-input');
     });
   });
+
+  // My-Prompt-Manager-b9sb: after 13zv, a selector holding "/*" or "url(" anywhere, or "on", letters and
+  // "=" anywhere, data-content= or a value's "conversation=" included, was refused, though the browser
+  // reads no comment, no url() and no event handler in it: the Custom site's code could not be exported,
+  // and a code of it was refused at import. An id holding a script word, its punctuation escaped as the
+  // picker escapes it, names an element and runs nothing, and a placeholder holding "behavior:" is a
+  // value no browser reads as CSS. Release 2.0.1 exported the url(), "/*", id and "behavior:" rows (its
+  // own patterns refused on…= and "behaviour:")
+  describe('a selector the Element picker writes travels in a code as written', () => {
+    const PICKER_SELECTORS = [
+      'textarea[data-placeholder="/api/*"]',
+      'textarea[data-placeholder="url(x)"]',
+      '#curl\\(1\\)',
+      'div[data-content="composer"]',
+      '#javascript\\:void\\(0\\)',
+      '#vbscript\\:main',
+      '#expression\\(x\\)',
+      '#behaviour\\:x',
+      'div[data-href="/c?conversation=1"]',
+      'div[data-q="month=12"]',
+      'textarea[data-placeholder="Expected behavior: it works"]',
+      'textarea[data-placeholder="Expected behaviour: it works"]'
+    ];
+
+    /**
+     * A code as Release 2.0.1 writes one, made without the encoder: version 1.0, the checksum the first
+     * 16 hex digits of the SHA-256 of the canonical payload
+     */
+    const codeAsReleasesWriteIt = async (selector: string): Promise<string> => {
+      const payload: Omit<EncodedCustomSitePayloadV1, 'c'> = { v: '1.0', h: 'example.com', n: 'Example Site', p: { s: selector, pl: 'after' } };
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalizePayloadForTest(payload)));
+      const checksum = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 16);
+      return compressToEncodedURIComponent(JSON.stringify({ ...payload, c: checksum }));
+    };
+
+    it.each(PICKER_SELECTORS)('exported, then imported: %s', async (selector) => {
+      const code = await ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
+
+      expect((await ConfigurationEncoder.decode(code)).positioning?.selector).toBe(selector);
+    });
+
+    it.each(PICKER_SELECTORS)('imported from a code in the form an earlier Release writes: %s', async (selector) => {
+      const decoded = await ConfigurationEncoder.decode(await codeAsReleasesWriteIt(selector));
+
+      expect(decoded).toEqual({
+        hostname: 'example.com',
+        displayName: 'Example Site',
+        positioning: { mode: 'custom', selector, placement: 'after' }
+      });
+    });
+  });
 });

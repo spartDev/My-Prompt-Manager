@@ -181,6 +181,23 @@ function removeHiddenCharacters(text: string): string {
   return removeTagCharacters(text.replace(HIDDEN_CHARACTERS, ''));
 }
 
+/**
+ * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
+ * low half (U+DC00 to U+DFFF) not after a high half.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Text as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
+ * Chrome writes a string it is given (tests/e2e/storage/lone-surrogate.spec.ts). Admission writes text in
+ * this form (admit, My-Prompt-Manager-imoy), so what it returns is what the Library gives back. A restore
+ * also compares a Backup's ids, which are not admitted, and its Category names with the stored ones in it:
+ * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
+ * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn). Text read from
+ * storage holds no lone surrogate, so the upgrade pass has none to write.
+ */
+export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
+
 /** Title and category are labels and are trimmed; content is never trimmed. */
 const TRIMMED: Record<PromptField, boolean> = {
   title: true,
@@ -192,9 +209,10 @@ const TRIMMED: Record<PromptField, boolean> = {
 export type PromptTextPatch = { [K in PromptField]?: string | undefined };
 
 /**
- * Admits Prompt text: removes Hidden characters, trims title and category, and refuses
- * (never shortens) text that is empty or over the limits. Pure, so it doubles as the
- * form's "would this be admitted?" check. Admitting admitted text changes nothing.
+ * Admits Prompt text: removes Hidden characters, writes each lone surrogate as U+FFFD, as
+ * Chrome stores it (asStored), trims title and category, and refuses (never shortens) text
+ * that is empty or over the limits. Pure, so it doubles as the form's "would this be
+ * admitted?" check. Admitting admitted text changes nothing.
  *
  * Takes the full text (create, Share code, restore) or a patch (an edit, or a Category
  * name on its own); a patch checks and returns only the fields that are present.
@@ -211,7 +229,9 @@ export function admit(input: PromptTextPatch): Admission<PromptTextPatch> {
       continue;
     }
 
-    const cleaned = removeHiddenCharacters(raw);
+    // asStored after the Hidden characters are removed: removing one can join two halves into a pair, an
+    // emoji split by U+200B, which is kept. One character for one, so no length changes
+    const cleaned = asStored(removeHiddenCharacters(raw));
     const value = TRIMMED[field] ? cleaned.trim() : cleaned;
     const max = PROMPT_LIMITS[field];
     admitted[field] = value;
@@ -514,6 +534,43 @@ export function identifyStored(
 }
 
 /**
+ * The read's and the upgrade pass's repair of Prompts stored under one id (My-Prompt-Manager-3dh7): a raw
+ * stored entry that reads as a Prompt (readPrompt) and carries the id of one before it, ids compared as
+ * stored, is given a new id from `newId`, and nothing else about it changes, its place included. The first
+ * keeps the id. Before My-Prompt-Manager-86zn, restoring twice a Backup whose Prompt id holds a lone
+ * surrogate stored the Prompt again under the same stored id (Chrome writes U+FFFD in its place), and a hand
+ * edit can leave the same: deletePrompt, which finds the Prompts by id, deleted both, and updatePrompt
+ * edited the first whichever was meant. An entry that is not a readable Prompt is neither compared nor
+ * changed. Other entries are returned as the same objects; `changed` tells the caller whether a write is
+ * needed, so a Library with no shared id is never written.
+ */
+export function renewSharedIds(
+  entries: readonly unknown[],
+  newId: () => string
+): { entries: unknown[]; changed: boolean } {
+  const ids = new Set<string>();
+  let changed = false;
+
+  const renewed = entries.map((entry: unknown) => {
+    const prompt = isRecord(entry) ? readPrompt(entry) : null;
+    if (!isRecord(entry) || prompt === null) {
+      return entry;
+    }
+    if (!ids.has(prompt.id)) {
+      ids.add(prompt.id);
+      return entry;
+    }
+
+    changed = true;
+    const id = newId();
+    ids.add(id);
+    return { ...entry, id };
+  });
+
+  return { entries: renewed, changed };
+}
+
+/**
  * The upgrade pass for Category names, the counterpart of scrubStored: removes
  * Hidden characters from the `name` of raw stored Categories and trims it, as Admission does,
  * and never refuses or shortens a name or drops a malformed entry. Entries with nothing to
@@ -715,22 +772,6 @@ export function admitRestored(
 }
 
 /**
- * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
- * low half (U+DC00 to U+DFFF) not after a high half.
- */
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-/**
- * Text as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
- * Chrome writes a string it is given (tests/e2e/storage/backup-restore-ids.spec.ts). Not Admission, which
- * keeps a lone surrogate: what it should make of one waits on My-Prompt-Manager-imoy. A restore compares a
- * Backup's ids and Category names with the stored ones in this form, the one Chrome wrote them in:
- * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
- * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn).
- */
-export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
-
-/**
  * Restore (Backup), the Category a Prompt names: a Backup names it by exact name, but the
  * Library may spell it differently (`Work` for a Backup's `work`), because Category names are
  * unique ignoring case. Returns the stored spelling when the name, once admitted, equals a
@@ -748,7 +789,7 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
     return name;
   }
 
-  const admitted = asStored(admission.text.category);
+  const admitted = admission.text.category;
   const stored = Array.isArray(storedCategories)
     ? storedCategories.flatMap((entry: unknown) => (isRecord(entry) && typeof entry.name === 'string' ? [entry.name] : []))
     : [];
@@ -807,6 +848,16 @@ export function togglePin(prompt: StoredPrompt): StoredPrompt {
  */
 export function repointPrompt(prompt: StoredPrompt, category: string): StoredPrompt {
   return mintStored({ ...prompt, category });
+}
+
+/**
+ * A non-text change that keeps the result typed: gives the Prompt another id, every other field as it is.
+ * Only the Undo of a Category deletion uses it, to give a Prompt back the id it shared with a Prompt before
+ * it, which the deletion replaced by one of its own, when storage cannot hold the new one
+ * (StorageManager.restoreCategory, My-Prompt-Manager-ejjq).
+ */
+export function withId(prompt: StoredPrompt, id: string): StoredPrompt {
+  return mintStored({ ...prompt, id });
 }
 
 /**

@@ -706,7 +706,10 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
   });
 });
 
-/** Settings as SettingsView holds them: a site added shows in the list once saved, a switch turned as saved */
+/**
+ * Settings as SettingsView holds them: a site added shows in the list once saved, last, in place of a site
+ * of the same hostname, as `siteSettings` writes it; a switch turned as saved
+ */
 const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
   const [sites, setSites] = useState<CustomSite[]>(initial);
   return (
@@ -715,7 +718,7 @@ const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
       customSites={sites}
       onAddCustomSite={async (site) => {
         await Promise.resolve();
-        setSites((previous) => [...previous, { ...site, dateAdded: 1_760_000_000_000 }]);
+        setSites((previous) => [...previous.filter((shown) => shown.hostname !== site.hostname), { ...site, dateAdded: 1_760_000_000_000 }]);
       }}
       onCustomSiteToggle={(hostname, enabled) => {
         setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
@@ -800,6 +803,31 @@ describe('SiteIntegrationSection - the keyboard once a custom site is added', ()
 
     await user.keyboard('{Enter}');
     await waitFor(() => { expect(screen.getByRole('switch', { name: 'Chat' })).toHaveAttribute('aria-checked', 'false'); });
+  });
+
+  // A button presses on Space's keyup when a keydown of it, a repeat too, found it and was not prevented:
+  // a Space pressed on the busy "Adding Site..." and held as the form goes would arm the switch of the
+  // site added with its repeats, and the key let go would save the site off, as on a custom site's row
+  // while its removal saves (My-Prompt-Manager-vx3b)
+  it('Space pressed on the busy Adding Site... and still held as the form goes: its repeats arm nothing on the switch of the site added, which stays on', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites />);
+    const { addSite } = await addASiteWithEnter('chat.example.com', 'Chat');
+    await waitFor(() => { expect(addSite).toHaveAccessibleName('Adding Site...'); });
+    act(() => { addSite.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); });
+
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    const added = await screen.findByRole('switch', { name: 'Chat' });
+    await waitFor(() => { expect(added).toHaveFocus(); });
+    // The key's auto-repeat, on the switch now, then the key let go. happy-dom arms no button with a
+    // dispatched keydown, so the unit proof is defaultPrevented; the e2e test lets the key go in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { added.dispatchEvent(repeat); });
+    act(() => { added.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true })); });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(added).toHaveAttribute('aria-checked', 'true');
+    expect(added).toHaveFocus();
   });
 
   it('a keyboard the user moved out of the form stays where it is', async () => {
@@ -922,6 +950,130 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
   });
 });
 
+// My-Prompt-Manager-sd84: an import that worked closed the import drawer and its preview, and the keyboard
+// the preview had fell to the document: Preview Configuration, which opened the preview and would take it
+// back, went with the drawer. It goes to the switch of the site imported, as Add Site's form gives it to
+// the switch of the site added (My-Prompt-Manager-hwzy)
+describe('SiteIntegrationSection - the keyboard once a configuration is imported', () => {
+  const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+  // The site a code of wiki.example.com replaces: another name, and off
+  const oldWiki: CustomSite = { ...wiki, displayName: 'Old wiki', enabled: false, dateAdded: 1 };
+  const bravo: CustomSite = { hostname: 'bravo.example.com', displayName: 'Bravo', enabled: true, dateAdded: 2 };
+
+  beforeEach(() => {
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  for (const [confirm, initial] of [['Import Configuration', [bravo]], ['Replace & Import', [oldWiki, bravo]]] as const) {
+    it(`${confirm} pressed with Enter: the drawer and the preview close once the site is saved, and the switch of the site imported takes the keyboard in the commit that closes them, never the document`, async () => {
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<SettingsWithItsSites initial={[...initial]} />));
+      const { user, preview } = await previewTheCodeOf(wiki);
+      const button = within(preview).getByRole('button', { name: confirm });
+      act(() => { button.focus(); });
+      keyboard.start();
+
+      await user.keyboard('{Enter}');
+
+      await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+      expect(screen.queryByLabelText('Encoded configuration string')).not.toBeInTheDocument();
+      const imported = screen.getByRole('switch', { name: 'Wiki' });
+      expect(imported).toHaveAttribute('aria-checked', 'true');
+      expect(imported).toHaveFocus();
+      expect(screen.queryByRole('switch', { name: 'Old wiki' })).not.toBeInTheDocument();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+  }
+
+  // A press on the backdrop while the import runs closes nothing, and leaves the keyboard on no element
+  it('the keyboard on no element as the import ends, after a press on the backdrop while it ran: the switch of the site imported takes it', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    act(() => { within(preview).getByRole('button', { name: 'Import Configuration' }).focus(); });
+    await user.keyboard('{Enter}');
+    await within(preview).findByRole('button', { name: 'Importing...' });
+    const backdrop = preview.querySelector('[aria-hidden="true"]');
+    expect(backdrop).not.toBeNull();
+    if (backdrop) {
+      await user.click(backdrop);
+    }
+    expect(preview).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+    expect(screen.getByRole('switch', { name: 'Wiki' })).toHaveFocus();
+  });
+
+  it('the site imported is the one of the current tab: Add a custom site turns off, and the switch of the site imported takes the keyboard', async () => {
+    (chrome.tabs.query as unknown as Mock).mockImplementation(async (query: chrome.tabs.QueryInfo) =>
+      (query.active ? [{ id: 1, url: 'https://wiki.example.com/home', title: 'Wiki' }] : []));
+    render(<SettingsWithItsSites />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    const { user, preview } = await previewTheCodeOf(wiki);
+    act(() => { within(preview).getByRole('button', { name: 'Import Configuration' }).focus(); });
+
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => { expect(getAddButton()).toBeDisabled(); });
+    expect(preview).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Wiki' })).toHaveFocus();
+  });
+
+  // An Enter held on the import would press the switch with its repeats once it has the keyboard, and
+  // save the site off, as on Add Site (pull request #815, review)
+  it('Enter held on Import Configuration: its repeats that reach the switch of the site imported press nothing, the site stays on and the switch keeps the keyboard; a fresh Enter goes through', async () => {
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    act(() => { within(preview).getByRole('button', { name: 'Import Configuration' }).focus(); });
+
+    await user.keyboard('{Enter>}');
+    const imported = await screen.findByRole('switch', { name: 'Wiki' });
+    await waitFor(() => { expect(imported).toHaveFocus(); });
+
+    // The key's auto-repeat, on the switch now, then the key let go. happy-dom makes no click of a
+    // dispatched keydown, so the unit proof is defaultPrevented; the e2e test presses it in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { imported.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+
+    expect(imported).toHaveAttribute('aria-checked', 'true');
+    expect(imported).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(screen.getByRole('switch', { name: 'Wiki' })).toHaveAttribute('aria-checked', 'false'); });
+  });
+
+  // A button presses on Space's keyup when a keydown of it, a repeat too, found it and was not prevented:
+  // a Space pressed on the busy "Importing..." and held as the preview goes would arm the switch, and the
+  // key let go would save the site off, as on a custom site's row while its removal saves (2pfa)
+  it('Space pressed on the busy Importing... and still held as the preview goes: its repeats arm nothing on the switch of the site imported', async () => {
+    const answer = holdThePermission();
+    render(<SettingsWithItsSites />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    act(() => { button.focus(); });
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(button).toHaveAccessibleName('Importing...'); });
+    act(() => { button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); });
+
+    await act(async () => { answer(true); await Promise.resolve(); });
+
+    const imported = await screen.findByRole('switch', { name: 'Wiki' });
+    await waitFor(() => { expect(imported).toHaveFocus(); });
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { imported.dispatchEvent(repeat); });
+    act(() => { imported.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true })); });
+    expect(repeat.defaultPrevented).toBe(true);
+    expect(imported).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
 // My-Prompt-Manager-d24h, its notes: while Add Site waits for Chrome, an export the clipboard refuses
 // swaps the form for the import drawer, with the code. Its preview's Replace & Import asked Chrome a
 // second time while the first request was open; and Chrome's grant of Add Site's site closed the drawer
@@ -987,5 +1139,341 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
     expect(chrome.permissions.request).toHaveBeenLastCalledWith({ origins: ['https://notion.so/*', 'http://notion.so/*'] });
     act(() => { answer(false); });
     expect(await within(preview).findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
+  });
+});
+
+/**
+ * Each removal of a custom site waits until the test answers it, the oldest first: saved, the row goes;
+ * not saved, it stays
+ */
+const holdEachRemoval = () => {
+  const answers: ((saved: boolean) => void)[] = [];
+  const removal = (): Promise<boolean> => new Promise<boolean>((resolve) => { answers.push(resolve); });
+  const answer = async (saved: boolean) => {
+    await act(async () => {
+      answers.shift()?.(saved);
+      await Promise.resolve();
+    });
+  };
+  return { removal, answer };
+};
+
+/** Settings as SettingsView holds them for a Remove: the row goes once the removal is saved, and stays when it fails */
+const SettingsRemovingSites = ({ initial, removal }: { initial: CustomSite[]; removal: () => Promise<boolean> }) => {
+  const [sites, setSites] = useState<CustomSite[]>(initial);
+  return (
+    <SiteIntegrationSection
+      {...defaultProps}
+      customSites={sites}
+      onRemoveCustomSite={async (hostname) => {
+        if (await removal()) {
+          setSites((previous) => previous.filter((site) => site.hostname !== hostname));
+        }
+      }}
+    />
+  );
+};
+
+const customSite = (displayName: string, dateAdded: number): CustomSite => ({
+  hostname: `${displayName.toLowerCase()}.example.com`,
+  displayName,
+  enabled: true,
+  dateAdded
+});
+const ALPHA = customSite('Alpha', 1);
+const BRAVO = customSite('Bravo', 2);
+const CHARLIE = customSite('Charlie', 3);
+
+const moreActionsFor = (name: string) => screen.getByRole('button', { name: `More actions for ${name}` });
+
+/**
+ * Opens the site's menu with Enter on its ⋯ button, puts the keyboard on Remove, then presses Enter, or
+ * `press`: '{Enter>}' holds Enter down, '{ >}' Space
+ */
+const removeWithKey = async (name: string, beforePress: () => void = () => undefined, press = '{Enter}') => {
+  const user = userEvent.setup();
+  act(() => { moreActionsFor(name).focus(); });
+  await user.keyboard('{Enter}');
+  await screen.findByRole('menu', { name: `${name} actions` });
+  await user.keyboard('{End}');
+  expect(screen.getByRole('menuitem', { name: 'Remove' })).toHaveFocus();
+  beforePress();
+  await user.keyboard(press);
+  return user;
+};
+
+// My-Prompt-Manager-2pfa: Remove closed the menu and the keyboard Remove had fell to the document, before
+// the row went. The ⋯ button keeps it while the removal saves; once the row goes, the row that takes its
+// place has it, as the Categories list gives it to the next Category's row once one is deleted
+describe('SiteIntegrationSection - the keyboard once a custom site is removed from its menu', () => {
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('a site with one after it: its ⋯ button keeps the keyboard while the removal saves, then More actions for Charlie, the ⋯ button of the site after it, takes it as the row goes, never the document', async () => {
+    const { removal, answer } = holdEachRemoval();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsRemovingSites initial={[ALPHA, BRAVO, CHARLIE]} removal={removal} />));
+
+    await removeWithKey('Bravo', keyboard.start);
+    expect(moreActionsFor('Bravo')).toHaveFocus();
+
+    await answer(true);
+
+    expect(screen.queryByRole('switch', { name: 'Bravo' })).not.toBeInTheDocument();
+    expect(moreActionsFor('Charlie')).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('the last site of the list: More actions for Bravo, the ⋯ button of the site before it, takes the keyboard as the row goes', async () => {
+    const { removal, answer } = holdEachRemoval();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsRemovingSites initial={[ALPHA, BRAVO, CHARLIE]} removal={removal} />));
+
+    await removeWithKey('Charlie', keyboard.start);
+    await answer(true);
+
+    expect(screen.queryByRole('switch', { name: 'Charlie' })).not.toBeInTheDocument();
+    expect(moreActionsFor('Bravo')).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('the only custom site: Add a custom site takes the keyboard as the row goes', async () => {
+    const { removal, answer } = holdEachRemoval();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />));
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+
+    await removeWithKey('Alpha', keyboard.start);
+    await answer(true);
+
+    expect(screen.queryByRole('switch', { name: 'Alpha' })).not.toBeInTheDocument();
+    expect(getAddButton()).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('Enter held on Remove of the only custom site: its repeats press nothing on Add a custom site once it has the keyboard; a fresh Enter goes through', async () => {
+    const { removal, answer } = holdEachRemoval();
+    render(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+
+    const user = await removeWithKey('Alpha', undefined, '{Enter>}');
+    await answer(true);
+    expect(getAddButton()).toHaveFocus();
+
+    // The key's auto-repeat, on Add a custom site now, then the key let go. happy-dom makes no click of a
+    // dispatched keydown, so the unit proof is defaultPrevented; the e2e test presses it in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+    act(() => { getAddButton().dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/Enter}');
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+
+  // A button presses on Space's keyup when a keydown of it, a repeat too, found it and was not prevented
+  it('Space held on Remove of the only custom site: its repeats arm nothing on Add a custom site once it has the keyboard, so the key let go opens nothing; a fresh Space goes through', async () => {
+    const { removal, answer } = holdEachRemoval();
+    render(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+
+    const user = await removeWithKey('Alpha', undefined, '{ >}');
+    await answer(true);
+    expect(getAddButton()).toHaveFocus();
+
+    // The key's auto-repeat, on Add a custom site now, then the key let go. happy-dom arms no button with
+    // a dispatched keydown, so the unit proof is defaultPrevented; the e2e test lets the key go in Chrome
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { getAddButton().dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/ }');
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+
+    await user.keyboard(' ');
+    expect(screen.getByText('Choose a method to continue')).toBeInTheDocument();
+  });
+
+  it('Space held on Remove of the only custom site, Add a custom site off: its repeats arm nothing on the Claude.ai switch that takes the keyboard, so the key let go toggles nothing', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([{ id: 1, url: 'https://claude.ai/new', title: 'Claude' }] as chrome.tabs.Tab[]);
+    const onSiteToggle = vi.mocked(defaultProps.onSiteToggle);
+    onSiteToggle.mockClear();
+    const { removal, answer } = holdEachRemoval();
+    render(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />);
+    await waitFor(() => { expect(getAddButton()).toBeDisabled(); });
+
+    const user = await removeWithKey('Alpha', undefined, '{ >}');
+    await answer(true);
+    const claude = screen.getByRole('switch', { name: 'Claude.ai' });
+    expect(claude).toHaveFocus();
+
+    const repeat = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    act(() => { claude.dispatchEvent(repeat); });
+    expect(repeat.defaultPrevented).toBe(true);
+    await user.keyboard('{/ }');
+
+    expect(onSiteToggle).not.toHaveBeenCalled();
+    expect(claude).toHaveFocus();
+  });
+
+  /** A repeat of `key` as the browser sends one, on the control with the keyboard; then the key let go */
+  const repeatThenLetGo = (key: 'Enter' | ' '): KeyboardEvent => {
+    const repeat = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true });
+    act(() => { document.activeElement?.dispatchEvent(repeat); });
+    act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true })); });
+    return repeat;
+  };
+
+  // One user, one surface: Remove pressed and let go, a key pressed on the row's controls while the removal
+  // saves, still held as the row goes. The key reached no item of the menu, so the menu's guard is not on
+  // (pull request #866, review)
+  it('Space pressed on the row\'s switch while its removal saves, still held as the row goes: its repeats arm nothing on Add a custom site', async () => {
+    const { removal, answer } = holdEachRemoval();
+    render(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+
+    const user = await removeWithKey('Alpha');
+    expect(moreActionsFor('Alpha')).toHaveFocus();
+    await user.tab();
+    const alphaSwitch = screen.getByRole('switch', { name: 'Alpha' });
+    expect(alphaSwitch).toHaveFocus();
+    act(() => { alphaSwitch.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); });
+    await answer(true);
+
+    expect(getAddButton()).toHaveFocus();
+    expect(repeatThenLetGo(' ').defaultPrevented).toBe(true);
+    expect(screen.queryByText('Choose a method to continue')).not.toBeInTheDocument();
+  });
+
+  it('Enter pressed on the ⋯ button while its removal saves, which opens the menu, still held as the row goes with it: its repeats press nothing on Add a custom site', async () => {
+    const { removal, answer } = holdEachRemoval();
+    render(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+
+    const user = await removeWithKey('Alpha');
+    expect(moreActionsFor('Alpha')).toHaveFocus();
+    await user.keyboard('{Enter>}');
+    expect(await screen.findByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    await answer(true);
+
+    expect(screen.queryByRole('menu', { name: 'Alpha actions' })).not.toBeInTheDocument();
+    expect(getAddButton()).toHaveFocus();
+    expect(repeatThenLetGo('Enter').defaultPrevented).toBe(true);
+  });
+
+  // The ⋯ button of the site after it, where the keyboard lands while a site is left, ignores repeats of
+  // its own: Add a custom site, the landing once none is left, does not
+  it('the only row, removed by the other surface while a Space is held on its switch: its repeats arm nothing on Add a custom site', async () => {
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} customSites={[ALPHA]} />);
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    const alphaSwitch = screen.getByRole('switch', { name: 'Alpha' });
+    act(() => { alphaSwitch.focus(); });
+    act(() => { alphaSwitch.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); });
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[]} />);
+
+    expect(getAddButton()).toHaveFocus();
+    expect(repeatThenLetGo(' ').defaultPrevented).toBe(true);
+  });
+
+  // Add a custom site is off while the current tab's site is integrated; the tab's own custom site
+  // removed, it is on again in the commit that removes the row, so the row's keyboard lands there
+  it('the only custom site is the current tab\'s own: Add a custom site turns on as its row goes, and takes the keyboard, never the document', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([{ id: 1, url: `https://${ALPHA.hostname}/wiki`, title: 'Alpha' }] as chrome.tabs.Tab[]);
+    const { removal, answer } = holdEachRemoval();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />));
+    await waitFor(() => { expect(getAddButton()).toBeDisabled(); });
+
+    await removeWithKey('Alpha', keyboard.start);
+    await answer(true);
+
+    expect(screen.queryByRole('switch', { name: 'Alpha' })).not.toBeInTheDocument();
+    expect(getAddButton()).toBeEnabled();
+    expect(getAddButton()).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('the only custom site, Add a custom site off as the current tab\'s site is a Platform: the switch of the AI site above, Claude.ai, takes the keyboard', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([{ id: 1, url: 'https://claude.ai/new', title: 'Claude' }] as chrome.tabs.Tab[]);
+    const { removal, answer } = holdEachRemoval();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsRemovingSites initial={[ALPHA]} removal={removal} />));
+    await waitFor(() => { expect(getAddButton()).toBeDisabled(); });
+
+    await removeWithKey('Alpha', keyboard.start);
+    await answer(true);
+
+    expect(screen.queryByRole('switch', { name: 'Alpha' })).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Claude.ai' })).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('a removal that fails: the row stays, and its ⋯ button keeps the keyboard', async () => {
+    const { removal, answer } = holdEachRemoval();
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(<SettingsRemovingSites initial={[ALPHA, BRAVO]} removal={removal} />));
+
+    await removeWithKey('Alpha', keyboard.start);
+    await answer(false);
+
+    expect(screen.getByRole('switch', { name: 'Alpha' })).toBeInTheDocument();
+    expect(moreActionsFor('Alpha')).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('Remove clicked: the ⋯ button has the keyboard while the removal saves, then More actions for Bravo, the site after it', async () => {
+    const { removal, answer } = holdEachRemoval();
+    render(<SettingsRemovingSites initial={[ALPHA, BRAVO]} removal={removal} />);
+    const user = userEvent.setup();
+
+    await user.click(moreActionsFor('Alpha'));
+    await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    expect(moreActionsFor('Alpha')).toHaveFocus();
+    await answer(true);
+
+    expect(moreActionsFor('Bravo')).toHaveFocus();
+  });
+
+  it('a row removed while the keyboard is on a control outside it: the keyboard stays there', () => {
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} customSites={[ALPHA, BRAVO]} />);
+    const alpha = screen.getByRole('switch', { name: 'Alpha' });
+    act(() => { alpha.focus(); });
+
+    // Removed from the other surface
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[ALPHA]} />);
+
+    expect(screen.queryByRole('switch', { name: 'Bravo' })).not.toBeInTheDocument();
+    expect(alpha).toHaveFocus();
+  });
+
+  it('a row removed from the other surface while its switch has the keyboard: More actions for Bravo, the ⋯ button of the site after it, takes it', () => {
+    const keyboard = keyboardAtCommits();
+    const { rerender } = render(keyboard.wrap(<SiteIntegrationSection {...defaultProps} customSites={[ALPHA, BRAVO]} />));
+    act(() => { screen.getByRole('switch', { name: 'Alpha' }).focus(); });
+    keyboard.start();
+
+    rerender(keyboard.wrap(<SiteIntegrationSection {...defaultProps} customSites={[BRAVO]} />));
+
+    expect(moreActionsFor('Bravo')).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('a row removed from the other surface while its menu is open with the keyboard on an item: the menu goes with it, and More actions for Bravo takes the keyboard', async () => {
+    const keyboard = keyboardAtCommits();
+    const { rerender } = render(keyboard.wrap(<SiteIntegrationSection {...defaultProps} customSites={[ALPHA, BRAVO]} />));
+    const user = userEvent.setup();
+    act(() => { moreActionsFor('Alpha').focus(); });
+    await user.keyboard('{Enter}');
+    expect(await screen.findByRole('menuitem', { name: 'Export configuration' })).toHaveFocus();
+    keyboard.start();
+
+    rerender(keyboard.wrap(<SiteIntegrationSection {...defaultProps} customSites={[BRAVO]} />));
+
+    expect(screen.queryByRole('menu', { name: 'Alpha actions' })).not.toBeInTheDocument();
+    expect(moreActionsFor('Bravo')).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
   });
 });

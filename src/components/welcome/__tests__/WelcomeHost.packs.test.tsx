@@ -80,6 +80,40 @@ describe('Welcome frame: the Packs selected', () => {
     expect(onPacksChange).toHaveBeenCalledWith([...DEFAULTS, 'hiring']);
   });
 
+  // My-Prompt-Manager-0sip: the step waits with the Packs, so a refused add shows on the step it was asked from
+  it('while packsLocked, Back, a dot and ArrowLeft change no step and record nothing, Back and the dots waiting with the keyboard they have; unlocked, Back works', async () => {
+    const saveStep = vi.fn();
+    const onStepChange = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<WelcomeHost step={2} saveStep={saveStep} finishWelcome={vi.fn()} onStepChange={onStepChange} packsLocked />);
+    const back = screen.getByRole('button', { name: 'Back' });
+    const dots = [1, 2, 3].map((step) => screen.getByRole('button', { name: `Step ${String(step)} of 3` }));
+
+    await user.click(dots[0] as HTMLElement);
+    await user.click(back);
+    await user.keyboard('{ArrowLeft}{Enter}');
+
+    expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+    expect(saveStep).not.toHaveBeenCalled();
+    expect(onStepChange).not.toHaveBeenCalled();
+    expect(back).toHaveFocus();
+    for (const control of [back, ...dots]) {
+      expect(control).toHaveAttribute('aria-disabled', 'true');
+      expect(control).not.toBeDisabled();
+      expect(control).toHaveClass('aria-disabled:cursor-wait');
+    }
+
+    rerender(<WelcomeHost step={2} saveStep={saveStep} finishWelcome={vi.fn()} onStepChange={onStepChange} packsLocked={false} />);
+    for (const control of [back, ...dots]) {
+      expect(control).not.toHaveAttribute('aria-disabled');
+    }
+    await user.click(back);
+
+    expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
+    expect(saveStep.mock.calls).toEqual([[1]]);
+    expect(onStepChange).toHaveBeenCalledWith(1);
+  });
+
   it('Enter on a Pack toggle toggles it, and does not press the primary button', async () => {
     const onFinish = vi.fn();
     const user = userEvent.setup();

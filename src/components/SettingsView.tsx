@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import manifest from '../../manifest.json';
 import { NATURAL_SORT_DIRECTION } from '../constants';
+import { useThemeContext } from '../contexts/ThemeContext';
 import { type BusyResult, useBusyButton, useBusyButtons } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
@@ -59,6 +60,14 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
 
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  // The stored theme, null until ThemeProvider has read it. That read is not one of Settings' own, and
+  // nothing in the code orders it before them: as Chrome answers, its one read lands before Settings'
+  // last read (Settings makes them one after another; in the element picker's window its first lands
+  // before the theme's), but a theme that waits lands after them all, as the move of a theme an old
+  // release kept in localStorage waits for the settings lock and a write. Settings waits for it too, so
+  // its Theme control never shows a theme the user did not choose (My-Prompt-Manager-67dy), nor the copy
+  // of the last theme the page is drawn in until then (My-Prompt-Manager-q813)
+  const { theme } = useThemeContext();
 
   // A switch waits for its own change alone, keeping the keyboard (the Loading State of
   // docs/DESIGN_GUIDELINES.md, My-Prompt-Manager-6bvn): the switches of AI sites by hostname, and Debug
@@ -385,7 +394,8 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       await importEach(categoriesToRestore(data.categories), 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
       const namesBefore = new Set((await storageManager.getCategories()).map((category) => category.name));
       // The Prompts in one batch, which checks the Library cap without measuring the whole Library
-      // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does
+      // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does. Each is stored
+      // under an id of its own, two of one id included (My-Prompt-Manager-uclj), so each counts
       await storageManager.importPrompts(data.prompts, {
         imported: () => { imported.prompts += 1; },
         refused: (prompt, error) => { skipped.push({ key: `prompts:${prompt.id}`, label: prompt.title, reason: error.message }); }
@@ -501,7 +511,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     </SectionHeader>
   );
 
-  if (loading) {
+  if (loading || theme === null) {
     return (
       <div className="h-full flex flex-col bg-app">
         {header}
@@ -523,6 +533,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       <div className="flex-1 overflow-y-auto" data-scroll-container>
         <div className="max-w-2xl mx-auto flex flex-col gap-[18px] p-4">
           <AppearanceSection
+            theme={theme}
             interfaceMode={interfaceMode}
             onInterfaceModeChange={handleInterfaceModeChangeCallback}
             interfaceModeChanging={interfaceModeSaving || interfaceModeSettling}

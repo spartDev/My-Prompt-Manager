@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
+import type { CustomSite } from '../../types';
 import { usePickerWindow } from '../usePickerWindow';
 
 const activeTabAt = (url: string) => {
@@ -38,6 +39,28 @@ describe('usePickerWindow: whether the site of the current tab is integrated', (
       expect(result.current.currentTabState.currentTabUrl).toBe(url);
     });
     expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(false);
+  });
+
+  // My-Prompt-Manager-2pfa: the tab's own custom site removed, "Add a custom site" is on in the commit
+  // that removes its row, which hands it the keyboard the row had
+  it('follows the custom sites of each render: the tab\'s own site removed, it is no longer integrated in that render; added back, it is again', async () => {
+    activeTabAt('https://wiki.example.com/start');
+    const own: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+    const { result, rerender } = renderHook(
+      ({ customSites }: { customSites: CustomSite[] }) => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites }),
+      { initialProps: { customSites: [own] } }
+    );
+    await waitFor(() => {
+      expect(result.current.currentTabState.currentTabUrl).toBe('https://wiki.example.com/start');
+    });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
+
+    rerender({ customSites: [] });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(false);
+
+    rerender({ customSites: [own] });
+    expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
   });
 
   describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {
@@ -214,5 +237,50 @@ describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of
     expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: [origin] });
     expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'START_ELEMENT_PICKER', data: { tabId: 1 } });
     expect(result.current.pickerState.pickerError).toBeNull();
+  });
+});
+
+// My-Prompt-Manager-79c8: the page the element was picked on comes with the pick, for Add Site to refuse
+// one made on another site's page
+describe('usePickerWindow: the element picked', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    vi.mocked(chrome.tabs.query).mockResolvedValue([] as never);
+    vi.mocked(chrome.runtime.onMessage.addListener).mockClear();
+  });
+
+  /** Sends the hook's listener ELEMENT_PICKER_RESULT, as the service worker forwards a pick */
+  const pickerResult = (data: Record<string, unknown>) => {
+    const listener = vi.mocked(chrome.runtime.onMessage.addListener).mock.lastCall?.[0] as
+      | ((message: { type: string; data: unknown }) => void)
+      | undefined;
+    expect(listener, 'the hook listens for the pick').toBeDefined();
+    act(() => { listener?.({ type: 'ELEMENT_PICKER_RESULT', data }); });
+  };
+
+  it('comes with the hostname of the page it was picked on, which a reset forgets', () => {
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    expect(result.current.pickerState.pickedHostname).toBeNull();
+
+    pickerResult({ selector: '#notes', elementType: 'textarea', hostname: 'chat.example.com' });
+
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#notes', pickedHostname: 'chat.example.com' });
+
+    act(() => { result.current.resetPickerState(); });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '', elementFingerprint: null, pickedHostname: null });
+  });
+
+  it('a pick that names no page has no hostname, and one picked since takes its own', () => {
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+    pickerResult({ selector: '#notes', hostname: 'chat.example.com' });
+
+    pickerResult({ selector: '#composer' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#composer', pickedHostname: null });
+
+    pickerResult({ selector: '#composer', hostname: '' });
+    expect(result.current.pickerState.pickedHostname).toBeNull();
+
+    pickerResult({ selector: '#prompt', hostname: 'www.example.org' });
+    expect(result.current.pickerState).toMatchObject({ customSelector: '#prompt', pickedHostname: 'www.example.org' });
   });
 });

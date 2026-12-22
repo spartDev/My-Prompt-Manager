@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import { PACKS } from '../../../welcome/packs';
 import type { WelcomeStep } from '../../../welcome/storage';
 import WelcomeHost, { type WelcomeHostProps } from '../WelcomeHost';
@@ -576,6 +577,24 @@ describe('Welcome frame', () => {
 
       expect(status).toHaveTextContent('Step 2 of 3');
       expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+    });
+
+    // My-Prompt-Manager-brkf: Back leaves with the second step, and a step's title with its step
+    it('gives the new step\'s title the keyboard in the commit that shows it, never leaving it on the document', async () => {
+      const keyboard = keyboardAtCommits();
+      const user = userEvent.setup();
+      render(keyboard.wrap(<WelcomeHost step={1} saveStep={vi.fn()} finishWelcome={vi.fn()} />));
+      act(() => { back()?.focus(); });
+
+      keyboard.start();
+      for (const [key, step] of [['{Enter}', 1], ['{ArrowRight}', 2], ['{ArrowRight}', 3]] as const) {
+        await user.keyboard(key);
+        expect(shownStep()).toBe(step);
+        expect(screen.getByRole('heading', { level: 1 })).toHaveFocus();
+      }
+
+      expect(keyboard.commits()).toBeGreaterThan(2);
+      expect(keyboard.onDocument()).toEqual([]);
     });
 
     it('moves no focus at the opening', () => {

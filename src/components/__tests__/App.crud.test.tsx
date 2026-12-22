@@ -119,11 +119,12 @@ describe('App prompt workflows', () => {
     await userEvent.click(saveButton);
 
     await waitFor(() => {
+      // The Library read held no other Prompt under its id (My-Prompt-Manager-2jk9)
       expect(promptMock.updatePrompt).toHaveBeenCalledWith(basePrompt.id, {
         title: basePrompt.title,
         content: 'Updated body copy',
         category: basePrompt.category
-      });
+      }, { sharedWhenRead: false });
     });
 
     expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
@@ -132,6 +133,9 @@ describe('App prompt workflows', () => {
   it('deletes a prompt from the edit form after confirming the dialog', async () => {
     const storageMock = getMockStorageManager();
     storageMock.getPrompts.mockResolvedValue([basePrompt]);
+    // StorageManager.deletePrompt reads the Prompts from storage, raw, giving each an id of its own
+    // (My-Prompt-Manager-3dh7)
+    await chrome.storage.local.set({ prompts: [basePrompt] });
 
     await renderApp();
 
@@ -147,7 +151,7 @@ describe('App prompt workflows', () => {
     await userEvent.click(confirmButton);
 
     await waitFor(() => {
-      expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id);
+      expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { sharedWhenRead: false });
     });
 
     const deleted = await screen.findByTestId('toast');
@@ -186,7 +190,7 @@ describe('App prompt workflows', () => {
     await user.click(await screen.findByRole('button', { name: /^delete$/i }));
 
     // The deletion is being written: the Prompts left stay listed, not the loading state (My-Prompt-Manager-21d9)
-    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id);
+    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { sharedWhenRead: false });
     expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
     // The editor leaves over 250 ms, its own Category radios with it: the Library filter's pill

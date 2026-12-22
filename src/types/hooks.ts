@@ -1,6 +1,6 @@
 import type { ToastType } from './components';
 
-import type { AppError, Category, DeletedCategory, Prompt, UsageEvent } from './index';
+import type { AppError, Category, DeletedCategory, Prompt, PromptIdAsRead, UsageEvent } from './index';
 
 /**
  * Type guard function that validates an unknown value is of type T.
@@ -29,8 +29,10 @@ export interface UsePromptsReturn {
   /** A failed load only: a failed save rejects to its caller instead */
   error: AppError | null;
   createPrompt: (prompt: Omit<Prompt, 'id' | 'createdAt' | 'updatedAt' | 'usageCount' | 'lastUsedAt'>) => Promise<void>;
-  updatePrompt: (id: string, updates: Partial<Prompt>) => Promise<void>;
-  deletePrompt: (id: string) => Promise<void>;
+  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9) */
+  updatePrompt: (id: string, updates: Partial<Prompt>, asRead?: PromptIdAsRead) => Promise<void>;
+  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9) */
+  deletePrompt: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
   togglePin: (id: string) => Promise<void>;
   /** Never rejects: true once the Prompts are read, false when the read failed (its error in `error`) */
   refreshPrompts: () => Promise<boolean>;
@@ -170,6 +172,11 @@ export interface UseToastReturn {
   settingsLoaded: boolean;
   showToast: ShowToast;
   hideToast: (id: string) => void;
+  /**
+   * The Notification showToast last showed, unless hidden since, read at once: until React renders it,
+   * `toast` still holds the one before. For a handler a key can run in between (My-Prompt-Manager-f39l)
+   */
+  latestToast: () => Toast | null;
   /** Stops the time of the Notification on screen while it is hovered or focused */
   pauseToast: (id: string) => void;
   /** Runs out the time it had left */

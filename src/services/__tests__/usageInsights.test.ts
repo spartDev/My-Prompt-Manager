@@ -295,15 +295,17 @@ describe('categoryRanking', () => {
     expect(categoryRanking([event('gone', MON), event('a', TUE)], prompts, categories).map(entry => entry.name)).toEqual(['Writing']);
   });
 
-  it('gives the default Category color to a Category stored without a color, or no longer stored, as the Library does', () => {
-    const stored = [{ id: '2', name: 'Writing' }];
+  // My-Prompt-Manager-pvb5: Analytics draws it grey, as the Library does; the ranking gives no color of its own
+  it('gives no color to a Category stored without a color, or no longer stored, never the default Category color', () => {
+    const stored = [{ id: '2', name: 'Writing', color: '' }];
 
     const ranking = categoryRanking([event('a', MON), event('b', TUE)], prompts, stored);
 
     expect(ranking.map(entry => [entry.name, entry.color])).toEqual([
-      ['Code', DEFAULT_CATEGORY_COLOR],
-      ['Writing', DEFAULT_CATEGORY_COLOR]
+      ['Code', undefined],
+      ['Writing', undefined]
     ]);
+    expect(ranking.map(entry => entry.color)).not.toContain(DEFAULT_CATEGORY_COLOR);
   });
 
   it('starts with topCategory', () => {

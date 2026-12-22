@@ -15,7 +15,9 @@
  * - elementFromPoint at Cancel's centre is Cancel, and at Save's centre Save;
  * - the heading is visible, every pixel of its box (hit tested every 2px) reaching it, none the pill;
  * - no pixel of any control of the editor (its buttons, fields, chips) reaches the pill, the title field
- *   and the new chip included: the pill was moved off the bar, not onto something else;
+ *   and the new chip included: the pill was moved off the bar, not onto something else. Counted are the
+ *   pixels a press reaches once the pill, its whole subtree, lets the pointer through: not one the form's
+ *   scroller clips, which takes no press with or without the Notification;
  * - the pill is under the bar, 16px or more from each side;
  * then a press of the pointer at Cancel's centre, the Notification still on screen, asks "Discard
  * changes?" (the new Category's chip is chosen, a change).
@@ -33,6 +35,7 @@ import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { LibraryPage } from '../pages/LibraryPage';
 import { PromptFormPage } from '../pages/PromptFormPage';
+import { animationsDone } from '../utils/animations';
 import { readWhileHovering } from '../utils/hover';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -70,7 +73,7 @@ interface Drawn {
   cancel: Box & { atCentre: string };
   save: Box & { atCentre: string };
   heading: Box & { visible: boolean; pixels: number; onHeading: number; onPill: number };
-  /** Every control of the editor with a pixel that reaches the pill */
+  /** Every control of the editor the pill takes a pixel of: its pixels a press reaches through the pill, and those the pill takes */
   covered: { control: string; pixels: number; onPill: number }[];
   viewport: { width: number; height: number };
 }
@@ -105,23 +108,37 @@ const readTheEditor = (page: Page): Promise<Drawn> =>
       if (element.contains(at)) { return named(element); }
       return pill.contains(at) ? 'the Notification' : named(at);
     };
-    /** Each pixel of the box, every 2px, from its first whole pixel: those that reach `element` and those that reach the pill */
-    const sample = (element: Element): { pixels: number; onElement: number; onPill: number } => {
+    /** Each pixel of the box, every 2px, from its first whole pixel */
+    const pixelsOf = (element: Element): [number, number][] => {
       const box = element.getBoundingClientRect();
-      let pixels = 0;
-      let onElement = 0;
-      let onPill = 0;
+      const pixels: [number, number][] = [];
       for (let x = Math.ceil(box.left) + 0.5; x < box.right; x += 2) {
         for (let y = Math.ceil(box.top) + 0.5; y < box.bottom; y += 2) {
-          pixels += 1;
-          const at = hit(x, y);
-          if (at !== null && element.contains(at)) { onElement += 1; }
-          if (at !== null && pill.contains(at)) { onPill += 1; }
+          pixels.push([x, y]);
         }
       }
-      return { pixels, onElement, onPill };
+      return pixels;
     };
-    const headingHits = sample(heading);
+    const reaches = (element: Element) => ([x, y]: [number, number]): boolean => {
+      const at = hit(x, y);
+      return at !== null && element.contains(at);
+    };
+    /** `read` with the pill letting the pointer through, its whole subtree, so a hit test reaches what lies under it */
+    const throughThePill = <T>(read: () => T): T => {
+      const subtree = [pill, ...Array.from(pill.querySelectorAll('*'))]
+        .filter((element): element is HTMLElement | SVGElement => element instanceof HTMLElement || element instanceof SVGElement);
+      const kept = subtree.map((element) => ({ element, value: element.style.getPropertyValue('pointer-events'), priority: element.style.getPropertyPriority('pointer-events') }));
+      subtree.forEach((element) => { element.style.setProperty('pointer-events', 'none', 'important'); });
+      try {
+        return read();
+      } finally {
+        kept.forEach(({ element, value, priority }) => {
+          if (value) { element.style.setProperty('pointer-events', value, priority); } else { element.style.removeProperty('pointer-events'); }
+        });
+      }
+    };
+    const headingPixels = pixelsOf(heading);
+    const headingHits = { pixels: headingPixels.length, onHeading: headingPixels.filter(reaches(heading)).length, onPill: headingPixels.filter(reaches(pill)).length };
     // Only a control whose box meets the pill's can have a pixel under it: the others are not hit tested,
     // so the reading ends well within the Notification's 2.7s
     const pillBox = pill.getBoundingClientRect();
@@ -131,16 +148,20 @@ const readTheEditor = (page: Page): Promise<Drawn> =>
     };
     const controls = Array.from(sheet.querySelectorAll('button, input, textarea, select, a[href], [role="radio"]'))
       .filter((control) => !pill.contains(control) && meetsThePill(control));
-    const covered = controls
-      .map((control) => ({ control: named(control), ...sample(control) }))
-      .filter((control) => control.onPill > 0)
-      .map(({ control, pixels, onPill }) => ({ control, pixels, onPill }));
+    // Of each control's pixels, those a press reaches once the pill lets the pointer through, then of those the
+    // ones the pill takes. A pixel its scroll container clips (the form scrolled under the Notification's room)
+    // or under another element takes no press with or without the Notification: the pill covers none of it
+    // (My-Prompt-Manager-rvsw), as section-notification.spec.ts reads a Section
+    const reachable = throughThePill(() => controls.map((control) => ({ control, pixels: pixelsOf(control).filter(reaches(control)) })));
+    const covered = reachable
+      .map(({ control, pixels }) => ({ control: named(control), pixels: pixels.length, onPill: pixels.filter(reaches(pill)).length }))
+      .filter((control) => control.onPill > 0);
     return {
       pill: boxOf(pill),
       bar: boxOf(bar),
       cancel: { ...boxOf(cancel), atCentre: centreHit(cancel) },
       save: { ...boxOf(save), atCentre: centreHit(save) },
-      heading: { ...boxOf(heading), visible: heading.checkVisibility({ opacityProperty: true, visibilityProperty: true }), pixels: headingHits.pixels, onHeading: headingHits.onElement, onPill: headingHits.onPill },
+      heading: { ...boxOf(heading), visible: heading.checkVisibility({ opacityProperty: true, visibilityProperty: true }), ...headingHits },
       covered,
       viewport: { width: window.innerWidth, height: window.innerHeight }
     };
@@ -185,6 +206,12 @@ test.describe('The Notification over the Prompt editor: none of its controls und
         }
         await new LibraryPage(page).clickAddNewPrompt();
         await new PromptFormPage(page).expectCreateMode();
+        // The editor at rest before the test acts on it (My-Prompt-Manager-rvsw). Clicked while the editor still
+        // rises, New category is not stable, and Playwright's click tries again: each attempt scrolls the button
+        // a new way, once it finds it stable. Stable at the fourth attempt of the click (its third retry), it was
+        // scrolled to the top of the form's view (scrollIntoView, block 'start'), the form to its end, its title
+        // out of view under the Notification's room
+        await animationsDone(page);
         const sheet = page.getByTestId('editor-sheet');
 
         await sheet.getByRole('button', { name: 'New category', exact: true }).click();

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
+import { storeAsChrome } from '../../test/helpers/store-as-chrome';
 import { type Category, DEFAULT_CATEGORY, type Prompt } from '../../types';
 import { AdmissionRefusedError, asStored } from '../promptAdmission';
 import { categoriesToRestore, StorageManager } from '../storage';
@@ -13,10 +15,10 @@ import { categoriesToRestore, StorageManager } from '../storage';
  *   place: categoriesToRestore gives it an id of its own first, by the read's own rule.
  * - Chrome stores a lone surrogate as U+FFFD (tests/e2e/storage/backup-restore-ids.spec.ts), so an id or a
  *   Category name that holds one, which only a hand edit of the Backup leaves, never found its own stored
- *   copy: the restore matches each id and each name as Chrome stores it (asStored). Admission keeps a lone
- *   surrogate in a name (My-Prompt-Manager-imoy waits on that rule). The storage fake keeps one as it is
- *   given, so these tests store a copy as Chrome wrote it, with U+FFFD in its place, or make the fake store
- *   every write as Chrome does (storeAsChrome).
+ *   copy: the restore matches each id and each name as Chrome stores it (asStored). Admission writes a name
+ *   that way too (My-Prompt-Manager-imoy, storage.loneSurrogates.test.ts); ids are not admitted. The storage
+ *   fake keeps a lone surrogate as it is given, so these tests store a copy as Chrome wrote it, with U+FFFD
+ *   in its place, or make the fake store every write as Chrome does (storeAsChrome).
  */
 
 const PINK = '#DB2777';
@@ -33,26 +35,6 @@ const notes: Category = { id: 'notes', name: 'Notes', color: TEAL };
 const LONE_ID = 'restored-\uD800a\uDC00\uD83D\uDE00\uDFFF\uDBFF';
 // The same id as Chrome stores it: each lone half U+FFFD, the pair kept
 const LONE_ID_STORED = 'restored-\uFFFDa\uFFFD\uD83D\uDE00\uFFFD\uFFFD';
-
-const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
-
-/**
- * A value as Chrome stores it, the model written apart from asStored: each string of it through UTF-8,
- * whose encoder writes a lone surrogate as U+FFFD, as Chrome writes it
- */
-const asChromeStoresIt = (value: unknown): unknown =>
-  JSON.parse(JSON.stringify(value), (_key, item: unknown) => (typeof item === 'string' ? utf8.decoder.decode(utf8.encoder.encode(item)) : item));
-
-/** The storage fake stores every write of the test as Chrome does (asChromeStoresIt) */
-const storeAsChrome = (): void => {
-  const set = vi.mocked(chrome.storage.local.set);
-  const write = set.getMockImplementation();
-  if (!write) {
-    throw new Error('chrome.storage.local.set has no implementation to wrap');
-  }
-  set.mockImplementation(((items: Record<string, unknown>, ...rest: unknown[]) =>
-    (write as (...args: unknown[]) => Promise<void>)(asChromeStoresIt(items), ...rest)) as typeof write);
-};
 
 /** Restores a Backup as Settings' Import does (SettingsView, handleImportData), a refusal of Admission skipped */
 const restoreBackup = async (backup: { categories: Category[]; prompts: Prompt[] }): Promise<void> => {
@@ -158,23 +140,66 @@ describe('restoring an id that holds a lone surrogate, over the copy Chrome stor
     expect((await storedPrompts()).map(prompt => prompt.category)).toEqual(['Work']);
   });
 
-  it.each<{ backup: string; first: string; second: string; stored: string }>([
-    { backup: 'ids equal as given', first: 'twice', second: 'twice', stored: 'twice' },
-    { backup: 'ids that differ only by a lone surrogate', first: 'twice-\uD800', second: 'twice-\uDBFF', stored: 'twice-\uFFFD' }
-  ])('two Prompts of one Backup with $backup: the second replaces the first, under the id Chrome stores', async ({ first, second, stored: id }) => {
-    const restored: string[] = [];
+  // A Backup taken from a Library before My-Prompt-Manager-3dh7, or while storage was too full for the read's
+  // new ids, can hold two Prompts under one id, and a hand edit too. The second replaced the first, so into
+  // an empty Library the first was lost (My-Prompt-Manager-uclj). It now takes an id of its own, made from
+  // the stored id and its rank, so restoring the Backup again replaces it as it replaces every other Prompt
+  describe('two Prompts of one Backup under one id, as Chrome stores it (My-Prompt-Manager-uclj)', () => {
+    const backupOf = (first: string, second: string): Prompt[] => [
+      buildPrompt({ id: first, title: 'First', content: '  First content, as written \n' }),
+      buildPrompt({ id: second, title: 'Second', content: 'Second content' })
+    ];
+    const restore = async (prompts: Prompt[]): Promise<string[]> => {
+      const reported: string[] = [];
+      await storageManager.importPrompts(prompts, { imported: prompt => { reported.push(prompt.id); }, refused: () => undefined });
+      return reported;
+    };
 
-    await storageManager.importPrompts(
-      [
-        buildPrompt({ id: first, title: 'First', content: 'First content' }),
-        buildPrompt({ id: second, title: 'Second', content: 'Second content' })
-      ],
-      { imported: prompt => { restored.push(prompt.id); }, refused: () => undefined }
-    );
+    it.each<{ backup: string; first: string; second: string; stored: string }>([
+      { backup: 'ids equal as given', first: 'twice', second: 'twice', stored: 'twice' },
+      { backup: 'ids that differ only by a lone surrogate', first: 'twice-\uD800', second: 'twice-\uDBFF', stored: 'twice-\uFFFD' }
+    ])('$backup, into an empty Library: both stored, Verbatim, the first under the id Chrome stores, the second under one of its own', async ({ first, second, stored: id }) => {
+      const reported = await restore(backupOf(first, second));
 
-    const stored = await storedPrompts();
-    expect(stored.map(prompt => ({ id: prompt.id, title: prompt.title }))).toEqual([{ id, title: 'Second' }]);
-    expect(restored).toEqual([id, id]);
+      const stored = await storedPrompts();
+      expect(stored.map(({ title, content }) => ({ title, content }))).toEqual([
+        { title: 'First', content: '  First content, as written \n' },
+        { title: 'Second', content: 'Second content' }
+      ]);
+      expect(stored[0].id).toBe(id);
+      expect(stored[1].id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      // Each reported once, under the id it is stored under
+      expect(reported).toEqual(stored.map(prompt => prompt.id));
+    });
+
+    it('restored twice: each Prompt replaced, none stored twice, the second under the same id of its own', async () => {
+      const backup = [...backupOf('twice', 'twice'), buildPrompt({ id: 'other', title: 'Other', content: 'Other content' })];
+      await restore(backup);
+      const once = await storedPrompts();
+
+      await restore(backup.map(prompt => ({ ...prompt, content: `${prompt.content}, restored again` })));
+
+      const twice = await storedPrompts();
+      expect(twice.map(({ id }) => id)).toEqual(once.map(({ id }) => id));
+      expect(twice.map(({ content }) => content)).toEqual(backup.map(({ content }) => `${content}, restored again`));
+    });
+
+    it('a Backup that holds the id the second would take, and a third under the same id: each stored under an id of its own, none replacing another', async () => {
+      await restore(backupOf('twice', 'twice'));
+      const made = (await storedPrompts())[1].id;
+      await chrome.storage.local.clear();
+
+      await restore([
+        ...backupOf('twice', 'twice'),
+        buildPrompt({ id: made, title: 'Holds it', content: 'Holds it' }),
+        buildPrompt({ id: 'twice', title: 'Third', content: 'Third content' })
+      ]);
+
+      const stored = await storedPrompts();
+      expect(stored.map(({ title }) => title)).toEqual(['First', 'Second', 'Holds it', 'Third']);
+      expect(stored[2].id).toBe(made);
+      expect(new Set(stored.map(({ id }) => id)).size).toBe(4);
+    });
   });
 
   it('importPrompts replaces the Prompt by its id, its fields from the Backup, rather than adding it again', async () => {
@@ -203,7 +228,8 @@ describe('restoring a Category name that holds a lone surrogate, stored as Chrom
   });
 
   it('asStored writes text as Chrome stores it', () => {
-    for (const text of [LONE_ID, 'Work-\uD800', '\uDC00Work', 'Work \uD83D\uDE00', 'Work', '']) {
+    // A leading U+FEFF is kept, as Chrome keeps it (review round 3 of My-Prompt-Manager-86zn)
+    for (const text of [LONE_ID, 'Work-\uD800', '\uDC00Work', 'Work \uD83D\uDE00', '\uFEFFWork', '\uFEFF\uD800', 'Work', '']) {
       expect(asStored(text)).toBe(asChromeStoresIt(text));
     }
   });

@@ -86,7 +86,8 @@ import { SettingsPage } from '../pages/SettingsPage';
 import type { FocusRing, Pixels, RingReading } from '../utils/focusRing';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringContrast, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
-import { distance, drawnOver, edgeAsDrawn, systemColors } from '../utils/forcedColors';
+import { distance, drawnOver, edgeAsDrawn, emulateForcedColors, holdForcedColors, longestHighlightRun, systemColors } from '../utils/forcedColors';
+import { stopPageTimers } from '../utils/pageClock';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, fillStorage } from '../utils/storageFiller';
 
@@ -127,12 +128,16 @@ const open = async (page: Page, extensionId: string, surface: Surface): Promise<
 };
 
 /**
- * Forced colors on or off, in the palette of `theme`, once the page's colors have settled: a color
- * transition runs there too. Emulated once the extension's page is open: emulated before the
- * navigation, the media query matches there but Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
+ * Forced colors on, held (emulateForcedColors), or off, in the palette of `theme`, once the page's colors
+ * have settled: a color transition runs there too. Emulated once the extension's page is open: emulated
+ * before the navigation, the media query matches there but Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
  */
 const forcedColors = async (page: Page, theme: Theme, active: boolean): Promise<void> => {
-  await page.emulateMedia({ forcedColors: active ? 'active' : 'none', colorScheme: theme });
+  if (active) {
+    await emulateForcedColors(page, theme);
+  } else {
+    await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+  }
   await page.mouse.move(1, 1);
   await animationsDone(page);
 };
@@ -149,6 +154,7 @@ const shoot = async (page: Page, screen: string, surface: Surface, theme: Theme,
 const expectFieldRing = async (page: Page, box: Locator, palette: SystemColors, label: string): Promise<void> => {
   // On screen whole, as each field read is where its screen opens: no scroll, which would move the page between two shots
   await expect(box).toBeInViewport({ ratio: 1 });
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const computed = await box.evaluate((element) => {
@@ -215,6 +221,7 @@ const markFilledButtons = (page: Page): Promise<string[]> =>
  * says, and its four sides whole in Highlight over Canvas
  */
 const expectHighlightRing = async (page: Page, control: Locator, expected: { width: number; reach: number }, palette: SystemColors, label: string, reading: RingReading = {}): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const ring = await focusRingOf(control);
@@ -233,6 +240,7 @@ const expectHighlightRing = async (page: Page, control: Locator, expected: { wid
  * past it on a dark Canvas. Read as two 1px rings, each whole on its four sides
  */
 const expectOwnRing = async (page: Page, button: Locator, palette: SystemColors, label: string): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const own = await button.evaluate((element) => {
@@ -422,30 +430,6 @@ const expectEdgesOn = async (page: Page, screen: string, surface: Surface, theme
   await shoot(page, screen, surface, theme, true);
 };
 
-/**
- * Stops the page's timers, on the clock installed before it opened, so that a state a timer ends stays
- * while it is read: Saved, 620 ms before the editor closes, and a Notification, 6 s for the Undo of a
- * deleted Category. pauseAt jumps to a time to come, and fires what falls due before it: 50 ms past
- * the page's now, which runs on meanwhile, so the jump takes little of a Notification's time. On a
- * machine so slow that this time is past when pauseAt runs, it throws, having stopped the clock first:
- * the page's now stands still from then, so a second try from it cannot be past, whatever its lead of
- * 0 or more. It takes 200 ms, a margin should a later Playwright check for the past before it stops
- * the clock
- */
-const stopTimers = async (page: Page): Promise<void> => {
-  const pauseAfter = async (lead: number): Promise<void> => {
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + lead);
-  };
-  try {
-    await pauseAfter(50);
-  } catch (error) {
-    if (!String(error).includes('Cannot fast-forward to the past')) {
-      throw error;
-    }
-    await pauseAfter(200);
-  }
-};
-
 test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-uqdb)', () => {
   test.beforeAll(async () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
@@ -514,7 +498,7 @@ test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-u
         // on Saved, which keeps it (My-Prompt-Manager-9lfg) and draws its focus ring in place of its edge
         const editor = new PromptFormPage(page);
         await editor.getTitleInput().fill('Draft an email');
-        await stopTimers(page);
+        await stopPageTimers(page);
         await page.keyboard.press('ControlOrMeta+s');
         await expect(editor.getTitleInput()).toBeFocused();
         await expect(page.getByRole('button', { name: 'Saved', exact: true })).toBeVisible();
@@ -529,7 +513,7 @@ test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-u
         await categories.getSheetDeleteButton().click();
         await categories.expectSheetClosed();
         await expect(categories.getNotification().getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
-        await stopTimers(page);
+        await stopPageTimers(page);
         await expectEdgesOn(page, 'undo', surface, theme, ['Undo']);
         await page.clock.resume();
         // Gone before the next screen is read, so that it does not go while it is
@@ -594,7 +578,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await categories.expectSheetClosed();
         const undo = categories.getNotification().getByRole('button', { name: 'Undo', exact: true });
         await expect(undo).toBeVisible();
-        await stopTimers(page);
+        await stopPageTimers(page);
         await keyTo(page, undo, 'Shift+Tab');
         // The Notification is centered by translateX(-50%), a layer moved by a fraction of a pixel, which
         // headless Chrome draws as headed Chrome does: read as headed (ringSides)
@@ -619,6 +603,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await shoot(page, 'preview-keyboard', surface, theme, true);
 
         await preview.blur();
+        await holdForcedColors(page);
         await animationsDone(page);
         const rest = await preview.evaluate((element) => ({ color: getComputedStyle(element).color }));
         const edge = await edgeAsDrawn(page, preview, { color: rest.color, surface: palette.canvas });
@@ -707,7 +692,7 @@ test.describe("Forced colors: a Notification's action with the keyboard, without
         const undo = pill.getByRole('button', { name: 'Undo', exact: true });
         await expect(undo).toBeVisible();
         // The Notification's time stopped, and its entrance over, so that Undo is where it rests
-        await stopTimers(page);
+        await stopPageTimers(page);
         await animationsDone(page);
 
         // Pressed, which focuses it, and let go on the Notification's mark: the click goes to the pill,
@@ -767,6 +752,7 @@ type SwitchColor = 'ButtonText' | 'GrayText' | 'Highlight' | 'HighlightText' | '
  */
 const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemColors, label: string): Promise<{ knob: string | null; free: string | null }> => {
   await expect(control).toBeInViewport({ ratio: 1 });
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const geometry = await control.evaluate((element) => {
@@ -849,26 +835,6 @@ const holdNextSiteSettingsWrite = (page: Page): Promise<void> =>
 
 const releaseSiteSettingsWrite = (page: Page): Promise<void> =>
   page.evaluate(() => { (window as Window & { __releaseSiteSettings?: () => void }).__releaseSiteSettings?.(); });
-
-/** The longest run of pixels in Highlight over Canvas along any row of `locator`'s box, and that row, from the box's top */
-const longestHighlightRun = async (page: Page, locator: Locator, palette: SystemColors): Promise<{ run: number; row: number }> => {
-  const box = await locator.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-  });
-  const pixels = await pixelsOf(page, box);
-  let longest = { run: 0, row: 0 };
-  for (let y = Math.floor(box.y) + 0.5; y < box.y + box.height; y++) {
-    let run = 0;
-    for (let x = Math.floor(box.x) + 0.5; x < box.x + box.width; x++) {
-      run = pixels.distance(x, y, palette.highlightOnCanvas) <= RING_TOLERANCE ? run + 1 : 0;
-      if (run > longest.run) {
-        longest = { run, row: y - box.y };
-      }
-    }
-  }
-  return longest;
-};
 
 /**
  * What tells the active Section tab apart in forced colors (My-Prompt-Manager-8r1d), where its fill is

@@ -2,12 +2,13 @@ import type { FC, MouseEvent } from 'react';
 import { useActionState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 
-import { findPresetColor, PRESET_COLORS, swatchTextColor } from '../constants/colors';
+import { categoryColorOf, findPresetColor, NO_CATEGORY_COLOR_TEXT, PRESET_COLORS, swatchTextColor } from '../constants/colors';
 import { type BusyResult, useBusyButton } from '../hooks/useBusyButton';
 import type { CategorySheetMode } from '../hooks/useCategorySheet';
 import { useModalFocus } from '../hooks/useModalFocus';
-import { CATEGORY_COLOR_FORCED_COLORS } from '../theme/forcedColors';
+import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../theme/forcedColors';
 import { cn, formatCount, toError } from '../utils';
+import { ignoreHeldEnter } from '../utils/keyboard';
 
 export interface CategorySheetProps {
   mode: CategorySheetMode;
@@ -23,7 +24,8 @@ export interface CategorySheetProps {
    */
   deleting?: boolean;
   name: string;
-  color: string;
+  /** The draft color; none for a Category with no color, drawn grey with no preset chosen (My-Prompt-Manager-pvb5) */
+  color: string | undefined;
   /** Edit mode: how many Prompts are in the Category */
   promptCount?: number;
   onNameChange: (name: string) => void;
@@ -41,12 +43,15 @@ export interface CategorySheetProps {
    * save or deletion runs, nor while the hold of its failure lasts
    */
   onClose: () => void;
+  /** The id of its dialog: CategoryManager reads through it, while rendering, whether the sheet has the keyboard */
+  id?: string;
 }
 
-/** A refusal, shown under the name until the name changes */
+/** A refusal, shown under the name until the name changes, and which one in a row it is, the first being 1 */
 interface Refusal {
   name: string;
   message: string;
+  count: number;
 }
 
 const CloseIcon = (
@@ -88,7 +93,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
   onColorChange,
   onSubmit,
   onDelete,
-  onClose
+  onClose,
+  id
 }) => {
   const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -100,8 +106,9 @@ const CategorySheet: FC<CategorySheetProps> = ({
     ? (promptCount > 0 ? `Used by ${formatCount(promptCount, 'prompt', 'prompts')}` : 'Not used yet')
     : 'Add prompts to it from the editor.';
   const blank = name.trim() === '';
-  // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen
-  const selectedPreset = findPresetColor(color)?.value;
+  // A custom color (from before the sheet, or a Backup) is kept, with no swatch chosen; so is no color
+  const selectedPreset = color === undefined ? undefined : findPresetColor(color)?.value;
+  const previewColor = categoryColorOf(color);
 
   // Create/Save and Delete keep the keyboard while their write runs: the Loading State of
   // docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the start (useBusyButton)
@@ -144,8 +151,16 @@ const CategorySheet: FC<CategorySheetProps> = ({
           await latest.onSubmit();
           return undefined;
         } catch (err) {
-          const reason = { name: latest.name, message: toError(err).message || 'Failed to save category' };
-          return () => { refused = reason; };
+          const reason = {
+            name: latest.name,
+            message: toError(err).message || 'Failed to save category',
+            count: (previous?.count ?? 0) + 1
+          };
+          return () => {
+            // An Enter still held is this refusal, not one more at each repeat, each read out again
+            ignoreHeldEnter();
+            refused = reason;
+          };
         }
       });
       return refused;
@@ -193,6 +208,7 @@ const CategorySheet: FC<CategorySheetProps> = ({
         // useModalFocus pauses a dialog still in the document (beneath a confirmation). Leaving, the sheet
         // stays in it for its exit, yet is closed: without the ref, the focus goes back to the opener at once
         ref={open ? panelRef : undefined}
+        id={id}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -209,8 +225,8 @@ const CategorySheet: FC<CategorySheetProps> = ({
           <span
             aria-hidden="true"
             data-testid="category-sheet-preview"
-            className={cn('grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300', CATEGORY_COLOR_FORCED_COLORS)}
-            style={{ backgroundColor: color, color: swatchTextColor(color) }}
+            className={cn('grid size-[52px] flex-none place-items-center rounded-2xl text-lg font-extrabold shadow-md transition-colors duration-300', categoryColorForcedColors(previewColor))}
+            style={{ backgroundColor: previewColor, color: color ? swatchTextColor(color) : NO_CATEGORY_COLOR_TEXT }}
           >
             {initialOf(name)}
           </span>
@@ -253,8 +269,10 @@ const CategorySheet: FC<CategorySheetProps> = ({
                 shownRefusal ? 'border-error' : 'border-input'
               )}
             />
+            {/* Keyed on the count of refusals: a screen reader reads an alert out as it enters the page, not the
+                same one left in place by a name refused again (My-Prompt-Manager-tsvu) */}
             {shownRefusal && (
-              <p id={errorId} role="alert" className="text-xs font-medium text-danger">
+              <p key={refusal?.count} id={errorId} role="alert" className="text-xs font-medium text-danger">
                 {shownRefusal}
               </p>
             )}

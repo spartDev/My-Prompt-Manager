@@ -52,7 +52,7 @@ Add the flags Jev cannot see from the ticket alone, from the step 1 lines:
 
 - it is deferred: step 3 checks its condition against evidence;
 - it is `awaiting_human`: it waits on the owner. It is not chosen for development; it goes in the report with what it waits for and how long it has waited;
-- it is in progress, in review or in integration (`in_progress`, `in_review`, `in_integration`) with no session working on it. The listing does not say whether one is: look for the ticket's id in `git worktree list`, in `tmux list-windows -t claude-parallel` (the parallel-claude launchers), and in `gh pr list --search <id>`. When none names it, flag it "in progress, no session found" and ask the user before moving it back to open.
+- it is in progress, in review or in integration (`in_progress`, `in_review`, `in_integration`) with no session working on it. The listing does not say whether one is: look for the ticket's id in `git worktree list` and in `gh pr list --search <id>`. When neither names it, flag it "in progress, no session found" and ask the user before moving it back to open.
 
 Jev's suggested priority is a proposal for the report, never applied on its own. Test and tooling tickets rank below user-facing bugs by design: users would not notice them. The script enforces it in its sort, not through the weights: every ticket whose `user_visible` does not read "no" comes first. When an answer looks wrong, fix the ticket's text or the question's wording in the script, not the weights for that one ticket.
 

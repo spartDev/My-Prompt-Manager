@@ -115,7 +115,9 @@ const PASSIVE_EFFECTS_FIRST =
  * development build, which the tests run; @types/react does not declare that prop). `press(run)`
  * calls `run` as soon as an element matching `selector` comes into the document: in the microtask
  * after the commit that put it there, once that commit's layout effects have run (happy-dom delivers
- * a MutationObserver's records with `queueMicrotask`).
+ * a MutationObserver's records with `queueMicrotask`). Each element is read apart: one that has gone
+ * since React ran the passive effects of a commit that showed it does not count against the next, so
+ * a test can press as a second Notification shows, a first one gone (My-Prompt-Manager-qu0d).
  *
  * That press comes before the commit's passive effects only when React 19.3.1 made the commit in a
  * task of its Scheduler: off the Sync lane (an update from a promise, such as the add settling, not
@@ -147,15 +149,14 @@ const PASSIVE_EFFECTS_FIRST =
  * IS_REACT_ACT_ENVIRONMENT off again, and React's act warnings stay off for the rest of that test.
  */
 const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => ReactElement; press: (run: () => void) => PromiseLike<void> } => {
-  let passiveEffectsRan = false;
+  // The elements matching `selector` that were in the document once React had run a commit's passive effects
+  const settled = new WeakSet<Element>();
   // A variable, not a literal in the call: ProfilerProps has no onPostCommit
   const profiler = {
     id: 'passive-effects',
     onRender: (): void => undefined,
     onPostCommit: (): void => {
-      if (document.querySelector(selector) !== null) {
-        passiveEffectsRan = true;
-      }
+      document.querySelectorAll(selector).forEach((element) => { settled.add(element); });
     }
   };
   const wrap = (app: ReactElement): ReactElement => createElement(Profiler, profiler, app);
@@ -163,11 +164,12 @@ const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => 
   const pressWhenShown = (run: () => void, ending: (end: () => void) => void): Promise<void> =>
     new Promise((resolve, reject) => {
       const observer = new MutationObserver(() => {
-        if (document.querySelector(selector) === null) {
+        const element = document.querySelector(selector);
+        if (element === null) {
           return;
         }
         stop();
-        if (passiveEffectsRan) {
+        if (settled.has(element)) {
           reject(new Error(PASSIVE_EFFECTS_FIRST));
           return;
         }
@@ -567,6 +569,57 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
     });
 
+    // My-Prompt-Manager-f39l: the step change hid the Notification of the render on screen, which had
+    // none yet, and React then rendered the failure Notification over the step the Welcome moved to. The
+    // step stays locked until that render (My-Prompt-Manager-0sip)
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }]
+    ])('%s after the add is refused, before React renders the failure Notification, does nothing: it shows on the last step, and the same press then moves back a step and hides it', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      refuseOnce();
+      // A press queued as the exit logs the refusal, as the second press of My-Prompt-Manager-5frc
+      // below is: it lands in the microtask after the refusal is handled, before React renders the
+      // failure Notification, which it does in a later task of its Scheduler (the Default lane, outside act)
+      let pressed = false;
+      let alertAtPress: boolean | null = null;
+      const errors = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        if (pressed || args[1] !== 'Could not add the Packs at the end of the Welcome') {
+          return;
+        }
+        pressed = true;
+        queueMicrotask(() => {
+          alertAtPress = document.querySelector(ALERT) !== null;
+          press();
+        });
+      });
+      onTestFinished(() => { errors.mockRestore(); });
+
+      fireEvent.click(primary());
+
+      await waitFor(() => { expect(alertAtPress, 'the press queued as the exit logs the refusal').not.toBeNull(); });
+      expect(alertAtPress, 'the press landed after React rendered the failure Notification: this test no longer presses in the window it guards').toBe(false);
+      // Every render and effect the refusal and the press brought has run
+      await settle();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+
+      press();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
+
+      // Next: the last step again, with no Notification, and its primary button adds the Packs
+      fireEvent.click(primary());
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.click(primary());
+      await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+    });
+
     // My-Prompt-Manager-5lf: its Try again would add the refused selection, no longer the one on screen
     it('a Pack toggled hides the failure Notification, the keyboard stays on that Pack, and the primary button adds exactly the Packs on screen', async () => {
       const packToggle = (id: string): HTMLElement => {
@@ -634,6 +687,47 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    // My-Prompt-Manager-0sip: the step changed during the add, and its refusal then showed the failure
+    // Notification over the step the Welcome had moved to
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }],
+      ['the first dot', () => { fireEvent.click(screen.getByRole('button', { name: 'Step 1 of 3' })); }]
+    ])('%s pressed while the Packs are being added does nothing: the refusal shows on the last step with its Try again; once refused, it changes the step and hides it', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      let refuse = (): void => undefined;
+      vi.mocked(getMockStorageManager().addPacks).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        refuse = () => { reject(Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' })); };
+      }));
+      const waiting = [screen.getByRole('button', { name: 'Back' }), ...within(screen.getByRole('group', { name: 'Steps' })).getAllByRole('button')];
+      expect(waiting).toHaveLength(4);
+
+      fireEvent.click(primary());
+      press();
+
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).toBeInTheDocument();
+        expect(control).toHaveAttribute('aria-disabled', 'true');
+        expect(control).not.toBeDisabled();
+      }
+      act(() => { refuse(); });
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent("Couldn't add the prompts");
+      expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).not.toHaveAttribute('aria-disabled');
+      }
+      await settle();
+      expect(await stored(WELCOME_KEY)).toEqual({ status: 'pending', step: 2 });
+
+      press();
+      expect(screen.getByTestId('welcome')).not.toHaveAttribute('data-welcome-step', '2');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
     // My-Prompt-Manager-5lf: the pressed Try again leaves with its Notification, which would drop the keyboard to the body
     it('Try again from the keyboard, refused again: the keyboard is on the Try again of the failure Notification now on screen', async () => {
       await openingOver({ welcome: { status: 'pending', step: 2 } });
@@ -662,7 +756,11 @@ describe('App: leaving the Welcome for a ready Library', () => {
     describe('the keyboard as Try again leaves, pressed or closed by Escape (My-Prompt-Manager-o9ro)', () => {
       const quotaError = (): Error => Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' });
 
-      /** The first add refused from the primary button: the failure Notification, its Try again with the keyboard */
+      /**
+       * The first add refused from the primary button: the failure Notification, its Try again with the
+       * keyboard. The Notification hears Escape from the commit that shows it, so a key pressed as soon as
+       * it is found reaches it (My-Prompt-Manager-qu0d)
+       */
       const tryAgainWithTheKeyboard = async (): Promise<HTMLElement> => {
         refuseOnce();
         fireEvent.click(primary());
@@ -770,6 +868,56 @@ describe('App: leaving the Welcome for a ready Library', () => {
         expect(back).toHaveFocus();
       });
 
+      // My-Prompt-Manager-qu0d: the Notification heard Escape from a passive effect, which React runs in a
+      // later task than the commit that shows it: an Escape in between closed nothing
+      it("Escape as soon as the failure Notification is in the document, before React runs that commit's passive effects, closes it and leaves the keyboard where it is", async () => {
+        const early = beforePassiveEffects(ALERT);
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2, early.wrap);
+        refuseOnce();
+        act(() => { primary().focus(); });
+        const pressed = early.press(() => { fireEvent.keyDown(primary(), { key: 'Escape' }); });
+
+        fireEvent.click(primary());
+
+        await pressed;
+        // Every render and effect the key brought has run
+        await settle();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
+
+      // My-Prompt-Manager-qu0d: a Try again refused again takes the keyboard in the commit that shows its
+      // Notification, so an Escape before that commit's passive effects closes it from Try again, as any
+      // Escape on it does. Moved by a passive effect, the keyboard went to Try again only after that Escape
+      // had closed the Notification, and left with it onto the document
+      it("Escape as soon as Try again refused again shows its Notification, before React runs that commit's passive effects: the Notification closes and the primary button has the keyboard, never the document at a commit", async () => {
+        const early = beforePassiveEffects(ALERT);
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, (app) => early.wrap(keyboard.wrap(app)));
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+        await user.keyboard('{Enter}');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        const pressed = early.press(() => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); });
+
+        next.refuse();
+
+        await pressed;
+        // Every render and effect the key brought has run
+        await settle();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
+
       // Each repeat would press the control the keyboard went to: the primary button while the add
       // runs, the new Try again once it is refused again, and add the Packs again and again
       it('an Enter held on Try again presses it once: its repeats press neither the primary button nor the next Try again', async () => {
@@ -792,6 +940,33 @@ describe('App: leaving the Welcome for a ready Library', () => {
         expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus();
         expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
       });
+    });
+
+    // My-Prompt-Manager-0sip: the primary button keeps the keyboard through a refusal, so each repeat of the
+    // key still down pressed it again, hid the failure Notification and added the Packs once more
+    it('an Enter held on the primary button adds the Packs once: refused, its repeats leave the failure Notification on screen; let go, a fresh Enter adds again', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      // Refused every time: a repeat that presses the button adds again
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      // Room between the repeats for the add to be refused and its Notification to show
+      const user = userEvent.setup({ delay: 30 });
+      act(() => { primary().focus(); });
+
+      await user.keyboard('{Enter>4/}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+      expect(primary()).toHaveFocus();
+
+      await user.keyboard('{Enter}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
     });
 
     it('Start empty stays on the step: the Packs unselected, the primary button, now Start empty, leaves for the Library, then the editor, the failure Notification gone with the Welcome', async () => {
@@ -1393,6 +1568,7 @@ const ShowsAlert = (): ReactElement => {
   return (
     <>
       <button type="button" onClick={() => { setShown(true); }}>Show</button>
+      <button type="button" onClick={() => { setShown(false); }}>Hide</button>
       {shown && <div role="alert">Shown</div>}
     </>
   );
@@ -1408,6 +1584,21 @@ describe("beforePassiveEffects, which the tests of the window before a commit's 
   it('presses nothing and rejects, naming the cause, when React ran the passive effects of the commit first: a commit from a click, inside act', async () => {
     const early = beforePassiveEffects(ALERT);
     render(early.wrap(<ShowsAlert />));
+    const run = vi.fn();
+    const pressed = early.press(run);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+
+    await expect(pressed).rejects.toThrow(PASSIVE_EFFECTS_FIRST);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-qu0d: each element is read apart, so the guard holds for one that follows another
+  it('presses nothing and rejects when React ran the passive effects of the commit that put a second element in the document, the first one gone', async () => {
+    const early = beforePassiveEffects(ALERT);
+    render(early.wrap(<ShowsAlert />));
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
     const run = vi.fn();
     const pressed = early.press(run);
 

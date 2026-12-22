@@ -20,6 +20,12 @@ export interface PickerState {
   pickerError: string | null;
   customSelector: string;
   elementFingerprint: ElementFingerprint | null;
+  /**
+   * The hostname of the page the element was picked on, as the picker's script there reads it; null
+   * with no pick, or a pick that names no page. Add Site refuses a pick whose page is not the address's
+   * site (My-Prompt-Manager-79c8)
+   */
+  pickedHostname: string | null;
 }
 
 export interface UsePickerWindowOptions {
@@ -87,6 +93,18 @@ const isOpenToExtensions = (url: URL): boolean => {
   return !WEB_STORE_HOSTS.some((store) => host === store || host.endsWith(`.${store}`));
 };
 
+/** The host of a tab's address, null for no address or one that is not a URL */
+const hostnameOf = (url: string | null): string | null => {
+  if (!url) {
+    return null;
+  }
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return null;
+  }
+};
+
 export function usePickerWindow({
   interfaceMode,
   siteConfigs,
@@ -100,9 +118,9 @@ export function usePickerWindow({
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [customSelector, setCustomSelector] = useState('');
   const [elementFingerprint, setElementFingerprint] = useState<ElementFingerprint | null>(null);
+  const [pickedHostname, setPickedHostname] = useState<string | null>(null);
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
-  const [isCurrentSiteIntegrated, setIsCurrentSiteIntegrated] = useState(false);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -142,6 +160,7 @@ export function usePickerWindow({
         if (data?.selector) {
           setCustomSelector(data.selector);
           setElementFingerprint(data.fingerprint || null);
+          setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
           setPickingElement(false);
 
           Logger.debug('Element picker result received', {
@@ -165,45 +184,33 @@ export function usePickerWindow({
       void (async () => {
         try {
           const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-          if (tabs.length > 0 && tabs[0]?.url) {
-            const activeTab = tabs[0];
-            const tabUrl = activeTab.url;
-            const tabTitle = activeTab.title;
-
-            if (tabUrl) {
-              const url = new URL(tabUrl);
-              const hostname = url.hostname;
-
-              setCurrentTabUrl(tabUrl);
-              setCurrentTabTitle(tabTitle || null);
-
-              const isBuiltIn = getPlatformByHostname(hostname) !== undefined || Object.keys(siteConfigs).includes(hostname);
-              const isCustom = customSites.some((site) => site.hostname === hostname);
-              setIsCurrentSiteIntegrated(isBuiltIn || isCustom);
-            }
+          const activeTab = tabs[0];
+          if (activeTab?.url && hostnameOf(activeTab.url) !== null) {
+            setCurrentTabUrl(activeTab.url);
+            setCurrentTabTitle(activeTab.title || null);
           }
         } catch (error) {
           Logger.error('Failed to get current tab', toError(error));
         }
       })();
     }
-  }, [isPickerWindow, siteConfigs, customSites]);
+  }, [isPickerWindow]);
 
-  const currentSiteHostname = (() => {
-    if (!currentTabUrl) {
-      return 'this website';
-    }
-
-    try {
-      return new URL(currentTabUrl).hostname;
-    } catch {
-      return 'this website';
-    }
-  })();
+  const currentTabHostname = hostnameOf(currentTabUrl);
+  const currentSiteHostname = currentTabHostname ?? 'this website';
+  // Read from the sites of this render, not kept from the last read of the tab: the current tab's own
+  // custom site removed turns "Add a custom site" on in the commit that removes its row, so the keyboard
+  // that row had lands there (My-Prompt-Manager-2pfa); a site added for the tab turns it off as its row comes
+  const isCurrentSiteIntegrated = currentTabHostname !== null && (
+    getPlatformByHostname(currentTabHostname) !== undefined
+    || Object.keys(siteConfigs).includes(currentTabHostname)
+    || customSites.some((site) => site.hostname === currentTabHostname)
+  );
 
   const resetPickerState = useCallback(() => {
     setCustomSelector('');
     setElementFingerprint(null);
+    setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
   }, []);
@@ -329,6 +336,7 @@ export function usePickerWindow({
       pickerError,
       customSelector,
       elementFingerprint,
+      pickedHostname,
     },
     currentTabState: {
       currentTabUrl,

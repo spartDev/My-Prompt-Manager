@@ -33,7 +33,7 @@ const selectorMock = vi.hoisted(() => ({
 
 vi.mock('../../selector/controller', () => ({
   PromptSelectorController: vi.fn(function(callbacks: { insert: (prompt: Prompt, content: string, target: HTMLElement) => Promise<boolean> }) {
-    const instance = { callbacks, toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
+    const instance = { callbacks, followFocus: vi.fn(), forgetFocus: vi.fn(), toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
     selectorMock.instances.push(instance);
     return instance;
   })
