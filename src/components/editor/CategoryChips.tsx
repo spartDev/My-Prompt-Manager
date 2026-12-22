@@ -152,6 +152,8 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   useEffect(() => () => { leaveCreate.current(); }, []);
 
   const openAdd = () => {
+    // Held, the Enter would submit the row from its name, still blank (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     setColorIndex(firstUnusedColorIndex(categories));
     setNewName('');
     setCreateError(null);

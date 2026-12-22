@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { type ReactElement, useState } from 'react';
 import type { Mock } from 'vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../../constants/ui';
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
@@ -998,6 +998,48 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
     await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' }), { replace: false }); });
     expect(chrome.permissions.request).toHaveBeenCalledTimes(2);
     await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+  });
+});
+
+// My-Prompt-Manager-2vqm: the keyboard goes to Close as the preview opens, and back to Preview Configuration as
+// it closes, so a held Enter opened and closed the preview at each repeat
+describe('SiteIntegrationSection - an Enter held as the preview opens or closes', () => {
+  const dialogs = () => {
+    let shown = 0;
+    let there = false;
+    const observer = new MutationObserver(() => {
+      const now = document.querySelector('[role="dialog"]') !== null;
+      shown += now && !there ? 1 : 0;
+      there = now;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => { observer.disconnect(); });
+    return () => shown;
+  };
+
+  it('held on Preview Configuration: the preview opens once and stays; held on Cancel, it closes once and stays closed', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const { user, preview } = await previewTheCodeOf({ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 });
+    await user.click(within(preview).getByRole('button', { name: 'Cancel' }));
+    const open = screen.getByRole('button', { name: 'Preview Configuration' });
+    expect(open).toHaveFocus();
+    const opened = dialogs();
+    // One keydown every 30 ms: the code is read, and the preview open, well before the last
+    const held = userEvent.setup({ delay: 30 });
+
+    await held.keyboard('{Enter>15/}');
+    expect(screen.getByRole('button', { name: 'Close preview' })).toHaveFocus();
+    expect(opened()).toBe(1);
+
+    act(() => { within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }).focus(); });
+    await held.keyboard('{Enter>15/}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview Configuration' })).toHaveFocus();
+    expect(opened()).toBe(1);
+
+    await held.keyboard('{Enter}');
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 });
 

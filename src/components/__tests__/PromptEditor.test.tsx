@@ -689,6 +689,20 @@ describe('PromptEditor - a new Category being created', () => {
   });
 
   // My-Prompt-Manager-2vqm: the refusal comes 300 ms after the press, the row then live again under the key
+  it('New category with Enter held: the row opens with no refusal; a fresh Enter submits its blank name', async () => {
+    renderEditor();
+    act(() => { newCategory().focus(); });
+    const readOut = alertsReadOut();
+
+    // The first keydown opens the row, whose name takes the keyboard; the repeats go to the name
+    await userEvent.keyboard('{Enter>6/}');
+    expect(newCategoryName()).toHaveFocus();
+    expect(readOut()).toEqual([]);
+
+    await userEvent.keyboard('{Enter}');
+    expect(readOut()).toEqual(['Category name is required']);
+  });
+
   it.each(['the name', 'Add'] as const)('asks once for a name that is taken while Enter is held on %s; let go and pressed again, it asks again', async (from) => {
     const reason = 'Category with name "Work" already exists';
     const onCreateCategory = vi.fn().mockRejectedValue(new Error(reason));

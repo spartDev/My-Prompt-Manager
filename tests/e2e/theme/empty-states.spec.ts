@@ -285,6 +285,10 @@ test.describe('Empty states', () => {
     expect(choosers, 'opened by the repeats').toBe(0);
     await page.keyboard.press('Enter');
     await expect.poll(() => choosers).toBe(1);
+
+    // Pressed there directly, Import opens one for the whole press
+    await holdEnterUntilFocused(page, page.getByRole('button', { name: 'Import', exact: true }));
+    expect(choosers, 'opened by one press held').toBe(2);
   });
 
   test('the tiles of the Categories illustration take lighter hues in dark', async ({ page, storage, extensionId }) => {

@@ -417,6 +417,31 @@ test.describe('A key held on a refused field is one refusal (My-Prompt-Manager-t
     });
   }
 
+  // My-Prompt-Manager-2vqm: the keyboard goes to the field opened, which the repeats submitted at once
+  for (const [name, reason] of [['Add new prompt', 'Content is required'], ['Edit Draft email', 'No changes to save']] as const) {
+    test(`"${name}" with Enter held opens the editor with nothing refused; a fresh Enter is refused`, async ({ page }) => {
+      await page.getByRole('button', { name, exact: true }).first().focus();
+      await hold(page, 'Enter');
+      const title = page.getByTestId('editor-sheet').getByLabel('Title', { exact: true });
+      await expect(title).toBeFocused();
+      expect(await announced(page, reason)).toEqual([]);
+
+      await page.keyboard.press('Enter');
+      await expect.poll(async () => (await announced(page, reason))?.length).toBe(1);
+    });
+  }
+
+  test('"New category" in the editor with Enter held opens its row with nothing refused; a fresh Enter is refused', async ({ page }) => {
+    const sheet = await openEditor(page);
+    await sheet.getByRole('button', { name: 'New category', exact: true }).focus();
+    await hold(page, 'Enter');
+    await expect(sheet.getByLabel('New category name', { exact: true })).toBeFocused();
+    expect(await announced(page, 'Category name is required')).toEqual([]);
+
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await announced(page, 'Category name is required'))?.length).toBe(1);
+  });
+
   test('the Content cleared: Cmd/Ctrl+S held in it is one refusal; an Enter held in it then adds a line break at each repeat', async ({ page }) => {
     const sheet = await openEditor(page);
     const content = sheet.getByLabel('Content', { exact: true });

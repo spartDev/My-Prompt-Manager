@@ -1999,6 +1999,47 @@ test.describe('Site integration Settings on the tokens', () => {
     await expect.poll(() => permissionRequests(page)).toHaveLength(1);
   });
 
+  // My-Prompt-Manager-2vqm, review round 1: the keyboard goes to Close as the preview opens and back to
+  // Preview Configuration as it closes, so a held Enter opened the preview 16 times in a second
+  test('Enter held on Preview Configuration opens the preview once; held on Cancel, it closes it once', async ({ page, storage, extensionId }) => {
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    const preview = section.getByRole('button', { name: 'Preview Configuration', exact: true });
+    await expect(preview).toBeFocused();
+    await page.evaluate(() => {
+      const seen = { opened: 0, there: false };
+      (window as unknown as { __previews: typeof seen }).__previews = seen;
+      new MutationObserver(() => {
+        const there = document.querySelector('[role="dialog"]') !== null;
+        seen.opened += there && !seen.there ? 1 : 0;
+        seen.there = there;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const opened = () => page.evaluate(() => (window as unknown as { __previews: { opened: number } }).__previews.opened);
+    const hold = async () => {
+      for (let down = 0; down < 20; down += 1) {
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(33);
+      }
+      await page.keyboard.up('Enter');
+    };
+
+    await hold();
+    await expect(dialog.getByRole('button', { name: 'Close preview' })).toBeFocused();
+    expect(await opened()).toBe(1);
+
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).focus();
+    await hold();
+    await expect(dialog).toHaveCount(0);
+    await expect(preview).toBeFocused();
+    expect(await opened()).toBe(1);
+
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+  });
+
   test('in a 320 px side panel, a custom site row and the Add Custom Site form stay inside their cards', async ({ page, storage, extensionId }) => {
     const section = await openSiteIntegration(page, storage, extensionId, 'light', { customSites }, 'sidepanel');
 

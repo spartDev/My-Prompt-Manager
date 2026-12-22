@@ -535,6 +535,9 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
    * conflicts, and identifies any security warnings.
    */
   const handlePreviewImport = useCallback(async () => {
+    // Held, the Enter would close the preview from Close, open it again from Preview Configuration, and so
+    // on at each repeat (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     if (!importState.code.trim()) {
       importDispatch({ type: 'SET_ERROR', payload: 'Enter a configuration code to continue.' });
       return;
@@ -779,6 +782,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         duplicate={siteToReplace !== undefined}
         existingDisplayName={siteToReplace?.displayName}
         onClose={() => {
+          // Preview Configuration takes the keyboard back: an Enter still held would open the preview again
+          ignoreHeldEnter();
           importDispatch({ type: 'CLOSE_PREVIEW' });
         }}
         onConfirm={() => {
