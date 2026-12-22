@@ -1081,8 +1081,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       <ThemeProvider>
         <div className="h-full w-full p-4 bg-app flex items-center justify-center">
           <div className="text-center">
-            <h2 className="text-xl font-semibold text-danger mb-2">Error Loading Data</h2>
-            <p className="text-secondary">{shownLoadError.message}</p>
+            {/* Read out as the screen shows (My-Prompt-Manager-0izf): an alert, as a role=status that enters the
+                page with its text may not be. Once Try again is pressed, the role=status alone says how it went:
+                no alert then, or a read that fails with another message would be read out twice */}
+            <div role={retryBusy || loadStatus !== '' ? undefined : 'alert'}>
+              <h2 className="text-xl font-semibold text-danger mb-2">Error Loading Data</h2>
+              <p className="text-secondary">{shownLoadError.message}</p>
+            </div>
             {/* The Primary Button of docs/DESIGN_GUIDELINES.md, with its Loading State while it reads.
                 Busy, it keeps its fill, label and focus ring at full strength: opacity-50 would take the
                 ring to 2.39:1 in light and 1.83:1 in dark, under the 3:1 of a focus indicator */}
