@@ -231,14 +231,15 @@ export function usePickerWindow({
   }, []);
   useEffect(() => endPick, [endPick]);
 
-  // Get current tab information (only when not in picker window mode)
+  // Get current tab information (only when not in picker window mode): none on a page Chrome keeps extensions
+  // out of, which no site can be added from (My-Prompt-Manager-fou2)
   useEffect(() => {
     if (!isPickerWindow) {
       void (async () => {
         try {
           const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
           const activeTab = tabs[0];
-          if (activeTab?.url && hostnameOf(activeTab.url) !== null) {
+          if (activeTab?.url && hostnameOf(activeTab.url) !== null && isOpenToExtensions(new URL(activeTab.url))) {
             setCurrentTabUrl(activeTab.url);
             setCurrentTabTitle(activeTab.title || null);
           }

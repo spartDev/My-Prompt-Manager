@@ -1,12 +1,18 @@
 /**
  * E2E: Add a custom site and the tab the user is on, on the built extension.
  *
+ * A page Chrome keeps extensions out of (an extension's own page, a chrome:// one) is no site to add: the
+ * form opens empty on it, with no "Current page detected" and no note, where it was filled with that page's
+ * address and title, "My Prompt Manager - Side Panel" among them (My-Prompt-Manager-fou2). On a website it
+ * is filled in as before. The Chrome Web Store is one of those pages, but Chrome lets no debugger on it:
+ * Playwright loses its browser there, so the unit tests of usePickerWindow alone cover it.
+ *
  * The label of Pick Element sits on one line, in a row no wider than its card: at 320 px it was cut in two
  * (My-Prompt-Manager-5w61).
  *
  * In the popup (popup.html, 400 x 500) and a side panel 320 x 700, light and dark. Screenshots in
  * CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS (test-results/custom-site-current-tab when unset):
- * pick-element-<surface>-<theme>.png.
+ * nothing-to-offer-<surface>-<theme>.png, filled-<surface>-<theme>.png and pick-element-<surface>-<theme>.png.
  */
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 
@@ -72,6 +78,11 @@ const openTheForm = async (section: Locator) => {
   await expect(section.getByLabel('Website URL *')).toBeFocused();
 };
 
+const expectTheForm = async (section: Locator, { url, title }: { url: string; title: string }) => {
+  await expect(section.getByLabel('Website URL *')).toHaveValue(url);
+  await expect(section.getByLabel('Display Name')).toHaveValue(title);
+};
+
 /** The page's animations ended first: a tab in the background, as the side panel's page is here, draws none */
 const screenshot = async (page: Page, name: string) => {
   await page.evaluate(() => { for (const animation of document.getAnimations()) { animation.finish(); } });
@@ -117,3 +128,35 @@ for (const theme of THEMES) {
     });
   }
 }
+
+/** The active tab's address once the page's reads of it so far have been answered: Chrome answers them in order */
+const activeTabUrl = (page: Page) => page.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url);
+
+test.describe('The form on a page Chrome keeps extensions out of', () => {
+  for (const theme of THEMES) {
+    for (const surface of ['popup', 'sidepanel'] as const) {
+      test(`offers nothing: empty fields, no "Current page detected" and no note; on a website, filled as before (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await serveTheSites(context);
+        const own = `chrome-extension://${extensionId}/src/${surface}.html`;
+        for (const url of ['chrome://version/', own]) {
+          const tab = url === own ? page : await openTab(context, url);
+          await tab.bringToFront();
+          const section = await openSettings(page, storage, extensionId, surface, theme);
+          await openTheForm(section);
+          expect(await activeTabUrl(page), 'the tab the form opened on').toBe(url);
+
+          await expectTheForm(section, { url: '', title: '' });
+          await expect(section.getByText(/Current page detected/)).toHaveCount(0);
+          await expect(section.getByText(/already integrated/)).toHaveCount(0);
+        }
+        await screenshot(page, `nothing-to-offer-${surface}-${theme}`);
+
+        await openTab(context, CHAT.url);
+        const section = await openSettings(page, storage, extensionId, surface, theme);
+        await openTheForm(section);
+        await expectTheForm(section, CHAT);
+        await screenshot(page, `filled-${surface}-${theme}`);
+      });
+    }
+  }
+});

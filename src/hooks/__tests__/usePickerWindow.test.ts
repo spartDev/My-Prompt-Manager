@@ -35,6 +35,22 @@ const pickingOnTab1 = async (interfaceMode: 'popup' | 'sidepanel' = 'sidepanel')
   return hook;
 };
 
+// Chrome grants this extension http and https origins alone (the manifest's optional_host_permissions),
+// and refuses every extension the Web Store's hosts whatever it holds (extension_urls::IsWebstoreDomain)
+const PAGES_OUT_OF_REACH = [
+  ['this extension’s own page, the popup opened in a tab', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/src/popup.html'],
+  ['another extension’s page', 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'],
+  ['Chrome’s Extensions page', 'chrome://extensions/'],
+  ['the New Tab page', 'chrome://newtab/'],
+  ['the Chrome Web Store', 'https://chromewebstore.google.com/detail/my-prompt-manager/abc'],
+  ['the Chrome Web Store’s former address', 'https://chrome.google.com/webstore/category/extensions'],
+  ['the Chrome Web Store, its host written with a trailing dot', 'https://chromewebstore.google.com./'],
+  ['a file on the computer', 'file:///Users/me/notes.html'],
+  ['a blank page', 'about:blank'],
+  ['a page’s source', 'view-source:https://chat.example.com/'],
+  ['a data: page', 'data:text/html,<p>hello</p>']
+];
+
 describe('usePickerWindow: whether the site of the current tab is integrated', () => {
   beforeEach(() => {
     vi.mocked(chrome.tabs.query).mockReset();
@@ -100,6 +116,31 @@ describe('usePickerWindow: whether the site of the current tab is integrated', (
         expect(result.current.currentTabState.currentTabUrl).toBe('https://copilot.cloud.microsoft/chat');
       });
       expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
+    });
+  });
+});
+
+// My-Prompt-Manager-fou2: the form offered such a page, "Current page detected", and filled its address and name in
+describe('usePickerWindow: the current tab on a page Chrome keeps extensions out of', () => {
+  it.each(PAGES_OUT_OF_REACH)('on %s (%s): offers no address and no title, as with no active tab', async (_page, url) => {
+    activeTabAt(url);
+
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(chrome.tabs.query).toHaveBeenCalled();
+    expect(result.current.currentTabState).toEqual({
+      currentTabUrl: null, currentTabTitle: null, isCurrentSiteIntegrated: false, currentSiteHostname: 'this website'
+    });
+  });
+
+  it.each(['https://chat.example.com/', 'http://localhost:3000/chat', 'https://mail.google.com/mail/u/0/'])('at %s, a site: offers its address and title', async (url) => {
+    activeTabAt(url);
+
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+
+    await waitFor(() => {
+      expect(result.current.currentTabState).toMatchObject({ currentTabUrl: url, currentTabTitle: 'Copilot' });
     });
   });
 });
@@ -199,21 +240,7 @@ describe('usePickerWindow: Pick Element on a page Chrome keeps extensions out of
     expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
   };
 
-  // Chrome grants this extension http and https origins alone (the manifest's optional_host_permissions),
-  // and refuses every extension the Web Store's hosts whatever it holds (extension_urls::IsWebstoreDomain)
-  it.each([
-    ['this extension’s own page, the popup opened in a tab', 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/src/popup.html'],
-    ['another extension’s page', 'chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html'],
-    ['Chrome’s Extensions page', 'chrome://extensions/'],
-    ['the New Tab page', 'chrome://newtab/'],
-    ['the Chrome Web Store', 'https://chromewebstore.google.com/detail/my-prompt-manager/abc'],
-    ['the Chrome Web Store’s former address', 'https://chrome.google.com/webstore/category/extensions'],
-    ['the Chrome Web Store, its host written with a trailing dot', 'https://chromewebstore.google.com./'],
-    ['a file on the computer', 'file:///Users/me/notes.html'],
-    ['a blank page', 'about:blank'],
-    ['a page’s source', 'view-source:https://chat.example.com/'],
-    ['a data: page', 'data:text/html,<p>hello</p>']
-  ])('on %s (%s), in the side panel: says Chrome keeps extensions out, not "Permission denied", and asks Chrome nothing', async (_page, url) => {
+  it.each(PAGES_OUT_OF_REACH)('on %s (%s), in the side panel: says Chrome keeps extensions out, not "Permission denied", and asks Chrome nothing', async (_page, url) => {
     activeTabAt(url);
     const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
 
