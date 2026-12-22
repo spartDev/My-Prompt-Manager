@@ -284,6 +284,81 @@ describe('App: Error Loading Data and malformed stored Categories (My-Prompt-Man
     });
   });
 
+  // My-Prompt-Manager-0izf: neither the screen's heading nor its message was in a live region, and the load
+  // status empties as the screen shows, so a screen reader said nothing of a read that failed
+  describe('Error Loading Data is read out as it takes the screen, once (My-Prompt-Manager-0izf)', () => {
+    /** The live regions with something to say, by role: the alerts, and the role=status */
+    const said = () => [...screen.queryAllByRole('alert'), ...screen.queryAllByRole('status')]
+      .map(region => ({ role: region.getAttribute('role'), text: region.textContent }))
+      .filter(({ text }) => text !== '');
+
+    it.each(['getPrompts', 'getCategories'] as const)('AC1: at a plain opening whose read fails (%s): an alert holds the heading and the message, the load status says nothing, and Try again is not described by them', async (read) => {
+      await seed();
+      getMockStorageManager()[read].mockRejectedValueOnce(new Error('Storage unavailable'));
+      render(<App />);
+
+      const heading = await screen.findByRole('heading', { name: ERROR_TITLE });
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toContainElement(heading);
+      expect(alert).toHaveTextContent(`${ERROR_TITLE}Storage unavailable`);
+      expect(said()).toEqual([{ role: 'alert', text: `${ERROR_TITLE}Storage unavailable` }]);
+      // Neither its name nor its description repeats the message as it takes the keyboard
+      const tryAgain = screen.getByRole('button', { name: 'Try again' });
+      expect(alert).not.toContainElement(tryAgain);
+      expect(tryAgain).toHaveAccessibleDescription('');
+    });
+
+    it('over a Section, a Category deleted from the keyboard and the read after it refused: the alert, and Try again with the keyboard', async () => {
+      await seed();
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(await screen.findByRole('tab', { name: 'Categories' }));
+      await user.click(await screen.findByRole('button', { name: 'Edit category Work' }));
+      const storageManager = getMockStorageManager();
+      vi.mocked(storageManager.deleteCategory).mockResolvedValueOnce(buildDeletedCategory(work));
+      storageManager.getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      act(() => { within(screen.getByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }).focus(); });
+
+      await user.keyboard('{Enter}');
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(`${ERROR_TITLE}Storage unavailable`);
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+    });
+
+    it('once Try again is pressed, the load status alone says how it went: a read that fails again with another message is not read out twice; the screen back after the Library is a new alert', async () => {
+      await seed();
+      const getPrompts = getMockStorageManager().getPrompts;
+      getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      const user = userEvent.setup();
+      render(<App />);
+      await tabToTryAgain(user);
+      const first = screen.getByRole('alert');
+
+      for (const message of ['Still unavailable', 'Unavailable for good']) {
+        const retry = heldRead();
+        await user.keyboard('{Enter}');
+        // Busy, over the message it tries past: nothing is said, again or anew
+        expect(said()).toEqual([]);
+        retry.fail(message);
+        expect(await screen.findByText(message)).toBeInTheDocument();
+        expect(said()).toEqual([{ role: 'status', text: "Still couldn't read your library" }]);
+      }
+
+      await user.keyboard('{Enter}');
+      expect(await screen.findAllByTestId('prompt-card')).toHaveLength(LIBRARY.length);
+      expect(said()).toEqual([{ role: 'status', text: 'Your library is back' }]);
+
+      await user.click(screen.getByRole('tab', { name: 'Settings' }));
+      getPrompts.mockRejectedValueOnce(new Error('Storage unavailable'));
+      await user.click(screen.getByRole('tab', { name: 'Library' }));
+      const again = await screen.findByRole('alert');
+      expect(again).toHaveTextContent(`${ERROR_TITLE}Storage unavailable`);
+      expect(again).not.toBe(first);
+      expect(screen.getByTestId('load-status')).toBeEmptyDOMElement();
+    });
+  });
+
   describe('Try again shows that it reads, and says how it went (My-Prompt-Manager-p4y9)', () => {
     /** How long Try again waits for a read before it can be pressed again (RETRY_READ_BOUND_MS) */
     const BOUND_MS = 10_000;

@@ -959,6 +959,33 @@ describe('PromptEditor - save', () => {
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
+  // My-Prompt-Manager-705w: a screen reader reads an alert out as it enters the page, not the same one left in
+  // place, so each refusal puts a new one there (Text Input with Error, docs/DESIGN_GUIDELINES.md)
+  it.each([
+    { refusal: 'before any write, nothing changed', reason: 'No changes to save', open: () => renderEdit() },
+    { refusal: 'by a write that fails', reason: 'Storage is full', open: () => renderEdit({ prompt: { ...prompt, content: 'Body, ' }, onSubmit: vi.fn().mockRejectedValue(new Error('Storage is full')) }) }
+  ])('puts a new alert in the page at each refusal, of the same text too, the keyboard still on Save: refused $refusal', async ({ reason, open }) => {
+    open();
+    if (reason === 'Storage is full') {
+      await userEvent.type(content(), 'more');
+    }
+    const button = save();
+    act(() => { button.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(reason);
+        expect(seen).not.toContain(alert);
+      }, { timeout: 3000 });
+      seen.push(screen.getByRole('alert'));
+      expect(button).toHaveAccessibleName('Save');
+      expect(button).toHaveFocus();
+    }
+  });
+
   // An edit has no title to generate (create does): a blank one is refused here
   it('refuses a cleared title in an edit', async () => {
     const { props } = renderEdit();

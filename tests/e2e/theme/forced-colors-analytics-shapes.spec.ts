@@ -39,7 +39,9 @@
  *   edge, not a fill.
  *
  * Outside forced colors nothing changes: each computes no outline and no border, and its fill is its
- * token's (the band's while hovered). Every screen is shot outside forced colors and in them, forced colors
+ * token's (the band's while hovered); the Clear history dialog's panel computes the border of the other
+ * dialogs, 1px solid in border-default, which it carries outside forced colors too (expectPanelUnforced,
+ * My-Prompt-Manager-dwg7). Every screen is shot outside forced colors and in them, forced colors
  * turned off just before its first shot (paletteOf turns them on before the first screen), in
  * FORCED_COLORS_SCREENSHOTS (test-results/forced-colors when unset): analytics-shapes-<screen>-<surface>-<theme>.png
  * outside them, analytics-shapes-<screen>-forced-colors-<surface>-<theme>.png in them.
@@ -348,6 +350,31 @@ const expectUnforced = async (page: Page, shapes: Locator, label: string, token:
     expect.soft(look.borderWidth, `${name}: no border`).toBe(0);
     expect.soft(look.background, `${name}: its fill, ${token}`).toBe(rgbOfHex(look.token));
   });
+};
+
+/**
+ * The Clear history dialog's panel outside forced colors (My-Prompt-Manager-dwg7, the owner's decision of
+ * 2026-12-17): no outline, its fill bg-card, and the border of the other dialogs, ConfirmDialog's and
+ * StorageWarning's, 1px solid in border-default on each of its four sides, where it had none (0px)
+ */
+const expectPanelUnforced = async (page: Page, panel: Locator, label: string): Promise<void> => {
+  await animationsDone(page);
+  const look = await panel.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      outlineStyle: style.outlineStyle,
+      border: (['top', 'right', 'bottom', 'left'] as const).map((side) =>
+        `${style.getPropertyValue(`border-${side}-width`)} ${style.getPropertyValue(`border-${side}-style`)} ${style.getPropertyValue(`border-${side}-color`)}`),
+      background: style.backgroundColor,
+      card: style.getPropertyValue('--background-color-card').trim(),
+      borderDefault: style.getPropertyValue('--border-color-default').trim()
+    };
+  });
+  const name = `${label}, outside forced colors`;
+  test.info().annotations.push({ type: 'unforced', description: JSON.stringify({ name, ...look }) });
+  expect.soft(look.outlineStyle, `${name}: no outline`).toBe('none');
+  expect.soft(look.border, `${name}: its border, top, right, bottom and left, border-default`).toEqual(Array(4).fill(`1px solid ${rgbOfHex(look.borderDefault)}`));
+  expect.soft(look.background, `${name}: its fill, bg-card`).toBe(rgbOfHex(look.card));
 };
 
 /**
@@ -741,10 +768,10 @@ test.describe('Forced colors: the shapes of Analytics drawn by their fill alone 
         const palette = await paletteOf(page, theme);
         const where = `${surface.name}, ${theme} palette`;
 
-        /** The panel outside forced colors as before (expectUnforced), then in them with its edge and its trash glyph, shot both ways as `screen` */
+        /** The panel outside forced colors with its border (expectPanelUnforced), then in them with its edge and its trash glyph, shot both ways as `screen` */
         const readBothWays = async (screen: string, label: string): Promise<void> => {
           await forcedColors(page, theme, false);
-          await expectUnforced(page, panel, label, '--background-color-card');
+          await expectPanelUnforced(page, panel, label);
           await shoot(page, screen, surface.name, theme, false);
           await forcedColors(page, theme, true);
           await expectEdges(page, panel, label, palette);
