@@ -159,9 +159,10 @@ export class YourPlatformStrategy extends PlatformStrategy {
   insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
       // A <textarea> or an <input>: through the native value setter, with the page told. One
-      // that takes no Prompt (a button, a password, a disabled field) fails, left as it was
+      // that takes no Prompt (a button, a password, a disabled field) fails, left as it was. So
+      // does one the page's own focus handler locks: focusForInsertion() gives the focus
       if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
-        if (!PlatformStrategy.takesPrompt(element)) {
+        if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
           return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
         }
         return Promise.resolve(this.insertIntoTextControl(element, content)
@@ -205,7 +206,7 @@ createYourPlatformIcon(): HTMLElement {
 }
 ```
 
-**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`. It predates the template's `takesPrompt()` check: it is handed no `<input>`, and does not ask it of its textarea, so a disabled or read-only one still takes the Prompt there (ticket My-Prompt-Manager-guts).
+**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`. It predates the template's `takesPrompt()` and `focusForInsertion()` checks: it is handed no `<input>`, and does not ask them of its textarea, so one that is disabled or read-only, or that the page locks as it takes the focus, still takes the Prompt there (ticket My-Prompt-Manager-guts).
 
 ### Step 4: Register the Strategy
 
@@ -320,6 +321,20 @@ describe('YourPlatformStrategy', () => {
       expect(button.value).toBe('Send');
 
       document.body.removeChild(button);
+    });
+
+    it('fails on a textarea the page makes read-only as it takes the focus', async () => {
+      const textarea = document.createElement('textarea');
+      textarea.value = 'draft';
+      textarea.addEventListener('focus', () => { textarea.readOnly = true; });
+      document.body.appendChild(textarea);
+
+      const result = await strategy.insert(textarea, 'Test content');
+
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(textarea.value).toBe('draft');
+
+      document.body.removeChild(textarea);
     });
   });
 
@@ -494,7 +509,7 @@ iconPlacement: {
 
 **Solutions:**
 1. Verify correct element type (textarea vs contenteditable)
-2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts (ask it first, as Step 3's template does: a button, a password field or a disabled field fails the Insertion), `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
+2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts (ask it first, then give the focus with `PlatformStrategy.focusForInsertion()` in place of `focus()`, as Step 3's template does: a button, a password field, a disabled field, or one the page locks as it takes the focus, fails the Insertion, and a caret the page moves is put back), `insertEditableText()` for a contenteditable editor, which gives the focus the same way, and writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
 3. The helpers already tell the page of the change, as typing would; when the Platform still does not see the text, see Pitfall 4, which adds events that carry no content
 4. Wait for platform initialization (50-100ms delay)
 
@@ -571,6 +586,11 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
     }
     if (!(element instanceof HTMLTextAreaElement)) {
       return Promise.resolve({ success: false, error: 'Unsupported element type' });
+    }
+    // Disabled or read-only, or locked by the page's own focus handler: it takes no Prompt.
+    // CopilotStrategy does not ask yet (ticket My-Prompt-Manager-guts)
+    if (!ReactPlatformStrategy.takesPrompt(element) || !ReactPlatformStrategy.focusForInsertion(element)) {
+      return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
     }
     return this.insertIntoReactTextarea(element, content, 'YourPlatform React', 'yourplatform-textarea');
   }
