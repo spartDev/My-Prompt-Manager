@@ -250,6 +250,8 @@ export class PromptLibraryInjector {
 
       // Only now does the page get a listener of its focus: none while the site is off
       this.selector.followFocus();
+      // Until the address is watched: nothing answers the reads below once the extension is gone
+      this.lookEachSecond(() => { this.standDownIfOrphaned(); });
 
       // Inject CSS styles
       injectCSS();
@@ -756,6 +758,14 @@ export class PromptLibraryInjector {
     }
   }
 
+  /** Calls `look` each second, in place of the look before it. Every clean-up stops it */
+  private lookEachSecond(look: () => void): void {
+    if (this.state.spaMonitoringInterval) {
+      clearInterval(this.state.spaMonitoringInterval as unknown as NodeJS.Timeout);
+    }
+    this.state.spaMonitoringInterval = setInterval(look, 1000);
+  }
+
   /**
    * Sets up SPA monitoring for navigation detection
    */
@@ -777,7 +787,7 @@ export class PromptLibraryInjector {
     };
 
     // Check for URL changes periodically
-    this.state.spaMonitoringInterval = setInterval(checkUrlChange, 1000);
+    this.lookEachSecond(checkUrlChange);
 
     // Also listen for popstate events
     this.eventManager.addTrackedEventListener(window, 'popstate', checkUrlChange);
@@ -1986,7 +1996,8 @@ export class PromptLibraryInjector {
    * did. The script would not hear its site turned off any more, and would answer `//` and place a
    * Prompts button beside the script of the extension's next version. Asked where the injector acts on
    * the page anyway: at each look at the address, each key heard and each placement of the button. So
-   * the listeners go within a second, and no timer runs for it (My-Prompt-Manager-j2vd).
+   * the listeners go within a second, and no timer runs for it (My-Prompt-Manager-j2vd). A start that
+   * reads storage does not look at the address yet: it looks for this alone, each second.
    */
   private standDownIfOrphaned(): boolean {
     if (!isOrphaned()) {return false;}

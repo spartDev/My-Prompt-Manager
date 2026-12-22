@@ -356,6 +356,15 @@ export class PromptSelectorController {
       host.addEventListener(type, (event) => { event.stopPropagation(); });
     }
 
+    // The popover still takes the pointer while it leaves. With no Prompt to insert, the input field has
+    // the focus by then, or what the user clicked: a press on the popover, like the second one of a double
+    // click on Close, does not take it. A pen and a finger make a mousedown too (My-Prompt-Manager-kedx)
+    host.addEventListener('mousedown', (event) => {
+      if (this.session && !this.isOpen) {
+        event.preventDefault();
+      }
+    });
+
     document.body.appendChild(host);
     this.host = host;
     void loadSelectorFont();

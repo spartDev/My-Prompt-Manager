@@ -288,6 +288,52 @@ describe('PromptSelectorController', () => {
       expect(callbacks.insert).toHaveBeenCalledTimes(1);
       await vi.waitFor(() => { expect(document.activeElement).toBe(field); });
     });
+
+    // The default action of a mousedown moves the focus: to what is pressed, or to nothing
+    const pressed = (target: Element | null | undefined): boolean => {
+      const event = new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true });
+      target?.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    it('a press on the popover that leaves takes the focus from nothing; one on the open popover does', async () => {
+      const parts = (): Element[] => [...(dialog()?.querySelectorAll('h2, .mpm-search, .mpm-close, [role="tab"], .mpm-row, .mpm-footer') ?? [])];
+      expect(parts().length).toBeGreaterThan(5);
+      expect(parts().map(pressed)).toEqual(parts().map(() => false));
+
+      press('Escape');
+      expect(parts().map(pressed)).toEqual(parts().map(() => true));
+      await closed();
+
+      await controller.open(field, button);
+      await opened();
+      expect(parts().map(pressed)).toEqual(parts().map(() => false));
+    });
+
+    it('a press on it while it leaves with a Prompt to insert, or on the page, keeps its default', async () => {
+      press('Enter');
+      expect(pressed(dialog()?.querySelector('h2'))).toBe(false);
+      await closed();
+      await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+      expect(pressed(undoButton())).toBe(false);
+
+      await controller.open(field, button);
+      await opened();
+      press('Escape');
+      expect(pressed(button)).toBe(false);
+    });
+
+    it('a click on it while it leaves changes nothing: no Prompt inserted, and the focus stays in the input field', async () => {
+      press('Escape');
+      for (const part of [...(dialog()?.querySelectorAll<HTMLElement>('.mpm-close, [role="tab"], .mpm-row') ?? [])]) {
+        part.click();
+        expect(document.activeElement).toBe(field);
+      }
+      await closed();
+      await wait(CLOSING_OVER_MS);
+      expect(callbacks.insert).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(field);
+    });
   });
 
   it('toggle closes an open selector: a second click on the Prompts button', async () => {

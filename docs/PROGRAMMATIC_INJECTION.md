@@ -70,8 +70,10 @@ so: it would not hear its site turned off, so its listeners of the focus, the ke
 would stay until the tab reloads, and it would place its own Prompts button over the fresh script's.
 The injector asks whether `chrome.runtime.id` is still there (`isOrphaned`,
 `src/content/utils/orphan.ts`) where it acts on the page anyway: at its look at the address each
-second, at each key and text event, and before it places the button. Once the id is gone, it runs its
-own `cleanup()`, which then takes away its own button only, and it never starts again
+second, at each key and text event, and before it places the button. A start that still reads storage
+does not look at the address yet, and nothing answers its read any more: it asks each second too, from
+its first listener on the page. Once the id is gone, the injector runs its own
+`cleanup()`, which then takes away its own button only, and it never starts again
 (`standDownIfOrphaned`, My-Prompt-Manager-j2vd). What is left of it listens to no more than on a site
 turned off. A script of Release 2.0.1 or earlier does not do this: left in an open tab across the
 update from it, it keeps its listeners until the tab reloads.

@@ -882,6 +882,8 @@ describe('A script whose extension is gone from under it', () => {
   let field: HTMLElement;
   /** What the page has before a start: the entry's listeners are not the injector's, and none is on */
   let idle: ReturnType<typeof running>;
+  /** The timers of one injector at rest */
+  let once: number;
 
   /** The extension's context goes, as Chrome does it: `chrome.runtime` and `chrome.storage` are undefined */
   const orphan = (): void => {
@@ -903,6 +905,7 @@ describe('A script whose extension is gone from under it', () => {
     await vi.advanceTimersByTimeAsync(8000);
     expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(HEARD_ON.map((type) => `${type === 'popstate' ? 'window' : 'document'} ${type}`)));
     expect(buttons()).toHaveLength(1);
+    once = running().timers;
   });
 
   afterEach(() => { comeBack(); });
@@ -914,6 +917,37 @@ describe('A script whose extension is gone from under it', () => {
     expect(listenersOf(...HEARD_ON, 'pageshow', 'prerenderingchange')).toEqual([]);
     expect(pageListeners()).toEqual(idle.listeners);
     expect(running()).toMatchObject({ observers: idle.observers, timers: idle.timers, themeObservers: idle.themeObservers, buttons: 0 });
+  });
+
+  // The Custom site of this host, then the element picked for the button: the page has listeners by then
+  it.each([3, 4])('while a start waits for its read %i of storage, which nothing answers any more: they go within a second too', async (nth) => {
+    injector.cleanup();
+    const read = holdRead(nth);
+    void injector.initialize();
+    await settle();
+    expect(read.held()).toBe(true);
+    expect(pageListeners()).not.toEqual(idle.listeners);
+    orphan();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(pageListeners()).toEqual(idle.listeners);
+    expect(running()).toMatchObject({ observers: idle.observers, timers: idle.timers, themeObservers: idle.themeObservers, buttons: 0 });
+  });
+
+  it('a start that ends keeps one look a second, the one at the address', async () => {
+    injector.cleanup();
+    const read = holdRead(4);
+    const starting = injector.initialize();
+    await settle();
+    // Three looks while it waits
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(running().timers).toBe(idle.timers + 1);
+    read.resume();
+    await starting;
+    await vi.advanceTimersByTimeAsync(8000);
+
+    expect(buttons()).toHaveLength(1);
+    expect(running().timers).toBe(once);
   });
 
   it('leaves in the field a // typed before that second is over', async () => {
