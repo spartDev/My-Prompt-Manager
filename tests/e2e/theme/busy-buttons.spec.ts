@@ -51,7 +51,8 @@
  * whole and 3:1 or more, never on the document; Cancel waits with it the same way, the backdrop's cursor
  * busy; both keep their widths, "Clearing..." fitting its button at 320 px too; a press, Enter, Escape or
  * a click of the backdrop leaves the dialog open; in forced colors both
- * draw their label in GrayText; let go, the history is cleared. Its screenshots are
+ * draw their label in GrayText; let go, the history is cleared, and the Analytics content takes the keyboard
+ * (My-Prompt-Manager-dwg7). Its screenshots are
  * clear-history-busy-<surface>-<theme>.png and clear-history-busy-forced-colors-<surface>-<theme>.png.
  *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
@@ -964,9 +965,9 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(page.getByTestId('stats-empty')).toBeVisible();
         expect(await storage.get<{ usageHistory: unknown[] }>('usageHistory')).toEqual({ usageHistory: [] });
         expect((await heldWrites(page))?.writes).toBe(1);
-        // Where the keyboard lands once the clear is done, Clear history gone with the history: noted, not held here
-        const landing = await page.evaluate(() => (document.activeElement === document.body ? 'body' : document.activeElement?.outerHTML.slice(0, 120)));
-        test.info().annotations.push({ type: 'after-clear', description: JSON.stringify({ label, landing }) });
+        // Clear history gone with the history, the Analytics content takes the keyboard, from the body where the
+        // backdrop's click left it (My-Prompt-Manager-dwg7; analytics-clear-history.spec.ts holds it from the dialog)
+        await expect(page.getByRole('main', { name: 'Analytics' })).toBeFocused();
       });
 
       test(`Save in the Prompt editor while the Prompt is saved (${surface.name}, ${theme}): the spinner and "Saving…", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change; Cancel, the fields and the Category chips wait with it, keeping the keyboard, none dimmed; a press, Enter, Cmd+S or Escape does nothing; then the Prompt saved`, async ({ page, storage, extensionId }) => {

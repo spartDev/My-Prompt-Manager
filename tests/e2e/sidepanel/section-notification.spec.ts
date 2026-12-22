@@ -496,17 +496,18 @@ test.describe('A Notification over a Section lies over none of its controls (My-
       await expect(fullDashboard(page)).toHaveCount(0);
       const drawn = await readWhileHeld(page, { 'the close button': { selector: CLOSE } });
       const close = await page.locator(CLOSE).boundingBox();
-      const alert = await page.getByRole('alert').boundingBox();
-      await keepEvidence(page, `analytics-error-sidepanel-320-${theme}`, { ...drawn, close, inCategories, alert });
+      // The error fills the Analytics content, centred in it (My-Prompt-Manager-dwg7): the content's top is where the error starts
+      const content = await page.getByRole('main', { name: 'Analytics' }).boundingBox();
+      await keepEvidence(page, `analytics-error-sidepanel-320-${theme}`, { ...drawn, close, inCategories, content });
 
       expectNothingUnderThePill(drawn, ['the close button']);
       expect(close, 'the close button').not.toBeNull();
       expect(close, 'the close button, where Categories has it').toEqual(inCategories);
       // The pill in the room under the header, above the error
       await expect(page.getByTestId('section-notification').getByTestId('toast')).toBeVisible();
-      if (drawn.pill && close && alert) {
+      if (drawn.pill && close && content) {
         expect(drawn.pill.top, 'the Notification, below the close button').toBeGreaterThanOrEqual(close.y + close.height);
-        expect(drawn.pill.bottom, 'the Notification, above the error').toBeLessThanOrEqual(alert.y);
+        expect(drawn.pill.bottom, 'the Notification, above the error').toBeLessThanOrEqual(content.y);
       }
     });
   }
