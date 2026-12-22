@@ -616,6 +616,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // The keyboard of an Undo lands on the Section it was pressed on: another one has its own way in
     setUndoLanding(null);
     setEscapeLanding(false);
+    // Import takes it on the visit "Import a backup" opens alone, not on the next when that one was left first
+    setFocusImport(false);
   }, [currentView, refreshPrompts, refreshCategories]);
 
   // Cmd/Ctrl+K, from any Section: back to the Library if need be, and the keyboard goes into its search

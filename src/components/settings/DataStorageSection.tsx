@@ -5,6 +5,7 @@ import type { Category, Prompt } from '../../types';
 import type {} from '../../types/file-system-access-api';
 import type { ShowToast } from '../../types/hooks';
 import { findInvalidImportCategory, findInvalidImportPrompt, formatCount, Logger, toError } from '../../utils';
+import { keyboardOnAnElement } from '../../utils/keyboard';
 import { describeStorageUsage } from '../../utils/storageQuota';
 import { ExportIcon, ImportIcon } from '../icons/SettingsIcons';
 
@@ -44,7 +45,7 @@ interface DataStorageSectionProps {
   /** The last import's report, shown under Import until dismissed; null when there is none */
   importReport?: ImportReport | null;
   onDismissImportReport?: () => void;
-  /** Bring Import into view and give it the keyboard, then call onImportFocused */
+  /** Bring Import into view and give it the keyboard, from the Section's tab or no element, then call onImportFocused */
   focusImport?: boolean;
   onImportFocused?: () => void;
   onClearData: () => Promise<void>;
@@ -71,11 +72,15 @@ const DataStorageSection: FC<DataStorageSectionProps> = ({
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
-  // In the commit that shows Import: Settings is read first, so a passive effect can run after a frame
+  // In the commit that shows Import: Settings is read first, so a passive effect can run after a frame. From
+  // the Section's tab, which holds the keyboard meanwhile, or from no element: a control the user has moved to
+  // while Settings was read keeps it
   useLayoutEffect(() => {
     if (!focusImport) {return;}
     importButtonRef.current?.scrollIntoView({ block: 'center' });
-    importButtonRef.current?.focus({ preventScroll: true });
+    if (!keyboardOnAnElement() || document.activeElement?.matches('[role="tab"][aria-selected="true"]')) {
+      importButtonRef.current?.focus({ preventScroll: true });
+    }
     onImportFocused?.();
   }, [focusImport, onImportFocused]);
   const exportHintId = useId();

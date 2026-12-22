@@ -234,11 +234,22 @@ const categoriesSharingAnId = (entries: readonly unknown[]): PlacedCategory[] =>
 /**
  * The entries with a new id given to each Category that carries the id of a Category before it
  * (categoriesSharingAnId), every other field of it and every other entry as it is, in its place: the first
- * keeps the id. The one rule of the read (readCategoriesWithDefault, My-Prompt-Manager-szi4) and of a
- * restore (categoriesToRestore, My-Prompt-Manager-86zn), so the two agree on which Category keeps an id.
+ * keeps the id. The one rule of the read (mendedCategories, My-Prompt-Manager-szi4) and of a restore
+ * (categoriesToRestore, My-Prompt-Manager-86zn), so the two agree on which Category keeps an id. The new id is
+ * `makeId`'s, asked again, the attempt counted from 1, while a Category of the entries bears the one it gives.
  */
-const withOwnIds = <T>(entries: readonly T[]): (T | Category)[] => {
-  const renewed = new Map(categoriesSharingAnId(entries).map(({ index, category }) => [index, { ...category, id: uuidv4() }]));
+const withOwnIds = <T>(entries: readonly T[], makeId: (category: Category, attempt: number) => string): (T | Category)[] => {
+  const taken = new Set<unknown>(entries.flatMap(entry => (isCategory(entry) ? [entry.id] : [])));
+  const renewed = new Map(categoriesSharingAnId(entries).map(({ index, category }) => {
+    let attempt = 1;
+    let id = makeId(category, attempt);
+    while (taken.has(id)) {
+      attempt += 1;
+      id = makeId(category, attempt);
+    }
+    taken.add(id);
+    return [index, { ...category, id }];
+  }));
   return entries.map((entry, index) => renewed.get(index) ?? entry);
 };
 
@@ -285,6 +296,18 @@ const withoutRepeatedNames = <T>(entries: readonly T[]): readonly T[] => {
 };
 
 /**
+ * The stored entries as the read of the Categories mends them, but for the default Category it adds: each
+ * Category that bears the very name of one before it merged into it (withoutRepeatedNames), then an id of its
+ * own given to each that still carries the id of one before it (withOwnIds). That id is made from the id they
+ * share and the Category's name (a UUID of version 5), which no other Category left bears, so the same entries
+ * always give the same ids: the list getCategories returns when storage refuses to write this one shows each
+ * Category under the id the write leaves it, whichever surface writes it, and whenever
+ * (My-Prompt-Manager-c5p0). Not from its rank, which an entry gone from before it would change.
+ */
+const mendedCategories = <T>(entries: readonly T[]): (T | Category)[] =>
+  withOwnIds(withoutRepeatedNames(entries), ({ id, name }, attempt) => uuidv5(JSON.stringify([id, name, attempt]), SHARED_ID_NAMESPACE));
+
+/**
  * A Backup's Categories as its restore takes them, in their order, before importCategory takes each one
  * (SettingsView, handleImportData). First, each Category that bears the very name of one before it, names
  * compared as Chrome stores them (asStored), is dropped, as the read merges it into that one
@@ -318,10 +341,13 @@ export const categoriesToRestore = (backup: readonly Category[]): Category[] => 
     }
     const id = asStored(category.id);
     return id === category.id ? category : { ...category, id };
-  }));
+  }), () => uuidv4());
 };
 
-/** The namespace of the ids a restore makes for the later Prompts of a Backup stored under one id (promptIdsToRestore) */
+/**
+ * The namespace of the ids made from a shared one: a restore's for the later Prompts of a Backup stored under
+ * one id (promptIdsToRestore), and the read's for the later Categories (mendedCategories)
+ */
 const SHARED_ID_NAMESPACE = '6f1c2d9e-3b4a-4e57-9c8d-2a7f5e1b0c43';
 
 /**
@@ -1132,13 +1158,13 @@ export class StorageManager {
    * one before it (categoriesSharingAnId), or bears the very name of one before it
    * (categoriesNamedAsOneBefore), the list is written as readCategoriesWithDefault()
    * mends it, under the CATEGORIES lock, after reading the list again inside it, so the write cannot
-   * put back a list read before another context's Category write. When Chrome refuses that write at
-   * QUOTA_BYTES, the read returns the Categories as stored, without the default Category, or with two of one
-   * name, which render as they are, and does not fail. Each that carries the id of one before it is given an id
-   * of its own all the same (withOwnIds), in the list returned alone: a screen tells the Categories apart by it,
-   * and a writer given it finds no Category, where the shared id would have it change the first one, once room is
-   * freed, for the one the user chose (My-Prompt-Manager-c5p0). A writer, which reads through
-   * readCategoriesWithDefault(), is refused, as the list it would write follows a repair that is not stored.
+   * put back a list read before another context's Category write. When Chrome refuses that write, as at
+   * QUOTA_BYTES, the read does not fail: it returns the Categories as that write would leave them
+   * (mendedCategories), but without the default Category when it is not stored. So each has the id the repair
+   * leaves it once it is stored, by this surface or another, and a write to it then changes that Category, never
+   * another (My-Prompt-Manager-c5p0). A Category merged away hides no Prompt: its Prompts name the one that
+   * stays. Until then a writer, which reads through readCategoriesWithDefault(), is refused, as the list it
+   * would write follows a repair that is not stored.
    * Never call it while holding CATEGORIES (the locks are not reentrant): a locked writer reads through
    * readCategoriesWithDefault().
    */
@@ -1157,14 +1183,13 @@ export class StorageManager {
         try {
           return readCategories(await this.readCategoriesWithDefault());
         } catch (error) {
-          // Chrome can refuse the repair at QUOTA_BYTES (the default Category and a new id add bytes). Without
-          // the default Category, or with two of one name, the Categories render as stored: the read returns
-          // them, those that share an id each under its own
-          Logger.warn('Categories read as stored: storage refused their repair', {
+          // Chrome can refuse the repair at QUOTA_BYTES (the default Category and a new id add bytes). The read
+          // returns what it would have stored, but for the default Category
+          Logger.warn('Categories read without storing their repair: storage refused it', {
             component: 'StorageManager',
             reason: toError(error).message
           });
-          return withOwnIds(readCategories(stored));
+          return mendedCategories(readCategories(stored));
         }
       });
     } catch (error) {
@@ -1178,7 +1203,8 @@ export class StorageManager {
    * (withoutRepeatedNames, My-Prompt-Manager-3dh7: the first keeps its id, its color and its place, the
    * later one goes, and no Prompt changes, as each names the first already), and a new id to each
    * Category that carries the id of one before it, which only a hand edit leaves (withOwnIds,
-   * My-Prompt-Manager-szi4), as a restore gives a Backup's Categories one (categoriesToRestore).
+   * My-Prompt-Manager-szi4), as a restore gives a Backup's Categories one (categoriesToRestore), both by
+   * mendedCategories, which getCategories returns when this write is refused.
    * All of it in one write. Caller holds CATEGORIES. They are returned and written as they are, in
    * their order, with the default Category before them: an entry that is not a Category is kept, as
    * the upgrade pass, addPacks and importPrompts keep one; a stored value that is not a list holds
@@ -1194,12 +1220,10 @@ export class StorageManager {
     const stored = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
     const entries: unknown[] = Array.isArray(stored) ? stored : [];
     const hasDefault = entries.some(entry => isCategory(entry) && entry.name === DEFAULT_CATEGORY);
-    // Two Categories of the very same name are one: the first stays (My-Prompt-Manager-3dh7)
-    const merged = withoutRepeatedNames(entries);
-    if (hasDefault && merged === entries && categoriesSharingAnId(entries).length === 0) {
+    if (hasDefault && categoriesNamedAsOneBefore(entries).size === 0 && categoriesSharingAnId(entries).length === 0) {
       return entries;
     }
-    const mended = withOwnIds(merged);
+    const mended = mendedCategories(entries);
     const written = hasDefault ? mended : [{ id: uuidv4(), name: DEFAULT_CATEGORY } satisfies Category, ...mended];
     await this.setStorageData(this.STORAGE_KEYS.CATEGORIES, written);
     return written;

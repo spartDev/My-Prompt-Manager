@@ -233,6 +233,50 @@ describe('App tab bar navigation', () => {
     });
   });
 
+  // My-Prompt-Manager-brkf, review round 1: Import takes the keyboard on the visit "Import a backup" opens, from
+  // the tab that holds it while Settings is read
+  describe('Settings left, or the keyboard moved, while "Import a backup" waits for it to be read', () => {
+    /** Enter on "Import a backup", Settings' read of the Categories held; resolves to what lets it go */
+    const importWhileRead = async (user: ReturnType<typeof userEvent.setup>, context: 'popup' | 'sidepanel') => {
+      const storageMock = getMockStorageManager();
+      storageMock.getPrompts.mockResolvedValue([]);
+      render(<App context={context} />);
+      const opener = await screen.findByRole('button', { name: 'Import a backup' });
+      let read: (categories: Category[]) => void = () => undefined;
+      storageMock.getCategories.mockReturnValueOnce(new Promise<Category[]>((resolve) => { read = resolve; }));
+      act(() => { opener.focus(); });
+      await user.keyboard('{Enter}');
+      expect(screen.getByText('Loading settings...')).toBeInTheDocument();
+      expect(screen.getByRole('tab', { name: 'Settings' })).toHaveFocus();
+      return async () => { await act(async () => { read([...defaultCategories]); }); };
+    };
+
+    it('ArrowLeft to Analytics, then Settings from its tab: the tab keeps the keyboard', async () => {
+      const user = userEvent.setup();
+      const letGo = await importWhileRead(user, 'popup');
+
+      await user.keyboard('{ArrowLeft}');
+      await letGo();
+      expect(screen.getByRole('tab', { name: 'Analytics' })).toHaveFocus();
+      await user.click(screen.getByRole('tab', { name: 'Settings' }));
+
+      expect(await screen.findByRole('button', { name: 'Import' })).not.toHaveFocus();
+      expect(screen.getByRole('tab', { name: 'Settings' })).toHaveFocus();
+    });
+
+    it('the keyboard moved to the side panel\'s close button: it stays there as Settings shows', async () => {
+      const user = userEvent.setup();
+      const letGo = await importWhileRead(user, 'sidepanel');
+      const close = screen.getByRole('button', { name: /close/i });
+
+      act(() => { close.focus(); });
+      await letGo();
+
+      expect(await screen.findByRole('button', { name: 'Import' })).toBeInTheDocument();
+      expect(close).toHaveFocus();
+    });
+  });
+
   it('leaves Cmd+K alone while the editor is open', async () => {
     const user = userEvent.setup();
     await renderApp();
