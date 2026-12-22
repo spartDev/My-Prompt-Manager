@@ -15,6 +15,8 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
   public readonly priority: number;
   protected config?: PlatformConfig;
   protected hostname: string;
+  /** The site was turned off, or the page left (stopWriting): a strategy that waits before it writes reads this after the wait */
+  protected writingStopped = false;
 
   constructor(name: string, priority: number, config?: PlatformConfig, hostname?: string) {
     if (this.constructor === PlatformStrategy) {
@@ -403,6 +405,14 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
     }
     // No editing command, or the editor laid the text out differently: write it directly
     return this.writeEditableText(element, text, text.length, null, via);
+  }
+
+  /**
+   * The site was turned off, or the page left: an Insertion or an Undo that still waits for the
+   * Platform's editor writes nothing in the field, and fails. The strategies of the next start are new ones.
+   */
+  stopWriting(): void {
+    this.writingStopped = true;
   }
 
   /**

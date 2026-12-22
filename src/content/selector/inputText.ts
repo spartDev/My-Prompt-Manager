@@ -386,14 +386,15 @@ function nextFrame(): Promise<void> {
  * marks a Platform's menu leaves after the slashes in hidden elements (HIDDEN_MARKS) go with them
  * only by the editing command. Resolves to whether they are gone: the selector does not open over
  * a `//` it could not remove. The editor may still have to tidy up after it: `editorSettled` says
- * when it is done.
+ * when it is done. `wanted` is read once the editor was asked: when it no longer holds (the site was
+ * turned off meanwhile), a `//` the editor left stays.
  */
-export async function removeTypedTrigger(field: HTMLElement): Promise<boolean> {
+export async function removeTypedTrigger(field: HTMLElement, wanted: () => boolean = () => true): Promise<boolean> {
   const byEditor = await deleteTypedTriggerByEditor(field);
   if (byEditor !== null && byEditor !== 'unchanged') {
     return byEditor === 'removed';
   }
-  return removeByCommand(field);
+  return wanted() && removeByCommand(field);
 }
 
 /** removeTypedTrigger without asking the editor: the editing command, or the text node. */
