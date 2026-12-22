@@ -474,7 +474,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
         {/* Element Picker Section */}
         <div className="bg-card border border-default rounded-lg p-4">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <h5 className="text-xs font-semibold text-secondary uppercase tracking-wide">
               Custom Positioning
             </h5>
@@ -497,7 +497,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
               }}
               aria-disabled={pickWaits ? true : undefined}
               aria-describedby={pickerError ? pickerErrorId : undefined}
-              className={`flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors ${
+              className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors ${
                 pickWaits ? 'cursor-wait' : 'hover:bg-muted'
               }`}
             >
