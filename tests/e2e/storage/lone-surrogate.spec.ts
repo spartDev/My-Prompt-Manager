@@ -11,6 +11,9 @@
  *   second Category of the same stored name;
  * - a Share code naming such a Category had Uncategorized chosen for it, not the Category.
  *
+ * The editor read its fields through FormData, in which the browser writes each lone surrogate as U+FFFD, so an
+ * emoji split by a Hidden character was saved as two U+FFFD: it now gives Admission the text its fields hold.
+ *
  * A lone surrogate does not go through Playwright's protocol, nor back: text is typed from its UTF-16 code
  * units, and what is stored is read as JSON written inside the page, where a lone surrogate stays escaped.
  *
@@ -41,14 +44,10 @@ const notes: Category = createCategorySeed({ id: 'notes', name: 'Notes', color: 
 
 // A lone high half, a lone low half, an emoji (a pair), one split by U+200B, U+FFFD itself, a high half last
 const TEXT: PromptText = {
-  title: 'Weekly \uD800 report \uD83D\uDE00',
+  title: 'Weekly \uD800 report \uD83D\uDE00 \uD83D\u200B\uDE00',
   content: ' a\uD800b \uDC00 \uD83D\uDE00 \uD83D\u200B\uDE00 \uFFFD\n\uDBFF',
   category: NAME
 };
-
-// The editor gives Admission the FormData of its form, in which the browser has written each lone surrogate as
-// U+FFFD already: an emoji split by a Hidden character arrives as two of them, and Admission cannot join it
-const TYPED: PromptText = { ...TEXT, content: ' a\uD800b \uDC00 \uD83D\uDE00 \uFFFD\n\uDBFF' };
 
 /** What Admission returns for `text`: what the Library must give back */
 const admittedOf = (text: PromptText): PromptText => {
@@ -134,18 +133,18 @@ test.describe('A lone surrogate', () => {
       await shoot(page, `prompt-restored-${theme}`);
     });
 
-    test(`in a Prompt typed in the editor: the Library gives back what Admission returned (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`in a Prompt typed in the editor: the Library gives back what Admission returned, an emoji split by U+200B joined (${theme})`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: [uncategorized, work], settings: { theme } });
       await openPopup(page, extensionId, theme);
       const form = new PromptFormPage(page);
 
       await page.getByRole('button', { name: /^(Add new prompt|Write your first prompt)$/ }).click();
-      await typeInto(form.getTitleInput(), TYPED.title);
-      await typeInto(form.getContentInput(), TYPED.content);
+      await typeInto(form.getTitleInput(), TEXT.title);
+      await typeInto(form.getContentInput(), TEXT.content);
       await form.selectCategory(work.name);
       await form.savePrompt();
 
-      expect(await storedFields(page, 'prompts', TEXT_FIELDS)).toEqual([asJson(admittedOf(TYPED))]);
+      expect(await storedFields(page, 'prompts', TEXT_FIELDS)).toEqual([asJson(admittedOf(TEXT))]);
     });
 
     test(`in a Category name pasted in the Category sheet: no second Category of the name the Library holds, made or renamed (${theme})`, async ({ page, storage, extensionId }) => {

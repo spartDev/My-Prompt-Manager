@@ -323,6 +323,33 @@ describe('PromptEditor - End-to-End Workflow Tests', () => {
  */
 const REFUSAL_RENDER_TIMEOUT_MS = 3000;
 
+// My-Prompt-Manager-imoy: a form's FormData gives each half of a split emoji as U+FFFD, before Admission can
+// remove the Hidden character between them, so the editor gives Admission the text its fields hold
+describe('PromptEditor - text typed in the editor, Admission (real StorageManager)', () => {
+  it('joins an emoji split by a Hidden character, in the title and in the content, in the Category chosen', async () => {
+    await chrome.storage.local.set({ prompts: [], categories: defaultCategories });
+    let saving: Promise<Prompt> | undefined;
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
+      saving = PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
+      await saving;
+    });
+    const { user } = renderForm({ onSubmit });
+
+    await user.click(screen.getByLabelText('Title'));
+    await user.paste('Weekly \uD83D\u200B\uDE00');
+    await user.click(screen.getByLabelText('Content'));
+    await user.paste(' a\uD800b \uD83D\u200B\uDE00 ');
+    await user.click(screen.getByRole('radio', { name: 'Work' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    await act(async () => { await saving; });
+
+    expect((await chrome.storage.local.get('prompts')).prompts).toEqual([
+      expect.objectContaining({ title: 'Weekly \u{1F600}', content: ' a\uFFFDb \u{1F600} ', category: 'Work' })
+    ]);
+  });
+});
+
 /**
  * Opening a Share code is one of the routes into the Library (ADR-001): the text must arrive
  * Verbatim, and Hidden characters must be removed once, when the Prompt is saved. These tests go
