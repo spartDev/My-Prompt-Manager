@@ -37,12 +37,20 @@ export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, c
   // Names the selected row of this list: it changes when the selection moves and when the list does
   const selectedKey = selected ? `${listKey}:${selected.id}` : null;
 
-  // The selected row stays visible when the keyboard moves it
+  // The selected row stays visible when the keyboard moves it, and a new list starts at its top. The first
+  // row is reached by the list's own scroll: while it rises (mpm-up), scrollIntoView would bring it into view
+  // where it is drawn, 12px under its place, and leave it 12px above the list once risen (My-Prompt-Manager-z77h)
   useEffect(() => {
-    if (selectedKey !== null) {
-      selectedRef.current?.scrollIntoView({ block: 'nearest' });
+    const row = selectedRef.current;
+    if (selectedKey === null || !row) {
+      return;
     }
-  }, [selectedKey]);
+    if (index === 0) {
+      row.parentElement?.scrollTo({ top: 0 });
+    } else {
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }, [selectedKey, index]);
 
   return (
     <div

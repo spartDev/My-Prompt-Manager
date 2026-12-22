@@ -230,6 +230,89 @@ test.describe('Prompt selector: tabs, search and Variables', () => {
   });
 });
 
+test.describe('Prompt selector: a list that changes while it is scrolled (My-Prompt-Manager-z77h)', () => {
+  // 't' lists all eight, 'ta' the Tasks alone, more than the list shows at once
+  const eight = ['Letter 1', 'Letter 2', 'Task 1', 'Task 2', 'Task 3', 'Task 4', 'Task 5', 'Task 6'].map((title) =>
+    createPromptSeed({ id: title.toLowerCase().replace(' ', '-'), title, content: `Some ${title}`, category: 'Writing' })
+  );
+
+  /** How long each rise of a row (mpm-up) that ran to its end lasted, noted since the selector opened */
+  const noteRises = (page: Page) =>
+    promptSelector(page).evaluate((dialog) => {
+      const rises: Record<string, number> = {};
+      (window as unknown as { __rises: Record<string, number> }).__rises = rises;
+      dialog.addEventListener('animationend', (event) => {
+        const row = event.target;
+        if (event instanceof AnimationEvent && event.animationName === 'mpm-up' && row instanceof HTMLElement) {
+          rises[row.dataset.promptId ?? ''] = event.elapsedTime;
+        }
+      });
+    });
+
+  /** Down five rows from the first with the keyboard, which scrolls the list */
+  const scrollDown = async (page: Page, selected: string) => {
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('ArrowDown');
+    }
+    await expect(promptRow(page, selected)).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => promptSelector(page).getByRole('listbox').evaluate((list) => list.scrollTop)).toBeGreaterThan(60);
+  };
+
+  /** Once the rows have risen: the first row, selected, is at the top of the list, which is not scrolled */
+  const expectAtTheTop = async (page: Page, titles: string[], where: string) => {
+    await expect.poll(() => listedTitles(page), where).toEqual(titles);
+    await expect(promptSelector(page).getByRole('option').first(), where).toHaveAttribute('aria-selected', 'true');
+    const read = await promptSelector(page).getByRole('listbox').evaluate(async (list) => {
+      await Promise.all(list.getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => undefined)));
+      const row = list.querySelector('[role="option"]');
+      return { scrollTop: list.scrollTop, rowUnderTop: row ? row.getBoundingClientRect().top - list.getBoundingClientRect().top : Number.NaN };
+    });
+    expect.soft(read.scrollTop, `${where}: how far the list is scrolled`).toBe(0);
+    expect.soft(read.rowUnderTop, `${where}: the first row's top under the list's`).toBeCloseTo(0, 1);
+  };
+
+  const titles = eight.map((prompt) => prompt.title);
+  const tasks = titles.filter((title) => title.startsWith('Task'));
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`its first row is at the top of the list, and its rows still rise (${theme})`, async ({ context, storage }) => {
+      await seedLibrary(storage, { prompts: eight, categories, settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup', theme } });
+      const page = await openPlatform(context, 'claude');
+      await page.setViewportSize({ width: 900, height: 700 });
+      await page.addStyleTag({ content: `main { margin-top: 440px; } ${theme === 'dark' ? 'body { background: #1f1e1d; color: #eee; }' : ''}` });
+      await openPromptSelector(page);
+      await expect.poll(() => listedTitles(page)).toEqual(titles);
+
+      // A search, whose rows rise
+      await scrollDown(page, 'task-4');
+      await noteRises(page);
+      await page.keyboard.type('t');
+      await expectAtTheTop(page, titles, 'a search from a scrolled list');
+      expect(await page.evaluate(() => (window as unknown as { __rises: Record<string, number> }).__rises)).toEqual(Object.fromEntries(eight.map((prompt) => [prompt.id, 0.35])));
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/search-from-scrolled-${theme}.png` });
+
+      // A longer search, whose first row is the one that was selected, further down
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await promptSelector(page).getByRole('listbox').evaluate((list) => { list.scrollTop = 100; });
+      await page.keyboard.type('a');
+      await expectAtTheTop(page, tasks, 'a longer search, from a scrolled list');
+
+      // A shorter one, whose first row is new, so it rises
+      await scrollDown(page, 'task-6');
+      await page.keyboard.press('Backspace');
+      await expectAtTheTop(page, titles, 'a shorter search, from a scrolled list');
+
+      // Another tab
+      await scrollDown(page, 'task-4');
+      await promptSelector(page).getByRole('tab', { name: 'Writing' }).click();
+      await expect(selectedTab(page)).toHaveText('Writing');
+      await expectAtTheTop(page, titles, 'a tab change from a scrolled list');
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/tab-from-scrolled-${theme}.png` });
+    });
+  }
+});
+
 test.describe('Prompt selector in a third-party page', () => {
   test('opens above the input field when there is room, below when there is none', async ({ context, storage }) => {
     await seed(storage);
