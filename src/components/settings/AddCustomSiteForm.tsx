@@ -164,16 +164,18 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   // (My-Prompt-Manager-nzbl)
   const [used, setUsed] = useState(false);
   const filled = useRef(false);
+  // Filled before the tab's page had a title: named after the site, until that title comes
+  const awaitsTitle = useRef(false);
 
   // The current tab as the form knows it. In the side panel the user goes from tab to tab with the form
   // open (usePickerWindow): opened on a page with no site to add, the form follows the tab until one fills
   // it in; filled or used, it is for that site, and a tab activated since, or another address of the tab,
-  // changes nothing in it, its note included. Nor while a pick, Add Site or another control's request to
-  // Chrome runs. What its own tab says goes on being read: its site added meanwhile from another surface
-  // shows the note (My-Prompt-Manager-uhbg)
+  // changes nothing in it, its note included. What its own tab says goes on being read: its page's title,
+  // or its site added meanwhile from another surface, which shows the note. While a pick, Add Site or
+  // another control's request to Chrome runs, nothing is read, its own tab included (My-Prompt-Manager-uhbg)
   const [formTab, setFormTab] = useState(currentTabState);
-  const keepsItsTab = used || newSiteUrl !== '' || pickWaits;
-  if (formTab !== currentTabState && (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl)) {
+  const keepsItsTab = used || newSiteUrl !== '';
+  if (formTab !== currentTabState && !pickWaits && (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl)) {
     setFormTab(currentTabState);
   }
   const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = formTab;
@@ -203,11 +205,20 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
   // Auto-populate URL and title fields with current tab when available
   useEffect(() => {
-    if (filled.current || used) {
+    if (used) {
+      return;
+    }
+    if (filled.current) {
+      // The first title alone: a page that goes on changing its own would change the name under the user's eyes
+      if (awaitsTitle.current && currentTabTitle) {
+        awaitsTitle.current = false;
+        setNewSiteName(currentTabTitle);
+      }
       return;
     }
     if (currentTabUrl && !isCurrentSiteIntegrated) {
       filled.current = true;
+      awaitsTitle.current = !currentTabTitle;
       setNewSiteUrl(currentTabUrl);
 
       if (currentTabTitle) {

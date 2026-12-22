@@ -120,6 +120,14 @@ const hostnameOf = (url: string | null): string | null => {
   }
 };
 
+/**
+ * Whether `title` is the tab's own address, which Chrome gives, without its scheme, for a page that has no
+ * title: until it has one, or for good ("localhost:3000/app/c/123?model=x"). Read back as an address it is at
+ * the tab's host, whatever Chrome changed in the rest to show it (My-Prompt-Manager-uhbg)
+ */
+const isAddressAsTitle = (title: string, url: string): boolean =>
+  hostnameOf(`https://${title.replace(/^https?:\/\//, '')}`) === hostnameOf(url);
+
 export function usePickerWindow({
   context = 'popup',
   interfaceMode,
@@ -238,12 +246,12 @@ export function usePickerWindow({
   useEffect(() => endPick, [endPick]);
 
   // The current tab, the active one of this page's window (not in the picker window, which is for its
-  // original tab): its address and title, or none on a page Chrome keeps extensions out of, which no site
-  // can be added from (My-Prompt-Manager-fou2), and with no address yet, its page not there. The side panel
-  // stays open as the user goes from tab to tab, so it reads the tab again as another is activated, a tab
-  // closed among them, and as the active one's address or title changes; `currentWindow` keeps it to its own
-  // window. Read afresh each time rather than from the event, and the last read asked for wins, so an older
-  // answer never brings back a tab already left (My-Prompt-Manager-uhbg)
+  // original tab): its address and title, no title while its page has none, or neither on a page Chrome
+  // keeps extensions out of, which no site can be added from (My-Prompt-Manager-fou2), and with no address
+  // yet, its page not there. The side panel stays open as the user goes from tab to tab, so it reads the tab
+  // again as another is activated, a tab closed among them, and as the active one's address or title changes;
+  // `currentWindow` keeps it to its own window. Read afresh each time rather than from the event, and the last
+  // read asked for wins, so an older answer never brings back a tab already left (My-Prompt-Manager-uhbg)
   useEffect(() => {
     if (isPickerWindow) {
       return undefined;
@@ -257,7 +265,7 @@ export function usePickerWindow({
         const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }) as (chrome.tabs.Tab | undefined)[];
         if (activeTab?.url && hostnameOf(activeTab.url) !== null && isOpenToExtensions(new URL(activeTab.url))) {
           url = activeTab.url;
-          title = activeTab.title || null;
+          title = activeTab.title && !isAddressAsTitle(activeTab.title, url) ? activeTab.title : null;
         }
       } catch (error) {
         Logger.error('Failed to get current tab', toError(error));

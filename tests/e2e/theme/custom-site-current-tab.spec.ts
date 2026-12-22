@@ -10,7 +10,8 @@
  * The side panel stays open as the user goes from tab to tab. Settings read the current tab once per visit;
  * it follows the active tab now: "Add a custom site" turns on or off, with the reason of the tab the user
  * is on, without leaving Settings, and the form is filled from that tab as it opens. Filled, or used, it is
- * for that site: no tab changes it. Turned off with the keyboard on it, the row hands it to the switch
+ * for that site: no tab changes it. Filled while the page loads, it is not named after the address Chrome
+ * shows in place of a title, but after the site, then after the page once its title comes. Turned off with the keyboard on it, the row hands it to the switch
  * above, never to the document (My-Prompt-Manager-uhbg).
  *
  * The label of Pick Element sits on one line, in a row no wider than its card: at 320 px it was cut in two
@@ -256,34 +257,50 @@ test.describe('The side panel as the user goes from tab to tab', () => {
     await expectTheForm(section, CHAT);
   });
 
-  test('a tab whose page is still loading, with no address yet, offers nothing; the form open on it is filled once the page has come', async ({ context, page, storage, extensionId }) => {
-    await serveTheSites(context);
-    // A server of the test's own, not a route: Playwright routes nothing of a tab the extension opens until it has attached to it
-    let answer: () => void = () => undefined;
-    const answered = new Promise<void>((resolve) => { answer = resolve; });
-    const server = createServer((_request, response) => {
-      void answered.then(() => { response.end('<!DOCTYPE html><title>Slow Example</title><p>Here</p>'); });
+  for (const { when, late } of [{ when: 'at once', late: false }, { when: 'late', late: true }]) {
+    test(`a tab whose page is still loading, with no address yet, offers nothing; the form open on it is filled once the page has come, its title given ${when}`, async ({ context, page, storage, extensionId }) => {
+      await serveTheSites(context);
+      // A server of the test's own, not a route: Playwright routes nothing of a tab the extension opens until it has attached to it
+      let answer: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => { answer = resolve; });
+      let giveTheTitle: () => void = () => undefined;
+      const titled = new Promise<void>((resolve) => { giveTheTitle = resolve; });
+      const server = createServer((_request, response) => {
+        void answered.then(async () => {
+          response.setHeader('content-type', 'text/html');
+          // The head sent before the title: Chrome shows the page, and tells its address, with no title yet
+          response.write(`<!DOCTYPE html><html><head>${' '.repeat(2048)}`);
+          await (late ? titled : new Promise((resolve) => { setTimeout(resolve, 0); }));
+          response.end('<title>Slow Example</title><p>Here</p>');
+        });
+      });
+      await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+      try {
+        const slowUrl = `http://localhost:${String((server.address() as AddressInfo).port)}/app/c/123?model=x`;
+        await openTab(context, WIKI_URL);
+        const section = await openSettings(page, storage, extensionId, 'sidepanel', 'light');
+        await expect(addRow(section)).toBeDisabled();
+
+        await page.evaluate((url) => chrome.tabs.create({ url, active: true }), slowUrl);
+
+        await expect(addRow(section)).toBeEnabled();
+        await openTheForm(section);
+        expect(await activeTabUrl(page), 'the address of a tab whose page has not come').toBe('');
+        await expectTheForm(section, { url: '', title: '' });
+
+        answer();
+        if (late) {
+          // Chrome titles the page with its address, "localhost:<port>/app/c/123?model=x", which is no name
+          await expectTheForm(section, { url: slowUrl, title: 'Localhost' });
+          giveTheTitle();
+        }
+        await expectTheForm(section, { url: slowUrl, title: 'Slow Example' });
+      } finally {
+        answer();
+        giveTheTitle();
+        server.closeAllConnections();
+        server.close();
+      }
     });
-    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-    try {
-      const slowUrl = `http://localhost:${String((server.address() as AddressInfo).port)}/`;
-      await openTab(context, WIKI_URL);
-      const section = await openSettings(page, storage, extensionId, 'sidepanel', 'light');
-      await expect(addRow(section)).toBeDisabled();
-
-      await page.evaluate((url) => chrome.tabs.create({ url, active: true }), slowUrl);
-
-      await expect(addRow(section)).toBeEnabled();
-      await openTheForm(section);
-      expect(await activeTabUrl(page), 'the address of a tab whose page has not come').toBe('');
-      await expectTheForm(section, { url: '', title: '' });
-
-      answer();
-      await expect(section.getByLabel('Website URL *')).toHaveValue(slowUrl);
-    } finally {
-      answer();
-      server.closeAllConnections();
-      server.close();
-    }
-  });
+  }
 });

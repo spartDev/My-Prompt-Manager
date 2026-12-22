@@ -1775,6 +1775,7 @@ describe('AddCustomSiteForm', () => {
   describe('The active tab changes while the form is open', () => {
     const WIKI = { currentTabUrl: 'https://wiki.example.com/start', currentTabTitle: 'Wiki', isCurrentSiteIntegrated: false };
     const NOTES = { currentTabUrl: 'https://notes.example.com/', currentTabTitle: 'Notes', isCurrentSiteIntegrated: false };
+    const ACME = { currentTabUrl: 'https://acme.example.com/app/c/123?model=x', currentTabTitle: 'Acme Chat', isCurrentSiteIntegrated: false };
     const CLAUDE = { currentTabUrl: 'https://claude.ai/new', currentTabTitle: 'Claude', isCurrentSiteIntegrated: true };
     const NO_ADDRESS = { currentTabUrl: null, currentTabTitle: null, isCurrentSiteIntegrated: false };
 
@@ -1818,6 +1819,39 @@ describe('AddCustomSiteForm', () => {
       expectForm('https://notes.example.com/', 'Notes');
     });
 
+    // The hook gives no title while Chrome has the address alone to show for one
+    it('filled before its page has a title, it is named after the site; the page\'s first title takes that name\'s place, once', () => {
+      const { change } = renderOn(NO_ADDRESS);
+      change({ currentTabState: { ...ACME, currentTabTitle: null } });
+      expectForm(ACME.currentTabUrl, 'Acme.example');
+
+      // Another tab's title is not its own
+      change({ currentTabState: NOTES });
+      expectForm(ACME.currentTabUrl, 'Acme.example');
+
+      change({ currentTabState: ACME });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+      change({ currentTabState: { ...ACME, currentTabTitle: '(1) Acme Chat' } });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+
+      fireEvent.change(screen.getByLabelText('Display Name'), { target: { value: 'Mine' } });
+      change({ currentTabState: { ...ACME, currentTabTitle: '(2) Acme Chat' } });
+      expectForm(ACME.currentTabUrl, 'Mine');
+    });
+
+    it.each([
+      ['the name', 'Display Name', 'Mine', [ACME.currentTabUrl, 'Mine']],
+      ['the name, emptied', 'Display Name', '', [ACME.currentTabUrl, '']],
+      ['the address', 'Website URL *', 'https://acme.example.com', ['https://acme.example.com', 'Acme.example']]
+    ])('once the user has typed in %s, the title its page gives late changes nothing', (_field, label, value, [address, name]) => {
+      const { change } = renderOn({ ...ACME, currentTabTitle: null });
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+      change({ currentTabState: ACME });
+
+      expectForm(address, name);
+    });
+
     it.each([
       ['the address', 'Website URL *'],
       ['the name', 'Display Name']
@@ -1835,23 +1869,56 @@ describe('AddCustomSiteForm', () => {
       expectForm('', '');
     });
 
-    it('while another control asks Chrome for a site, a tab changes nothing', async () => {
-      const { change } = renderOn(NO_ADDRESS);
-      let answer: () => void = () => undefined;
-      let request: Promise<void> = Promise.resolve();
-      act(() => { request = runPermissionRequest(() => new Promise<void>((resolve) => { answer = resolve; })); });
+    describe('while another control asks Chrome for a site', () => {
+      /** A request under way; `end` has Chrome answer it */
+      const askChrome = () => {
+        let answer: () => void = () => undefined;
+        let request: Promise<void> = Promise.resolve();
+        act(() => { request = runPermissionRequest(() => new Promise<void>((resolve) => { answer = resolve; })); });
+        return {
+          end: () => act(async () => {
+            answer();
+            await request;
+          })
+        };
+      };
 
-      change({ currentTabState: CLAUDE });
-      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
-      change({ currentTabState: NOTES });
-      expectForm('', '');
+      it('a tab changes nothing; once it has ended, the form, still untouched, is filled from the tab the user is on', async () => {
+        const { change } = renderOn(NO_ADDRESS);
+        const request = askChrome();
 
-      // Ended, the form, still untouched, is filled from the tab the user is on
-      await act(async () => {
-        answer();
-        await request;
+        change({ currentTabState: CLAUDE });
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+        change({ currentTabState: NOTES });
+        expectForm('', '');
+
+        await request.end();
+        expectForm('https://notes.example.com/', 'Notes');
       });
-      expectForm('https://notes.example.com/', 'Notes');
+
+      it('the custom site of its own tab removed changes nothing either: the form is filled once the request has ended', async () => {
+        const { change } = renderOn({ ...WIKI, isCurrentSiteIntegrated: true });
+        const request = askChrome();
+
+        change({ currentTabState: WIKI });
+        expectForm('', '');
+        expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
+
+        await request.end();
+        expectForm('https://wiki.example.com/start', 'Wiki');
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      });
+
+      it('nor does the title of its own page, taken once the request has ended', async () => {
+        const { change } = renderOn({ ...ACME, currentTabTitle: null });
+        const request = askChrome();
+
+        change({ currentTabState: ACME });
+        expectForm(ACME.currentTabUrl, 'Acme.example');
+
+        await request.end();
+        expectForm(ACME.currentTabUrl, 'Acme Chat');
+      });
     });
 
     it.each([

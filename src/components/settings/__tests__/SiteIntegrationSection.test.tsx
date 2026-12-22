@@ -2045,6 +2045,22 @@ describe('SiteIntegrationSection - the side panel follows the active tab of its 
     expect(screen.getByLabelText('Display Name')).toHaveValue('Other');
   });
 
+  it('open on a new tab, the form is filled by the site the user goes to in it: never named after the address Chrome titles the page with, but after the page once it has a title', async () => {
+    await renderPanel();
+    await tabs.switchTo({ id: 5, url: 'chrome://newtab/', title: 'New Tab' });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+
+    const url = 'http://localhost:56884/app/c/123?model=x';
+    await tabs.updateActive({ status: 'loading', url, title: 'localhost:56884/app/c/123?model=x' });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Localhost');
+
+    await tabs.updateActive({ title: 'Acme Chat' });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Acme Chat');
+  });
+
   it.each(['Enter', ' '] as const)('Add a custom site turned off with the keyboard on it: the last switch of the card takes it in that commit, never the document nor the row turned off, and "%s" held presses nothing there', async (key) => {
     const keyboard = keyboardAtCommits();
     await renderPanel(keyboard.wrap);

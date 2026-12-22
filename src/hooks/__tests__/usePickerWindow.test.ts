@@ -147,6 +147,32 @@ describe('usePickerWindow: the current tab on a page Chrome keeps extensions out
 });
 
 // My-Prompt-Manager-uhbg: Settings read the current tab once per visit
+describe('usePickerWindow: the current tab on a page that has given no title', () => {
+  const titleOf = async (url: string, title: string) => {
+    vi.mocked(chrome.tabs.query).mockImplementation((() => Promise.resolve([{ id: 1, url, title }])) as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+    await waitFor(() => { expect(result.current.currentTabState.currentTabUrl).toBe(url); });
+    return result.current.currentTabState.currentTabTitle;
+  };
+
+  it.each([
+    ['https://acme.example.com/', 'acme.example.com'],
+    ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x'],
+    ['https://acme.example.com/c/a%20b#top', 'acme.example.com/c/a b#top'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example/lesen'],
+    ['https://acme.example.com/app?model=x', 'https://acme.example.com/app?model=x'],
+    ['https://acme.example.com/app', '']
+  ])('at %s, titled "%s" by Chrome, its address in place of a title: no title', async (url, title) => {
+    expect(await titleOf(url, title)).toBeNull();
+  });
+
+  it.each(['Acme Chat', 'acme.example.com - Home', 'acme.example.com: chat', 'other.example.com', 'Acme/Chat?'])(
+    'a title of the page\'s own, "%s", is kept', async (title) => {
+      expect(await titleOf('https://acme.example.com/app', title)).toBe(title);
+    }
+  );
+});
+
 describe('usePickerWindow: the side panel follows the active tab of its window', () => {
   const WIKI = { id: 1, url: 'https://wiki.example.com/start', title: 'Wiki' };
   const NOTES = { id: 2, url: 'https://notes.example.com/', title: 'Notes' };
@@ -184,7 +210,9 @@ describe('usePickerWindow: the side panel follows the active tab of its window',
     const { result } = await renderInThe('sidepanel');
 
     await tabs.updateActive({ url: 'https://other.example.com/', title: 'other.example.com', status: 'loading' });
-    expect(result.current.currentTabState).toMatchObject({ currentTabUrl: 'https://other.example.com/', isCurrentSiteIntegrated: false });
+    expect(result.current.currentTabState).toMatchObject({
+      currentTabUrl: 'https://other.example.com/', currentTabTitle: null, isCurrentSiteIntegrated: false
+    });
 
     await tabs.updateActive({ title: 'Other' });
     expect(result.current.currentTabState.currentTabTitle).toBe('Other');
