@@ -279,6 +279,18 @@ test.describe('Add a custom site: the action popup while Chrome asks for the sit
     test(`${form}: the site granted ${opens ? 'opens the picker window' : 'opens no picker window, and the popup stays'}`, async ({ context, page, storage, extensionId }) => {
       await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
       await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+      // The windows the service worker opens, noted, not opened: Playwright attaches to one as it opens, and
+      // its page then has no chrome.storage, which a window no debugger attaches to has
+      const background = await resolveBackgroundWorker(context);
+      await background.evaluate(() => {
+        const opened: string[] = [];
+        Object.assign(globalThis, { __opened: opened });
+        Object.assign(chrome.windows, { create: ({ url }: { url: string }) => {
+          opened.push(new URL(url).searchParams.get('originalUrl') ?? '');
+          return Promise.resolve({ id: 1_000_000 });
+        } });
+      });
+      const pickerWindows = () => background.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened);
       await openTheSite(context);
       await page.setViewportSize(SURFACES.popup);
       await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
@@ -298,7 +310,6 @@ test.describe('Add a custom site: the action popup while Chrome asks for the sit
         const { __asked: asked = false, __closed: closed = false } = window as unknown as { __asked?: boolean; __closed?: boolean };
         return { asked, closed };
       });
-      const pickerWindows = () => context.pages().filter((candidate) => candidate.url().includes('picker=true'));
       await page.getByTestId('tab-settings').click();
       const section = page.getByRole('region', { name: 'AI sites' });
       await section.getByRole('button', { name: /Add a custom site/ }).click();
@@ -313,13 +324,12 @@ test.describe('Add a custom site: the action popup while Chrome asks for the sit
       await page.evaluate(() => { (window as unknown as { __answer: () => void }).__answer(); });
 
       if (opens) {
-        await expect.poll(() => pickerWindows().length, { message: 'picker windows' }).toBe(1);
-        await expect(pickerWindows()[0]?.getByRole('region', { name: 'AI sites' }) ?? section, 'the picker window, on Settings').toBeVisible();
         await expect.poll(noted).toEqual({ asked: true, closed: true });
+        expect(await pickerWindows(), 'the picker window, for the site').toEqual([SITE_URL]);
       } else {
-        // The time a picker window takes to open, and more
+        // The time a picker window takes to be asked for, and more
         await page.waitForTimeout(2_000);
-        expect(pickerWindows(), 'picker windows').toEqual([]);
+        expect(await pickerWindows(), 'picker windows').toEqual([]);
         expect(await noted()).toEqual({ asked: true, closed: false });
       }
     });
