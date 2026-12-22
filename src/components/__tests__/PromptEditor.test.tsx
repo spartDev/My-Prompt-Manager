@@ -657,6 +657,35 @@ describe('PromptEditor - a new Category being created', () => {
     }
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
   });
+
+  // My-Prompt-Manager-tsvu: as each refused save (My-Prompt-Manager-705w), each refused name puts a new alert there
+  it.each([
+    { refusal: 'at once, the name blank', typed: '', reason: 'Category name is required' },
+    { refusal: 'by the create', typed: 'work', reason: 'Category with name "Work" already exists' }
+  ])('puts a new alert in the page at each refusal of the same name, the name described by it once, the keyboard still on Add: refused $refusal', async ({ typed, reason }) => {
+    renderEditor({ onCreateCategory: vi.fn().mockRejectedValue(new Error(reason)) });
+    await userEvent.click(newCategory());
+    if (typed !== '') {
+      await userEvent.type(newCategoryName(), typed);
+    }
+    await userEvent.tab();
+    const add = screen.getByRole('button', { name: 'Add' });
+    expect(add).toHaveFocus();
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(reason);
+        expect(seen).not.toContain(alert);
+      }, { timeout: 3000 });
+      seen.push(screen.getByRole('alert'));
+      expect(newCategoryName()).toHaveAccessibleDescription(reason);
+      expect(add).toHaveAccessibleName('Add');
+      expect(add).toHaveFocus();
+    }
+  });
 });
 
 // My-Prompt-Manager-vc2r: the new Category row hands the keyboard on in the commit that opens or closes it
@@ -995,6 +1024,46 @@ describe('PromptEditor - save', () => {
 
     expect(await screen.findByText(/Title is required/, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-tsvu: the reasons under the Title and the Content are read out as the one above the fields is
+  it('puts a new alert under the Title and one under the Content at each refusal, each field described by its own once, the keyboard still on Save', async () => {
+    renderEdit();
+    await userEvent.clear(title());
+    await userEvent.clear(content());
+    const button = save();
+    act(() => { button.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alerts = screen.getAllByRole('alert');
+        expect(alerts.map(alert => alert.textContent)).toEqual(['Title is required', 'Content is required']);
+        expect(alerts.filter(alert => seen.includes(alert))).toEqual([]);
+      }, { timeout: 3000 });
+      seen.push(...screen.getAllByRole('alert'));
+      expect(title()).toHaveAccessibleDescription('Title is required');
+      expect(content()).toHaveAccessibleDescription('Content is required');
+      expect(button).toHaveFocus();
+    }
+  });
+
+  it('shows the reason under the Content again, but no alert, as Write a new prompt instead brings the fields back: it was read out at the refusal; the next refusal is an alert', async () => {
+    renderEditor();
+    await userEvent.click(save());
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    expect(screen.queryByText('Content is required')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Write a new prompt instead' }));
+
+    expect(screen.getByText('Content is required')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(content()).toHaveAccessibleDescription('Content is required');
+
+    await userEvent.click(save());
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
   });
 });
 

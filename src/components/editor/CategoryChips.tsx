@@ -89,6 +89,10 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   const [newName, setNewName] = useState('');
   const [colorIndex, setColorIndex] = useState(0);
   const [createError, setCreateError] = useState<string | null>(null);
+  // Counts the blank names refused, so that each one puts a new alert in the page: a screen reader reads an
+  // alert out as it enters it, not the same one left in place (My-Prompt-Manager-tsvu). A name the create
+  // refuses needs no count: its error is cleared as the create starts
+  const [blankRefusals, setBlankRefusals] = useState(0);
   // Add keeps the keyboard while the Category is created: the Loading State, a refusal held
   // RETRY_FAILURE_HOLD_MS from the press (useBusyButton), as the Category sheet's Create
   const { busy: creating, run: runCreate } = useBusyButton();
@@ -165,6 +169,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     if (!onCreateCategory || rowWaits) { return; }
     if (!newName.trim()) {
       setCreateError('Category name is required');
+      setBlankRefusals(count => count + 1);
       return;
     }
     setCreateError(null);
@@ -345,7 +350,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
             </button>
           </div>
           {createError !== null && (
-            <p id={errorId} role="alert" className="text-xs font-medium text-danger">{createError}</p>
+            <p key={blankRefusals} id={errorId} role="alert" className="text-xs font-medium text-danger">{createError}</p>
           )}
         </div>
       )}

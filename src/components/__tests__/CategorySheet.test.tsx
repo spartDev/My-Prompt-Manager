@@ -241,6 +241,29 @@ describe('CategorySheet while its write runs', () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
+  // My-Prompt-Manager-tsvu: a screen reader reads an alert out as it enters the page, not the same one left in
+  // place, so each refusal puts a new one there (Text Input with Error, docs/DESIGN_GUIDELINES.md)
+  it('puts a new alert in the page at each refusal of the same name, the name described by it once, the keyboard still on Create', async () => {
+    vi.useFakeTimers();
+    const reason = 'Category with name "Research" already exists';
+    render(<CategorySheet {...sheetProps({ onSubmit: vi.fn(() => Promise.reject(new Error(reason))) })} />);
+    const primary = button('Create');
+    act(() => { primary.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      act(() => { primary.click(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS); });
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(reason);
+      expect(seen).not.toContain(alert);
+      seen.push(alert);
+      expect(screen.getByRole('textbox', { name: 'Category name' })).toHaveAccessibleDescription(reason);
+      expect(primary).toHaveAccessibleName('Create');
+      expect(primary).toHaveFocus();
+    }
+  });
+
   it('ends the busy state of a create that works at once: a success is not held', async () => {
     vi.useFakeTimers();
     render(<CategorySheet {...sheetProps()} />);
