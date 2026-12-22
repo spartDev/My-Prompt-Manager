@@ -413,6 +413,24 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { block: 'nothing: a U+00A0 after <picture', lines: ['<details>', '<summary>Log</summary>', '', '<picture\u00a0x>', '`</details>` is code here.', '', '</details>'] },
       { block: 'nothing: a U+2003 after </picture', lines: ['<details>', '<summary>Log</summary>', '', '</picture\u2003>', '`</details>` is code here.', '', '</details>'] },
       { block: 'nothing: a U+3000 after <picture>', lines: ['<details>', '<summary>Log</summary>', '', '<picture>\u3000', '`</details>` is code here.', '', '</details>'] },
+      // A lone tag starts a block only with attributes GitHub reads: a name, then maybe = and a value, unquoted or in
+      // quotes, which may hold a >. Each rendered through POST /markdown
+      { block: 'a lone <img> with a quoted, an unquoted and a bare attribute, a > in quotes', lines: ['<details>', '<summary>Log</summary>', '', '<img src="a b.png" alt=\'a>b\' width=16 hidden />', '`</details><!-- ` -->'] },
+      { block: 'nothing: a U+00A0 between two attributes of <picture>', lines: ['<details>', '<summary>Log</summary>', '', '<picture x\u00a0y>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: <picture 1>, whose attribute starts with a digit', lines: ['<details>', '<summary>Log</summary>', '', '<picture 1>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: <img x=a 1>, whose unquoted value a space ends', lines: ['<details>', '<summary>Log</summary>', '', '<img x=a 1>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'a lone <img> with spaces around its =', lines: ['<details>', '<summary>Log</summary>', '', '<img alt = "x">', '`</details><!-- ` -->'] },
+      { block: 'a lone <img> whose attribute names hold _ : . and -', lines: ['<details>', '<summary>Log</summary>', '', '<img _a:b.c-d=1 :x>', '`</details><!-- ` -->'] },
+      { block: 'a lone <img> with a > in double quotes', lines: ['<details>', '<summary>Log</summary>', '', '<img alt="a>b">', '`</details><!-- ` -->'] },
+      { block: 'nothing: <picture x="a"y>, no space between two attributes', lines: ['<details>', '<summary>Log</summary>', '', '<picture x="a"y>', '`</details>` is code here.', '', '</details>'] },
+      { block: 'nothing: <img alt=a=b>, an = in an unquoted value', lines: ['<details>', '<summary>Log</summary>', '', '<img alt=a=b>', '`</details>` is code here.', '', '</details>'] },
+      // A backslash before a < is text only in an HTML block: no backtick on the next line, which would make GitHub read
+      // a code span over the two lines
+      { block: 'nothing: <img alt=a`b>, a backtick in an unquoted value', lines: ['<details>', '<summary>Log</summary>', '', '<img alt=a`b>', '\\</details> is text here.', '', '</details>'] },
+      // A block tag's name ends at whitespace, a >, a /> or the end of its line; a / alone makes no block tag
+      { block: 'a <div line, whose name the end of the line ends', lines: ['<details>', '<summary>Log</summary>', '', '<div', 'x>', '`</details><!-- ` -->'] },
+      { block: 'a <div/> line', lines: ['<details>', '<summary>Log</summary>', '', '<div/> x', '`</details><!-- ` -->'] },
+      { block: 'nothing: a / after <div that no > follows', lines: ['<details>', '<summary>Log</summary>', '', '<div/x>', '`</details>` is code here.', '', '</details>'] },
     ])('with --all, counts a </details> between backticks only inside an HTML block, here $block', ({ lines }) => {
       fakeGh({ pages: [[personThread(4, [...lines, '', 'Rename this to `promptCount`.'].join('\n'))]] });
 
@@ -435,7 +453,40 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       { fold: 'a <details open> block inside a folded one', body: '<details>\n<summary>Log</summary>\n\n<details open>\n\nThe failing run.\n\n</details>\n\n</details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
       // GitHub reads a tag's name in ASCII letters of any case
       { fold: 'a folded block opened by <DETAILS> and closed by </Details>', body: '<DETAILS>\n<summary>Log</summary>\n\nThe failing run.\n\n</Details>\n\nPaste twice, then save.', title: 'Paste twice, then save.' },
+      // An open inside the value of an attribute opens nothing, quoted or not; an open after a value does. Each rendered
+      // through POST /markdown
+      { fold: 'a <details title="click to open it">, which GitHub keeps folded', body: '<details title="click to open it">\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: "a <details title='click to open it'>, which GitHub keeps folded", body: "<details title='click to open it'>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.", title: 'After.' },
+      { fold: 'a <details title="docs/open file">, which GitHub keeps folded', body: '<details title="docs/open file">\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: 'a <details data-x=a/open>, which GitHub keeps folded', body: '<details data-x=a/open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: 'a <details x=/open>, which GitHub keeps folded', body: '<details x=/open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: 'a <details x = /open>, which GitHub keeps folded', body: '<details x = /open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      { fold: 'a <details data-x=a/b open>, which GitHub shows expanded', body: '<details data-x=a/b open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details title = "a b" open>, which GitHub shows expanded', body: '<details title = "a b" open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details OPEN>, which GitHub shows expanded', body: '<details OPEN>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      // HTML starts an attribute right after the quotes of a value, with no space between
+      { fold: 'a <details x="a"open>, which GitHub shows expanded', body: '<details x="a"open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details data-open>, which GitHub keeps folded', body: '<details data-open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      // HTML starts an attribute name with an = where a name may start, and a value with an = after a name
+      { fold: 'a <details = open>, an = that starts a name, which GitHub shows expanded', body: '<details = open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details x="a"=b open>, which GitHub shows expanded', body: '<details x="a"=b open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n\nAfter.', title: 'Repro' },
+      { fold: 'a <details == open>, whose second = starts the value open, which GitHub keeps folded', body: '<details == open>\n<summary>Log</summary>\n\nHidden.\n\n</details>\n\nAfter.', title: 'After.' },
     ])('with --all, reads a person\'s title past $fold', ({ body, title }) => {
+      fakeGh({ pages: [[personThread(4, body)]] });
+
+      expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
+    });
+
+    // A / after the name of a <details>, and no > after that /: GitHub shows the tag as text in a paragraph, and reads the
+    // / as a space in an HTML block. Each body rendered through POST /markdown
+    it.each([
+      { tag: 'a <details/open> that opens a line, text to GitHub', body: '<details/open>\n\nHidden or not.\n\n</details>\n\nAfter.', title: 'Hidden or not.' },
+      { tag: 'a </details/x> that opens a line, text to GitHub', body: '<details>\n<summary>Log</summary>\n\nHidden.\n\n</details/x>\n\nStill hidden or not.\n\n</details>\n\nAfter.', title: 'After.' },
+      { tag: 'a <details/open> in an HTML block, a <details open> to GitHub', body: '<div>\n<details/open>\n<summary>Repro</summary>\n\nPaste twice, then save.\n\n</details>\n</div>\n\nAfter.', title: 'Repro' },
+      { tag: 'a <details/open> in an HTML block inside a folded one', body: '<details>\n<summary>Log</summary>\n<details/open>\n\nInner.\n\n</details>\n\nStill hidden.\n\n</details>\n\nAfter.', title: 'After.' },
+      // A > after the / makes a tag GitHub reads, in a paragraph too
+      { tag: 'a <details/> mid-line, a <details> to GitHub', body: 'Close the <details/> element on Escape\n\nMore.', title: 'Close the' },
+    ])('with --all, reads a person\'s title around $tag', ({ body, title }) => {
       fakeGh({ pages: [[personThread(4, body)]] });
 
       expect(run(['--all', '606']).stdout).toBe(`4\tPRRT_4\tspartDev\tsrc/a.ts:12\t-\t${title}\n`);
@@ -660,9 +711,9 @@ if [ -n "$filter" ]; then jq -r "($filter) | if . == null then \\"\\" else . end
       // and 0.10 to 0.28 s, mostly that start). CI runs Ubuntu 26.04, bash 5.3.9 and jq 1.8.1, where that start weighs
       // little: in an ubuntu:26.04 container (arm64, 2 CPUs) the fastest of 5 took 50 to 52 ms for 1,000 lines and 407
       // to 427 ms for 10,000. So the ratio is 8 to 9, under the bound of 10, and noise takes it past that bound: the
-      // lowest of each run was 6.7 to 18.7 over 30 runs at host loads of 36 to 98, and 4.7 to 23.5 over 10 runs with two
-      // busy loops on those CPUs. One first attempt reached 26.5; its second gave 17.3. On main before
-      // My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
+      // lowest of each run was 6.7 to 18.7 over 30 runs, at host loads of 36 to 98 in the 20 that logged one, and 4.7
+      // to 23.5 over 10 runs with two busy loops on those CPUs. One first attempt reached 26.5; its second gave 17.3. On
+      // main before My-Prompt-Manager-kfni, past 25 at each attempt: 1,000 lines took 2.2 to 3.7 s at loads of 153 to 163
       await expectListingRatioUnder(25, lines('a<!--', 10_000), lines('a<!--', 1_000));
     }, TIME_TEST_LIMIT_MS);
   });
