@@ -1929,3 +1929,65 @@ describe('SiteIntegrationSection - one request to Chrome at a time', () => {
     await waitFor(() => { expect(importButton).not.toHaveAttribute('aria-disabled'); });
   });
 });
+
+// My-Prompt-Manager-nzbl: the form given up while the picker is on the page left the picker there, and the
+// element clicked was dropped with no word: Settings no longer knew its pick. Each way out of the form ends it
+describe('SiteIntegrationSection - the form given up while its picker is on the page', () => {
+  const notion: CustomSite = { hostname: 'notion.so', displayName: 'Notion', enabled: true, dateAdded: 1_760_000_000_000 };
+  type User = ReturnType<typeof userEvent.setup>;
+
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockImplementation((query: chrome.tabs.QueryInfo) => Promise.resolve(
+      query.active ? [{ id: 1, url: 'https://chat.example.com/', title: 'Chat' }] : []
+    ));
+    (chrome.permissions.contains as unknown as Mock).mockResolvedValue(true);
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    (chrome.runtime.sendMessage as unknown as Mock).mockResolvedValue({ success: true, tabId: 1 });
+  });
+
+  /** The picks the service worker was asked to start, or to end, by the name each message gives */
+  const picksSent = (type: 'START_ELEMENT_PICKER' | 'STOP_ELEMENT_PICKER') => (chrome.runtime.sendMessage as unknown as Mock).mock.calls
+    .map(([message]) => message as { type?: string; data?: { pickId?: string } })
+    .filter((message) => message.type === type)
+    .map((message) => message.data?.pickId);
+
+  const pickFromANewForm = async (user: User) => {
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    await user.click(screen.getByRole('button', { name: 'Pick Element' }));
+    // Started: Cancel no longer waits
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Cancel' })).not.toHaveAttribute('aria-disabled'); });
+    expect(screen.getByRole('button', { name: 'Picking...' })).toBeInTheDocument();
+  };
+
+  it.each([
+    ['Cancel', async (user: User) => { await user.click(screen.getByRole('button', { name: 'Cancel' })); }],
+    ['the "Add a custom site" row, which shows the methods again', async (user: User) => { await user.click(getAddButton()); }],
+    ['Add Site, the site saved', async (user: User) => { await user.click(screen.getByRole('button', { name: 'Add Site' })); }],
+    ['an export the clipboard refuses, whose code takes the place of the form', async (user: User) => {
+      const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+        .mockRejectedValueOnce(new DOMException('Write permission denied.', 'NotAllowedError'));
+      await user.click(screen.getByRole('button', { name: 'More actions for Notion' }));
+      await user.click(screen.getByRole('menuitem', { name: 'Export configuration' }));
+      await screen.findByLabelText('Encoded configuration string');
+      writeText.mockRestore();
+    }]
+  ])('%s: its pick ends, by its name, once; a pick started from a new form is left alone', async (_way, giveUp) => {
+    const user = userEvent.setup();
+    render(<SiteIntegrationSection {...defaultProps} customSites={[notion]} interfaceMode="sidepanel" />);
+    await pickFromANewForm(user);
+    const [pick] = picksSent('START_ELEMENT_PICKER');
+    expect(picksSent('STOP_ELEMENT_PICKER')).toEqual([]);
+
+    await giveUp(user);
+    await waitFor(() => { expect(screen.queryByLabelText('Website URL *')).not.toBeInTheDocument(); });
+
+    expect(picksSent('STOP_ELEMENT_PICKER')).toEqual([pick]);
+
+    await pickFromANewForm(user);
+    expect(picksSent('START_ELEMENT_PICKER')).toEqual([pick, expect.any(String)]);
+    expect(picksSent('START_ELEMENT_PICKER')[1]).not.toBe(pick);
+    expect(picksSent('STOP_ELEMENT_PICKER')).toEqual([pick]);
+  });
+});

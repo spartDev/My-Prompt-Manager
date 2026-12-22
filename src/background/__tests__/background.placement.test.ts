@@ -1863,6 +1863,23 @@ describe('background: a pick ended by the page that asked for it (My-Prompt-Mana
     expect(await heldTabs()).toEqual([`pickerSession:${SITE_TAB.id}`]);
   });
 
+  it('leaves the pick its form starts right after on the same tab, whichever the page hears first', async () => {
+    const listener = await startServiceWorker();
+    await start(listener, SITE_TAB, 'given-up');
+    const givenUp = lastAttempt(SITE_TAB.id);
+
+    // Cancel, then Pick Element in a new form, neither waiting for the other
+    const ended = endPick(listener, 'given-up');
+    const next = start(listener, SITE_TAB, 'next');
+
+    expect(await ended).toEqual({ success: true });
+    expect(await next).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(deactivations().every(({ attempt }) => attempt === givenUp)).toBe(true);
+    const key = `pickerSession:${SITE_TAB.id}`;
+    expect((await chrome.storage.session.get(key))[key]).toMatchObject({ pickId: 'next' });
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes' } }, { tab: SITE_TAB })).toEqual({ success: true });
+  });
+
   it('a start that has sent no activation sends none, and answers no failure for its page\'s own stop', async () => {
     const listener = await startServiceWorker();
     let tabRead: (tab: chrome.tabs.Tab) => void = () => undefined;

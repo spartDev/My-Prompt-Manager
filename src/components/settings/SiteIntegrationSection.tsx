@@ -292,9 +292,11 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     viewDispatch({ type: 'SHOW_MANUAL_FORM' });
   }, [resetPickerState]);
 
+  // An export the clipboard refuses opens it in place of the form, whose pick ends with it
   const openImportFlow = useCallback(() => {
+    resetPickerState();
     viewDispatch({ type: 'SHOW_IMPORT_DRAWER' });
-  }, []);
+  }, [resetPickerState]);
 
   const closeAllForms = useCallback(() => {
     resetPickerState();

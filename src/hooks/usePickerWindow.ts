@@ -135,8 +135,9 @@ export function usePickerWindow({
   // pickId), until the page sends the element, its start fails or the pick ends on its tab: the element
   // or the end of another pick, on another tab or on this one, is not this pick's (My-Prompt-Manager-nzbl)
   const pickId = useRef<string | null>(null);
-  // Settings left for another Section, the form gone with it: a pick has nowhere to go
-  const left = useRef(false);
+  // How many times a form gave its pick up (endPick): a start reads it at its press, to tell whether its
+  // own form still waits for it once Chrome has answered
+  const givenUp = useRef(0);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -211,21 +212,19 @@ export function usePickerWindow({
     };
   }, []);
 
-  // Settings left while a pick is under way: it ends with the form its element was for, on the page too.
-  // Settings opened again knew nothing of it, and the element picked was dropped with no word
-  // (My-Prompt-Manager-nzbl)
-  useEffect(() => {
-    left.current = false;
-    return () => {
-      left.current = true;
-      if (pickId.current !== null) {
-        chrome.runtime.sendMessage({ type: 'STOP_ELEMENT_PICKER', data: { pickId: pickId.current } }).catch((error: unknown) => {
-          Logger.warn('Could not end the pick as Settings was left', { component: 'usePickerWindow', error: toError(error).message });
-        });
-        pickId.current = null;
-      }
-    };
+  // The form gives its pick up, closed (resetPickerState) or gone with Settings, left for another Section:
+  // the pick under way, if any, ends with it, on the page too, and that one alone. Its picker stayed on the
+  // page, and the element clicked was dropped with no word (My-Prompt-Manager-nzbl)
+  const endPick = useCallback(() => {
+    givenUp.current += 1;
+    if (pickId.current !== null) {
+      chrome.runtime.sendMessage({ type: 'STOP_ELEMENT_PICKER', data: { pickId: pickId.current } }).catch((error: unknown) => {
+        Logger.warn('Could not end the pick its form gave up', { component: 'usePickerWindow', error: toError(error).message });
+      });
+      pickId.current = null;
+    }
   }, []);
+  useEffect(() => endPick, [endPick]);
 
   // Get current tab information (only when not in picker window mode)
   useEffect(() => {
@@ -262,8 +261,8 @@ export function usePickerWindow({
     setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
-    pickId.current = null;
-  }, []);
+    endPick();
+  }, [endPick]);
 
   /**
    * Starts the element picker. Determines the target tab (original tab in picker window mode, or active
@@ -275,6 +274,7 @@ export function usePickerWindow({
     setPickingElement(true);
     setPickerError(null);
     pickId.current = null;
+    const givenUpBefore = givenUp.current;
 
     try {
       let targetTabId: number | null = null;
@@ -332,9 +332,9 @@ export function usePickerWindow({
         }
       }
 
-      // Settings left meanwhile: no form of this page is left to take the element. The action popup's
+      // Its form given up meanwhile: no form of this page is left to take the element. The action popup's
       // goes to the picker window's
-      if (left.current && (isPickerWindow || interfaceMode === 'sidepanel')) {
+      if (givenUp.current !== givenUpBefore && (isPickerWindow || interfaceMode === 'sidepanel')) {
         return undefined;
       }
 

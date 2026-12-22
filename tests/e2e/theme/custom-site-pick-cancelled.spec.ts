@@ -14,9 +14,10 @@
  * site's origin (allowed ahead of time with `allowSiteAccessWhenAsked`), the service worker injects the
  * content script and starts the picker, Escape is pressed on the site's page.
  *
- * Settings left for another Section takes the form away, and its pick with it: the picker closes on the
- * page (STOP_ELEMENT_PICKER naming the pick), and Settings opened again picks afresh. Before, the picker
- * stayed on the page, and the element clicked was dropped with no word.
+ * The form given up while the picker is on the page, with Cancel or as Settings is left for another
+ * Section, ends its pick: the picker closes on the page (STOP_ELEMENT_PICKER naming the pick), and a form
+ * opened again picks afresh. Before, the picker stayed on the page, and the element clicked was dropped
+ * with no word.
  *
  * A key held on Cancel while the picker starts closes nothing once it has: Cancel waits, and a Space let go
  * then, or an Enter's repeat, would press it, the fields typed gone with the form.
@@ -173,9 +174,9 @@ test.describe('Add a custom site: a pick cancelled on the page', () => {
   }
 });
 
-test.describe('Add a custom site: Settings left while the picker is on the page', () => {
-  for (const surface of ['sidepanel', 'popup'] as const) {
-    test(`the picker closes on the page, and Settings opened again picks afresh (${surface})`, async ({ context, page, storage, extensionId }) => {
+test.describe('Add a custom site: the form given up while the picker is on the page', () => {
+  for (const [way, surface] of [['Cancel', 'sidepanel'], ['Cancel', 'popup'], ['Settings left', 'sidepanel'], ['Settings left', 'popup']] as const) {
+    test(`${way}: the picker closes on the page, and a form opened again picks afresh (${surface})`, async ({ context, page, storage, extensionId }) => {
       await seedLibrary(storage, {
         settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: surface === 'sidepanel' ? 'sidepanel' : 'popup' }
       });
@@ -194,13 +195,20 @@ test.describe('Add a custom site: Settings left while the picker is on the page'
       };
       await pickAnElement();
 
-      await page.getByTestId('tab-library').click();
-      await expect(section).toHaveCount(0);
+      if (way === 'Cancel') {
+        await section.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await expect(section.getByLabel('Website URL *')).toHaveCount(0);
+      } else {
+        await page.getByTestId('tab-library').click();
+        await expect(section).toHaveCount(0);
+      }
 
       await expect(overlay).toHaveCount(0);
       await expect.poll(() => pickerSessionKeys(background), { message: 'no pick left in the service worker' }).toEqual([]);
 
-      await page.getByTestId('tab-settings').click();
+      if (way === 'Settings left') {
+        await page.getByTestId('tab-settings').click();
+      }
       await pickAnElement();
       await site.bringToFront();
       const box = await site.locator('#notes').boundingBox();

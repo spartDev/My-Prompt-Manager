@@ -1986,8 +1986,8 @@ async function handlePickerCancelled(
 }
 
 /**
- * Ends the pick an extension page named `pickId`, whose form is gone (Settings left, STOP_ELEMENT_PICKER
- * naming it, My-Prompt-Manager-nzbl), and that pick alone. Its start sends no activation if it has sent
+ * Ends the pick an extension page named `pickId`, given up by its form (cancelled, or gone with Settings;
+ * STOP_ELEMENT_PICKER naming it, My-Prompt-Manager-nzbl), and that pick alone. Its start sends no activation if it has sent
  * none; past that it ends first, as the page may hold its picker and the pick it replaced is told then.
  * The page that asked is told nothing: it waits on that pick no more
  */
