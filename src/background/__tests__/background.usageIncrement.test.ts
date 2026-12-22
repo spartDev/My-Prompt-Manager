@@ -137,8 +137,8 @@ describe('background: an Insertion counted while Clear All Data runs', () => {
  * Two Prompts stored under one id, storage too full for a read to give the later one an id of its own: the Prompt
  * selector's read holds both under it, and the Insertion of the second, reported by its id alone, counted on the
  * first (My-Prompt-Manager-idcm). The message carries what that read said of the id (`asRead`): the use counts on
- * the Prompt of its rank, or nowhere when the read is out of date. A message without it, from a content script of
- * an earlier Release still running in an open tab, counts on the first, as before.
+ * the Prompt of its rank, or nowhere when the read is out of date or `asRead` cannot be read. A message without it,
+ * from a content script of an earlier Release still running in an open tab, counts on the first, as before.
  */
 describe('background: an Insertion of one of two Prompts under one id (My-Prompt-Manager-idcm)', () => {
   const SHARED = 'shared';
@@ -248,14 +248,19 @@ describe('background: an Insertion of one of two Prompts under one id (My-Prompt
     expect(await usageEvents()).toHaveLength(1);
   });
 
-  it('an asRead that is not one: counted on the first, as with none, and logged', async () => {
+  it.each([
+    ['of a card that was not in the read, no rank', { bearers: 2, rank: -1, createdAt: standup.createdAt }],
+    ['of a rank past the Prompts under the id', { bearers: 2, rank: 5, createdAt: standup.createdAt }],
+    ['in a shape not known', 'rank 1'],
+    ['null', null]
+  ])('an asRead that cannot be read, %s: counted nowhere, nothing recorded, and logged', async (_case, asRead) => {
     const worker = await startServiceWorker();
     const logger = await import('../../utils/logger');
 
-    expect(await insertAsRead(worker, SHARED, { bearers: 2, rank: 5, createdAt: standup.createdAt })).toEqual({ success: true });
+    expect(await insertAsRead(worker, SHARED, asRead)).toEqual({ success: false, error: expect.any(String) });
 
-    expect((await storedPrompts())[0]).toMatchObject({ title: 'Weekly report', usageCount: 3 });
-    expect((await storedPrompts())[1]).toEqual(standup);
-    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(expect.stringContaining('in a shape not known'), expect.objectContaining({ promptId: SHARED }));
+    expect(await storedPrompts()).toEqual([weekly, standup]);
+    expect(await usageEvents()).toEqual([]);
+    expect(vi.mocked(logger.warn)).toHaveBeenCalledWith(expect.stringContaining('Use not counted'), expect.objectContaining({ promptId: SHARED }));
   });
 });

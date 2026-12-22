@@ -59,8 +59,9 @@ export const findAsRead = (prompts: readonly Prompt[], id: string, asRead: Promp
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /**
- * What a message says of a Prompt's id (PROMPT_USAGE_INCREMENT's `asRead`), checked: a PromptIdAsRead, or
- * undefined when the message carries none or one that is not, which its sender wrote before it carried one
+ * What a message says of a Prompt's id (PROMPT_USAGE_INCREMENT's `asRead`), checked: a PromptIdAsRead, or undefined
+ * when `raw` is not one, a rank of -1 (a Prompt not in the read, promptIdAsRead) included. A message with no `asRead`,
+ * of an earlier Release, gives undefined too: the caller tells the two apart
  */
 export const readPromptIdAsRead = (raw: unknown): PromptIdAsRead | undefined => {
   if (typeof raw !== 'object' || raw === null) {

@@ -1181,9 +1181,9 @@ async function handleRequestPermission(
  * An Insertion the content script reports (PROMPT_USAGE_INCREMENT): `promptId`, the Platform, the Prompt's Category,
  * and, optionally, `asRead`, what the Prompt selector's read said of the id (`{ bearers, rank, createdAt }`,
  * PromptIdAsRead, My-Prompt-Manager-idcm). The use counts on the Prompt the id and `asRead` name: while two Prompts
- * share the id, storage refusing their new ids, the one of its rank among them. A message without `asRead`, from a
- * content script of a Release before it still running in an open tab, or with one that is not a PromptIdAsRead,
- * counts on the first, as before.
+ * share the id, storage refusing their new ids, the one of its rank among them. A message without `asRead`, sent by
+ * the content script of an earlier Release still running in an open tab, counts on the first, as before. One whose
+ * `asRead` cannot be read (readPromptIdAsRead) counts nowhere: the first may not be the Prompt inserted.
  *
  * The usage event is recorded under the id only when the id names the Prompt in every read, as it names the first
  * of those that share it: Analytics counts an event on the Prompt its id names, and the later one takes an id of
@@ -1206,17 +1206,20 @@ async function handlePromptUsageIncrement(
 
   const asRead = readPromptIdAsRead(data?.asRead);
   if (data?.asRead !== undefined && asRead === undefined) {
-    Logger.warn("Insertion reported with what its read said of the id in a shape not known: counted on the first Prompt under it", {
+    Logger.warn("Use not counted: the message's asRead cannot be read, so the Prompt inserted is not known", {
       component: "Background",
       promptId,
+      platform,
     });
+    sendResponse({ success: false, error: "The Prompt inserted cannot be told from the message" });
+    return;
   }
   const laterUnderItsId = asRead !== undefined && asRead.rank > 0;
 
   try {
     const usageTracker = UsageTracker.getInstance();
-    // The count and the event run side by side, the event once the count has found the Prompt, so a use the count
-    // refuses records none
+    // The event waits for the count: a use refused because its read is out of date records none, and one whose
+    // count failed for another reason (storage full) still records its event
     const counted = storageManager.incrementUsageCount(promptId, asRead);
     const recorded = platform && !laterUnderItsId
       ? counted.then(

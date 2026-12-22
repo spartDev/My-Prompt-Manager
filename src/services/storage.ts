@@ -834,8 +834,8 @@ export class StorageManager {
    * Counts a use on the Prompt the Prompt selector inserted, which its id and what the selector's read said of it
    * (`asRead`, indexAsRead) name: while two Prompts share the id, the one of its rank among them. Refused, nothing
    * counted, when the Prompts under the id are no longer those of that read (PromptChangedError): the use would
-   * count on another Prompt (My-Prompt-Manager-idcm). Without `asRead`, as the content script of a Release before
-   * it reports a use, the first.
+   * count on another Prompt (My-Prompt-Manager-idcm). Without `asRead`, as the content script of an earlier Release
+   * reports a use, the first.
    */
   incrementUsageCount(id: string, asRead?: PromptIdAsRead): Promise<Prompt> {
     return this.mutex.withLock(this.STORAGE_KEYS.PROMPTS, async () => {
