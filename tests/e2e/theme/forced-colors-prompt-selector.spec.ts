@@ -44,6 +44,7 @@ import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringSides } from
 import type { SystemColors } from '../utils/forcedColors';
 import { edgeAsDrawn, emulateForcedColors, holdForcedColors, longestHighlightRun, systemColors } from '../utils/forcedColors';
 import { around, computedOf, drawsNoShadow, EDGE_INK, edgeDrawn, expectColorKept, fillOf, rgbOf, SIDES } from '../utils/forcedColorsFill';
+import { whileHovering } from '../utils/hover';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.FORCED_COLORS_SELECTOR_SCREENSHOTS ?? 'test-results/forced-colors-prompt-selector';
@@ -388,17 +389,18 @@ test.describe("Forced colors: the Prompt selector's filled buttons and its Inser
       const pill = insertionPill(page);
       const undo = undoButton(page);
       const pillEdge = { color: palette.canvasText, offset: PILL_EDGE_OFFSET };
-      await pill.hover({ position: { x: 20, y: 17 } });
-      await animationsDone(page);
-      await expectEdge(page, pill, 'The confirmation', pillEdge, palette);
-      await expectEdge(page, undo, "The confirmation's Undo", buttonEdge, palette);
-      await shoot(page, 'confirmation', theme, true, pill);
-      await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
-      await expectNoEdge(pill, 'The confirmation');
-      await expectNoEdge(undo, "The confirmation's Undo");
-      await shoot(page, 'confirmation', theme, false, pill);
-      await emulateForcedColors(page, theme);
-      await tabToUndo(page);
+      await whileHovering(pill, async () => {
+        await animationsDone(page);
+        await expectEdge(page, pill, 'The confirmation', pillEdge, palette);
+        await expectEdge(page, undo, "The confirmation's Undo", buttonEdge, palette);
+        await shoot(page, 'confirmation', theme, true, pill);
+        await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+        await expectNoEdge(pill, 'The confirmation');
+        await expectNoEdge(undo, "The confirmation's Undo");
+        await shoot(page, 'confirmation', theme, false, pill);
+        await emulateForcedColors(page, theme);
+        await tabToUndo(page);
+      });
       await expectKeyboardRing(page, undo, "The confirmation's Undo", palette);
       await expectEdge(page, pill, 'The confirmation, its Undo with the keyboard', pillEdge, palette);
       await shoot(page, 'confirmation-undo-keyboard', theme, true, pill);

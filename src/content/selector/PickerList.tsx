@@ -36,15 +36,15 @@ const variablesLabel = (count: number): string => `${String(count)} variable${co
 export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, query, categoryColors, emptyMessage, listRef, onSelect, onChoose }) => {
   const selectedRef = useRef<HTMLDivElement | null>(null);
   const selected = prompts.at(index);
-  // Names the selected row of this list: it changes when the selection moves and when the list or the search does
-  const selectedKey = selected ? `${listKey}:${query}:${selected.id}` : null;
+  const selectedId = selected?.id;
 
   // The selected row stays visible when the keyboard moves it, and a new list or search starts at its top. The first
   // row is reached by the list's own scroll: while it rises (mpm-up), scrollIntoView would bring it into view
   // where it is drawn, 12px under its place, and leave it 12px above the list once risen (My-Prompt-Manager-z77h)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new list or search scrolls the list, even with the same row selected
   useEffect(() => {
     const row = selectedRef.current;
-    if (selectedKey === null || !row) {
+    if (selectedId === undefined || !row) {
       return;
     }
     if (index === 0) {
@@ -52,7 +52,7 @@ export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, q
     } else {
       row.scrollIntoView({ block: 'nearest' });
     }
-  }, [selectedKey, index]);
+  }, [listKey, query, selectedId, index]);
 
   return (
     <div
