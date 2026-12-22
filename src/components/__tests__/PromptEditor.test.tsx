@@ -1742,6 +1742,64 @@ describe('PromptEditor - Cancel', () => {
 
     expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
   });
+
+  // My-Prompt-Manager-yvip: the editor's own Escape holds its repeats back until it is let go, as the new
+  // Category row's does. From Keep editing they closed "Discard changes?" through the dialog's Escape, the
+  // keyboard back in the field, and the next one asked again
+  it.each([['the title', title], ['the Content', content]] as const)('asks "Discard changes?" once when Escape is held in %s, a change typed: the repeats leave it open, Keep editing with the keyboard, until the key is let go; the next Escape closes it alone', async (_field, field) => {
+    const { props } = renderEdit();
+    await userEvent.type(content(), ' more');
+    act(() => { field().focus(); });
+
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    const confirmation = screen.getByRole('dialog', { name: 'Discard changes?' });
+    const keepEditing = within(confirmation).getByRole('button', { name: 'Keep editing' });
+    expect(keepEditing).toHaveFocus();
+    autoRepeat('Escape', () => {
+      // The same dialog: never closed, nor asked again
+      expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBe(confirmation);
+      expect(keepEditing).toHaveFocus();
+    });
+    letGo('Escape');
+
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBe(confirmation);
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // Let go, the next Escape is the dialog's: it closes it alone, the keyboard back in the field
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    expect(content()).toHaveValue('Body more');
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-yvip: with nothing changed, Escape closes the editor, and the Library gives the keyboard
+  // to the card's Edit; the repeats went from there to the window, where the Notification closes on Escape
+  it('closes once when Escape is held in the title with nothing changed: the repeats, from where the keyboard lands, reach neither the editor nor the window until the key is let go', () => {
+    const landing = document.createElement('button');
+    document.body.append(landing);
+    const heardByTheWindow = vi.fn();
+    const { props } = renderEdit({ onClose: vi.fn(() => { landing.focus(); }) });
+    act(() => { title().focus(); });
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      fireEvent.keyDown(title(), { key: 'Escape' });
+      expect(props.onClose).toHaveBeenCalledTimes(1);
+      expect(landing).toHaveFocus();
+      autoRepeat('Escape', () => {
+        expect(props.onClose).toHaveBeenCalledTimes(1);
+        expect(landing).toHaveFocus();
+      });
+      letGo('Escape');
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+      landing.remove();
+    }
+
+    expect(heardByTheWindow).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
 });
 
 // My-Prompt-Manager-apyz: a floating Notification lay over Cancel, the heading and Save at 320px
