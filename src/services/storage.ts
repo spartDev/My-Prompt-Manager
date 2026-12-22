@@ -1134,8 +1134,10 @@ export class StorageManager {
    * mends it, under the CATEGORIES lock, after reading the list again inside it, so the write cannot
    * put back a list read before another context's Category write. When Chrome refuses that write at
    * QUOTA_BYTES, the read returns the Categories as stored, without the default Category, or with two of one
-   * name, which render as they are, and does not fail; but two Categories that share an id, which a screen
-   * keys by id, make it refused, as before the repair. A writer, which reads through
+   * name, which render as they are, and does not fail. Each that carries the id of one before it is given an id
+   * of its own all the same (withOwnIds), in the list returned alone: a screen tells the Categories apart by it,
+   * and a writer given it finds no Category, where the shared id would have it change the first one, once room is
+   * freed, for the one the user chose (My-Prompt-Manager-c5p0). A writer, which reads through
    * readCategoriesWithDefault(), is refused, as the list it would write follows a repair that is not stored.
    * Never call it while holding CATEGORIES (the locks are not reentrant): a locked writer reads through
    * readCategoriesWithDefault().
@@ -1157,17 +1159,12 @@ export class StorageManager {
         } catch (error) {
           // Chrome can refuse the repair at QUOTA_BYTES (the default Category and a new id add bytes). Without
           // the default Category, or with two of one name, the Categories render as stored: the read returns
-          // them. Two that share an id do not (a screen keys them by id), so the read is refused, as before
-          // the repair (review round 2 of My-Prompt-Manager-3dh7)
-          const categories = readCategories(stored);
-          if (categoriesSharingAnId(categories).length > 0) {
-            throw error;
-          }
+          // them, those that share an id each under its own
           Logger.warn('Categories read as stored: storage refused their repair', {
             component: 'StorageManager',
             reason: toError(error).message
           });
-          return categories;
+          return withOwnIds(readCategories(stored));
         }
       });
     } catch (error) {

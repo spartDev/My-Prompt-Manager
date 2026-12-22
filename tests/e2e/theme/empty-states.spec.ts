@@ -11,6 +11,7 @@
 import type { Page } from '@playwright/test';
 
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/empty-states';
@@ -115,11 +116,15 @@ test.describe('Empty states', () => {
     test(`"Import a backup" opens Settings with the keyboard on Import (${theme})`, async ({ page, storage, extensionId }) => {
       await openPopup(page, storage, extensionId, theme);
 
-      await page.getByRole('button', { name: 'Import a backup' }).click();
+      await page.getByRole('button', { name: 'Import a backup' }).focus();
+      await watchTheKeyboard(page);
+      await page.keyboard.press('Enter');
 
       await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
       const importButton = page.getByRole('button', { name: 'Import', exact: true });
       await expect(importButton).toBeFocused();
+      // The tab of Settings holds it while Settings is read (My-Prompt-Manager-brkf)
+      await expectNeverOnTheDocument(page, 'Import');
       await expect(importButton).toBeInViewport({ ratio: 1 });
       await page.screenshot({ path: `${SCREENSHOT_DIR}/import-in-settings-${theme}.png` });
     });

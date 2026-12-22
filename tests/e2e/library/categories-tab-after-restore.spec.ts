@@ -11,7 +11,8 @@
  *   first Category of the user created from the empty Categories with the keyboard, a starter reached with
  *   Tab and pressed with Enter, or "Create a category" pressed with Enter and its sheet's name submitted with
  *   Enter. The starter, or the sheet, whose way back finds "Create a category" gone, leaves the keyboard to
- *   "Add category", `:focus-visible`.
+ *   "Add category", `:focus-visible`, in the commit that shows the Category or closes the sheet: the probe
+ *   (keyboardProbe.ts), started before Enter, never finds it on the document (My-Prompt-Manager-brkf).
  *
  * Each landing is read once the screen's animations have ended and two frames have passed, after the passive
  * effects of the commit that drew the Categories. Light and dark, popup 400 x 500 and side panel 320 x 600.
@@ -145,11 +146,13 @@ test.describe('The keyboard as Categories show', () => {
         await empty.getByRole('button', { name: 'Create a category' }).focus();
         await page.keyboard.press('Tab');
         await expect(empty.getByRole('button', { name: 'Create category Work' })).toBeFocused();
+        await watchTheKeyboard(page);
         await page.keyboard.press('Enter');
         await expect(page.getByTestId('category-row')).toHaveCount(2);
         await settled(page);
         expect(await withTheKeyboard(page), 'where the keyboard is once Work shows').toBe('Add category');
         await expectFocusVisible(add, '"Add category", after the starter');
+        await expectNeverOnTheDocument(page, '"Add category", from a starter');
         await shoot(page, `first-from-starter-${surface.name}-${theme}`);
 
         // Again, from "Create a category": its sheet's name submitted with Enter
@@ -162,12 +165,14 @@ test.describe('The keyboard as Categories show', () => {
         const sheet = page.getByRole('dialog', { name: 'New category', exact: true });
         await expect(sheet.getByRole('textbox', { name: 'Category name' })).toBeFocused();
         await page.keyboard.type('Research');
+        await watchTheKeyboard(page);
         await page.keyboard.press('Enter');
         await expect(page.getByRole('dialog')).toHaveCount(0);
         await expect(page.getByTestId('category-row')).toHaveCount(2);
         await settled(page);
         expect(await withTheKeyboard(page), 'where the keyboard is once the sheet has left').toBe('Add category');
         await expectFocusVisible(add, '"Add category", after the sheet');
+        await expectNeverOnTheDocument(page, '"Add category", from the sheet');
         await shoot(page, `first-from-create-a-category-${surface.name}-${theme}`);
       });
     }

@@ -238,9 +238,9 @@ describe('StorageManager: two Categories of the very same stored name (My-Prompt
 
   // The default Category and a new id add bytes, so Chrome can refuse the read's write at QUOTA_BYTES (review
   // round 1): without the default Category, or with two of one name, the read returns the Categories as
-  // stored, which render as they are, and does not fail. Two that share an id do not render (a screen keys
-  // them by id: the Categories Section re-rendered without end), so the read is refused, as before the repair
-  // (review round 2)
+  // stored, which render as they are, and does not fail. Two that share an id do not (a screen keys them by
+  // id), so the read gives the later one an id of its own, in the list it returns alone; it was refused, and
+  // Error Loading Data took the Library's place (My-Prompt-Manager-c5p0)
   describe('when storage is full and refuses their repair', () => {
     it('without the default Category, two of one name: getCategories reads them as stored, and a writer of the Categories is refused, nothing written', async () => {
       // No default Category and a namesake to merge: the write adds the default Category's bytes
@@ -257,13 +257,36 @@ describe('StorageManager: two Categories of the very same stored name (My-Prompt
     it.each([
       { library: 'with the default Category', stored: [uncategorized, work, { id: 'work', name: 'Notes', color: TEAL }] },
       { library: 'without it, beside two of one name', stored: [work, workAgain, { id: 'work', name: 'Notes', color: TEAL }] }
-    ])('two that share an id, $library: getCategories is refused, as before the repair, nothing written', async ({ stored }) => {
+    ])('two that share an id, $library: getCategories gives the later one an id of its own, nothing written, and a writer of the Categories is refused', async ({ stored }) => {
       await seed({ categories: stored, prompts: inWork });
       refuseGrowthOf('categories');
 
-      await expect(storageManager.getCategories()).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+      const categories = await storageManager.getCategories();
 
+      const ownId = categories[2]?.id ?? '';
+      expect(categories).toEqual([stored[0], stored[1], { ...stored[2], id: ownId }]);
+      expect(new Set(categories.map(category => category.id)).size).toBe(3);
+      await expect(storageManager.updateCategory('work', { color: GREEN })).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
+      await expect(storageManager.deleteCategory(ownId)).rejects.toMatchObject({ type: 'STORAGE_QUOTA_EXCEEDED' });
       expect(await storedCategories()).toEqual(stored);
+    });
+
+    // The writer's own read then gives the later one its stored id, another one: under the id they shared, the
+    // write would have gone to the first
+    it('two that share an id, room freed since the read: a write to the later one finds no Category, and never changes the first', async () => {
+      const other: Category = { id: 'work', name: 'Notes', color: TEAL };
+      await seed({ categories: [uncategorized, work, other], prompts: inWork });
+      const giveRoomBack = refuseGrowthOf('categories');
+      const ownId = (await storageManager.getCategories())[2]?.id ?? '';
+      giveRoomBack();
+
+      await expect(storageManager.deleteCategory(ownId)).rejects.toMatchObject({ type: 'VALIDATION_ERROR' });
+      await expect(storageManager.updateCategory(ownId, { color: GREEN })).rejects.toMatchObject({ type: 'VALIDATION_ERROR' });
+
+      const renewed = { ...other, id: expect.not.stringMatching(/^work$/) as string };
+      expect(await storedCategories()).toEqual([uncategorized, work, renewed]);
+      expect(await storageManager.getCategories()).toEqual([uncategorized, work, renewed]);
+      expect(await storedPrompts()).toEqual(inWork);
     });
   });
 });

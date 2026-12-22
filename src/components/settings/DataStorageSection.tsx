@@ -1,4 +1,4 @@
-import { type FC, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type FC, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import type { Category, Prompt } from '../../types';
@@ -71,7 +71,8 @@ const DataStorageSection: FC<DataStorageSectionProps> = ({
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importButtonRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  // In the commit that shows Import: Settings is read first, so a passive effect can run after a frame
+  useLayoutEffect(() => {
     if (!focusImport) {return;}
     importButtonRef.current?.scrollIntoView({ block: 'center' });
     importButtonRef.current?.focus({ preventScroll: true });

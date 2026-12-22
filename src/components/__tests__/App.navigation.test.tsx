@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { getMockStorageManager } from '../../test/mocks';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -190,6 +191,46 @@ describe('App tab bar navigation', () => {
     fireEvent.keyDown(document.body, { key: 'k', metaKey: true });
 
     await waitFor(() => { expect(field).toHaveFocus(); });
+  });
+
+  // My-Prompt-Manager-brkf: the control with the keyboard leaves with its Section. What takes it does so in the
+  // commit that removes it (a layout effect), or a commit ends with the keyboard on the document
+  describe('the keyboard as the control that had it leaves with its Section', () => {
+    it('Cmd+K from a control of Settings: the search field takes it in the commit that shows the Library', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<App />));
+      await screen.findByRole('heading', { name: /my prompt manager/i });
+      await user.click(screen.getByRole('tab', { name: 'Settings' }));
+      const control = await screen.findByRole('button', { name: 'Import' });
+      act(() => { control.focus(); });
+
+      keyboard.start();
+      fireEvent.keyDown(control, { key: 'k', metaKey: true });
+
+      expect(control).not.toBeInTheDocument();
+      await waitFor(() => { expect(screen.getByRole('searchbox', { name: 'Search prompts' })).toHaveFocus(); });
+      expect(await screen.findByText('2 prompts')).toBeInTheDocument();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('"Import a backup" of the empty Library: Import has it in the commit that shows it', async () => {
+      getMockStorageManager().getPrompts.mockResolvedValue([]);
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      render(keyboard.wrap(<App />));
+      const opener = await screen.findByRole('button', { name: 'Import a backup' });
+      act(() => { opener.focus(); });
+
+      keyboard.start();
+      await user.keyboard('{Enter}');
+
+      await waitFor(() => { expect(screen.getByRole('button', { name: 'Import' })).toHaveFocus(); });
+      expect(opener).not.toBeInTheDocument();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
   });
 
   it('leaves Cmd+K alone while the editor is open', async () => {
