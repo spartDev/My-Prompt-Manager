@@ -24,8 +24,7 @@ export const CLOCK_TOLERANCE_MS = 1;
  * takes little of a Notification's time. On a machine so slow that this time is past when `pauseAt`
  * runs, it throws, having stopped the clock first: the page's now stands still from then, so a second
  * try from it cannot be past, whatever its lead of 0 or more. It takes 200 ms, a margin should a later
- * Playwright check for the past before it stops the clock. The same as `stopTimers` of
- * tests/e2e/theme/forced-colors.spec.ts
+ * Playwright check for the past before it stops the clock
  */
 export const stopPageTimers = async (page: Page): Promise<void> => {
   const pauseAfter = async (lead: number): Promise<void> => {
