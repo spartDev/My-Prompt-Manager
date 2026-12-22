@@ -430,6 +430,7 @@ src/content/
 │   └── ui.ts                      # UI types
 ├── utils/                         # Utilities
 │   ├── logger.ts                  # Centralized logging
+│   ├── orphan.ts                  # Whether the extension is gone from under the script (updated, turned off, removed)
 │   ├── dom.ts                     # DOM manipulation
 │   ├── storage.ts                 # Storage access
 │   ├── styles.ts                  # CSS of the Prompts button, injected in the page
@@ -487,7 +488,7 @@ src/content/
 | `StorageManager` | Centralized storage with keyed locks shared across contexts (Web Locks API) | Singleton |
 | `promptAdmission` | Admission of Prompt text, the one reader of stored Prompts, the upgrade scrubs (shared by popup, service worker and content script) | Pure module |
 | `PromptManager` | Business logic (creating and updating Prompts, validation, sorting, duplicates) | Service |
-| `PromptSelectorController` | Open, place and close the Prompt selector in its shadow root; hand the chosen Prompt back for Insertion; confirm it and undo it | Controller |
+| `PromptSelectorController` | Open, place and close the Prompt selector in its shadow root; hand the chosen Prompt back for Insertion; confirm it and undo it. Closed with nothing to insert, the input field has the focus back as the 180 ms closing animation starts, and a `//` typed during it opens the selector again (My-Prompt-Manager-kedx) | Controller |
 | `selectorMachine`, `selectorKeys` | State and keyboard rules of the Prompt selector | Pure modules |
 | `EventManager` | Centralized event listener cleanup | Manager |
 

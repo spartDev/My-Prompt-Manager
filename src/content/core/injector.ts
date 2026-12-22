@@ -19,6 +19,7 @@ import { EventManager } from '../ui/event-manager';
 import { DOMUtils } from '../utils/dom';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, error, info, isDebugMode, refreshDebugMode, warn } from '../utils/logger';
+import { isOrphaned } from '../utils/orphan';
 import { getCategories, getPrompts, getSettings, isSiteEnabled } from '../utils/storage';
 import { injectCSS } from '../utils/styles';
 import { ThemeManager } from '../utils/theme-manager';
@@ -488,7 +489,7 @@ export class PromptLibraryInjector {
     // reads do nothing: the // they see is the one being removed, or one that could not be
     let removing = false;
     const onSlash = (event: Event): void => {
-      if (this.selector.isOpen) {
+      if (this.standDownIfOrphaned() || this.selector.isOpen) {
         return;
       }
       const field = this.triggerField(event);
@@ -763,6 +764,7 @@ export class PromptLibraryInjector {
     this.spaState.lastUrl = window.location.href;
     // Monitor URL changes for SPA navigation
     const checkUrlChange = () => {
+      if (this.standDownIfOrphaned()) {return;}
       const currentUrl = window.location.href;
       if (currentUrl !== this.spaState.lastUrl) {
         this.spaState.lastUrl = currentUrl;
@@ -1084,6 +1086,7 @@ export class PromptLibraryInjector {
    * Injects the icon near the textarea
    */
   private async injectIcon(textarea: HTMLElement): Promise<void> {
+    if (this.standDownIfOrphaned()) {return;}
     try {
       debug('Starting icon injection', { textareaTag: textarea.tagName });
 
@@ -1979,6 +1982,20 @@ export class PromptLibraryInjector {
   }
 
   /**
+   * Cleans up when the extension is gone from under this script (`isOrphaned`), and tells whether it
+   * did. The script would not hear its site turned off any more, and would answer `//` and place a
+   * Prompts button beside the script of the extension's next version. Asked where the injector acts on
+   * the page anyway: at each look at the address, each key heard and each placement of the button. So
+   * the listeners go within a second, and no timer runs for it (My-Prompt-Manager-j2vd).
+   */
+  private standDownIfOrphaned(): boolean {
+    if (!isOrphaned()) {return false;}
+    debug('The extension is gone from this page, standing down', { instanceId: this.state.instanceId });
+    this.cleanup();
+    return true;
+  }
+
+  /**
    * Cleans up all resources
    */
   cleanup(): void {
@@ -2015,9 +2032,12 @@ export class PromptLibraryInjector {
       this.state.mutationObserver = null;
     }
 
-    // Clean up UI elements (including all Floating UI icons with cleanup functions)
+    // Clean up UI elements (including all Floating UI icons with cleanup functions). An orphaned script
+    // takes its own button only, below: another one is of the script that replaced it
     this.placement.reset();
-    this.removeAllExistingIcons();
+    if (!isOrphaned()) {
+      this.removeAllExistingIcons();
+    }
 
     this.runIconCleanups();
     ThemeManager.getInstance().removeObserver(this.onThemeChange);
@@ -2036,12 +2056,14 @@ export class PromptLibraryInjector {
     // Clear caches
     this.selectorCache.clear();
 
-    // The next start sets it up again: a page the injector left answers no selector test
-    this.stopListeningForSelectorTests?.();
-    this.stopListeningForSelectorTests = null;
-
     this.repair.dispose();
-    this.stopFollowingSiteSettings?.();
+    // The next start sets both up again: a page the injector left answers no selector test. In an
+    // orphaned script they went with the extension, and `chrome.runtime` and `chrome.storage` with them
+    if (!isOrphaned()) {
+      this.stopListeningForSelectorTests?.();
+      this.stopFollowingSiteSettings?.();
+    }
+    this.stopListeningForSelectorTests = null;
     this.stopFollowingSiteSettings = null;
 
     // Reset state

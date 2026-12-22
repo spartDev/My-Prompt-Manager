@@ -30,6 +30,7 @@ import {
 import type { CustomSitePositioning } from '../../types';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, warn } from '../utils/logger';
+import { isOrphaned } from '../utils/orphan';
 
 /** The message a content script sends the service worker after placing the icon on a built-in Platform */
 export const PLACEMENT_REPORT_MESSAGE = 'ICON_PLACEMENT_REPORTED';
@@ -99,7 +100,10 @@ export class PlacementRepair {
   /** Stops following storage */
   dispose(): void {
     if (this.listening) {
-      chrome.storage.onChanged.removeListener(this.handleStorageChange);
+      // The events of storage went with the extension of an orphaned script
+      if (!isOrphaned()) {
+        chrome.storage.onChanged.removeListener(this.handleStorageChange);
+      }
       window.removeEventListener('pageshow', this.handlePageShow);
       document.removeEventListener('prerenderingchange', this.handlePrerenderingChange);
       this.listening = false;

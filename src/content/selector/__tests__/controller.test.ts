@@ -235,6 +235,61 @@ describe('PromptSelectorController', () => {
     expect(document.activeElement).toBe(field);
   });
 
+  // The closing animation runs 180 ms (My-Prompt-Manager-kedx)
+  describe('while the closing animation runs', () => {
+    const CLOSING_OVER_MS = 250;
+    const wait = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+    beforeEach(async () => {
+      field.value = 'My draft';
+      field.focus();
+      field.setSelectionRange(3, 3);
+      await controller.open(field, button);
+      await opened();
+      expect(document.activeElement).toBe(document.getElementById(SELECTOR_HOST_ID));
+    });
+
+    it('closed with nothing to insert, the input field has the focus back at once, with its caret, and keeps what is typed there', async () => {
+      press('Escape');
+      expect(document.activeElement).toBe(field);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
+      expect(controller.isOpen).toBe(false);
+
+      // Typed before the selector has left: neither the text nor the caret after it is touched since
+      field.value = 'My new draft';
+      field.setSelectionRange(7, 7);
+      const focus = vi.spyOn(field, 'focus');
+      controller.close();
+      await closed();
+      expect(field.value).toBe('My new draft');
+      expect([field.selectionStart, field.selectionEnd]).toEqual([7, 7]);
+      expect(focus).not.toHaveBeenCalled();
+      expect(callbacks.onOpenChange).toHaveBeenLastCalledWith(false, button);
+    });
+
+    it('opened again, the new selector stays: the end of the first closing does not take it', async () => {
+      press('Escape');
+      await controller.open(field, button);
+      await opened();
+      await wait(CLOSING_OVER_MS);
+
+      expect(dialog()?.getAttribute('data-closing')).toBe('false');
+      expect(controller.isOpen).toBe(true);
+      expect(shadow()?.activeElement).toBe(shadow()?.querySelector('input.mpm-search'));
+    });
+
+    it('with a Prompt to insert it is still open, and the focus waits for the Prompt', async () => {
+      press('Enter');
+      expect(dialog()).not.toBeNull();
+      expect(controller.isOpen).toBe(true);
+      expect(document.activeElement).not.toBe(field);
+
+      await closed();
+      expect(callbacks.insert).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => { expect(document.activeElement).toBe(field); });
+    });
+  });
+
   it('toggle closes an open selector: a second click on the Prompts button', async () => {
     controller.toggle(field, button);
     await opened();
