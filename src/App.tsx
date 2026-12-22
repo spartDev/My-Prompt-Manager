@@ -681,8 +681,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The way out of the Welcome's last step: the Packs selected added, then the Welcome finished, then
   // the Library on All with the Notification of the add; with none, the Library, then the editor
   const addPacksToLibrary = useAddPacks({ refreshPrompts, refreshCategories });
-  // While the Packs are being added, a Pack toggle does nothing: the selection on screen stays the one
-  // being added, so a refusal's Try again is about the Packs on screen (My-Prompt-Manager-5lf, R3)
+  // While the Packs are being added, a Pack toggle or a step change does nothing: the selection on screen
+  // stays the one being added, so a refusal's Try again is about the Packs on screen (My-Prompt-Manager-5lf,
+  // R3), and its Notification shows on the last step, not over the one moved to (My-Prompt-Manager-0sip)
   const [addingPacks, setAddingPacks] = useState(false);
   const addPacks = useCallback(async (packs: Parameters<typeof addPacksToLibrary>[0]) => {
     setAddingPacks(true);
@@ -724,9 +725,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The failure Notification of a refused add goes as the step changes, as it belongs to the last step
   // (My-Prompt-Manager-ojz.20), and as a Pack is toggled, its Try again being about the Packs refused;
   // the primary button, which follows the selection, is the way on. Only that Notification: a toggle
-  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render: a step
-  // change pressed after the refusal, before React renders its Notification, hides it all the same
-  // (My-Prompt-Manager-f39l)
+  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render, for a step
+  // change between the refusal and the render of its Notification (My-Prompt-Manager-f39l), which the lock
+  // above, held until that render, refuses too (My-Prompt-Manager-0sip)
   const hideAddFailure = useCallback(() => {
     const shown = latestToast();
     if (isAddFailure(shown)) {
@@ -986,8 +987,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // behind it. Its Notification shows in it: a refused add of the Packs keeps the Welcome on screen.
   // That one is read whole (wrapped where the room is short) and takes room under the header, so it
   // covers neither the brand, the close button nor the step's title, at 320px wide too
-  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it, even one pressed
-  // before React has rendered it (My-Prompt-Manager-ojz.20, My-Prompt-Manager-f39l), and so does a Pack toggled
+  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it
+  // (My-Prompt-Manager-ojz.20), and so does a Pack toggled; neither happens while the add runs
   if (launch.screen.kind === 'welcome') {
     return (
       <ThemeProvider>
