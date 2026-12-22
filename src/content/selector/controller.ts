@@ -521,10 +521,20 @@ export class PromptSelectorController {
     }
   }
 
+  /** The control of the page other than the input field that has the focus; null when it is in the selector, or nowhere */
+  private focusElsewhere(target: HTMLElement): HTMLElement | null {
+    const active = focusedElement();
+    return active !== null && document.activeElement !== this.host && !target.contains(active) ? active : null;
+  }
+
   /**
    * Gives the input field the focus when it takes a Prompt, and another control when it does not
    * (focusInstead). Asked again once the field has the focus: the page's own focus handler can lock
-   * it. Returns whether the field has the focus.
+   * it. When that handler then gives the focus to another field the user types in, such as the page's
+   * full editor, it stays there; not on any other control, such as a Send button, which the next Enter
+   * would press. After a refused Insertion the strategy has run the handler already. A control the
+   * user went to is not asked about: the callers leave the focus there. Returns whether the field has
+   * the focus.
    */
   private focusField(session: OpenSession): boolean {
     const { target } = session;
@@ -534,7 +544,10 @@ export class PromptSelectorController {
         return true;
       }
     }
-    this.focusInstead(session);
+    const elsewhere = this.focusElsewhere(target);
+    if (elsewhere === null || !takesPrompt(elsewhere)) {
+      this.focusInstead(session);
+    }
     return false;
   }
 
@@ -543,7 +556,8 @@ export class PromptSelectorController {
    * such as a Send button a Custom site's selector names, where the next Enter or Space would press
    * it and send the page's form: to what had the focus when the selector opened, or else to the
    * Prompts button. When neither is in the page or can take the focus, no control of the page gets
-   * it: it leaves with the closing selector.
+   * it: it leaves with the closing selector, and a field the page locked as it took it, or a control
+   * the page gave it to then, loses it.
    */
   private focusInstead(session: Pick<OpenSession, 'target' | 'focusBefore' | 'trigger'>): void {
     for (const control of [session.focusBefore, session.trigger]) {
@@ -554,6 +568,9 @@ export class PromptSelectorController {
       if (focusedElement() === control) {
         return;
       }
+    }
+    if (document.activeElement !== this.host) {
+      focusedElement()?.blur();
     }
   }
 
@@ -573,9 +590,7 @@ export class PromptSelectorController {
 
     // Read before the selector leaves the page: while it is open the focus is inside its host. On
     // another control of the page, the user took it there (Tab or Shift+Tab while it was closing)
-    const active = document.activeElement;
-    const focusLeft = active instanceof HTMLElement && active !== document.body && active !== this.host
-      && active !== session.target && !session.target.contains(active);
+    const focusLeft = this.focusElsewhere(session.target) !== null;
 
     const state = this.store.getState();
     const pending = state.pending;

@@ -58,8 +58,15 @@ const BLOCK_TAGS = new Set([
   'TABLE', 'TR', 'UL'
 ]);
 
+/**
+ * Whether the input field is a <textarea> or an <input>, whose text is its value. By instance, as
+ * the strategies tell one, not by tag name: a page served as application/xhtml+xml keeps its tag
+ * names lowercase ('textarea'). Read as an editable element there, the field held no text of its
+ * own: Undo emptied the draft, and the caret was put in the page's text, not in the field
+ * (My-Prompt-Manager-ofp0).
+ */
 const isTextControl = (element: Element): element is HTMLTextAreaElement | HTMLInputElement =>
-  element.tagName === 'TEXTAREA' || element.tagName === 'INPUT';
+  element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement;
 
 /**
  * The types of <input> an Insertion puts a Prompt in (takesPrompt): those the user types text in,
@@ -86,15 +93,11 @@ const PROMPT_INPUT_TYPES: ReadonlySet<string> = new Set(['text', 'search', 'url'
  * that is neither disabled (a disabled <fieldset> around it included, which `:disabled` matches)
  * nor read-only, or an editable element. Any other element takes no Prompt, such as a Send button
  * a Custom site's selector names. The strategies fail the Insertion there before they change
- * anything (PlatformStrategy.takesPrompt), and the Prompt selector, once closed, gives the keyboard
- * to another control, since the next Enter or Space would press that Send button.
- *
- * The fields are told apart by instance, as DefaultStrategy does, not by tag name: a page served as
- * application/xhtml+xml keeps its tag names lowercase ('textarea'), and its <textarea> takes a
- * Prompt all the same.
+ * anything (PlatformStrategy.takesPrompt), and the Prompt selector, as it starts to close, gives the
+ * keyboard to another control, since the next Enter or Space would press that Send button.
  */
 export function takesPrompt(field: Element): boolean {
-  if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+  if (isTextControl(field)) {
     if (field.matches(':disabled') || field.readOnly) {
       return false;
     }
@@ -104,8 +107,11 @@ export function takesPrompt(field: Element): boolean {
   return field instanceof HTMLElement && (field.isContentEditable || field.getAttribute('contenteditable') === 'true');
 }
 
+/** The element's tag name as an HTML page gives it: a page served as XHTML keeps it lowercase ('br') */
+const tagOf = (element: Element): string => element.tagName.toUpperCase();
+
 const isBlock = (node: Node | null): boolean =>
-  node !== null && node.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has((node as Element).tagName);
+  node !== null && node.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has(tagOf(node as Element));
 
 /** The node after `node` in its parent, skipping what holds no content (comments, empty text). */
 const nextContent = (node: Node): Node | null => {
@@ -148,12 +154,13 @@ export function plainTextOf(root: Node): string {
         }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const element = child as Element;
-        if (element.tagName === 'BR') {
+        const tag = tagOf(element);
+        if (tag === 'BR') {
           if (nextContent(element) !== null) {
             startContent();
             lines.push('');
           }
-        } else if (BLOCK_TAGS.has(element.tagName)) {
+        } else if (BLOCK_TAGS.has(tag)) {
           if (blockEnded) {
             lines.push('');
             blockEnded = false;

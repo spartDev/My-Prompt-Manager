@@ -910,6 +910,23 @@ describe('DefaultStrategy: an <input> the user types text in', () => {
     expect(input.value).toBe('before after PROMPT');
     input.remove();
   });
+
+  // It has a caret once the page has made it a text field, at the start in Chromium, and never one
+  // the user put there
+  it('puts the Prompt after what an email <input> holds when the page makes it a text field on focus', async () => {
+    const input = inputOf('email');
+    input.value = 'before after';
+    input.addEventListener('focus', () => {
+      input.type = 'text';
+      input.setSelectionRange(0, 0);
+    });
+
+    const result = await new DefaultStrategy('example.com').insert(input, ' PROMPT');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before after PROMPT');
+    input.remove();
+  });
 });
 
 // My-Prompt-Manager-zhye round 1: a page served as application/xhtml+xml keeps its tag names

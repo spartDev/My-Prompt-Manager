@@ -951,6 +951,132 @@ describe('PromptSelectorController', () => {
       }
     });
 
+    /** The two ways the page's focus handler gets to lock the field: the selector gives it the focus back, or the strategy does */
+    const WAYS_TO_LOCK: [string, () => Promise<void>][] = [
+      ['after Escape', closeWithEscape],
+      ['after a refused Insertion', async () => {
+        callbacks.insert.mockImplementation((_prompt, _content, field: HTMLElement) => {
+          field.focus();
+          return Promise.resolve(false);
+        });
+        await choose();
+      }]
+    ];
+
+    // With no control to give the keyboard to, the read-only field kept it, and Enter sent its form
+    it.each(WAYS_TO_LOCK)('%s, takes the keyboard from a field the page locks as it takes the Prompts button away', async (_way, leave) => {
+      const locked = input('text')() as HTMLInputElement;
+      locked.addEventListener('focus', () => {
+        locked.readOnly = true;
+        button.remove();
+      });
+
+      await openFromButton(locked);
+      await leave();
+
+      expect(locked.readOnly).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    /** A one-line field the page locks as it takes the focus, which it gives to `next` */
+    const handingOverTo = (next: HTMLElement): HTMLInputElement => {
+      const locked = input('text')() as HTMLInputElement;
+      locked.addEventListener('focus', () => {
+        locked.readOnly = true;
+        next.focus();
+      });
+      return locked;
+    };
+    const inShadowRoot = (make: () => HTMLElement): HTMLElement => {
+      const host = placed(document.createElement('div'));
+      const made = make();
+      host.attachShadow({ mode: 'open' }).append(made);
+      return made;
+    };
+
+    describe.each(WAYS_TO_LOCK)('%s, when the page gives the keyboard to another control as it locks the field', (_way, leave) => {
+      it.each<[string, () => HTMLElement]>([
+        ['its full editor', element('div', { contenteditable: 'true', tabindex: '0' })],
+        ['another one-line field', input('text')],
+        ['its full editor in an open shadow root', () => inShadowRoot(element('div', { contenteditable: 'true', tabindex: '0' }))]
+      ])('leaves it on %s, which the user types in', async (_kind, make) => {
+        const next = make();
+        const root = next.getRootNode() as Document | ShadowRoot;
+
+        await openFromButton(handingOverTo(next));
+        await leave();
+
+        expect(root.activeElement).toBe(next);
+      });
+
+      // The next Enter would press it and send the page's form
+      it.each<[string, () => HTMLElement]>([
+        ['an <input type="submit">', input('submit', 'Send')],
+        ['a <button type="button">', element('button', { type: 'button' })],
+        ['a <button> in an open shadow root', () => inShadowRoot(element('button'))]
+      ])('gives it to the Prompts button, not to its Send button, %s', async (_kind, make) => {
+        await openFromButton(handingOverTo(make()));
+        await leave();
+
+        expect(document.activeElement).toBe(button);
+      });
+
+      it('leaves its Send button without it when the Prompts button is gone too', async () => {
+        const send = element('button')();
+        const locked = handingOverTo(send);
+        locked.addEventListener('focus', () => { button.remove(); });
+
+        await openFromButton(locked);
+        await leave();
+
+        expect(document.activeElement).toBe(document.body);
+      });
+    });
+
+    // The page's Send button here is where the user went, not where the page's handler did
+    it('leaves the keyboard on the Send button the user tabbed to while the selector was closing, though the Prompt is refused', async () => {
+      const send = input('submit', 'Send')();
+      callbacks.insert.mockResolvedValue(false);
+      await openFromButton(textarea({ readOnly: true })());
+
+      row('p1')?.click();
+      send.focus();
+      await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+
+      expect(pill()?.getAttribute('data-kind')).toBe('failed');
+      expect(document.activeElement).toBe(send);
+    });
+
+    it('leaves the keyboard on the Send button the user tabbed to while the Platform refused the Prompt', async () => {
+      const send = input('submit', 'Send')();
+      callbacks.insert.mockImplementation(async () => {
+        const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, composed: true });
+        Object.defineProperty(tab, 'isTrusted', { value: true });
+        document.body.dispatchEvent(tab);
+        send.focus();
+        await Promise.resolve();
+        return false;
+      });
+      await openFromButton(textarea({ readOnly: true })());
+      await choose();
+
+      expect(pill()?.getAttribute('data-kind')).toBe('failed');
+      expect(document.activeElement).toBe(send);
+    });
+
+    // The document names the web component as the active element: the user is in the field all the same
+    it('confirms the Insertion in a field of an open shadow root the focus went back to while the selector was closing', async () => {
+      const target = inShadowRoot(textarea());
+      await openFromButton(target);
+
+      row('p1')?.click();
+      target.focus();
+      await vi.waitFor(() => { expect(callbacks.insert).toHaveBeenCalledTimes(1); });
+      await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+
+      expect(pill()?.getAttribute('data-kind')).toBe('inserted');
+    });
+
     it('gives the keyboard back to the control that had it when the selector opened', async () => {
       const send = input('submit', 'Send')();
       const elsewhere = input('text')();

@@ -39,6 +39,17 @@ const textarea = (value: string, caret = value.length): HTMLTextAreaElement => {
   return field;
 };
 
+/**
+ * `root` and what is in it as a page served as application/xhtml+xml has them, their tag names
+ * lowercase: happy-dom gives an HTML element an uppercase one, as an HTML document does
+ */
+const asInXhtml = <T extends Element>(root: T): T => {
+  for (const element of [root, ...root.querySelectorAll('*')]) {
+    Object.defineProperty(element, 'tagName', { value: element.tagName.toLowerCase() });
+  }
+  return root;
+};
+
 afterEach(() => {
   document.body.innerHTML = '';
 });
@@ -1164,16 +1175,10 @@ describe('takesPrompt', () => {
   // A page served as application/xhtml+xml keeps its tag names lowercase ('textarea'), and its
   // <textarea> is an HTMLTextAreaElement all the same: told apart by its tag name, it was refused
   it('tells the fields of an XHTML page apart by what they are, not by their lowercase tag name', () => {
-    const lowercase = <T extends Element>(field: T): T => {
-      // happy-dom gives every HTML element an uppercase tag name, as an HTML document does
-      Object.defineProperty(field, 'tagName', { value: field.tagName.toLowerCase() });
-      return field;
-    };
-
-    expect(takesPrompt(lowercase(document.createElement('textarea')))).toBe(true);
-    expect(takesPrompt(lowercase(inputOf('text')))).toBe(true);
-    expect(takesPrompt(lowercase(inputOf('submit')))).toBe(false);
-    expect(takesPrompt(lowercase(Object.assign(document.createElement('textarea'), { readOnly: true })))).toBe(false);
+    expect(takesPrompt(asInXhtml(document.createElement('textarea')))).toBe(true);
+    expect(takesPrompt(asInXhtml(inputOf('text')))).toBe(true);
+    expect(takesPrompt(asInXhtml(inputOf('submit')))).toBe(false);
+    expect(takesPrompt(asInXhtml(Object.assign(document.createElement('textarea'), { readOnly: true })))).toBe(false);
   });
 });
 
@@ -1323,5 +1328,74 @@ describe('insertionPointOf and selectInsertionPoint', () => {
     selectInsertionPoint(field, point);
 
     expect(textBeforeCaret(field)).toBe('rebuilt');
+  });
+});
+
+// My-Prompt-Manager-ofp0: told apart by its uppercase tag name, a field of a page served as XHTML was
+// read as an editable element. It held no text (Undo emptied the draft), had no caret of its own and
+// never showed a //. Proved on such a page in tests/e2e/content/custom-site.spec.ts
+describe('the fields of a page served as XHTML', () => {
+  const textInput = (value: string, caret = value.length): HTMLInputElement => {
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.append(field);
+    field.value = value;
+    field.setSelectionRange(caret, caret);
+    return field;
+  };
+
+  describe.each([
+    ['a <textarea>', textarea],
+    ['a text <input>', textInput]
+  ])('%s', (_name, make) => {
+    it('gives the text it holds, and the text before its caret', () => {
+      const field = asInXhtml(make('Hello draft', 5));
+
+      expect(readInputText(field)).toBe('Hello draft');
+      expect(textBeforeCaret(field)).toBe('Hello');
+    });
+
+    it('lets the // typed in it go, and has no editor to ask or to wait for', async () => {
+      const field = asInXhtml(make('My draft // goes on', 11));
+
+      expect(await deleteTypedTriggerByEditor(field)).toBeNull();
+      expect(await removeTypedTrigger(field)).toBe(true);
+      await editorSettled(field);
+      expect(field.value).toBe('My draft  goes on');
+      expect(field.selectionStart).toBe(9);
+    });
+
+    it('gives its caret and takes it back, as offsets in its value', () => {
+      const field = asInXhtml(make('before selected after'));
+      field.setSelectionRange(7, 15);
+      const point = insertionPointOf(field);
+      field.setSelectionRange(0, 0);
+
+      selectInsertionPoint(field, point);
+      expect(point).toMatchObject({ start: 7, end: 15 });
+      expect([field.selectionStart, field.selectionEnd]).toEqual([7, 15]);
+
+      selectInsertionPoint(field, null);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([21, 21]);
+    });
+
+    it('takes the caret at its end, and the page keeps its own selection', () => {
+      const field = asInXhtml(make('Hello draft', 0));
+      const page = editable('elsewhere');
+      document.getSelection()?.collapse(page.firstChild, 4);
+
+      focusAtEnd(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.selectionStart).toBe(11);
+      expect(field.contains(document.getSelection()?.focusNode ?? null)).toBe(false);
+    });
+  });
+
+  it('an editable element gives its lines, a <br> and an empty paragraph included', () => {
+    const lines = '<div>first<br>second</div><p><br></p><p>last</p>';
+    const field = asInXhtml(editable(lines));
+
+    expect(readInputText(field)).toBe('first\nsecond\n\nlast');
+    expect(readInputText(field)).toBe(readInputText(editable(lines)));
   });
 });

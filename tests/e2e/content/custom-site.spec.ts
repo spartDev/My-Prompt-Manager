@@ -29,11 +29,17 @@
  * and send-button-keyboard-escape-*.png, light and dark). It is there as the closing animation
  * starts (My-Prompt-Manager-kedx), after Close and a second click on the Prompts button too: an
  * Enter pressed at once sends no form, and a press on the selector that leaves does not take the
- * keyboard. A text field in a form, locked by the page as it takes the focus, is left the same way.
+ * keyboard. A text field in a form, locked by the page as it takes the focus, is left the same way. When
+ * the page takes the Prompts button away in the same handler, no control has the keyboard, and when it
+ * gives the keyboard to its full editor, it stays there; given to its Send button, it goes to the
+ * Prompts button, and Enter sends no form (My-Prompt-Manager-ofp0).
  *
  * On a page served as application/xhtml+xml, whose tag names stay lowercase, the <textarea> takes
  * the keyboard back after Escape, and a Prompt chosen from the Prompts button arrives Verbatim. What
- * is typed as the selector closes goes in the draft, at its caret, and so does a Prompt.
+ * is typed as the selector closes goes in the draft, at its caret, and so does a Prompt. Its <textarea>
+ * and its text <input> are text fields to the selector too (My-Prompt-Manager-ofp0): Undo puts the
+ * draft back, what is typed right after an Insertion follows the Prompt, and // opens the selector.
+ * Its contenteditable keeps its lines through an Insertion and Undo.
  *
  * Also takes, light and dark, the custom-site screenshots el4.7 never took (test-results/custom-site/):
  * the selector with a keyboard-selected Prompt, the Variable form, the icon at rest, on hover and
@@ -42,7 +48,7 @@
 
 import type { BrowserContext, CDPSession, Locator, Page } from '@playwright/test';
 
-import type { CustomSite } from '../../../src/types';
+import type { CustomSite, Prompt } from '../../../src/types';
 import { DEFAULT_CATEGORY } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
@@ -189,8 +195,8 @@ const KEYS = { Escape: { windowsVirtualKeyCode: 27 }, Enter: { windowsVirtualKey
 const pressKey = (cdp: CDPSession, key: keyof typeof KEYS): Promise<unknown>[] =>
   (['keyDown', 'keyUp'] as const).map((type) => cdp.send('Input.dispatchKeyEvent', { type, key, code: key, ...KEYS[key] }));
 
-const seedWithCustomSite = async (storage: ExtensionStorage, theme: 'light' | 'dark') => {
-  await seedLibrary(storage, { prompts: [verbatim, translate, summarize], settings: { theme } });
+const seedWithCustomSite = async (storage: ExtensionStorage, theme: 'light' | 'dark', more: Prompt[] = []) => {
+  await seedLibrary(storage, { prompts: [verbatim, translate, summarize, ...more], settings: { theme } });
   await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [customSite] } });
 };
 
@@ -378,23 +384,33 @@ test.describe('Content script on a custom site', () => {
 // name stays lowercase ('textarea'). Told apart by tag name, it took no Prompt: the Insertion
 // failed, the field stayed empty, and Escape gave the keyboard to the Prompts button
 test.describe('Content script on a custom site served as XHTML', () => {
-  const XHTML_PAGE = /* xml */ `<?xml version="1.0" encoding="UTF-8"?>
+  const FIELD_STYLE = 'style="display: block; width: 600px; height: 140px"';
+  const TEXTAREA = `<textarea id="notes" ${FIELD_STYLE}></textarea>`;
+  const xhtmlPage = (field: string) => /* xml */ `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
   <head><title>Team notes</title></head>
   <body>
     <main>
       <h1>Team notes</h1>
-      <textarea id="notes" style="display: block; width: 600px; height: 140px"></textarea>
+      ${field}
     </main>
   </body>
 </html>`;
 
+  // Several lines with no spaces around them, which a contenteditable collapses on display
+  const release = createPromptSeed({
+    id: 'release',
+    title: 'Release notes',
+    content: 'Write the release notes:\n<b>Added</b>\nFixed',
+    category: DEFAULT_CATEGORY,
+  });
+
   /** The page, with its Prompts button in view */
-  const openXhtmlPage = async (context: BrowserContext, storage: ExtensionStorage) => {
-    await seedWithCustomSite(storage, 'light');
+  const openXhtmlPage = async (context: BrowserContext, storage: ExtensionStorage, markup = TEXTAREA) => {
+    await seedWithCustomSite(storage, 'light', [release]);
     await context.route(`${CUSTOM_SITE_URL}**`, async (route) => {
       if (route.request().resourceType() === 'document') {
-        await route.fulfill({ status: 200, contentType: 'application/xhtml+xml', body: XHTML_PAGE });
+        await route.fulfill({ status: 200, contentType: 'application/xhtml+xml', body: xhtmlPage(markup) });
       } else {
         await route.abort();
       }
@@ -405,14 +421,13 @@ test.describe('Content script on a custom site served as XHTML', () => {
     const notes = target.locator('#notes');
     const icon = target.locator(ICON);
     await expect(icon).toBeVisible();
-    expect(
-      await notes.evaluate((field) => [field.ownerDocument.contentType, field.tagName, field instanceof HTMLTextAreaElement])
-    ).toEqual(['application/xhtml+xml', 'textarea', true]);
+    const tag = markup.slice(1, markup.indexOf(' '));
+    expect(await notes.evaluate((field) => [field.ownerDocument.contentType, field.tagName])).toEqual(['application/xhtml+xml', tag]);
     return { target, notes, icon, selector: promptSelector(target) };
   };
 
   // toHaveValue refuses a <textarea> whose tag name is lowercase: the value is read in the page
-  const textOf = (notes: Locator) => notes.evaluate((field) => (field as HTMLTextAreaElement).value);
+  const textOf = (notes: Locator) => notes.evaluate((field) => (field as HTMLTextAreaElement | HTMLInputElement).value);
 
   test('its <textarea> takes the keyboard back after Escape, and a Prompt Verbatim', async ({ context, storage }) => {
     const { target, notes, icon, selector } = await openXhtmlPage(context, storage);
@@ -440,16 +455,106 @@ test.describe('Content script on a custom site served as XHTML', () => {
     }
   };
 
-  test('a Prompt goes where the caret was in the draft', async ({ context, storage }) => {
-    const { target, notes, icon, selector } = await openXhtmlPage(context, storage);
-    await typeDraft(target, notes);
+  // Whatever the page does as its field takes the focus: one that selects everything had its whole
+  // draft replaced by the Prompt (My-Prompt-Manager-ofp0)
+  for (const { page, onFocus } of [
+    { page: 'a page that leaves its field alone', onFocus: '' },
+    { page: 'a page that selects everything on focus', onFocus: 'this.select()' },
+    { page: 'a page that moves the caret to the start on focus', onFocus: 'this.setSelectionRange(0, 0)' },
+  ]) {
+    test(`${page}: a Prompt goes where the caret was in the draft, and Undo puts the draft back`, async ({ context, storage }) => {
+      const { target, notes, icon, selector } = await openXhtmlPage(context, storage, `<textarea id="notes" ${FIELD_STYLE} onfocus="${onFocus}"></textarea>`);
+      await typeDraft(target, notes);
+
+      await icon.click();
+      await expect(selector).toBeVisible();
+      await promptRow(target, summarize.id).click();
+      await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
+      expect(await textOf(notes)).toBe(`Review${summarize.content} this diff`);
+      await expect(notes).toBeFocused();
+
+      await undoButton(target).click();
+      await expect.poll(() => textOf(notes)).toBe('Review this diff');
+      await expect(notes).toBeFocused();
+    });
+  }
+
+  // My-Prompt-Manager-ofp0: the field was read as an editable element, by its tag name, which holds
+  // no text of its own: Undo emptied the draft, the caret was put in the page's text and not in the
+  // field, so what was typed next went nowhere, and a // was not seen
+  for (const { name, markup, draft } of [
+    { name: '<textarea>', markup: TEXTAREA, draft: 'Hello draft\nsecond line' },
+    { name: 'text <input>', markup: '<input id="notes" type="text" style="display: block; width: 600px" />', draft: 'Hello draft' },
+  ]) {
+    test(`Undo puts back the draft its ${name} held, and what is typed next follows it`, async ({ context, storage }) => {
+      const { target, notes, icon } = await openXhtmlPage(context, storage, markup);
+      await notes.click();
+      await target.keyboard.type(draft);
+
+      await icon.click();
+      await promptRow(target, summarize.id).click();
+      await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
+      expect(await textOf(notes)).toBe(`${draft}${summarize.content}`);
+      await undoButton(target).click();
+
+      await expect.poll(() => textOf(notes)).toBe(draft);
+      await expect(notes).toBeFocused();
+      await target.keyboard.type('!');
+      expect(await textOf(notes)).toBe(`${draft}!`);
+    });
+
+    test(`text typed right after an Insertion in its ${name} follows the Prompt`, async ({ context, storage }) => {
+      const { target, notes, icon } = await openXhtmlPage(context, storage, markup);
+      await typeDraft(target, notes);
+
+      await icon.click();
+      await promptRow(target, summarize.id).click();
+      await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
+      await target.keyboard.type(' Thanks.');
+
+      expect(await textOf(notes)).toBe(`Review${summarize.content} Thanks. this diff`);
+    });
+
+    test(`// typed in its ${name} opens the selector, and typed again as it closes`, async ({ context, storage }) => {
+      const { target, notes, selector } = await openXhtmlPage(context, storage, markup);
+      await notes.click();
+      await target.keyboard.type('My draft //');
+      await expect(selector).toBeVisible();
+      expect(await textOf(notes)).toBe('My draft ');
+
+      await Promise.all([target.keyboard.press('Escape'), target.keyboard.type('//')]);
+      await target.waitForTimeout(500);
+      await expect(selector).toHaveAttribute('data-closing', 'false');
+      expect(await textOf(notes)).toBe('My draft ');
+
+      await promptRow(target, summarize.id).click();
+      await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
+      expect(await textOf(notes)).toBe(`My draft ${summarize.content}`);
+    });
+  }
+
+  // Its lines are <div> and <br> elements, whose tag names are lowercase too: read as one line, the
+  // draft lost its line break, and the Prompt was written while its Insertion was said to have failed
+  test('its contenteditable takes a Prompt of several lines after a draft of two, Undo puts the draft back, and // opens the selector', async ({
+    context,
+    storage,
+  }) => {
+    const { target, notes, icon, selector } = await openXhtmlPage(context, storage, `<div id="notes" contenteditable="true" role="textbox" ${FIELD_STYLE}></div>`);
+    const lines = () => notes.evaluate((field) => (field as HTMLElement).innerText);
+    await notes.click();
+    await target.keyboard.type('Hello draft\nsecond line');
+    expect(await lines()).toBe('Hello draft\nsecond line');
 
     await icon.click();
-    await expect(selector).toBeVisible();
-    await promptRow(target, summarize.id).click();
+    await promptRow(target, release.id).click();
     await expect(insertionPill(target)).toHaveAttribute('data-kind', 'inserted');
-    expect(await textOf(notes)).toBe(`Review${summarize.content} this diff`);
+    expect(await lines()).toBe(`Hello draft\nsecond line${release.content}`);
+
+    await undoButton(target).click();
+    await expect.poll(lines).toBe('Hello draft\nsecond line');
     await expect(notes).toBeFocused();
+    await target.keyboard.type(' //');
+    await expect(selector).toBeVisible();
   });
 
   // My-Prompt-Manager-kedx: the field has the keyboard back as the closing animation starts
@@ -634,6 +739,66 @@ test.describe('Content script on a custom site whose input field has a will of i
         await expect(selector).toBeVisible();
         expect(await formSubmits(target), leave).toBe(0);
         expect(await fieldText(target.locator('#notes'))).toBe('Draft: ');
+        await target.close();
+      }
+    });
+  }
+
+  // The page's handler does more than lock its field, in a form Enter would send
+  // (My-Prompt-Manager-ofp0, from the review of zhye): it leaves no control to give the keyboard to,
+  // or gives it itself to its full editor, or to its Send button, which Enter would press
+  const lockedAndMore = [
+    {
+      name: 'which takes the Prompts button away: no control has the keyboard',
+      onFocus: `document.querySelectorAll('${ICON}').forEach((icon) => { icon.remove(); })`,
+      focused: null,
+    },
+    {
+      name: 'which gives the keyboard to its full editor: it stays there',
+      onFocus: `document.getElementById('full').focus()`,
+      focused: 'full',
+    },
+    {
+      name: 'which gives the keyboard to its <input type="submit">: the Prompts button has it',
+      onFocus: `document.getElementById('submit').focus()`,
+      focused: 'Prompts button',
+    },
+    {
+      name: 'which gives the keyboard to its Send, a <button type="button">: the Prompts button has it',
+      onFocus: `document.getElementById('button').focus()`,
+      focused: 'Prompts button',
+    },
+  ];
+  for (const { name, onFocus, focused } of lockedAndMore) {
+    test(`a text <input> locked on focus by a page ${name}, after a refused Insertion and after Escape`, async ({ context, storage }) => {
+      await seedWithCustomSite(storage, 'light');
+      for (const leave of ['refused Insertion', 'Escape'] as const) {
+        const field = `<input id="notes" type="text" value="Draft: " aria-label="Message" onfocus="this.readOnly = true; ${onFocus}">
+          <div id="full" contenteditable="true" aria-label="Full editor"></div>
+          <input id="submit" type="submit" value="Send">
+          <button id="button" type="button" onclick="this.form.requestSubmit()">Send</button>`;
+        const target = await openWithField(context, inCountedForm(field));
+        const selector = promptSelector(target);
+
+        await target.locator(ICON).click();
+        await expect(selector).toBeVisible();
+        if (leave === 'Escape') {
+          await target.keyboard.press('Escape');
+        } else {
+          await promptRow(target, summarize.id).click();
+          await expect(insertionPill(target)).toHaveAttribute('data-kind', 'failed');
+        }
+        await expect(selector).toBeHidden();
+
+        expect(await target.locator('#notes').evaluate((input) => (input as HTMLInputElement).readOnly), leave).toBe(true);
+        const holder = await target.evaluate((icon) => {
+          const active = document.activeElement;
+          return active === document.body ? null : active?.matches(icon) ? 'Prompts button' : active?.id;
+        }, ICON);
+        expect(holder, leave).toBe(focused);
+        await target.keyboard.press('Enter');
+        expect(await formSubmits(target), leave).toBe(0);
+        expect(await fieldText(target.locator('#notes')), leave).toBe('Draft: ');
         await target.close();
       }
     });

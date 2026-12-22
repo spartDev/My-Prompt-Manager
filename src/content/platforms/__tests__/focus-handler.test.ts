@@ -58,6 +58,12 @@ const select = (field: HTMLElement, start: number, end: number): void => {
 const control = (tag: 'textarea' | 'input') => (): HTMLElement =>
   Object.assign(document.createElement(tag), { value: DRAFT });
 
+/** The same field in a page served as application/xhtml+xml, which keeps its tag name lowercase */
+const inXhtml = (make: () => HTMLElement) => (): HTMLElement => {
+  const field = make();
+  return Object.defineProperty(field, 'tagName', { value: field.tagName.toLowerCase() });
+};
+
 /** A contenteditable field, its draft in one paragraph, over the page's editing command or without one */
 const editable = (execCommand: ((field: HTMLElement) => Document['execCommand']) | null) => (): HTMLElement => {
   const field = document.createElement('div');
@@ -99,6 +105,8 @@ const quillEditor = (): HTMLElement => {
 const FIELDS: { name: string; strategy: () => PlatformStrategy; make: () => HTMLElement }[] = [
   { name: 'DefaultStrategy, a <textarea>', strategy: () => new DefaultStrategy('example.com'), make: control('textarea') },
   { name: 'DefaultStrategy, an <input>', strategy: () => new DefaultStrategy('example.com'), make: control('input') },
+  { name: 'DefaultStrategy, a <textarea> of an XHTML page', strategy: () => new DefaultStrategy('example.com'), make: inXhtml(control('textarea')) },
+  { name: 'DefaultStrategy, an <input> of an XHTML page', strategy: () => new DefaultStrategy('example.com'), make: inXhtml(control('input')) },
   { name: 'DefaultStrategy, a contenteditable', strategy: () => new DefaultStrategy('example.com'), make: editable(editorCommand) },
   { name: 'DefaultStrategy, a contenteditable with no editing command', strategy: () => new DefaultStrategy('example.com'), make: editable(null) },
   { name: 'LexicalStrategy, a <textarea>', strategy: () => new PerplexityStrategy('www.perplexity.ai'), make: control('textarea') },
