@@ -415,9 +415,10 @@ const categoryNamed = (entries: readonly unknown[], name: string, except?: numbe
 /**
  * The first stored Category with this name ignoring case, the one at `except` aside, both names compared as
  * Chrome stores them (asStored): how a restore finds a Backup's Category by its name (importCategory).
- * Admission keeps a lone surrogate, which Chrome stores as U+FFFD, so compared as given, a Backup's name that
- * holds one never met its own stored copy, and each restore added the Category again beside it, under the
- * same stored name (My-Prompt-Manager-86zn). The other writers compare names as given (categoryNamed).
+ * Admission writes a lone surrogate as U+FFFD, as Chrome does (My-Prompt-Manager-imoy), so a name it admitted is
+ * in that form already. Before, it kept one, and compared as given, a Backup's name that holds one never met its own
+ * stored copy: each restore added the Category again beside it, under the same stored name
+ * (My-Prompt-Manager-86zn). The other writers compare names as admitted (categoryNamed).
  */
 const categoryStoredAs = (entries: readonly unknown[], name: string, except?: number): PlacedCategory | undefined => {
   const key = asStored(name).toLowerCase();
