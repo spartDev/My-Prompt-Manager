@@ -269,6 +269,9 @@ describe('PromptSelectorController', () => {
 
     it('opened again, the new selector stays: the end of the first closing does not take it', async () => {
       press('Escape');
+      // Rendered first, as between two keys of a user: opened again before React sees it close, the
+      // selector is the same one to React, and its search field does not take the focus again
+      await vi.waitFor(() => { expect(dialog()?.getAttribute('data-closing')).toBe('true'); }, { interval: 5 });
       await controller.open(field, button);
       await opened();
       await wait(CLOSING_OVER_MS);
