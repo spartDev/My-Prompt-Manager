@@ -548,6 +548,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
             enabledPlatforms={enabledPlatforms(settings)}
             customSites={settings.customSites}
             siteConfigs={siteConfigs}
+            context={context}
             interfaceMode={interfaceMode}
             onSiteToggle={handleSiteToggle}
             onCustomSiteToggle={handleCustomSiteToggleCallback}

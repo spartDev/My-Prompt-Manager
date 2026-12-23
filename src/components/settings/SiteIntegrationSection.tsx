@@ -159,6 +159,8 @@ interface SiteIntegrationSectionProps {
   onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
+  /** The surface Settings is in: the side panel follows the active tab of its window (usePickerWindow) */
+  context?: 'popup' | 'sidepanel';
   interfaceMode?: 'popup' | 'sidepanel';
   /**
    * The hostnames whose switch's change is saving (SettingsView): each of those switches waits, keeping
@@ -188,6 +190,10 @@ const customSiteWithKeyboard = (rowIdPrefix: string): string | null => {
   return null;
 };
 
+/** The last switch of the card 'Add a custom site' ends: it takes the keyboard while that row is off */
+const lastSwitchAbove = (addRow: HTMLElement | null): HTMLButtonElement | undefined =>
+  Array.from(addRow?.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="switch"]') ?? []).at(-1);
+
 /** Where the keyboard lands as the user closes the way to add a site: 'Add a custom site'. No hostname is empty */
 const TO_THE_ADD_ROW = '';
 
@@ -216,6 +222,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   onCustomSiteToggle,
   onRemoveCustomSite,
   onAddCustomSite,
+  context = 'popup',
   interfaceMode = 'popup',
   savingSites,
   onShowToast,
@@ -238,6 +245,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     startElementPicker,
     resetPickerState,
   } = usePickerWindow({
+    context,
     interfaceMode,
     siteConfigs,
     customSites,
@@ -406,7 +414,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     }
     const addRow = addRowRef.current;
     const landing = (hostname === TO_THE_ADD_ROW
-      ? [addRow, Array.from(addRow?.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="switch"]') ?? []).at(-1)]
+      ? [addRow, lastSwitchAbove(addRow)]
       : [customSiteSwitches.current.get(hostname), addRow]
     ).find((control) => control?.isConnected && !control.disabled);
     if (landing) {
@@ -451,7 +459,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       ? document.getElementById(customRowIdOf(neighbour.hostname))?.querySelector<HTMLElement>('[aria-haspopup="menu"]')
       : addRow && !addRow.disabled
         ? addRow
-        : Array.from(addRow?.parentElement?.querySelectorAll<HTMLElement>('[role="switch"]') ?? []).at(-1);
+        : lastSwitchAbove(addRow);
     // A key the row's control took while the removal saved, still held as the row goes, presses nothing
     // where the keyboard lands: Enter or Space held on the ⋯ button, which opens its menu, or Space on the
     // switch. An Enter's repeats would press the landing, a Space's arm it for the key let go
@@ -601,6 +609,18 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
   const addActionDisabled = !isPickerWindow && isCurrentSiteIntegrated;
   const addActionReason = addActionDisabled ? `Current site (${currentSiteHostname}) is already integrated` : undefined;
+
+  // Turned off with the keyboard on it, as the user of the side panel goes to a tab whose site is
+  // integrated: Chrome takes the keyboard off a disabled button onto the page, so the switch of the row
+  // above takes it, in the commit that turns the row off. A key held on the row presses nothing there
+  // (My-Prompt-Manager-uhbg)
+  useLayoutEffect(() => {
+    if (addActionDisabled && document.activeElement !== null && document.activeElement === addRowRef.current) {
+      ignoreHeldEnter();
+      ignoreHeldSpace();
+      lastSwitchAbove(addRowRef.current)?.focus();
+    }
+  }, [addActionDisabled]);
 
   return (
     <>

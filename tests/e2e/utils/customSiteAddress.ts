@@ -3,12 +3,13 @@
  * race of its autofill with Playwright's `fill()` (My-Prompt-Manager-497j).
  *
  * Settings reads the active tab with `chrome.tabs.query` (usePickerWindow), and the form fills its empty
- * address field with that tab's address: in a test, the extension page's own address. The read is
- * async. `fill()` selects the field's text, then inserts the address in a second step; under load the
- * read lands between the two, and the field ends one of two ways. The tab's address is in the field as
- * the insert lands, and the address typed goes after it: `chrome-extension://<id>/src/popup.htmlchat.example.com`.
- * Or the insert lands first, and the form's fill, decided in a render before it, is applied after it:
- * React 19 leaves the tab's address alone, and the address typed is lost.
+ * address field with that tab's address: a website's, the extension page's own filling nothing since
+ * My-Prompt-Manager-fou2, though these helpers write it to make the race. The read is async. `fill()`
+ * selects the field's text, then inserts the address in a second step; under load the read lands between
+ * the two, and the field ends one of two ways. The tab's address is in the field as the insert lands,
+ * and the address typed goes after it: `https://wiki.example.com/chat.example.com`. Or the insert lands
+ * first, and the form's fill, decided in a render before it, is applied after it: React 19 leaves the
+ * tab's address alone, and the address typed is lost.
  */
 
 import type { Locator, Page } from '@playwright/test';

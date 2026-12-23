@@ -26,7 +26,7 @@ What the extension shows or keeps inside a site's page, such as the titles and C
 ## Permissions
 
 - **`storage`:** keeps the data above on your device in Chrome's storage. The copy of your theme in the extension's own pages needs no permission.
-- **`tabs`:** reads tab addresses, to find the tabs that show a Platform or a site you added, and the current tab's title, to offer it when you add a site. Never sent anywhere.
+- **`tabs`:** reads tab addresses, to find the tabs that show a Platform or a site you added, and the current tab's title, to offer it when you add a site. From the version after 2.0.1, while Settings is open in the side panel, it reads the address and title again each time you go to another tab or page, or the page changes its title. Never sent anywhere.
 - **`sidePanel`:** opens the extension in Chrome's side panel.
 - **`scripting`:** adds the extension's own packaged script to the tabs of the Platforms and of the sites you allowed.
 - **`activeTab`:** 2.0.0 and 2.0.1 also ask for it: when you click the extension's toolbar icon, Chrome lets the extension act on the tab you are on, and in side panel mode that click adds the Prompts button to the tab, only on a Platform or a site you allowed. From the version after 2.0.1, the extension no longer asks for it.
