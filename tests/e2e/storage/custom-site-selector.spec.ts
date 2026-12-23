@@ -309,7 +309,7 @@ test.describe('A Custom site selector, read by Chromium', () => {
     ];
     const SELECTOR_TAILS = [
       ' > textarea', '.x', ', p', '[data-x="url(a.htc)"]', ' /* url(a.htc) */', ' > url-box', '#curl\\(1\\)', ' .curl\\(1\\)',
-      ' [data-x=curl\\(1\\)]', ' .url\\(1\\)', ' .bg-\\[url\\(1\\)\\]', ' [aria-label="JavaScript: behavior: x"]'
+      ' [data-x=curl\\(1\\)]', ' .url\\(1\\)', ' .x-\\[url\\(1\\)\\]', ' [aria-label="JavaScript: behavior: x"]'
     ];
     const withTails = (prefixes: readonly string[], tails: readonly string[]): string[] =>
       prefixes.flatMap((prefix) =>

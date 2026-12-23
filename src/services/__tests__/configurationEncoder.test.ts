@@ -905,7 +905,7 @@ describe('ConfigurationEncoder', () => {
       'main > chat-behavior:nth-of-type(2) > div > textarea',
       'my-behavior:nth-child(2)',
       'behavior:nth-of-type(2) > textarea',
-      '.bg-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
+      '.x-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
       'textarea[placeholder="Use < 1 and month=12"]',
       // Refused by every Release up to My-Prompt-Manager-e4wq
       'textarea[placeholder="Ask about JavaScript: closures"]',

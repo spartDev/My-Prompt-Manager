@@ -390,7 +390,7 @@ const SAFE_SELECTORS = [
   'x-behavior:nth-of-type(2) > textarea',
   '.behavior:hover',
   'x-javascript:nth-of-type(2) > textarea',
-  '.bg-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
+  '.x-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
   'textarea[placeholder="Use < 1 and month=12"]',
   'textarea[placeholder="Ask about JavaScript: closures"]',
   '[placeholder="Type an expression (2+2)"]',

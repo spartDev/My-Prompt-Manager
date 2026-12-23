@@ -207,8 +207,8 @@ describe('isSelectorSafe: what the Element picker writes, or wrote before My-Pro
     ],
     [
       'a class holding "url(", escaped, before a placeholder holding "behavior:"',
-      '.bg-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
-      '<div class="bg-[url(/a.png)]"><textarea placeholder="Expected behavior: it works" data-target></textarea></div>'
+      '.x-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
+      '<div class="x-[url(/a.png)]"><textarea placeholder="Expected behavior: it works" data-target></textarea></div>'
     ],
     [
       'a class that starts with "url(", escaped, before a placeholder holding "JavaScript:"',
@@ -302,6 +302,7 @@ describe('isSelectorSafe: script patterns', () => {
     ['a scheme after a comment that splits a longer tag', 'x-/**/javascript:hover'],
     ['a scheme at the end of a longer name after a comment that splits it', 'x/**/y-javascript:hover'],
     ['a scheme at the end of a longer tag, spelled with an escape', 'x-java\\73 cript:hover'],
+    ['a scheme after an escaped space in a tag', 'x\\20 javascript:hover'],
     ['a scheme at the end of a longer tag that holds another, spelled with an escape', 'x-vbscript-java\\73 cript:hover'],
     ['a scheme after U+0085, part of no name in CSS 2.1', 'x\u0085javascript:hover'],
     ['a scheme at the end of a longer class', '.x-javascript:hover'],
@@ -477,7 +478,7 @@ describe('isSelectorSafe: script patterns', () => {
     ['behavior: before a pseudo-class, then a class that starts with "url(", escaped', '.behavior:hover .url\\(1\\)'],
     ['behavior: before a pseudo-class, then an id that starts with "url(", escaped', '.behavior:hover #url\\28 1\\29'],
     ['behavior: before a pseudo-class, then a value not quoted that starts with "url(", escaped', '.behavior:hover [data-x=url\\(1\\)]'],
-    ['behavior: before a pseudo-class, then a class with "url(" after a "[", both escaped', '.behavior:hover .bg-\\[url\\(1\\)\\]'],
+    ['behavior: before a pseudo-class, then a class with "url(" after a "[", both escaped', '.behavior:hover .x-\\[url\\(1\\)\\]'],
     ['behavior: before a pseudo-class, then a class with "url", a space and "(", escaped', '.behavior:hover .url\\ \\(1\\)'],
     // and a script word at the end of a longer tag, before a pseudo-class, is that tag's
     ['a scheme at the end of a longer tag in capitals', 'X-JavaScript:Nth-Of-Type(2)'],
