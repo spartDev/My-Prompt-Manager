@@ -549,7 +549,8 @@ export class ElementPicker {
   }
 
   /**
-   * Create overlay for visual feedback
+   * Create overlay for visual feedback. What it holds is placed from its corner, so its size only gives the
+   * scale it is drawn at: in per cent it would have the height of a transformed body, which can be 0
    */
   private createOverlay(): void {
     this.overlay = document.createElement('div');
@@ -558,8 +559,8 @@ export class ElementPicker {
       position: fixed;
       top: 0;
       left: 0;
-      width: 100%;
-      height: 100%;
+      width: 100px;
+      height: 100px;
       pointer-events: none;
       z-index: 2147483646;
     `;
@@ -959,14 +960,16 @@ export class ElementPicker {
     // From the overlay's own corner: the window's, unless the page's body has a transform or a filter,
     // which its fixed descendants are then placed in, and scroll with (My-Prompt-Manager-uydl)
     const origin = this.overlay.getBoundingClientRect();
-    // The window's pixels for one of the overlay's: not 1 where the page zooms or scales its body
-    const scale = origin.width / this.overlay.offsetWidth || 1;
+    // The window's pixels for one of the overlay's: not 1 where the page zooms or scales its body, and not
+    // the same across as down where it scales one axis more than the other
+    const across = origin.width / this.overlay.offsetWidth || 1;
+    const down = origin.height / this.overlay.offsetHeight || 1;
     
     this.highlightBox.style.transition = glide ? 'all 0.1s ease' : 'none';
-    this.highlightBox.style.left = `${String((rect.left - origin.left) / scale)}px`;
-    this.highlightBox.style.top = `${String((rect.top - origin.top) / scale)}px`;
-    this.highlightBox.style.width = `${String(rect.width / scale)}px`;
-    this.highlightBox.style.height = `${String(rect.height / scale)}px`;
+    this.highlightBox.style.left = `${String((rect.left - origin.left) / across)}px`;
+    this.highlightBox.style.top = `${String((rect.top - origin.top) / down)}px`;
+    this.highlightBox.style.width = `${String(rect.width / across)}px`;
+    this.highlightBox.style.height = `${String(rect.height / down)}px`;
   }
 
   /** Where the highlight is drawn, or on its way to */

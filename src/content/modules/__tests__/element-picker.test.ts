@@ -1172,17 +1172,20 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(picks()).toEqual(['#stop']);
   });
 
-  it('is sized and placed in the overlay\'s own pixels, where the page zooms or scales its body', () => {
+  it.each([
+    ['zooms or scales its body', new DOMRect(10, -100, 125, 125), ['16px', '240px', '96px', '32px']],
+    ['scales its body sideways only', new DOMRect(10, -100, 125, 100), ['16px', '300px', '96px', '40px']],
+  ])("is sized and placed in the overlay's own pixels, where the page %s", (_page, inTheWindow, expected) => {
     const { element } = at(30, 200, 'send');
     elementFromPoint.mockReturnValue(element);
     const overlay = document.getElementById('mpm-element-picker-overlay');
     if (!overlay) { throw new Error('no overlay'); }
-    overlay.getBoundingClientRect = () => new DOMRect(10, -100, 1000, 500);
-    Object.defineProperty(overlay, 'offsetWidth', { value: 800 });
+    overlay.getBoundingClientRect = () => inTheWindow;
+    Object.defineProperties(overlay, { offsetWidth: { value: 100 }, offsetHeight: { value: 100 } });
 
     userMoves({ x: 40, y: 210 });
 
-    expect(box()).toEqual(['16px', '240px', '96px', '32px']);
+    expect(box()).toEqual(expected);
   });
 
   it("a scroll event of the page's script changes no element", () => {

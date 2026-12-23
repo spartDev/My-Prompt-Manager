@@ -49,6 +49,10 @@ const SCALED = {
   'a page with a zoom': 'html { zoom: 1.25; }',
   'a body with a scale': 'body { transform: scale(0.8); transform-origin: 0 0; }',
   'a page with a scale': 'html { transform: scale(0.8); transform-origin: 0 0; }',
+  'a body scaled sideways only': 'body { transform: scaleX(0.8); transform-origin: 0 0; }',
+  // What is as high as the body then has no height to read the scale from, or one that offsetHeight rounds
+  'a body of no height with a scale': 'body { height: 0; transform: scale(0.8); transform-origin: 0 0; }',
+  'a low body with a scale': 'body { height: 20.4px; transform: scale(0.8); transform-origin: 0 0; }',
 };
 
 /** The blocks scroll in a shadow root of the site's own element, which holds them */
