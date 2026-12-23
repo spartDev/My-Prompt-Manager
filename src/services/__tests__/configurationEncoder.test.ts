@@ -127,6 +127,7 @@ describe('ConfigurationEncoder', () => {
     vi.unstubAllGlobals();
   });
 
+  // What a pick keeps since My-Prompt-Manager-je37: no page address, no text
   const sampleFingerprint: ElementFingerprint = {
     primary: {
       id: 'prompt-input',
@@ -137,9 +138,7 @@ describe('ConfigurationEncoder', () => {
       role: 'textbox',
       placeholder: 'Type your message'
     },
-    content: {
-      textHash: 'abc123'
-    },
+    content: {},
     context: {
       parentId: 'composer-root',
       siblingIndex: 2,
@@ -153,7 +152,6 @@ describe('ConfigurationEncoder', () => {
     classPatterns: ['composer', 'input'],
     meta: {
       generatedAt: 1700000000000,
-      url: 'https://example.com/chat',
       confidence: 'high'
     }
   };
@@ -254,6 +252,30 @@ describe('ConfigurationEncoder', () => {
     expect(decoded.positioning?.fingerprint?.secondary.tagName).toBe('textarea');
   });
 
+  // Copilot on PR #639: the escaped `#` was read as an id. The configuration was then refused with no
+  // other way to its element, and lost its selector with one
+  it.each([
+    ['its selector alone', undefined],
+    ['its fingerprint too', sampleFingerprint]
+  ])('keeps the selector of a class with an escaped #, the configuration holding %s', async (_case, fingerprint) => {
+    const selector = '.bg-\\[\\#fff\\] textarea';
+    const encoded = await ConfigurationEncoder.encode({
+      ...baseCustomSite,
+      positioning: { mode: 'custom', selector, placement: 'inside-end', ...(fingerprint && { fingerprint }) }
+    });
+
+    expect((await ConfigurationEncoder.decode(encoded)).positioning?.selector).toBe(selector);
+  });
+
+  // Copilot on PR #639: `\s` ended the name at a U+00A0, which the browser reads as part of it
+  it.each(['#composer\u00A0session-send', 'textarea[data-testid\u00A0="merger"]'])('leaves %j out of the configuration code', async (selector) => {
+    const positioning = { mode: 'custom' as const, selector, placement: 'inside-end' as const, fingerprint: sampleFingerprint };
+    const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode({ ...baseCustomSite, positioning }));
+
+    expect(decoded.positioning?.selector).toBe('');
+    await expect(ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { ...positioning, fingerprint: undefined } })).rejects.toBeInstanceOf(ConfigurationEncoderError);
+  });
+
   it('reports validation issues for incomplete payloads', () => {
     const config: CustomSiteConfiguration = {
       hostname: '',
@@ -317,6 +339,210 @@ describe('ConfigurationEncoder', () => {
 
     const decoded = await ConfigurationEncoder.decode(encodedWithoutWebCrypto);
     expect(decoded).toEqual(expectedConfiguration);
+  });
+
+  // My-Prompt-Manager-je37: a pick stored before the change, and a code made before it
+  describe('a Custom site picked before je37', () => {
+    const DRAFT = 'Draft: merger closes Friday';
+    const EMAIL = ['jane.doe', 'example.org'].join('@');
+    const OPAQUE = ['a8f3c2e1', 'b7d94e06'].join('');
+    const UUID = ['e5f6a7b8', '1c2d', '4e5f', '8a9b', '0c1d2e3f4a5b'].join('-');
+    const PAGE = `https://example.com/workspace/42?email=${encodeURIComponent(EMAIL)}#reply-7c1d`;
+    const PRIVATE = [PAGE, '/workspace/42', '?email', encodeURIComponent(EMAIL), EMAIL, '#reply-7c1d', DRAFT, 'merger', 'hello', OPAQUE, UUID];
+
+    /** The fingerprint 2.0.0 stored for a composer picked while it held a draft */
+    const storedFingerprint: ElementFingerprint = {
+      primary: { id: 'prompt-input', dataTestId: 'composer-input', dataId: OPAQUE, ariaLabel: 'Write a message' },
+      secondary: { tagName: 'textarea', placeholder: 'Type your message' },
+      content: { textContent: DRAFT, textHash: 'icuibp' },
+      context: { parentId: UUID, parentTagName: 'div', siblingIndex: 0, siblingCount: 1, depth: 4 },
+      attributes: { 'data-draft': 'hello', 'data-id': OPAQUE, 'data-testid': 'composer-input', 'aria-multiline': 'true' },
+      classPatterns: ['composer'],
+      meta: { generatedAt: 1_760_000_000_000, url: PAGE, confidence: 'high' }
+    };
+
+    /** What a configuration code keeps of it */
+    const keptFingerprint: ElementFingerprint = {
+      primary: { id: 'prompt-input', dataTestId: 'composer-input', ariaLabel: 'Write a message' },
+      secondary: { tagName: 'textarea', placeholder: 'Type your message' },
+      content: {},
+      context: { parentTagName: 'div', siblingIndex: 0, siblingCount: 1, depth: 4 },
+      attributes: { 'data-testid': 'composer-input', 'aria-multiline': 'true' },
+      classPatterns: ['composer'],
+      meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+    };
+
+    const storedSite = (selector: string | undefined, fingerprint: ElementFingerprint | undefined): CustomSite => ({
+      hostname: 'example.com',
+      displayName: 'Example Site',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: {
+        mode: 'custom',
+        placement: 'before',
+        ...(selector === undefined ? {} : { selector }),
+        ...(fingerprint ? { fingerprint } : {})
+      }
+    });
+
+    const expectNoneOf = (serialized: string) => {
+      for (const value of PRIVATE) {
+        expect(serialized, `holds "${value}"`).not.toContain(value);
+      }
+    };
+
+    it('exports neither the page address, nor the text, nor a value a pick no longer keeps, and keeps the rest', async () => {
+      const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', storedFingerprint));
+
+      expectNoneOf(decompressFromEncodedURIComponent(encoded) ?? '');
+      const decoded = await ConfigurationEncoder.decode(encoded);
+      expectNoneOf(JSON.stringify(decoded));
+      expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
+      expect(decoded.positioning?.selector).toBe('#prompt-input');
+    });
+
+    it.each([
+      ['a draft copied into data-draft', 'textarea[data-draft="hello"]'],
+      ['a token in data-id', `textarea[data-id="${OPAQUE}"]`],
+      ["a session id on an ancestor", `#${UUID} > div > textarea`],
+      ['an e-mail address in an escaped id', `#${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`],
+      // My-Prompt-Manager-13zv's selectors holding "<" in a value: left out, never shared changed
+      ['an id with "<", escaped', '#a\\<b'],
+      ['a data- attribute whose quoted value holds a tag', 'textarea[data-placeholder="Ask <anything>"]'],
+      // Read before isSelectorSafe: an unsafe selector that names such a value is left out, not refused
+      ['a script address in an attribute', 'a[href="javascript:alert(1)"]'],
+      // My-Prompt-Manager-b9sb takes a comment and a url() in a selector: a quote in one opens no quoted
+      // value for the browser, so neither hides the draft from the rule
+      ['a draft after a comment that reads as another value', `textarea[data-draft/*="true"]*/="${DRAFT}"]`],
+      ['a draft after a url() that reads as a label', `:is(url([aria-label="),[data-draft="i] ${DRAFT}"])`]
+    ])('leaves out a selector that names %s, and the fingerprint places the button', async (_name, selector) => {
+      const encoded = await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint));
+
+      expectNoneOf(decompressFromEncodedURIComponent(encoded) ?? '');
+      const decoded = await ConfigurationEncoder.decode(encoded);
+      expect(decoded.positioning?.selector).toBe('');
+      expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
+    });
+
+    // CodeRabbit on PR #639: a label was cut to its first 160 characters (a placeholder to 120, an
+    // attribute's name to 60 and its value to 160) before its rule read it, so a word the rule
+    // refuses, past the cut, no longer refused it. The matcher compares them whole, so a cut value
+    // never matched the page's either: a value over its cap is left out, not cut
+    describe('a value longer than a configuration code keeps', () => {
+      const exported = async (fingerprint: ElementFingerprint): Promise<ElementFingerprint | undefined> => {
+        const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', fingerprint));
+        expectNoneOf(decompressFromEncodedURIComponent(encoded) ?? '');
+        const decoded = await ConfigurationEncoder.decode(encoded);
+        return decoded.positioning?.fingerprint;
+      };
+      const pastTheCut = (cap: number) => `${DRAFT}${' '.repeat(cap)}session`;
+
+      it('leaves out an aria-label whose sensitive word comes after its first 160 characters', async () => {
+        const kept = await exported({ ...storedFingerprint, primary: { ...storedFingerprint.primary, ariaLabel: pastTheCut(160) } });
+
+        expect(kept?.primary).toEqual({ id: 'prompt-input', dataTestId: 'composer-input' });
+      });
+
+      it('leaves out a placeholder whose sensitive word comes after its first 120 characters', async () => {
+        const kept = await exported({ ...storedFingerprint, secondary: { ...storedFingerprint.secondary, placeholder: pastTheCut(120) } });
+
+        expect(kept?.secondary).toEqual({ tagName: 'textarea' });
+      });
+
+      it('leaves out a label one character over its cap, and keeps one at its cap, whole', async () => {
+        const atCap = { ariaLabel: 'a'.repeat(160), placeholder: 'p'.repeat(120) };
+        const overCap = { ariaLabel: 'a'.repeat(161), placeholder: 'p'.repeat(121) };
+
+        const keptAtCap = await exported({
+          ...storedFingerprint,
+          primary: { ...storedFingerprint.primary, ariaLabel: atCap.ariaLabel },
+          secondary: { ...storedFingerprint.secondary, placeholder: atCap.placeholder }
+        });
+        const keptOverCap = await exported({
+          ...storedFingerprint,
+          primary: { ...storedFingerprint.primary, ariaLabel: overCap.ariaLabel },
+          secondary: { ...storedFingerprint.secondary, placeholder: overCap.placeholder }
+        });
+
+        expect(keptAtCap?.primary.ariaLabel).toBe(atCap.ariaLabel);
+        expect(keptAtCap?.secondary.placeholder).toBe(atCap.placeholder);
+        expect(keptOverCap?.primary).not.toHaveProperty('ariaLabel');
+        expect(keptOverCap?.secondary).not.toHaveProperty('placeholder');
+      });
+
+      it.each([
+        ['a list of ids whose last one, past the first 160 characters, holds session', 'aria-describedby', `${'hint '.repeat(32)}session-hint`],
+        ['a name whose sensitive word comes after its first 60 characters', `data-${'x'.repeat(55)}-session`, 'true']
+      ])('leaves out an attribute with %s', async (_case, name, value) => {
+        const kept = await exported({ ...storedFingerprint, attributes: { ...storedFingerprint.attributes, [name]: value } });
+
+        expect(kept?.attributes).toEqual(keptFingerprint.attributes);
+      });
+    });
+
+    // CodeRabbit on PR #639, pass 2: an identifier was read only once sanitized, so ` prompt-input `
+    // was kept as `prompt-input`, a value the page never gave the element. The matcher compares it
+    // whole, so it no longer found the element picked, and could find another whose id it is
+    it('leaves out an identifier that is shaped as one only once sanitized, as stored it is not', async () => {
+      const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', {
+        ...storedFingerprint,
+        primary: { id: ' prompt-input ', dataTestId: '<b>composer-input</b>', dataId: 'composer\n', name: ' message', ariaLabel: 'Write a message' },
+        context: { ...storedFingerprint.context, parentId: ' composer-root ', parentDataTestId: '<i>composer</i>' }
+      }));
+
+      const kept = (await ConfigurationEncoder.decode(encoded)).positioning?.fingerprint;
+      expect(kept?.primary).toEqual({ ariaLabel: 'Write a message' });
+      expect(kept?.context).toEqual(keptFingerprint.context);
+    });
+
+    it('refuses to export a site whose only selector names such a value: there is nothing left to place the button by', async () => {
+      await expect(ConfigurationEncoder.encode(storedSite('textarea[data-draft="hello"]', undefined))).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        message: expect.stringContaining('positioning.selector')
+      });
+    });
+
+    /** A configuration code as an earlier release made it, its checksum included */
+    const codeOf = async (positioning: NonNullable<EncodedCustomSitePayloadV1['p']>): Promise<string> => {
+      const payload: Omit<EncodedCustomSitePayloadV1, 'c'> = { v: '1.0', h: 'example.com', n: 'Example Site', p: positioning };
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalizePayloadForTest(payload)));
+      const checksum = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 16);
+      return compressToEncodedURIComponent(JSON.stringify({ ...payload, c: checksum }));
+    };
+
+    it('decodes a code made before je37, checksum included, and keeps neither the page address nor the text', async () => {
+      const decoded = await ConfigurationEncoder.decode(await codeOf({ pl: 'before', s: '#prompt-input', fp: storedFingerprint }));
+
+      expectNoneOf(JSON.stringify(decoded));
+      expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
+      expect(decoded.positioning?.selector).toBe('#prompt-input');
+    });
+
+    // Releases up to 1.4.2 stored a selector and no fingerprint, and from 1.3.0 shared it so
+    it('refuses to import a code holding only a selector that names a value a pick no longer keeps', async () => {
+      const code = await codeOf({ pl: 'before', s: 'textarea[data-draft="hello"]' });
+
+      await expect(ConfigurationEncoder.decode(code)).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        message: expect.stringContaining('Provide a CSS selector')
+      });
+    });
+
+    it('imports a code holding only a selector that names values a pick keeps', async () => {
+      const decoded = await ConfigurationEncoder.decode(await codeOf({ pl: 'before', s: 'textarea[data-testid="chat-input"]' }));
+
+      expect(decoded.positioning?.selector).toBe('textarea[data-testid="chat-input"]');
+    });
+
+    // Review of je37: a run of `[` made the rule backtrack, 14.5 s for 32,000 of them
+    it('refuses as unsafe, at once, a code whose selector is a run of 32,000 [', async () => {
+      const code = await codeOf({ pl: 'before', s: '['.repeat(32_000), fp: storedFingerprint });
+
+      await expect(ConfigurationEncoder.decode(code)).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        message: expect.stringContaining('Selector contains unsafe characters or patterns')
+      });
+    });
   });
 
   // Found by the properties in configurationEncoder.property.test.ts. Before, a payload that is null, a
@@ -407,6 +633,9 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.description).toBe('Q&A <beta>');
     });
 
+    // Since My-Prompt-Manager-je37 a code keeps of a fingerprint only what a pick keeps
+    // (src/utils/pickedValues.ts): the labels, as the page wrote them; an id, a parent id, the element's
+    // text and the other attributes here are not identifiers a pick keeps, and are left out
     it('the texts of a fingerprint come back as the page has them, so the content script still finds the element', async () => {
       const fingerprint: ElementFingerprint = {
         ...sampleFingerprint,
@@ -420,7 +649,13 @@ describe('ConfigurationEncoder', () => {
 
       const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', fingerprint, placement: 'after' } });
 
-      expect(decoded.positioning?.fingerprint).toEqual(fingerprint);
+      expect(decoded.positioning?.fingerprint).toEqual({
+        ...fingerprint,
+        primary: { ariaLabel: 'Send <Ctrl+Enter>' },
+        content: {},
+        context: {},
+        attributes: {}
+      });
     });
 
     // The finding of the ticket: DOMPurify gives back text with no "<" as it is, so the picker's path
@@ -433,10 +668,14 @@ describe('ConfigurationEncoder', () => {
     });
 
     // A selector of the Element picker holding "<" came back without it: "#a\<b" as "#a\", which no
-    // browser parses, and a data attribute's value without its tag
+    // browser parses, and a data attribute's value without its tag. Since My-Prompt-Manager-je37 a code
+    // leaves out a selector that names an id or a data- value a pick does not keep, as "a<b" and
+    // "Ask <anything>" in data-placeholder ('a Custom site picked before je37', above). These two hold
+    // their "<" where a code keeps it (selectorKeepsOnlyKeptValues): escaped in a class, which it does not
+    // read, and quoted in a placeholder, a label it keeps
     it.each([
-      ['an id with "<", escaped as the Element picker writes it', '#a\\<b'],
-      ['a data attribute whose quoted value holds a tag', 'textarea[data-placeholder="Ask <anything>"]']
+      ['a class with "<", escaped', 'textarea.a\\<b'],
+      ['a placeholder whose quoted value holds a tag', 'textarea[placeholder="Ask <anything>"]']
     ])('a selector holding "<" in a value comes back unchanged: %s', async (_, selector) => {
       const decoded = await roundTrip({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
 
@@ -469,15 +708,15 @@ describe('ConfigurationEncoder', () => {
     });
 
     // My-Prompt-Manager-t917: the selector was trimmed as text is, of U+00A0 and the other spaces of
-    // Unicode too, which the browser reads as part of a name: `#curl\(1\)` then U+00A0, the Element
-    // picker's selector of the id `curl(1)` then U+00A0, came back as `#curl\(1\)`, another element's
+    // Unicode too, which the browser reads as part of a name: `.composer` then U+00A0, a class of its
+    // own, came back as `.composer`, another element's
     it('a selector is trimmed of the whitespace of CSS only: a U+00A0 at its end stays', async () => {
       const decoded = await roundTrip({
         ...baseCustomSite,
-        positioning: { mode: 'custom', selector: ' \t\n\r\f#curl\\(1\\)\u00A0\f\r\n\t ', placement: 'after' }
+        positioning: { mode: 'custom', selector: ' \t\n\r\f.composer\u00A0\f\r\n\t ', placement: 'after' }
       });
 
-      expect(decoded.positioning?.selector).toBe('#curl\\(1\\)\u00A0');
+      expect(decoded.positioning?.selector).toBe('.composer\u00A0');
     });
 
     it('a selector of spaces alone, U+00A0 among them, is none, as when it is empty', () => {
@@ -513,14 +752,39 @@ describe('ConfigurationEncoder', () => {
   // "=" anywhere, data-content= or a value's "conversation=" included, was refused, though the browser
   // reads no comment, no url() and no event handler in it: the Custom site's code could not be exported,
   // and a code of it was refused at import. An id holding a script word, its punctuation escaped as the
-  // picker escapes it, names an element and runs nothing, and a placeholder holding "behavior:" is a
+  // picker escaped it, names an element and runs nothing, and a placeholder holding "behavior:" is a
   // value no browser reads as CSS. Release 2.0.1 exported the url(), "/*", id and "behavior:" rows (its
   // own patterns refused on…= and "behaviour:"). My-Prompt-Manager-t917: after b9sb, a path through a
   // custom element whose name ends in "behavior" (`x-behavior:nth-of-type(2)`), and a placeholder holding
-  // a "<" then "month=", were refused too; 2.0.1 exported the paths. An id that ends with U+00A0 lost it to
-  // the trim, the code naming another element
-  describe('a selector the Element picker writes travels in a code as written', () => {
-    const PICKER_SELECTORS = [
+  // a "<" then "month=", were refused too; 2.0.1 exported the paths. A name that ends with U+00A0 lost it
+  // to the trim, the code naming another element
+  describe('a selector whose "/*", "url(", "on…=" or script word the browser reads as none', () => {
+    /** Where a code keeps the selector (selectorKeepsOnlyKeptValues): a value a pick keeps, a label or a comment */
+    const KEPT_SELECTORS = [
+      'div[data-component="composer"]',
+      'div[aria-controls="composer"]',
+      'textarea[placeholder="/files/*"]',
+      'textarea[aria-label="url(x)"]',
+      'textarea[aria-label="/c?conversation=1"]',
+      'textarea[placeholder="Expected behavior: it works"]',
+      'textarea[placeholder="Expected behaviour: it works"]',
+      'main /* the composer */ textarea',
+      'main /* box #1, the [big] one */ textarea',
+      ':is(textarea,url(#1))',
+      'x-behavior:nth-of-type(2) > textarea',
+      'main > chat-behavior:nth-of-type(2) > div > textarea',
+      'my-behavior:nth-child(2)',
+      'behavior:nth-of-type(2) > textarea',
+      'textarea[placeholder="Use < 1 and month=12"]',
+      '.composer\u00A0'
+    ];
+
+    /**
+     * What a pick wrote before My-Prompt-Manager-je37: each names an id or a data- value a pick no longer
+     * keeps, so a code leaves it out and carries the fingerprint alone, which may be too weak to find the
+     * element: the button is then on the chat box (docs/ELEMENT_PICKER_SECURITY.md, section 3)
+     */
+    const SELECTORS_LEFT_OUT = [
       'textarea[data-placeholder="/api/*"]',
       'textarea[data-placeholder="url(x)"]',
       '#curl\\(1\\)',
@@ -533,10 +797,6 @@ describe('ConfigurationEncoder', () => {
       'div[data-q="month=12"]',
       'textarea[data-placeholder="Expected behavior: it works"]',
       'textarea[data-placeholder="Expected behaviour: it works"]',
-      'x-behavior:nth-of-type(2) > textarea',
-      'main > chat-behavior:nth-of-type(2) > div > textarea',
-      'my-behavior:nth-child(2)',
-      'behavior:nth-of-type(2) > textarea',
       'textarea[data-placeholder="Use < 1 and month=12"]',
       '#curl\\(1\\)\u00A0'
     ];
@@ -545,26 +805,57 @@ describe('ConfigurationEncoder', () => {
      * A code as Release 2.0.1 writes one, made without the encoder: version 1.0, the checksum the first
      * 16 hex digits of the SHA-256 of the canonical payload
      */
-    const codeAsReleasesWriteIt = async (selector: string): Promise<string> => {
-      const payload: Omit<EncodedCustomSitePayloadV1, 'c'> = { v: '1.0', h: 'example.com', n: 'Example Site', p: { s: selector, pl: 'after' } };
+    const codeAsReleasesWriteIt = async (selector: string, fingerprint?: ElementFingerprint): Promise<string> => {
+      const payload: Omit<EncodedCustomSitePayloadV1, 'c'> = {
+        v: '1.0',
+        h: 'example.com',
+        n: 'Example Site',
+        p: { s: selector, pl: 'after', ...(fingerprint && { fp: fingerprint }) }
+      };
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonicalizePayloadForTest(payload)));
       const checksum = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 16);
       return compressToEncodedURIComponent(JSON.stringify({ ...payload, c: checksum }));
     };
 
-    it.each(PICKER_SELECTORS)('exported, then imported: %s', async (selector) => {
+    /** A fingerprint a pick stored with its selector, holding only what a code keeps */
+    const fingerprint: ElementFingerprint = {
+      primary: { ariaLabel: 'Write a message' },
+      secondary: { tagName: 'textarea' },
+      content: {},
+      context: {},
+      attributes: {},
+      meta: { generatedAt: 1_760_000_000_000, confidence: 'high' }
+    };
+
+    it.each(KEPT_SELECTORS)('exported, then imported: %s', async (selector) => {
       const code = await ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after' } });
 
       expect((await ConfigurationEncoder.decode(code)).positioning?.selector).toBe(selector);
     });
 
-    it.each(PICKER_SELECTORS)('imported from a code in the form an earlier Release writes: %s', async (selector) => {
+    it.each(KEPT_SELECTORS)('imported from a code in the form an earlier Release writes: %s', async (selector) => {
       const decoded = await ConfigurationEncoder.decode(await codeAsReleasesWriteIt(selector));
 
       expect(decoded).toEqual({
         hostname: 'example.com',
         displayName: 'Example Site',
         positioning: { mode: 'custom', selector, placement: 'after' }
+      });
+    });
+
+    it.each(SELECTORS_LEFT_OUT)('exported without it, and with its fingerprint: %s', async (selector) => {
+      const code = await ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { mode: 'custom', selector, placement: 'after', fingerprint } });
+
+      expect((await ConfigurationEncoder.decode(code)).positioning).toEqual({ mode: 'custom', selector: '', placement: 'after', fingerprint });
+    });
+
+    it.each(SELECTORS_LEFT_OUT)('imported without it, and with its fingerprint, from a code in the form an earlier Release writes: %s', async (selector) => {
+      const decoded = await ConfigurationEncoder.decode(await codeAsReleasesWriteIt(selector, fingerprint));
+
+      expect(decoded).toEqual({
+        hostname: 'example.com',
+        displayName: 'Example Site',
+        positioning: { mode: 'custom', selector: '', placement: 'after', fingerprint }
       });
     });
   });
