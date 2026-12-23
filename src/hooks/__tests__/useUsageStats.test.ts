@@ -136,11 +136,13 @@ describe('useUsageStats', () => {
     });
 
     it('should count events per day correctly', async () => {
-      const today = new Date(NOW).toLocaleDateString('en-CA'); // YYYY-MM-DD, local day
+      // Noon: just after midnight, 2 seconds ago is the day before (My-Prompt-Manager-yrws)
+      const noon = new Date(NOW).setHours(12, 0, 0, 0);
+      const today = new Date(noon).toLocaleDateString('en-CA'); // YYYY-MM-DD, local day
       const events: UsageEvent[] = [
-        buildUsageEvent({ timestamp: NOW }),
-        buildUsageEvent({ timestamp: NOW - 1000 }),
-        buildUsageEvent({ timestamp: NOW - 2000 })
+        buildUsageEvent({ timestamp: noon }),
+        buildUsageEvent({ timestamp: noon - 1000 }),
+        buildUsageEvent({ timestamp: noon - 2000 })
       ];
       await chrome.storage.local.set({ [USAGE_STORAGE_KEY]: events });
 
