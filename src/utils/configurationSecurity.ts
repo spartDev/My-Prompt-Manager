@@ -1,4 +1,4 @@
-import { cleanLabel } from '../services/promptAdmission';
+import { asStored, cleanLabel } from '../services/promptAdmission';
 import type {
   CustomSiteConfiguration,
   CustomSitePositioning,
@@ -203,9 +203,11 @@ const sanitizeText = (value: unknown, maxLength = Number.POSITIVE_INFINITY): str
  * cleans a label (ADR-001, "Custom site names", My-Prompt-Manager-w52f), since a code can come from someone
  * else, and U+202E shows a name reversed; then cut as `sanitizeText` cuts. Cleaned again after the cut, which
  * can leave the first tag characters of the flag of England, Scotland or Wales, Hidden characters outside it.
+ * Then each lone surrogate as U+FFFD, as Admission writes one and Chrome stores it (`asStored`): a code of
+ * Release 2.0.1, which cut a name through an emoji, carries half of it.
  */
 const sanitizeLabel = (value: unknown, maxLength: number): string =>
-  typeof value === 'string' ? cleanLabel(cutWithoutSplittingPairs(cleanLabel(value), maxLength)) : '';
+  typeof value === 'string' ? asStored(cleanLabel(cutWithoutSplittingPairs(cleanLabel(value), maxLength))) : '';
 
 /** The whitespace of CSS: a space, a tab, a line feed, a carriage return or a form feed */
 const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
@@ -529,40 +531,37 @@ const startsPseudoClass = (token: CssToken | undefined): boolean =>
   (token?.type === 'function' && FUNCTIONAL_PSEUDO_CLASSES.has(asciiLowerCase(token.value)));
 
 /**
- * Whether the token, after `previous`, is one a declaration holds and no selector does: a brace; a ";"; a "!"
- * (`!important`); a "(" that opens no function (`url (a.htc)`, `url/**\/(a.htc)`); a function after anything
- * but a colon, where a selector has only a pseudo-class's (`u/**\/rl(a.htc)`, `x(a)`). A url is found in a
- * reading instead (`URL_OPENING`). A quoted value or a comment is a token of its own, none of these
+ * The name of a function that can open a url, escapes read: one that ends in "url", in any case, the tabs and
+ * line breaks an escape writes nothing inside it, a space after it too (`URL(`, `url\20(`, `ur\9 l(`,
+ * `a\9 url(`). No pseudo-class has a name that ends so
+ */
+const URL_FUNCTION = /u[\t\n\r]*r[\t\n\r]*l\s*$/i;
+
+/**
+ * Whether the token, after `previous`, is one a declaration holds and no selector does: a url, broken too; a
+ * brace; a ";"; a "!" (`!important`); a "(" that opens no function (`url (a.htc)`, `url/**\/(a.htc)`); a function
+ * after anything but a colon, where a selector has only a pseudo-class's (`u/**\/rl(a.htc)`, `x(a)`), or one that
+ * opens a url after it (`:url("a.htc")`, `URL_FUNCTION`). A quoted value or a comment is a token of its own, none
+ * of these, and so is a name: a "(" escaped in one is a part of it, for CSS 2.1 too, and opens nothing
+ * (`.url\(1\)`, `.bg-\[url\(\/a\.png\)\]`)
  */
 const isDeclarationToken = (token: CssToken, previous: CssToken | undefined): boolean => {
   switch (token.type) {
+    case 'url':
+    case 'bad-url':
     case '{':
     case '}':
     case 'semicolon':
     case '(':
       return true;
     case 'function':
-      return previous?.type !== 'colon';
+      return previous?.type !== 'colon' || URL_FUNCTION.test(token.value);
     case 'delim':
       return token.value === '!';
     default:
       return false;
   }
 };
-
-/**
- * A url's opening: "url" where a name starts, then "(", spaces between them too, in any case. It is looked for
- * in the reading (`readingOf`) with a comment as a line break and the tabs and line breaks an escape writes
- * kept: each is nothing inside "url" and ends the name before it, so one test finds a url after a comment and
- * split by another (`a/**\/u/**\/rl\28 `), which neither a comment as nothing nor one as a space shows. A url
- * token reads so (`url(a.htc)`, broken too), and so do `url(` before a quoted value, escapes read (`u\72l(`,
- * `\75rl(`), and a url split by a comment, a space, an escaped space or "(", or a tab an escape writes
- * (`u/**\/rl(`, `url (`, `url\ (`, `url\28 `, `ur\9 l(`). Not "url" right after a code point of a name: the end
- * of a longer name, a class's or a value's (`.curl\(1\)`, `[data-x=curl\(1\)]`), which the browser reads as no
- * url. Internet Explorer read names as CSS 2.1 does, where U+0080 to U+009F are part of none, so "url" after
- * one of those is a url
- */
-const URL_OPENING = /(?<![-\w\u00A0-\u{10FFFF}])u[\t\n\r]*r[\t\n\r]*l\s*\(/iu;
 
 /**
  * The selector's text for the behavior: check, each token from `read`, but a quoted value as nothing but its
@@ -582,15 +581,21 @@ const behaviorText = (tokens: readonly CssToken[], read: (token: CssToken) => st
 
 /**
  * Whether the selector holds what a declaration holds and no selector does: a token of one
- * (`isDeclarationToken`), or a url's opening (`URL_OPENING`) outside a quoted value, split by a comment, a space
- * or an escape, or after a comment that ends a name, too (`u/**\/rl(a.htc)`, `url\28 a.htc)`,
- * `a/**\/url(a.htc)`). A comment's own text, which no browser reads, is none (`/* url(a.htc) *\/`). Chromium
- * parses such text only inside :is() or :where(), which drop what they cannot read, so what is refused for it
- * costs no selector
+ * (`isDeclarationToken`), or a ")" that closes nothing, as a url's does when its "(" is escaped (`url\28 a.htc)`).
+ * Chromium parses such text only inside :is() or :where(), which drop what they cannot read, so what is refused
+ * for it costs no selector (tests/e2e/storage/custom-site-selector.spec.ts)
  */
-const holdsDeclaration = (tokens: readonly CssToken[]): boolean =>
-  tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) ||
-  URL_OPENING.test(behaviorText(tokens, (token) => (token.type === 'comment' ? '\n' : readingOf(token)), false));
+const holdsDeclaration = (tokens: readonly CssToken[]): boolean => {
+  let open = 0;
+  return tokens.some((token, index) => {
+    if (token.type === 'function') {
+      open += 1;
+    } else if (token.type === ')') {
+      open -= 1;
+    }
+    return open < 0 || isDeclarationToken(token, tokens[index - 1]);
+  });
+};
 
 /** An escape: a backslash, then a code point in up to six hex digits and the space that may end them, or any other one */
 const ESCAPE = /\\(?:([\da-f]{1,6})[ \t\n\r\f]?|([\s\S]))/gi;
@@ -635,15 +640,19 @@ const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
   return texts.some((text) => IE_BEHAVIOR.test(text));
 };
 
-/** The attributes whose value the Element picker compares: a label's, or a data- attribute's; typed with no escape */
+/**
+ * The attributes whose quoted value is text of the page: a label's, `placeholder` or `aria-label`, which a user
+ * writes in a selector or a configuration code brings, and a data- attribute's, which the Element picker writes
+ * too. The name typed with no escape
+ */
 const LABEL_ATTRIBUTE = /^(?:placeholder|aria-label|data-[^\\]+)$/i;
 
 /**
- * Whether the token at `index` is a label as the Element picker writes one, `[placeholder="…"]`: the closed
- * quoted value a LABEL_ATTRIBUTE is compared with, no escape in it, nothing else between the brackets. What it
- * holds is what the page shows, which can be about JavaScript, and the browser only compares it
- * (My-Prompt-Manager-e4wq). An `href` or a `style` is not one: script is refused there, though a selector runs
- * none of it
+ * Whether the token at `index` is the value of a label or of a data- attribute, `[placeholder="…"]` or
+ * `[data-placeholder="…"]`: the closed quoted value a LABEL_ATTRIBUTE is compared with, no escape in it, nothing
+ * else between the brackets, the form the Element picker writes a data- attribute's in. What it holds is what
+ * the page shows, which can be about JavaScript, and the browser only compares it (My-Prompt-Manager-e4wq). An
+ * `href` or a `style` is not one: script is refused there, though a selector runs none of it
  */
 const isLabelValue = (tokens: readonly CssToken[], index: number): boolean => {
   const token = tokens[index];
@@ -660,16 +669,53 @@ const isLabelValue = (tokens: readonly CssToken[], index: number): boolean => {
 };
 
 /**
+ * A tag that ends in a script word and is longer, as a custom element's can be (`x-javascript`), typed with no
+ * escape. Not after U+0080 to U+009F, which end a name for CSS 2.1, so for Internet Explorer
+ */
+const LONGER_SCRIPT_TAG = /^[a-z][^\\\u0080-\u009F]*(?:java|vb)script$/i;
+
+/** The combinators written as a sign; a descendant's is whitespace */
+const COMBINATORS: ReadonlySet<string> = new Set(['>', '+', '~']);
+
+/** Whether a tag can come right after the token: nothing, a space, a ",", a combinator, or a pseudo-class's "(" */
+const comesBeforeTag = (token: CssToken | undefined): boolean =>
+  token === undefined ||
+  token.type === 'whitespace' ||
+  token.type === 'comma' ||
+  token.type === 'function' ||
+  (token.type === 'delim' && COMBINATORS.has(token.value));
+
+/**
+ * Whether the token at `index` is the colon between a LONGER_SCRIPT_TAG and a pseudo-class the browser knows, as
+ * the Element picker writes them in a path (`x-javascript:nth-of-type(2) > textarea`, My-Prompt-Manager-e4wq): a
+ * tag and a pseudo-class, as after `x-behavior` (My-Prompt-Manager-t917). `javascript:hover` is not one: it is
+ * the scheme itself
+ */
+const isScriptTagColon = (tokens: readonly CssToken[], index: number): boolean => {
+  const tag = tokens[index - 1] as CssToken | undefined;
+  return (
+    tokens[index].type === 'colon' &&
+    tag?.type === 'ident' &&
+    LONGER_SCRIPT_TAG.test(tag.source) &&
+    comesBeforeTag(tokens[index - 2]) &&
+    startsPseudoClass(tokens[index + 1])
+  );
+};
+
+/**
  * Whether the selector holds a script word (`SCRIPT_PATTERNS`), in its text as typed or as the browser reads it
  * (`readingOf`), the tabs and line breaks an escape writes left out, as the URL parser drops them. Not in a
- * label's value (`isLabelValue`), unless the selector holds a declaration's text (`holdsDeclaration`): Internet
- * Explorer, which read CSS 2.1, pairs the quotes after a broken url otherwise, so what Chrome reads as a quoted
- * value it could read as a declaration (`url(a "x)" [data-x="y);z:url(javascript:alert(1))"]`)
+ * label's value (`isLabelValue`), nor at the end of a longer tag before a pseudo-class (`isScriptTagColon`),
+ * unless the selector holds a declaration's text (`holdsDeclaration`): Internet Explorer, which read CSS 2.1,
+ * pairs the quotes after a broken url otherwise, so what Chrome reads as a quoted value it could read as a
+ * declaration (`url(a "x)" [data-x="y);z:url(javascript:alert(1))"]`)
  */
 const holdsScriptWord = (tokens: readonly CssToken[]): boolean => {
-  const labelsAreText = !holdsDeclaration(tokens);
+  const declaration = holdsDeclaration(tokens);
+  const isOfSelector = (index: number): boolean => !declaration && (isLabelValue(tokens, index) || isScriptTagColon(tokens, index));
+  // A pair of quotes in its place, which is part of no script word
   const textOfTokens = (read: (token: CssToken) => string): string =>
-    tokens.map((token, index) => (labelsAreText && isLabelValue(tokens, index) ? '""' : read(token))).join('');
+    tokens.map((token, index) => (isOfSelector(index) ? '""' : read(token))).join('');
   const texts = [textOfTokens((token) => token.source), textOfTokens(readingOf).replace(URL_DROPPED_CHARACTERS, '')];
   return SCRIPT_PATTERNS.some((pattern) => texts.some((text) => pattern.test(text)));
 };
@@ -681,8 +727,9 @@ const holdsScriptWord = (tokens: readonly CssToken[]): boolean => {
  * handler written after a "<", an event handler attribute compared with a value, and script words. A
  * "<" escaped or inside a quoted value, a url() or a comment that closes stays, as a character the
  * browser matches, and so does a script word in an id or in the quoted value of a label
- * (`[placeholder="Ask about JavaScript: closures"]`), behavior: at the end of a longer name, or, in a selector's
- * text, in a quoted value or before a pseudo-class, and "on…=" inside a word after a "<" (`month=`).
+ * (`[placeholder="Ask about JavaScript: closures"]`) or at the end of a longer tag before a pseudo-class
+ * (`x-javascript:nth-of-type(2)`), behavior: at the end of a longer name, or, in a selector's text, in a quoted
+ * value or before a pseudo-class, and "on…=" inside a word after a "<" (`month=`).
  *
  * A selector that is empty, over 300 characters, or holds a line break, a tab or a NUL character is
  * refused. Any other is read as the browser reads it, as CSS tokens (`tokenizeCss`,
@@ -694,13 +741,14 @@ const holdsScriptWord = (tokens: readonly CssToken[]): boolean => {
  *   (`[title="<details "] /* open ontoggle=x *\/`);
  * - a script pattern (`SCRIPT_PATTERNS`) in its text as typed or as the browser reads it (`readingOf`:
  *   escapes read, an id as typed, comments left out, and the tabs and line breaks an escape writes left
- *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`), but in a label's value as
- *   the Element picker writes one, in a selector that holds none of a declaration's text (`holdsScriptWord`);
+ *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`), but, in a selector that holds
+ *   none of a declaration's text, in the quoted value of a label or a data- attribute, typed with no escape, or
+ *   at the end of a longer tag before a pseudo-class the browser knows (`holdsScriptWord`);
  * - behavior: as a whole name (-ms-behavior:, _behavior: and -behavior: too), but, in a selector that holds
  *   none of a declaration's text, in a quoted value or before a pseudo-class the browser knows
- *   (`holdsIeBehavior`). A declaration's text (`holdsDeclaration`): a url (split by a comment or a space, or
- *   spelled with escapes, too), a "(" that opens no function, a function after anything but a colon, a brace,
- *   ";" or "!";
+ *   (`holdsIeBehavior`). A declaration's text (`holdsDeclaration`): a url (split by a comment or a space, or its
+ *   name spelled with escapes, too), a "(" that opens no function, a ")" that closes nothing, a function after
+ *   anything but a colon, a brace, ";" or "!";
  * - an event handler (`namesEventHandler`).
  *
  * A comment or a url() is no fault in itself: the tokens say where each starts and ends, and that a quote

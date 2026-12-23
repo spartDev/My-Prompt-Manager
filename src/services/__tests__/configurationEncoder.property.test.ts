@@ -3,6 +3,7 @@ import { compressToEncodedURIComponent } from 'lz-string';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { anyText, EMOJI, FLAGS, hiddenCharacter, pastedText, removedPassByPass, runs, SPACES } from '../../test/arbitraries';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
 import { tokenizeCss } from '../../utils/cssTokenizer';
 import { keepsAttribute, keepsIdentifier, keepsLabel, selectorKeepsOnlyKeptValues } from '../../utils/pickedValues';
@@ -183,10 +184,12 @@ const visibleLabel = (text: string): string => removedPassByPass(text).text.trim
 /**
  * A display name or a description as the encoder must clean it (ADR-001, "Custom site names",
  * My-Prompt-Manager-w52f): without its Hidden characters, trimmed, cut between two code points, and cleaned
- * again, as a cut through a flag made of tag characters leaves Hidden ones; none when nothing is left
+ * again, as a cut through a flag made of tag characters leaves Hidden ones; a lone surrogate as U+FFFD, as
+ * Admission writes one (asChromeStoresIt, a model written apart from the encoder's asStored); none when
+ * nothing is left
  */
 const cleanedLabel = (text: string, maxLength: number): string | undefined =>
-  visibleLabel(cutBetweenCodePoints(visibleLabel(text), maxLength)) || undefined;
+  asChromeStoresIt(visibleLabel(cutBetweenCodePoints(visibleLabel(text), maxLength))) || undefined;
 
 /** The whitespace of CSS: a space, a tab, a line feed, a carriage return and a form feed. Not U+00A0, which a name can hold */
 const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
@@ -366,7 +369,8 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
  * whose name holds "on", "on…=" with no "<" before it, an id holding a script word, its punctuation
  * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb); nor are
  * "behavior:" at the end of a longer name or before a pseudo-class, "on…=" inside a word after a "<", and
- * a name that ends with U+00A0, which the encoder keeps (My-Prompt-Manager-t917). A code leaves out the
+ * a name that ends with U+00A0, which the encoder keeps (My-Prompt-Manager-t917), a script word at the end of
+ * a longer tag before a pseudo-class, and "url(" in a class, its "(" escaped. A code leaves out the
  * rows from `#a\<b` on, whose id or data- value a pick does not keep (expectedSelector)
  */
 const SAFE_SELECTORS = [
@@ -385,6 +389,8 @@ const SAFE_SELECTORS = [
   'textarea[placeholder="Expected behavior: it works"]',
   'x-behavior:nth-of-type(2) > textarea',
   '.behavior:hover',
+  'x-javascript:nth-of-type(2) > textarea',
+  '.bg-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
   'textarea[placeholder="Use < 1 and month=12"]',
   'textarea[placeholder="Ask about JavaScript: closures"]',
   '[placeholder="Type an expression (2+2)"]',
@@ -431,6 +437,9 @@ const UNSAFE_SELECTORS = [
   // that isSelectorSafe refuses them, not the pick's rules. One row for each of its unsafe patterns
   'a.javascript:hover',
   'a.vbscript:hover',
+  'javascript:nth-of-type(2) > textarea',
+  'x-javascript:y',
+  'x-javascript:hover url(a.htc)',
   'div:not(.expression(1))',
   'p behaviour:x',
   'p.x url(javascript:y)',

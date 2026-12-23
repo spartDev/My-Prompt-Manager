@@ -135,9 +135,12 @@ describe('isSelectorSafe: each script pattern, in a selector a configuration cod
  * for its "<".
  *
  * Refused by every Release up to My-Prompt-Manager-e4wq: a script word in the value of a label or a data-
- * attribute. A selector only compares the value with the page's, and a placeholder can ask about JavaScript.
+ * attribute, which a selector only compares with the page's, and a placeholder can ask about JavaScript; and
+ * one at the end of a custom element's tag (`x-javascript`), in such a path. The picker writes a data-
+ * attribute and the path; a `placeholder`, an `aria-label`, or a class before one, is a user's or a
+ * configuration code's. Release 2.0.1 took a class holding "url(" before a label holding "behavior:".
  */
-describe('isSelectorSafe: what the Element picker writes, or wrote before My-Prompt-Manager-je37', () => {
+describe('isSelectorSafe: what the Element picker writes, or wrote before My-Prompt-Manager-je37, and a label', () => {
   afterEach(() => {
     document.body.replaceChildren();
   });
@@ -202,6 +205,26 @@ describe('isSelectorSafe: what the Element picker writes, or wrote before My-Pro
       'textarea[data-placeholder="<url> or javascript: code"]',
       '<textarea data-placeholder="&lt;url&gt; or javascript: code" data-target></textarea>'
     ],
+    [
+      'a class holding "url(", escaped, before a placeholder holding "behavior:"',
+      '.bg-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
+      '<div class="bg-[url(/a.png)]"><textarea placeholder="Expected behavior: it works" data-target></textarea></div>'
+    ],
+    [
+      'a class that starts with "url(", escaped, before a placeholder holding "JavaScript:"',
+      '.url\\(1\\) [placeholder="Ask about JavaScript: closures"]',
+      '<div class="url(1)"><textarea placeholder="Ask about JavaScript: closures" data-target></textarea></div>'
+    ],
+    [
+      'a path through the second of two custom elements whose name ends in "javascript"',
+      'x-javascript:nth-of-type(2) > textarea',
+      '<x-javascript></x-javascript><x-javascript><textarea data-target></textarea></x-javascript>'
+    ],
+    [
+      'a longer path through one whose name ends in "vbscript"',
+      'main > chat-vbscript:nth-of-type(2) > div > textarea',
+      '<main><chat-vbscript><p></p></chat-vbscript><chat-vbscript><div><textarea data-target></textarea></div></chat-vbscript></main>'
+    ],
     ['an id that ends with U+00A0, part of the id', '#curl\\(1\\)\u00A0', '<div id="curl(1)\u00A0" data-target></div><div id="curl(1)"></div>']
   ])('%s: taken, and the browser finds the element by it', (_, selector, page) => {
     document.body.innerHTML = page;
@@ -215,8 +238,9 @@ describe('isSelectorSafe: what the Element picker writes, or wrote before My-Pro
  * The script patterns, matched where the browser reads them (My-Prompt-Manager-b9sb): a scheme or
  * expression() in the text as typed or as the browser reads it, escapes read, comments left out, and a
  * tab or a line break an escape writes left out too, as the browser's URL parser drops them; an id as
- * typed. Not in the quoted value of a label or a data- attribute, typed with no escape, as the Element picker
- * writes one (My-Prompt-Manager-e4wq): the browser compares it with the page's, and runs nothing. behavior:
+ * typed. Not in the quoted value of a label or a data- attribute, typed with no escape
+ * (My-Prompt-Manager-e4wq): the browser compares it with the page's, and runs nothing; nor at the end of a
+ * longer tag before a pseudo-class, as the Element picker writes a custom element in a path. behavior:
  * (behaviour: too) outside a quoted value only, as a whole name, not before a
  * pseudo-class the browser knows (My-Prompt-Manager-t917): as typed, or as the browser reads it, escapes
  * read and a comment read as nothing and as a space. An event handler as the name of an attribute
@@ -245,8 +269,8 @@ describe('isSelectorSafe: script patterns', () => {
     ['an event handler in a comment after a "<" escaped in an id', '#x\\<details /* open ontoggle=alert(1) */ > p'],
     ['a scheme in a quoted value', 'a[href="javascript:alert(1)"]'],
     // My-Prompt-Manager-e4wq: in a label's or a data- attribute's quoted value a script word is text, but only
-    // as the Element picker writes one: typed with no escape, closed, in no selector that holds a
-    // declaration's text, where Internet Explorer could read the quotes otherwise; and in no other attribute
+    // typed with no escape, closed, alone between its brackets, in no selector that holds a declaration's
+    // text, where Internet Explorer could read the quotes otherwise; and in no other attribute
     ['a scheme in a quoted title', '[title="javascript:alert(1)"]'],
     ['a scheme in a quoted src', 'img[src="javascript:alert(1)"]'],
     ['expression() in a quoted style', 'div[style="width: expression(1)"]'],
@@ -266,6 +290,28 @@ describe('isSelectorSafe: script patterns', () => {
     ['a scheme in a data value after a broken url, whose quotes CSS 2.1 pairs otherwise', 'url(a "x)" [data-x="y);z:url(javascript:alert(1))"]'],
     ['a scheme in a data value, in a block', 'div{x:url(a.htc)}[data-x="javascript:y"]'],
     ['a scheme in a data value after U+0085, part of no name in CSS 2.1, then a url', ':\u0085url(a "x)" [data-x="y);z:url(javascript:alert(1))"]'],
+    // but at the end of a longer tag, typed with no escape, before a pseudo-class the browser knows, in a
+    // selector that holds no declaration's text: a custom element the Element picker names in a path
+    ['a scheme as a tag, before a pseudo-class', 'javascript:nth-of-type(2) > textarea'],
+    ['a scheme as a tag, further on', 'main > vbscript:hover'],
+    ['a scheme at the end of a longer tag, before no pseudo-class', 'x-javascript:y'],
+    ['a scheme at the end of a longer tag, before the name of a pseudo-class as a function', 'x-javascript:hover(1)'],
+    ['a scheme at the end of a longer tag, a space before its colon', 'x-javascript :hover'],
+    ['a scheme at the end of a longer tag, a comment before its colon', 'x-javascript/**/:hover'],
+    ['a scheme at the end of a longer tag, split by a comment', 'x-java/**/script:hover'],
+    ['a scheme after a comment that splits a longer tag', 'x-/**/javascript:hover'],
+    ['a scheme at the end of a longer name after a comment that splits it', 'x/**/y-javascript:hover'],
+    ['a scheme at the end of a longer tag, spelled with an escape', 'x-java\\73 cript:hover'],
+    ['a scheme at the end of a longer tag that holds another, spelled with an escape', 'x-vbscript-java\\73 cript:hover'],
+    ['a scheme after U+0085, part of no name in CSS 2.1', 'x\u0085javascript:hover'],
+    ['a scheme at the end of a longer class', '.x-javascript:hover'],
+    ['a scheme at the end of a longer id', '#x-javascript:hover'],
+    ['a scheme at the end of the name of a pseudo-class', 'p:x-javascript:hover'],
+    ['a scheme at the end of a longer tag, before a pseudo-class, then a url', 'x-javascript:hover url(a.htc)'],
+    ['a scheme at the end of a longer tag, before a pseudo-class, in a block', 'div{x-javascript:hover}'],
+    ['a scheme after a longer tag that ends in one', 'x-javascript:hover javascript:y'],
+    ['a scheme in a quoted value inside the pseudo-class after a longer tag', 'x-javascript:not([title="javascript:y"])'],
+    ['expression() after a longer tag that ends in a scheme', 'x-javascript:hover expression(1)'],
     ['a scheme in a value not quoted', 'a[href=javascript\\:alert\\(1\\)]'],
     ['a scheme in a comment, as typed', 'div /* javascript:alert(1) */'],
     ['a scheme spelled with a hex escape in a quoted value, which the browser reads as javascript:', 'a[href="java\\73 cript:alert(1)"]'],
@@ -357,7 +403,10 @@ describe('isSelectorSafe: script patterns', () => {
     ['behavior: before a pseudo-class, then url( after a colon, an escaped space before its "("', 'behavior:hover:url\\20(a.htc)'],
     ['behavior: before a pseudo-class, then url( after a colon, split by a tab an escape writes', 'behavior:hover:ur\\9 l(a.htc)'],
     ['behavior: before a functional pseudo-class that holds a url split by a comment', 'behavior:not(url/**/(a.htc))'],
+    ['behavior: before a pseudo-class, then a ")" that closes nothing', 'behavior:hover x)'],
+    ['behavior: before a functional pseudo-class closed twice', 'behavior:not(p))'],
     ['behavior: before a pseudo-class, then a "(" that opens no function', 'behavior:hover (a.htc)'],
+    ['behavior: before a pseudo-class, then a "(" that opens no function and never closes', 'behavior:hover (a.htc'],
     ['behavior: before a pseudo-class, then a function that follows no colon', 'behavior:hover x(a.htc)'],
     // and on each text the behavior: check reads: behavior: split by a comment, which only the reading with
     // a comment as nothing joins, behaviour: after a comment, which only the one with a comment as a space
@@ -424,6 +473,17 @@ describe('isSelectorSafe: script patterns', () => {
     ['behavior: before a pseudo-class, then a class with "url(" after a "-"', '.behavior:hover .my-url\\(1\\)'],
     ['behavior: before a pseudo-class, then a class with "url(" after a digit', '.behavior:hover .v2url\\(1\\)'],
     ['behavior: before a pseudo-class, then a class with "url(" after a code point from U+00A0 on', '.behavior:hover .\u00A0url\\(1\\)'],
+    // nor is "url(" where a name starts, its "(" escaped: a part of the name, for CSS 2.1 too, which opens nothing
+    ['behavior: before a pseudo-class, then a class that starts with "url(", escaped', '.behavior:hover .url\\(1\\)'],
+    ['behavior: before a pseudo-class, then an id that starts with "url(", escaped', '.behavior:hover #url\\28 1\\29'],
+    ['behavior: before a pseudo-class, then a value not quoted that starts with "url(", escaped', '.behavior:hover [data-x=url\\(1\\)]'],
+    ['behavior: before a pseudo-class, then a class with "url(" after a "[", both escaped', '.behavior:hover .bg-\\[url\\(1\\)\\]'],
+    ['behavior: before a pseudo-class, then a class with "url", a space and "(", escaped', '.behavior:hover .url\\ \\(1\\)'],
+    // and a script word at the end of a longer tag, before a pseudo-class, is that tag's
+    ['a scheme at the end of a longer tag in capitals', 'X-JavaScript:Nth-Of-Type(2)'],
+    ['a scheme at the end of a longer tag, after a ","', 'textarea,x-javascript:hover'],
+    ['a scheme at the end of a longer tag, after a combinator with no space', 'main>x-javascript:hover+my-vbscript:hover~a-javascript:empty'],
+    ['a scheme at the end of a longer tag, inside a functional pseudo-class', 'main:not(x-javascript:first-child)'],
     // and behavior: at the end of a longer name is no property: a class holding a colon, escaped
     ['behavior: after "-"', '.chat-behavior\\:open'],
     ['behavior: after a letter', '.chatbehavior\\:open'],

@@ -193,7 +193,8 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * this form (admit, My-Prompt-Manager-imoy), so what it returns is what the Library gives back. A restore
  * also compares a Backup's ids, which are not admitted, and its Category names with the stored ones in it:
  * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
- * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn). Text read from
+ * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn). A configuration code
+ * gives a Custom site's name and description in this form too (sanitizeConfiguration). Text read from
  * storage holds no lone surrogate, so the upgrade pass has none to write.
  */
 export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');

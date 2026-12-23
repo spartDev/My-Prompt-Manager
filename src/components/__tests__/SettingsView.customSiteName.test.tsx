@@ -83,6 +83,25 @@ describe('SettingsView: the name of a custom site holds no Hidden character (My-
     expect(imported?.positioning?.description).toBe('By the composer');
   });
 
+  // Release 2.0.1 cut a name at 80 code units and a description at 160, through an emoji too, so its code can
+  // carry the first half of one alone. Chrome stores that half as U+FFFD, and the preview shows what is stored
+  it('from a configuration code whose name and description were cut inside an emoji: the half left alone is U+FFFD, as Admission writes it', async () => {
+    const half = '\u{1F600}'.slice(0, 1);
+    await openSettings();
+    await previewTheCode(await codeOf(`${'x'.repeat(79)}${half}`, `${'y'.repeat(159)}${half}`));
+
+    const preview = await screen.findByRole('dialog', { name: 'Review Configuration' });
+    expect(within(preview).getByText('Display Name').nextElementSibling?.textContent).toBe(`${'x'.repeat(79)}\uFFFD`);
+    expect(within(preview).getByText('Description').nextElementSibling?.textContent).toBe(`${'y'.repeat(159)}\uFFFD`);
+
+    await userEvent.click(within(preview).getByRole('button', { name: 'Import Configuration' }));
+
+    expect(await screen.findByRole('switch', { name: `${'x'.repeat(79)}\uFFFD` })).toBeInTheDocument();
+    const imported = (await storedSites()).find(({ hostname }) => hostname === 'chat.example.com');
+    expect(imported?.displayName).toBe(`${'x'.repeat(79)}\uFFFD`);
+    expect(imported?.positioning?.description).toBe(`${'y'.repeat(159)}\uFFFD`);
+  });
+
   it('from a configuration code whose name holds nothing else: the code is refused, as one with no name', async () => {
     await openSettings();
     await previewTheCode(await codeOf(`${REVERSED}${ZERO_WIDTH_SPACE} `, 'By the composer'));
