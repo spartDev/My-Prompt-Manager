@@ -693,6 +693,92 @@ describe('usePickerWindow: a pick cancelled on the page', () => {
     });
 
     expect(result.current.pickerState).toMatchObject({ pickingElement: false, startingPicker: false, pickerError: null });
+    expect(chrome.tabs.connect, 'a pick that has ended is held by nothing').not.toHaveBeenCalled();
+  });
+});
+
+// The picker leaves the tab once the port closes, with this page: a closed side panel sends no message
+describe('usePickerWindow: the pick held on its tab (My-Prompt-Manager-r8cr)', () => {
+  beforeEach(() => {
+    vi.mocked(chrome.tabs.query).mockReset();
+    activeTabAt('https://chat.example.com/');
+    vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('in the side panel: by a port to the active tab, named by the pick', async () => {
+    await pickingOnTab1();
+
+    expect(chrome.tabs.connect).toHaveBeenCalledExactlyOnceWith(1, { name: sentPickId(), frameId: 0 });
+  });
+
+  it('in the picker window: by a port to its original tab', async () => {
+    window.history.replaceState(null, '', '/src/popup.html?picker=true&originalTabId=12');
+    vi.mocked(chrome.tabs.get).mockResolvedValue({ id: 12, url: 'https://chat.example.com/' } as never);
+
+    await pickingOnTab1('popup');
+
+    expect(chrome.tabs.connect).toHaveBeenCalledExactlyOnceWith(12, { name: sentPickId(), frameId: 0 });
+  });
+
+  /** What Chrome does of the port the hook opened last: a word of the picker's, then its closing, or its closing alone */
+  const portCloses = ({ word }: { word: boolean }) => {
+    const port = vi.mocked(chrome.tabs.connect).mock.results.at(-1)?.value as chrome.runtime.Port;
+    const heard = (event: { addListener: unknown }) => { for (const [listener] of vi.mocked(event.addListener as (listener: () => void) => void).mock.calls) { listener(); } };
+    act(() => {
+      if (word) { heard(port.onMessage); }
+      heard(port.onDisconnect);
+    });
+  };
+  const stops = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => message as { type?: string; data?: unknown })
+    .filter(({ type }) => type === 'STOP_ELEMENT_PICKER').map(({ data }) => data);
+
+  // The page's own message is lost while the service worker is stopped (My-Prompt-Manager-34hd)
+  it('closed with no word of the picker, the page left or reloaded: it picks no more, with no error, and the service worker forgets the pick', async () => {
+    const { result } = await pickingOnTab1();
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#send', hostname: 'chat.example.com', pickId: sentPickId() } });
+    await act(async () => { await result.current.startElementPicker(); });
+    expect(result.current.pickerState.pickingElement).toBe(true);
+
+    portCloses({ word: false });
+
+    expect(result.current.pickerState).toMatchObject({ pickingElement: false, pickerError: null, customSelector: '#send', pickedHostname: 'chat.example.com' });
+    expect(stops()).toEqual([{ pickId: sentPickId() }]);
+  });
+
+  it('closed with the word of the picker, as it is just before the element comes: it picks until the element is there', async () => {
+    const { result } = await pickingOnTab1();
+
+    portCloses({ word: true });
+
+    expect(result.current.pickerState.pickingElement).toBe(true);
+    expect(stops()).toEqual([]);
+    fromTheServiceWorker({ type: 'ELEMENT_PICKER_RESULT', data: { selector: '#send', pickId: sentPickId() } });
+    expect(result.current.pickerState).toMatchObject({ pickingElement: false, customSelector: '#send' });
+  });
+
+  it('the port of an earlier pick, closed late, leaves the pick started since under way', async () => {
+    const { result } = await pickingOnTab1();
+    const earlier = vi.mocked(chrome.tabs.connect).mock.results[0]?.value as chrome.runtime.Port;
+    act(() => { result.current.resetPickerState(); });
+    await act(async () => { await result.current.startElementPicker(); });
+
+    act(() => { for (const [listener] of vi.mocked(earlier.onDisconnect.addListener).mock.calls) { listener(earlier); } });
+
+    expect(result.current.pickerState.pickingElement).toBe(true);
+  });
+
+  it('a start that fails holds nothing', async () => {
+    vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: false, error: 'The tab was closed' } as never);
+    const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
+
+    await act(async () => { await result.current.startElementPicker(); });
+
+    expect(chrome.tabs.connect).not.toHaveBeenCalled();
   });
 });
 
@@ -937,8 +1023,9 @@ describe('usePickerWindow: the pick a reset gives up (My-Prompt-Manager-nzbl)', 
   });
 });
 
-// The page's body itself, clicked where nothing covers it, has no selector: the picker closed on the page
-// and Pick Element stayed on "Picking..."
+// The page's body itself, clicked where nothing covers it, had no selector before My-Prompt-Manager-je37
+// (`body` now): the picker closed on the page and Pick Element stayed on "Picking...". A pick that names
+// none ends all the same
 describe('usePickerWindow: an element the page could name by no selector (My-Prompt-Manager-nzbl)', () => {
   beforeEach(() => {
     vi.mocked(chrome.tabs.query).mockReset();

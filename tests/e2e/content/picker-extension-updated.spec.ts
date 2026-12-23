@@ -2,9 +2,10 @@
  * E2E: the extension updated while the Element picker is on a page (My-Prompt-Manager-nzbl), a real update.
  *
  * Chrome leaves the picker's script running in the page without its extension: `chrome.runtime` is gone, and
- * a message sent from there throws. The picker still leaves the page as the user ends the pick, with Escape,
- * a click on an element or a click on a sensitive page: its overlay gone, the cursor back, and the next click
- * the page's. Before, the message came first, and the picker took every click until the page was reloaded.
+ * a message sent from there throws. The picker still leaves the page, by itself within a second
+ * (picker-endings.spec.ts), or before that as the user ends the pick, with Escape, a click on an element or a
+ * click on a sensitive page: its overlay gone, the cursor back, and the next click the page's. Before, the
+ * message came first, and the picker took every click until the page was reloaded.
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';

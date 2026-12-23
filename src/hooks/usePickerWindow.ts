@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getPlatformByHostname } from '../config/platforms';
 import type { CustomSite, ElementFingerprint } from '../types';
 import { Logger, toError } from '../utils';
+import { holdPick } from '../utils/holdPick';
 
 import { type BusyResult, useBusyButton } from './useBusyButton';
 import { permissionRequestUnderWay, runPermissionRequest } from './usePermissionRequest';
@@ -188,9 +189,16 @@ export function usePickerWindow({
     originalHostname,
   };
 
-  // Element picker message handler
-  // Empty deps intentional: we want a single message listener for the component
-  // lifecycle. State setters (setCustomSelector, etc.) are stable references.
+  // The pick `ended` has no picker left on its tab: this page picks no more, if that pick is its own
+  const endedOnItsTab = useCallback((ended: string) => {
+    if (ended === pickId.current) {
+      pickId.current = null;
+      setPickingElement(false);
+    }
+  }, []);
+
+  // Element picker message handler: a single listener for the component's lifecycle, as endedOnItsTab never
+  // changes and the state setters are stable references
   useEffect(() => {
     const handleMessage = (message: { type?: string; data?: unknown }) => {
       // The element picked, which the service worker sends every extension page, named by its pick: one
@@ -209,8 +217,8 @@ export function usePickerWindow({
         if (data && pickId.current !== null && data.pickId === pickId.current) {
           setPickingElement(false);
           pickId.current = null;
-          // The page's body itself, which the page names by no selector: the pick has ended there, with no
-          // element for the form
+          // No selector to name the element by, which the picker sends for none now: the pick has ended there,
+          // with no element for the form
           if (!data.selector) {
             return;
           }
@@ -232,9 +240,8 @@ export function usePickerWindow({
       // (My-Prompt-Manager-nzbl)
       if (message.type === 'ELEMENT_PICKER_CANCELLED') {
         const ended = (message.data as { pickId?: unknown } | undefined)?.pickId;
-        if (typeof ended === 'string' && ended === pickId.current) {
-          pickId.current = null;
-          setPickingElement(false);
+        if (typeof ended === 'string') {
+          endedOnItsTab(ended);
         }
       }
     };
@@ -243,7 +250,7 @@ export function usePickerWindow({
     return () => {
       chrome.runtime.onMessage.removeListener(handleMessage);
     };
-  }, []);
+  }, [endedOnItsTab]);
 
   // The form gives its pick up, closed (resetPickerState) or gone with Settings, left for another Section:
   // the pick under way, if any, ends with it, on the page too, and that one alone. Its picker stayed on the
@@ -409,25 +416,21 @@ export function usePickerWindow({
 
       // Now that permission is handled, start the element picker. Its pick named first, by this page: the
       // picker can be cancelled on the page before the service worker has answered this start
-      if (isPickerWindow) {
-        pickId.current = crypto.randomUUID();
+      if (isPickerWindow || interfaceMode === 'sidepanel') {
+        const ownPick = crypto.randomUUID();
+        pickId.current = ownPick;
         const response = (await chrome.runtime.sendMessage({
           type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId, pickId: pickId.current },
+          data: { tabId: targetTabId, pickId: ownPick },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
         if (!response?.success) {
           throw new Error(response?.error || 'Failed to start element picker');
         }
-      } else if (interfaceMode === 'sidepanel') {
-        pickId.current = crypto.randomUUID();
-        const response = (await chrome.runtime.sendMessage({
-          type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId, pickId: pickId.current },
-        })) as unknown as { success?: boolean; error?: string } | undefined;
-
-        if (!response?.success) {
-          throw new Error(response?.error || 'Failed to start element picker');
+        // Held from now on, unless it has ended already: this page closed, its picker leaves the tab, and
+        // the tab's page left, this page picks no more
+        if (pickId.current === ownPick) {
+          holdPick(targetTabId, ownPick, () => { endedOnItsTab(ownPick); });
         }
       } else {
         // Named too, for the service worker to open no window once its form is given up (endPick)
@@ -460,7 +463,7 @@ export function usePickerWindow({
         setPickingElement(false);
       };
     }
-  }, [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin]);
+  }, [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin, endedOnItsTab]);
 
   /**
    * Initiates the element picker to select a DOM element for custom positioning (startThePicker).

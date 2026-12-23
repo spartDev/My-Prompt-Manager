@@ -63,8 +63,11 @@ test.describe('Element picker integration', () => {
     await expect(page.getByRole('radio', { name: 'Side panel' })).toHaveAttribute('aria-checked', 'true');
 
     // START_ELEMENT_PICKER noted and answered as started, the hook awaiting its promise; every other
-    // message goes to the service worker
+    // message goes to the service worker. No picker runs in the tab to hold the pick's port, whose closing
+    // says that the page is left (src/utils/holdPick.ts): this one stays open, as the picker's does
     await page.evaluate(() => {
+      const open = { addListener: () => undefined };
+      chrome.tabs.connect = (() => ({ onMessage: open, onDisconnect: open })) as unknown as typeof chrome.tabs.connect;
       const starts: unknown[] = [];
       (window as unknown as { __pickerStarts: unknown[] }).__pickerStarts = starts;
       const originalSendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
