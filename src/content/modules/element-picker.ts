@@ -108,6 +108,8 @@ type ElementPickerMessage = { source?: string; type?: string; attempt?: string; 
 
 interface ElementPickerListeners {
   pointerdown?: EventListener;
+  /** Of both a pointerup and a pointercancel */
+  release?: EventListener;
   mousemove?: EventListener;
   scroll?: EventListener;
   click?: EventListener;
@@ -118,8 +120,12 @@ interface ElementPickerListeners {
 /**
  * Whether this click is the user's own on what the pointer is on: of a mouse, a pen or a finger, or of an
  * assistive tool that activates an element, which Chrome sends as a mouse's press and click. Neither the
- * page's script (not trusted) nor a key on the control that has the focus (no `detail`) says anything of the
- * element highlighted (My-Prompt-Manager-2hxy)
+ * page's script (not trusted) nor a key on the control that has the focus (trusted, no `detail`) says
+ * anything of the element highlighted (My-Prompt-Manager-2hxy).
+ *
+ * Both are needed against the page's script, which can click a label: Chrome answers with a click of its own
+ * on the label's control. Up to Chrome 147 that one is trusted, and has no `detail` whatever the script's
+ * had; from 148 on it is not trusted, and has the script's `detail` (simulated_event_util.cc)
  */
 const isPointerClick = (event: MouseEvent): boolean => event.isTrusted && event.detail > 0;
 
@@ -139,8 +145,8 @@ export class ElementPicker {
   private currentElement: Element | null = null;
   /** Where the pointer last moved to, in the window */
   private pointer: { x: number; y: number } | null = null;
-  /** The press of the mouse under way: the element it was made on, that element's box then, and its place */
-  private press: { element: Element; box: DOMRect; at: { x: number; y: number } } | null = null;
+  /** The press under way, of the mouse's main button or of a pen: the element it was made on, that element's box then, and its place */
+  private press: { by: string; element: Element; box: DOMRect; at: { x: number; y: number } } | null = null;
   /** Whether the user's last press was on another element than the highlighted one (handlePress) */
   private pressedElsewhere = false;
   private originalCursor: string = '';
@@ -639,13 +645,20 @@ export class ElementPicker {
     const boundHandleMouseMove: EventListener = (event: Event) => {
       this.handleMouseMove(event as MouseEvent);
     };
-    const boundHandleScroll: EventListener = () => {
-      // What comes under the pointer is then the page's scroll's doing, not the press's
-      this.press = null;
-      this.pointAt({ glide: false });
+    const boundHandleScroll: EventListener = (event: Event) => {
+      // The page's script scrolls nothing by an event it makes
+      if (event.isTrusted) {
+        this.pointAt({ glide: false });
+      }
     };
     const boundHandlePress: EventListener = (event: Event) => {
       this.handlePress(event as PointerEvent);
+    };
+    // With no move after it, what scrolls under the mouse is then highlighted again
+    const boundHandleRelease: EventListener = (event: Event) => {
+      if (event.isTrusted) {
+        this.press = null;
+      }
     };
     const boundHandleClick: EventListener = (event: Event) => {
       this.handleClick(event as MouseEvent);
@@ -667,6 +680,9 @@ export class ElementPicker {
     document.addEventListener('scroll', boundHandleScroll, { capture: true, passive: true });
     // On the window, before the page's own handlers on the document: what they change on the press comes after
     window.addEventListener('pointerdown', boundHandlePress, true);
+    window.addEventListener('pointerup', boundHandleRelease, true);
+    // A drag of what the page lets drag, say
+    window.addEventListener('pointercancel', boundHandleRelease, true);
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
     window.addEventListener('pagehide', boundHandlePageHide);
@@ -675,6 +691,7 @@ export class ElementPicker {
     this.listeners.mousemove = boundHandleMouseMove;
     this.listeners.scroll = boundHandleScroll;
     this.listeners.pointerdown = boundHandlePress;
+    this.listeners.release = boundHandleRelease;
     this.listeners.click = boundHandleClick;
     this.listeners.keydown = boundHandleKeyDown;
     this.listeners.pagehide = boundHandlePageHide;
@@ -684,7 +701,7 @@ export class ElementPicker {
    * Detach event listeners
    */
   private detachEventListeners(): void {
-    const { mousemove, scroll, pointerdown, click, keydown, pagehide } = this.listeners;
+    const { mousemove, scroll, pointerdown, release, click, keydown, pagehide } = this.listeners;
 
     if (mousemove) {
       document.removeEventListener('mousemove', mousemove, true);
@@ -694,6 +711,10 @@ export class ElementPicker {
     }
     if (pointerdown) {
       window.removeEventListener('pointerdown', pointerdown, true);
+    }
+    if (release) {
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
     }
     if (click) {
       document.removeEventListener('click', click, true);
@@ -721,7 +742,8 @@ export class ElementPicker {
     if (!event.isTrusted) {return;}
     
     this.pointer = { x: event.clientX, y: event.clientY };
-    if ((event.buttons & 1) === 0) {
+    // Released, or a pen, which takes what it is on as it moves
+    if ((event.buttons & 1) === 0 || this.press?.by === 'pen') {
       this.press = null;
     }
     this.pointAt({ glide: true });
@@ -730,7 +752,7 @@ export class ElementPicker {
   /**
    * Takes the element under the pointer, which a click then picks, and draws the highlight on it: as the
    * pointer moves, where the highlight glides to it, and as the page scrolls under a pointer that stays
-   * still. Pressed, the mouse keeps the element it was pressed on (stillPressed)
+   * still. Pressed, the mouse keeps the element it was pressed on, as either happens (stillPressed)
    */
   private pointAt({ glide }: { glide: boolean }): void {
     if (!this.pointer) {return;}
@@ -752,17 +774,20 @@ export class ElementPicker {
   }
 
   /**
-   * The element the mouse was pressed on, as long as it is pressed, the pointer is in that element's box, and
+   * The element the pointer was pressed on, as long as the press lasts, the pointer is in that element's box, and
    * the page has put something else at the place of the press since: a menu that takes the pointer, a
-   * backdrop, a ripple. A hand moves the mouse a little between the press and the release of a click, which
-   * picked what the page had put there (My-Prompt-Manager-34hd). Where the page has put nothing, the user has
-   * moved the mouse onto what is under it. None once the page has drawn the element again, or removed it
+   * backdrop, a ripple, a list that then scrolls to its option. A hand moves the mouse a little between the
+   * press and the release of a click, which picked what the page had put there (My-Prompt-Manager-34hd).
+   * Where the page has put nothing, the user has moved the mouse onto what is under it. None once the page
+   * has removed the element, drawn it again, or hidden it, as a placeholder over a chat box: the user sees
+   * it no more
    */
   private stillPressed({ x, y }: { x: number; y: number }): Element | null {
     if (!this.press) {return null;}
     const { element, box, at } = this.press;
-    const onIt = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
-    return onIt && element.isConnected && document.elementFromPoint(at.x, at.y) !== element ? element : null;
+    // A still mouse is on it even out of its box, on a text wider than it say
+    const onIt = (x === at.x && y === at.y) || (x >= box.left && x < box.right && y >= box.top && y < box.bottom);
+    return onIt && element.checkVisibility({ checkVisibilityCSS: true }) && document.elementFromPoint(at.x, at.y) !== element ? element : null;
   }
 
   /**
@@ -785,8 +810,9 @@ export class ElementPicker {
     const drawnAgain = highlighted?.isConnected === false
       && highlighted.localName === this.currentElement?.localName && place === this.highlightPlace();
     this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
-    if (event.pointerType === 'mouse' && this.currentElement && this.pointer) {
-      this.press = { element: this.currentElement, box: this.currentElement.getBoundingClientRect(), at: this.pointer };
+    // No other button makes a click, and the menu a right one opens can keep its release from the page
+    if (event.button === 0 && this.currentElement && this.pointer) {
+      this.press = { by: event.pointerType, element: this.currentElement, box: this.currentElement.getBoundingClientRect(), at: this.pointer };
     }
   }
 

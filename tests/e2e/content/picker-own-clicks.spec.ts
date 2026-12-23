@@ -28,7 +28,7 @@ const OTHER = { x: 200, y: 300 };
 const html = `<!DOCTYPE html><html><head><title>Chat</title><style>
   body { margin: 0; } #composer, #other { position: absolute; left: 100px; width: 200px; height: 60px; }
   #composer { top: 70px; background: #eee; } #other { top: 270px; }
-</style></head><body><div id="composer"></div><button id="other" type="button" autofocus>Other</button><script>
+</style></head><body><div id="composer"></div><button id="other" type="button" autofocus>Other</button><label id="label"><input type="checkbox">Web search</label><script>
   document.getElementById('other').focus();
   let clicks = 0;
   document.addEventListener('click', () => { document.body.dataset.clicks = String(++clicks); });
@@ -48,6 +48,23 @@ const NOT_THE_POINTERS = {
   "the page's script, on the element highlighted, with a place and a count": (site: Page) => site.evaluate(({ x, y }) => {
     document.elementFromPoint(x, y)?.dispatchEvent(new MouseEvent('click', { clientX: x, clientY: y, detail: 1, bubbles: true }));
   }, COMPOSER),
+  // Chrome answers it with a click of its own on the label's control. Up to 147, that one is trusted, with no
+  // count; from 148 on, it is not, with the count the script gave: never both, which the picker asks for
+  "the page's script, on a label, which it keeps from the picker": async (site: Page) => {
+    const [ofTheScript, ofChrome, ...more] = await site.evaluate(() => {
+      const clicks: Array<{ on: string; isTrusted: boolean; detail: number }> = [];
+      window.addEventListener('click', (event) => {
+        clicks.push({ on: (event.target as Element).localName, isTrusted: event.isTrusted, detail: event.detail });
+        if (clicks.length === 1) { event.stopImmediatePropagation(); }
+      }, true);
+      document.getElementById('label')?.dispatchEvent(new PointerEvent('click', { detail: 1, bubbles: true, cancelable: true }));
+      return clicks;
+    });
+    expect(ofTheScript).toEqual({ on: 'label', isTrusted: false, detail: 1 });
+    expect(ofChrome.on).toBe('input');
+    expect(ofChrome.isTrusted && ofChrome.detail > 0).toBe(false);
+    expect(more).toEqual([]);
+  },
   Enter: (site: Page) => site.keyboard.press('Enter'),
   Space: (site: Page) => site.keyboard.press('Space'),
 };

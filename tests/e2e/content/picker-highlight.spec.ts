@@ -64,6 +64,8 @@ const onPress = (event: 'pointerdown' | 'mousedown', change: string) => `<script
   plus.addEventListener('${event}', () => { ${change} });
 }</script>`;
 const covering = "const cover = document.createElement('div'); cover.style.cssText = 'position: absolute; inset: 0'";
+const LIST = '#list { position: fixed; left: 200px; top: 100px; width: 300px; height: 300px; overflow: auto; background: #eee; } #list div { height: 40px; }';
+const openList = "const list = document.createElement('div'); list.id = 'list'; list.innerHTML = '<div>Option</div>'.repeat(40); document.body.append(list); list.scrollTop = 400";
 const CHANGED_ON_PRESS = {
   // Radix DropdownMenu: its menu opens on pointerdown, and the page takes no pointer while it is open
   'opens a menu that takes the pointer from it': { css: '', body: `<button id="plus">+</button>${onPress('pointerdown', "document.body.style.pointerEvents = document.body.style.pointerEvents ? '' : 'none';")}` },
@@ -72,6 +74,13 @@ const CHANGED_ON_PRESS = {
   'draws a ripple in the button': { css: '', body: `<button id="plus">+</button>${onPress('mousedown', `${covering}; plus.append(cover); setTimeout(() => { cover.remove(); }, 600);`)}` },
   // Before any element of the page hears the press: a library that listens on the document
   'opens a menu from the document': { css: '', body: `<button id="plus">+</button><script>document.addEventListener('pointerdown', () => { ${covering}; document.body.append(cover); }, true);</script>` },
+  // Radix Select, MUI Select: the list opens over the button, and scrolls to its option
+  'opens over itself a list that scrolls to its option': { css: LIST, body: `<button id="plus">+</button>${onPress('pointerdown', openList)}` },
+  'opens beside itself a list that scrolls to its option, and takes the pointer from it': { css: `${LIST} #list { left: 600px; pointer-events: auto; }`, body: `<button id="plus">+</button>${onPress('pointerdown', `document.body.style.pointerEvents = 'none'; ${openList}`)}` },
+  // The chat scrolls by itself as a reply comes in, beside the button
+  'opens a menu while a reply scrolls the chat': { css: LIST, body: `<button id="plus">+</button><div style="position: absolute; left: 700px; width: 200px; height: 300px; overflow: auto" id="chat"><div style="height: 9000px"></div></div>
+    <script>setInterval(() => { document.getElementById('chat').scrollTop += 2; }, 20);</script>${onPress('pointerdown', `${covering}; document.body.append(cover);`)}` },
+  "covers itself, and says that it scrolls, by an event of its script": { css: '', body: `<button id="plus">+</button>${onPress('pointerdown', `${covering}; document.body.append(cover); document.dispatchEvent(new Event('scroll'));`)}` },
   // Under the pointer at its edge no more, until some time after the release
   'shrinks the button': { css: '#plus { transition: transform 0.2s; } #plus:active { transform: scale(0.8); }', body: '<button id="plus">+</button>' },
 };
@@ -226,6 +235,10 @@ test.describe("Element picker: its highlight", () => {
     });
   }
 
+  /** The page's scroll events come with its next frames */
+  const afterItsScrolls = (site: Page) => site.evaluate(async () => {
+    for (let frame = 0; frame < 6; frame++) { await new Promise((resolve) => { requestAnimationFrame(resolve); }); }
+  });
   const underAt = (site: Page, at: { x: number; y: number }) => site.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, at);
 
   for (const [name, served] of Object.entries(CHANGED_ON_PRESS)) {
@@ -240,6 +253,7 @@ test.describe("Element picker: its highlight", () => {
 
         await site.mouse.down();
         await expect.poll(() => underAt(site, at), { message: 'what the page puts under the pointer' }).not.toBe('plus');
+        await afterItsScrolls(site);
         if (moved > 0) { await site.mouse.move(at.x + moved, at.y); }
         await site.mouse.up();
 
@@ -247,6 +261,67 @@ test.describe("Element picker: its highlight", () => {
         expect(await picked).toBe('#plus');
       });
     }
+  }
+
+  test('a pen pressed and still picks the element highlighted too, though the page opens over it a list that scrolls to its option', async ({ context, page, background, extensionId }) => {
+    const { css, body } = CHANGED_ON_PRESS['opens over itself a list that scrolls to its option'];
+    const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS} ${css}`, body });
+    const at = { x: 302, y: 220 };
+    const picked = pickReceived(form);
+    const cdp = await context.newCDPSession(site);
+    const pen = (type: 'mouseMoved' | 'mousePressed' | 'mouseReleased') =>
+      cdp.send('Input.dispatchMouseEvent', { type, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', ...at });
+    await pen('mouseMoved');
+
+    await pen('mousePressed');
+    await expect.poll(() => underAt(site, at)).not.toBe('plus');
+    await afterItsScrolls(site);
+    await pen('mouseReleased');
+
+    expect(await picked).toBe('#plus');
+  });
+
+  // A chat box that hides its placeholder as it is pressed: the user sees the chat box from then on
+  for (const hidden of ['display: none', 'visibility: hidden']) {
+    test(`a mouse that moves by a pixel while pressed picks the chat box, once the placeholder pressed is hidden (${hidden})`, async ({ context, page, background, extensionId }) => {
+      const { site, form } = await openWithPicker(context, page, background, extensionId, {
+        css: `${RESET} #composer, #hint { position: absolute; left: 250px; top: 200px; width: 300px; height: 60px; }`,
+        body: `<div id="composer" contenteditable="true"></div><span id="hint">Ask anything</span>
+          <script>{ const hint = document.getElementById('hint'); hint.addEventListener('mousedown', () => { hint.style.cssText = '${hidden}'; }); }</script>`,
+      });
+      const picked = pickReceived(form);
+      await site.mouse.move(302, 215);
+      expect(await underAt(site, { x: 302, y: 215 })).toBe('hint');
+
+      await site.mouse.down();
+      await site.mouse.move(303, 215);
+      await site.mouse.up();
+
+      expect(await picked).toBe('#composer');
+    });
+  }
+
+  // The press ends with its release: the mouse then still, what scrolls under it is highlighted, as before any press
+  for (const [name, button, under] of [['a click the picker refuses', 'left', '<input type="password" class="block" style="top: 1300px">'], ['a right button', 'right', '']] as const) {
+    test(`the highlight follows the page that scrolls under the mouse, still since ${name}`, async ({ context, page, background, extensionId }) => {
+      const { site, form } = await openWithPicker(context, page, background, extensionId, { css: RESET, body: `<div style="position: relative; width: 3000px; height: 4000px">${blocks}${under}</div>` });
+      const picked = pickReceived(form);
+      await site.evaluate(() => { window.scrollTo(300, 1000); });
+      const at = { x: POINTER.x, y: 330 };
+      await site.mouse.move(at.x, at.y);
+      await site.mouse.down({ button });
+      await site.mouse.up({ button });
+      await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1);
+
+      await site.evaluate(() => { window.scrollBy(0, 300); });
+      await afterItsScrolls(site);
+
+      expect((await highlightAt(site, at)).under).toBe('Block 16');
+      expect((await highlightAt(site, at)).off).toBeLessThanOrEqual(1);
+      await site.mouse.down();
+      await site.mouse.up();
+      await expect(site.locator(await picked)).toHaveText('Block 16');
+    });
   }
 
   test('the first click picks a button the page has drawn again, with a new node, under the pointer', async ({ context, page, background, extensionId }) => {

@@ -704,7 +704,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     userMoves({ x: 40, y: 210 });
 
     place.top = 185;
-    container.dispatchEvent(new Event('scroll'));
+    container.dispatchEvent(trusted(new Event('scroll')));
 
     expect(elementFromPoint).toHaveBeenLastCalledWith(40, 210);
     expect(box()).toEqual(['30px', '185px', '120px', '40px']);
@@ -725,7 +725,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     const allowed = highlight()?.borderColor;
 
     elementFromPoint.mockReturnValue(password);
-    document.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(trusted(new Event('scroll')));
 
     expect(box()).toEqual(['10px', '205px', '200px', '30px']);
     expect(highlight()?.borderColor).not.toBe(allowed);
@@ -876,8 +876,12 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
         picker.activate();
         userMoves({ x: 41, y: 210, held: true });
       }],
-      ['a page that scrolls under the pressed mouse gives what comes under it', {}, () => {
-        document.dispatchEvent(new Event('scroll'));
+      ['a page that hides the element gives what the user then sees', {}, () => {
+        document.getElementById('send')?.style.setProperty('visibility', 'hidden');
+        userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that displays the element no more, too', {}, () => {
+        document.getElementById('send')?.style.setProperty('display', 'none');
         userMoves({ x: 41, y: 210, held: true });
       }]
     ];
@@ -890,6 +894,79 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
       backdrop.dispatchEvent(clickOf('mouse'));
 
       expect(picks()).toEqual(['#backdrop']);
+    });
+
+    // A list that opens and scrolls to its option, a reply that scrolls the chat meanwhile
+    it.each([['still', 40], ['moved by a pixel', 41]])('the page scrolls, or says so, under the pressed mouse, %s: the click picks the element pressed', (_name, x) => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press();
+      covered();
+      document.dispatchEvent(trusted(new Event('scroll')));
+      expect(box()).toEqual(SEND_BOX);
+      document.dispatchEvent(new Event('scroll'));
+      if (x > 40) { userMoves({ x, y: 210, held: true }); }
+      document.dispatchEvent(trusted(new Event('scroll')));
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    // A pen's own moves take what it is on, as before (above): a scroll is not one
+    it('the page scrolls under a pen pressed and still: the click picks the element pressed', () => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press({ pointerType: 'pen' });
+      covered();
+      document.dispatchEvent(trusted(new Event('scroll')));
+      expect(box()).toEqual(SEND_BOX);
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    it('the page scrolls under a mouse pressed on a text wider than its element: the click picks that element', () => {
+      const { backdrop, covered } = sendBesideStop();
+      elementFromPoint.mockReturnValue(document.getElementById('send'));
+      userMoves({ x: 155, y: 210 });
+
+      press();
+      covered();
+      document.dispatchEvent(trusted(new Event('scroll')));
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    const RELEASED: Array<[name: string, first: () => void]> = [
+      ['a press released with no click', () => { press(); document.body.dispatchEvent(trusted(new PointerEvent('pointerup', { bubbles: true }))); }],
+      ['a press that a drag ends', () => { press(); document.body.dispatchEvent(trusted(new PointerEvent('pointercancel', { bubbles: true }))); }],
+      // The menu it opens can keep its release from the page
+      ['a right button, its release not heard', () => { press({ button: 2 }); }]
+    ];
+    it.each(RELEASED)('%s: what then scrolls under the still mouse is highlighted, and picked', (_name, first) => {
+      const { backdrop, covered } = sendBesideStop();
+
+      first();
+      covered();
+      document.dispatchEvent(trusted(new Event('scroll')));
+      expect(box()).toEqual(['0px', '0px', '120px', '40px']);
+      press();
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#backdrop']);
+    });
+
+    it("the page's script releases nothing: the click picks the element pressed", () => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press();
+      covered();
+      for (const type of ['pointerup', 'pointercancel']) { document.body.dispatchEvent(new PointerEvent(type, { bubbles: true })); }
+      userMoves({ x: 41, y: 210, held: true });
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
     });
 
     it('takes the new node of an element the page draws again as it is pressed', () => {
@@ -1052,8 +1129,21 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(box()).toEqual(['16px', '240px', '96px', '32px']);
   });
 
-  it('reads nothing on a scroll before the pointer has moved, nor once the pick has ended', () => {
+  it("a scroll event of the page's script changes no element", () => {
+    const { stop } = stopComesOverSend();
+    const shown = document.getElementById('mpm-element-info')?.textContent;
+
     document.dispatchEvent(new Event('scroll'));
+
+    expect(box()).toEqual(['30px', '200px', '120px', '40px']);
+    expect(document.getElementById('mpm-element-info')?.textContent).toBe(shown);
+    document.dispatchEvent(trusted(new Event('scroll')));
+    stop.dispatchEvent(clickOf('mouse'));
+    expect(picks()).toEqual(['#stop']);
+  });
+
+  it('reads nothing on a scroll before the pointer has moved, nor once the pick has ended', () => {
+    document.dispatchEvent(trusted(new Event('scroll')));
     expect(elementFromPoint).not.toHaveBeenCalled();
 
     userMoves({ x: 40, y: 210 });
@@ -1061,10 +1151,10 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     const removedFromWindow = vi.spyOn(window, 'removeEventListener');
     picker.deactivate();
     elementFromPoint.mockClear();
-    document.dispatchEvent(new Event('scroll'));
+    document.dispatchEvent(trusted(new Event('scroll')));
     expect(elementFromPoint).not.toHaveBeenCalled();
     expect(removed.mock.calls.map(([type]) => type)).toContain('scroll');
-    expect(removedFromWindow.mock.calls.map(([type]) => type)).toContain('pointerdown');
+    expect(removedFromWindow.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(['pointerdown', 'pointerup', 'pointercancel']));
     removed.mockRestore();
     removedFromWindow.mockRestore();
   });
@@ -1102,7 +1192,11 @@ describe("ElementPicker: only the user's own pointer picks (My-Prompt-Manager-2h
     ["the page's script, by click()", () => { other.click(); }],
     ["the page's script, on the element highlighted, with a place and a count", () => { composer.dispatchEvent(new MouseEvent('click', { clientX: 1, clientY: 1, detail: 1, bubbles: true })); }],
     // As Chrome makes it: trusted, with no count, on the control that has the focus
-    ['a key', () => { other.dispatchEvent(trusted(new PointerEvent('click', { detail: 0, bubbles: true, cancelable: true }))); }]
+    ['a key', () => { other.dispatchEvent(trusted(new PointerEvent('click', { detail: 0, bubbles: true, cancelable: true }))); }],
+    // Chrome's own click, on the control of a label the script clicks: the count alone tells the first, the
+    // trust alone the second
+    ["the page's script, by a label, up to Chrome 147: trusted, with no count", () => { other.dispatchEvent(trusted(new PointerEvent('click', { detail: 0, bubbles: true, cancelable: true }))); }],
+    ["the page's script, by a label, from Chrome 148: not trusted, with the count it gave", () => { other.dispatchEvent(new PointerEvent('click', { detail: 1, bubbles: true, cancelable: true })); }]
   ] as const;
 
   it.each(NOT_THE_POINTERS)("a click made by %s picks nothing and leaves no entry in the log; the user's own then picks", (_name, click) => {
