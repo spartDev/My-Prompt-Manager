@@ -717,8 +717,9 @@ describe('usePickerWindow: the pick a reset gives up (My-Prompt-Manager-nzbl)', 
   });
 });
 
-// The page's body itself, clicked where nothing covers it, has no selector: the picker closed on the page
-// and Pick Element stayed on "Picking..."
+// The page's body itself, clicked where nothing covers it, had no selector before My-Prompt-Manager-je37
+// (`body` now): the picker closed on the page and Pick Element stayed on "Picking...". A pick that names
+// none ends all the same
 describe('usePickerWindow: an element the page could name by no selector (My-Prompt-Manager-nzbl)', () => {
   beforeEach(() => {
     vi.mocked(chrome.tabs.query).mockReset();

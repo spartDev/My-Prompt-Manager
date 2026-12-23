@@ -120,8 +120,8 @@ export function keepsAttribute(name: string, value: string): boolean {
   }
   if (lowered.startsWith('aria-') && lowered !== 'aria-label') {
     if (ARIA_ID_REFERENCES.has(lowered)) {
-      const ids = value.trim().split(/\s+/);
-      return ids.every((id) => keepsIdentifier(id));
+      const ids = value.match(/[^ \t\n\r\f]+/g) ?? [];
+      return ids.length > 0 && ids.every((id) => keepsIdentifier(id));
     }
     return ARIA_TOKENS.has(value);
   }
@@ -133,6 +133,9 @@ export function keepsAttribute(name: string, value: string): boolean {
  * src/utils/configurationSecurity.ts), so no input of any length reaches the expressions below
  */
 export const MAX_SELECTOR_LENGTH = 300;
+
+// Whitespace in the expressions below is the five characters of CSS, never `\s`: the browser reads U+00A0,
+// and any other space of Unicode, as a character of a name, as cssTokenizer.ts does
 
 /** A CSS escape: a hex code point and the space that may end it, or one escaped character */
 const CSS_ESCAPE = /\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\([^\r\n\f0-9a-fA-F])/g;
@@ -162,10 +165,13 @@ const unescapeCss = (value: string): string =>
  * first digit, the others as plain characters. With several ways to split its digits, each escape
  * multiplied by six the time to refuse a name with no `]`
  */
-const ATTRIBUTE_SELECTOR = /\[\s*((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]|\\[^\r\n\f]|[^\s~|^$*!=[\]\\])+)\s*(?:[~|^$*]?=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s[\]"'\\]+))\s*(?:[iIsS]\s*)?)?\]/g;
+const ATTRIBUTE_SELECTOR = /\[[ \t\n\r\f]*((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]|\\[^\r\n\f]|[^ \t\n\r\f~|^$*!=[\]\\])+)[ \t\n\r\f]*(?:[~|^$*]?=[ \t\n\r\f]*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^ \t\n\r\f[\]"'\\]+))[ \t\n\r\f]*(?:[iIsS][ \t\n\r\f]*)?)?\]/g;
 
-/** An id selector, `#name`, its name with CSS escapes */
-const ID_SELECTOR = /#((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9a-fA-F]|[^\s>+~.#:[\](),*'"\\])+)/g;
+/**
+ * An id selector, `#name`, its name with CSS escapes; or an escape outside one, read whole so that the `#`
+ * it may hold opens no id (`.bg-\[\#fff\]`)
+ */
+const ID_SELECTOR = /\\[^\r\n\f]|#((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9a-fA-F]|[^ \t\n\r\f>+~.#:[\](),*'"\\])+)/g;
 
 /** Whether a pick keeps this attribute's value, as the fingerprint keeps it */
 function keepsSelectorAttribute(name: string, value: string): boolean {
@@ -211,7 +217,8 @@ export function selectorKeepsOnlyKeptValues(selector: string): boolean {
     return false;
   }
   for (const match of withoutAttributes.matchAll(ID_SELECTOR)) {
-    if (!keepsIdentifier(unescapeCss(match[1]))) {
+    const id = match[1] as string | undefined;
+    if (id !== undefined && !keepsIdentifier(unescapeCss(id))) {
       return false;
     }
   }

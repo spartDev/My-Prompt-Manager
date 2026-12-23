@@ -133,7 +133,7 @@ export class PlacementRepair {
       return null;
     }
     if (positioning.fingerprint && !bySelectorOnly) {
-      const found = getElementFingerprintGenerator().findElement(positioning.fingerprint);
+      const found = getElementFingerprintGenerator().findElement(positioning.fingerprint, positioning.selector);
       if (found) {
         return found;
       }

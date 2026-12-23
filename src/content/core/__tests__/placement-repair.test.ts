@@ -508,6 +508,25 @@ describe('PlacementRepair.findAnchor', () => {
     }
   });
 
+  // Copilot on PR #639: `#action`, stored by a release before je37, matches both icon buttons, and the
+  // first took the icon of a pick of the second
+  it('finds the second of two buttons with the same id, picked before, whose selector matches both', async () => {
+    document.body.innerHTML = '<div><button type="button" id="action"></button><button type="button" id="action"></button></div>';
+    const second = document.querySelectorAll('button')[1];
+    const fingerprint = getElementFingerprintGenerator().generate(second);
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: { 'claude.ai': { status: 'override', override: { ...PICK, selector: '#action', fingerprint } } }
+    });
+    const before = new PlacementRepair('claude.ai', vi.fn());
+    await before.load();
+
+    try {
+      expect(before.findAnchor()).toBe(second);
+    } finally {
+      before.dispose();
+    }
+  });
+
   // CodeRabbit on PR #639, pass 2: picked second of two siblings that differ only by their text and
   // its class `SendAction`, Send is put first by the page; Attach now stands at the place picked, and
   // that place alone must not take the icon there

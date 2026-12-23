@@ -182,8 +182,8 @@ export function usePickerWindow({
         if (data && pickId.current !== null && data.pickId === pickId.current) {
           setPickingElement(false);
           pickId.current = null;
-          // The page's body itself, which the page names by no selector: the pick has ended there, with no
-          // element for the form
+          // No selector to name the element by, which the picker sends for none now: the pick has ended there,
+          // with no element for the form
           if (!data.selector) {
             return;
           }
