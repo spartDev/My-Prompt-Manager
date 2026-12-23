@@ -7,9 +7,9 @@ import {
   describeStorageUsage,
   formatBytes,
   isQuotaRefusal,
+  keyBytes,
   QUOTA_THRESHOLDS,
-  storedSize,
-  storedSizeWithEntry
+  storedSize
 } from '../storageQuota';
 
 describe('StorageQuota Utils', () => {
@@ -134,38 +134,12 @@ describe('StorageQuota Utils', () => {
     });
   });
 
-  // A restore keeps the Library's size as it adds and replaces Prompts (My-Prompt-Manager-2vxm): the
-  // cap refuses exactly what measuring the whole Library refused only if the sum is exact to the byte
-  describe('storedSizeWithEntry', () => {
-    // Entries as a Library holds them, each counted its own way: escapes, multi-byte text, integers
-    // past 32 bits (stored as doubles), values JSON leaves out or writes as null
-    const entries: readonly Record<string, unknown>[] = [
-      { id: 'ascii', title: 'Plain', content: 'x'.repeat(19_000), createdAt: 1_793_212_345_678, usageCount: 0 },
-      { id: 'chinese', title: '中文', content: '中'.repeat(19_000), createdAt: 1_735_689_600_000 },
-      { id: 'escaped', content: '<b>\u{2028}\u{2029}\n"\\', lastUsedAt: -1_793_212_345_678 },
-      { id: 'emoji', content: '\u{1F469}\u{200D}\u{1F4BB} é', pinned: true, ratio: 1.5 },
-      { id: 'sparse', content: 'Left out', pinned: undefined, missing: Number.NaN, nested: { createdAt: 4_294_967_296 } },
-      {}
-    ];
-
-    it('is storedSize of the list with the entry added at its end, to the byte, from an empty list on', () => {
-      let list: Record<string, unknown>[] = [];
-      let size = storedSize(list);
-      for (const entry of [...entries, ...entries]) {
-        size = storedSizeWithEntry(size, list.length, storedSize(entry));
-        list = [...list, entry];
-        expect(size).toBe(storedSize(list));
-      }
-    });
-
-    it('gives, less the old entry and plus the new one, storedSize of the list with an entry replaced', () => {
-      const list = [...entries];
-      for (const [index, replaced] of list.entries()) {
-        for (const entry of entries) {
-          const withReplacement = list.map((stored, at) => (at === index ? entry : stored));
-          expect(storedSize(list) - storedSize(replaced) + storedSize(entry)).toBe(storedSize(withReplacement));
-        }
-      }
+  // My-Prompt-Manager-7cnp: a write that creates a key adds its name too, and null is stored as any value
+  describe('keyBytes', () => {
+    it('counts the name of the key and the JSON of its value, and nothing when the key is absent', () => {
+      expect(keyBytes('prompts', [])).toBe('prompts[]'.length);
+      expect(keyBytes('prompts', null)).toBe('promptsnull'.length);
+      expect(keyBytes('prompts', undefined)).toBe(0);
     });
   });
 

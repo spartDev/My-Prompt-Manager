@@ -30,28 +30,37 @@
  * Given their ids by the read of an earlier deletion, Code review's once Old notes' has freed room, while the
  * cards still carry the shared id (My-Prompt-Manager-2jk9): deleting Standup notes deleted Weekly report, with
  * no Undo, and editing it wrote its title over Weekly report's. The deletion is now refused as above; the edit
- * is refused in the editor ("Prompt not saved: the Library was updated. Cancel, then edit it again."), nothing
- * written, and from its card, read again as the editor closes, Standup notes takes the edit. Screenshots
- * split-listed (both cards, Standup notes' id written), split-refused, split-deleted-again, split-edit-refused
- * (the editor and its refusal) and split-edited-again (Standup notes edited, Weekly report as it was).
+ * is refused in the editor ("Prompt not saved: the Library was updated. Copy your changes, then Cancel and edit
+ * it again."), nothing written, and from its card, read again as the editor closes, Standup notes takes the edit.
+ * Screenshots split-listed (both cards, Standup notes' id written), split-refused, split-deleted-again,
+ * split-edit-refused (the editor and its refusal) and split-edited-again (Standup notes edited, Weekly report as
+ * it was).
  *
  * Opened from Analytics' Most used, whose row of the shared id shows the last Prompt that bears it, the same edit is
  * refused, and the editor cancelled: the keyboard goes to the Analytics content, its ring drawn whole inside it, not
  * back to the row, which the read as the editor closes gives to Weekly report, so Enter opened it (Copilot
  * 4956454321 on PR #887). Screenshot split-analytics-closed (the content with the keyboard, the row now Weekly
  * report's).
+ *
+ * With storage still too full for Standup notes' new id, 20 bytes from QUOTA_BYTES, the cards carry the shared id
+ * through every write (My-Prompt-Manager-idcm): Standup notes, the second, pinned, edited and deleted from its card
+ * reaches Standup notes alone, by its rank among the Prompts under the id, where before the fix its pin pinned
+ * Weekly report and showed it on both cards, its Save was refused at each press, and its deletion deleted both, with
+ * no Undo, under "Weekly report". Screenshots quota-listed (both cards), quota-pinned (Standup notes pinned, Weekly
+ * report not), quota-edited (Standup notes edited, Weekly report as it was) and quota-deleted (Weekly report left,
+ * the Notification naming Standup).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { BrowserContext, Page, Worker } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
-import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
+import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_SHARED_ID_SCREENSHOTS ?? 'test-results/prompt-shared-id';
 
@@ -67,6 +76,9 @@ const WEEKLY = createPromptSeed({ id: SHARED_ID, title: 'Weekly report', content
 const STANDUP = createPromptSeed({ id: SHARED_ID, title: 'Standup notes', content: 'List what I did yesterday.', category: 'Work' });
 const REVIEW = createPromptSeed({ id: 'code-review', title: 'Code review', content: 'Review this diff.', category: 'Work' });
 const PROMPTS = [WEEKLY, STANDUP, REVIEW];
+
+/** What the editor says of a Save refused as the Library was updated since its card was read */
+const SAVE_REFUSED = 'Prompt not saved: the Library was updated. Copy your changes, then Cancel and edit it again.';
 
 const titled = (prompts: readonly Prompt[], title: string): Prompt | undefined => prompts.find((prompt) => prompt.title === title);
 
@@ -129,15 +141,6 @@ test.describe('Two Prompts stored under one id (My-Prompt-Manager-3dh7)', () => 
     }
   }
 });
-
-/** Fills Chrome storage, from the service worker, to `room` bytes short of QUOTA_BYTES; resolves to the room left */
-const leaveRoom = (worker: Worker, room: number): Promise<number> =>
-  worker.evaluate(async ({ key, bytes }) => {
-    const local = chrome.storage.local;
-    // The key and the quotes of its JSON count too
-    await local.set({ [key]: 'x'.repeat(local.QUOTA_BYTES - (await local.getBytesInUse(null)) - key.length - 2 - bytes) });
-    return local.QUOTA_BYTES - (await local.getBytesInUse(null));
-  }, { key: FILLER_KEY, bytes: room });
 
 // A Prompt whose deletion frees room for Standup notes' new id, which adds 24 bytes. Edited a minute after the
 // two, so listed before them whatever the milliseconds between the seeds: deleting it is what left a card twice
@@ -289,7 +292,7 @@ test.describe('Two Prompts stored under one id, given their ids by the read of a
         await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
         const editor = page.getByTestId('editor-sheet');
         // Refused, where before the fix the edit went over Weekly report's title and text
-        await expect(editor.getByRole('alert')).toHaveText('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        await expect(editor.getByRole('alert')).toHaveText(SAVE_REFUSED);
         await expect(title).toHaveValue('Standup');
         expect(await storage.getPrompts()).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
         await shoot(page, height, `split-edit-refused-${surface}-${theme}.png`);
@@ -327,7 +330,7 @@ test.describe('Two Prompts stored under one id, given their ids by the read of a
         await title.fill('Standup');
         await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
         const editor = page.getByTestId('editor-sheet');
-        await expect(editor.getByRole('alert')).toHaveText('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        await expect(editor.getByRole('alert')).toHaveText(SAVE_REFUSED);
         await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter');
         await page.getByRole('button', { name: 'Discard', exact: true }).press('Enter');
         await expect(editor).toHaveCount(0);
@@ -356,6 +359,67 @@ test.describe('Two Prompts stored under one id, given their ids by the read of a
         await expect(content).toBeFocused();
         // Nothing written
         expect(await storage.getPrompts()).toEqual([WEEKLY, { ...STANDUP, id: standupId }]);
+      });
+    }
+  }
+});
+
+// Storage stays too full for Standup notes' new id (24 bytes more): both cards carry the shared id through every
+// write, which the id alone sent to Weekly report, the first under it (My-Prompt-Manager-idcm)
+test.describe('Two Prompts stored under one id, storage still too full for the new id: each card writes its own Prompt (My-Prompt-Manager-idcm)', () => {
+  for (const { surface, page: entry, width, height } of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): Standup notes pinned, edited and deleted from its card, Weekly report as stored at each step`, async ({ page, storage, extensionId, context }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: [WEEKLY, STANDUP, OLD], settings: { ...DEFAULT_SETTINGS, theme } });
+        // Room for a Pin (14 bytes at most), not for the new id
+        expect(await leaveRoom(await backgroundWorker(context), 20)).toBe(20);
+        await page.setViewportSize({ width, height });
+        await page.goto(`chrome-extension://${extensionId}/src/${entry}`);
+        await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+        await expect(page.getByTestId('prompt-card')).toHaveCount(3);
+        expect((await storage.getPrompts()).map(({ id }) => id)).toEqual([SHARED_ID, SHARED_ID, OLD.id]);
+        await shoot(page, height, `quota-listed-${surface}-${theme}.png`);
+
+        // Pinned from the second card: Standup notes alone, where before the fix Weekly report was pinned, and shown on both cards
+        await page.getByRole('button', { name: 'Pin Standup notes', exact: true }).press('Enter');
+        await expect(page.getByRole('button', { name: 'Unpin Standup notes', exact: true })).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.getByRole('button', { name: 'Pin Weekly report', exact: true })).toHaveAttribute('aria-pressed', 'false');
+        await expect(page.getByTestId('prompt-card')).toHaveCount(3);
+        const pinned = await storage.getPrompts();
+        expect(pinned.map(({ id }) => id)).toEqual([SHARED_ID, SHARED_ID, OLD.id]);
+        expect(pinned[0]).toEqual(WEEKLY);
+        expect(pinned[1]).toEqual({ ...STANDUP, pinned: true });
+        await shoot(page, height, `quota-pinned-${surface}-${theme}.png`);
+
+        // Edited from its card: Standup notes takes the edit, where before the fix the Save was refused at each press
+        await page.getByRole('button', { name: 'Edit Standup notes', exact: true }).press('Enter');
+        const title = page.getByLabel('Title', { exact: true });
+        await expect(title).toHaveValue('Standup notes');
+        // Shorter: storage, past 98%, takes no edit that grows
+        await title.fill('Standup');
+        await page.getByRole('button', { name: 'Save', exact: true }).press('Enter');
+        await expect(page.getByTestId('editor-sheet')).toHaveCount(0);
+        const toast = page.getByTestId('toast');
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt saved');
+        await expect(page.getByRole('heading', { name: 'Standup', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        const edited = await storage.getPrompts();
+        expect(edited.map(({ id }) => id)).toEqual([SHARED_ID, SHARED_ID, OLD.id]);
+        expect(edited[0]).toEqual(WEEKLY);
+        expect(edited[1]).toMatchObject({ title: 'Standup', content: STANDUP.content, pinned: true, createdAt: STANDUP.createdAt });
+        await shoot(page, height, `quota-edited-${surface}-${theme}.png`);
+
+        // Deleted from its editor: Standup notes alone, the Notification naming it, where before the fix both went,
+        // with no Undo, under "Weekly report"
+        await deleteFromItsEditor(page, 'Standup');
+        await expect(toast.getByTestId('toast-message')).toHaveText('Prompt deleted');
+        await expect(toast.getByTestId('toast-sub')).toHaveText('Standup');
+        await expect(toast).toHaveAttribute('data-type', 'success');
+        await expect(page.getByTestId('prompt-card')).toHaveCount(2);
+        await expect(page.getByRole('heading', { name: 'Weekly report', exact: true })).toBeVisible();
+        await expect(page.getByRole('heading', { name: 'Standup', exact: true })).toHaveCount(0);
+        expect(await storage.getPrompts()).toEqual([WEEKLY, OLD]);
+        await shoot(page, height, `quota-deleted-${surface}-${theme}.png`);
       });
     }
   }

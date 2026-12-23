@@ -21,10 +21,11 @@ import {
   readSiteSettings,
   upgradeStoredSiteSettings,
 } from "../services/siteSettings";
-import { StorageManager } from "../services/storage";
+import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
-import type { ElementFingerprint, PlatformType } from "../types";
+import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
+import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
 
@@ -668,9 +669,12 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Force inject content script (used by activeTab clicks). A failure comes back with `error`, the advice
-   * shown to the user who clicked, and `cause`, what failed, as thrown: the advice is written for a click
-   * (an orphaned tab's "refresh this tab"), the cause holds wherever the injection was asked from
+   * Injects the content script even into a tab tracked as injected: on a click on the toolbar icon,
+   * at an install or an update, on a REQUEST_INJECTION message and for the Element picker. Only where
+   * the extension holds the host permission for the tab's page (`injectContentScript`). A failure comes
+   * back with `error`, the advice shown to the user who clicked, and `cause`, what failed, as thrown:
+   * the advice is written for a click (an orphaned tab's "refresh this tab"), the cause holds wherever
+   * the injection was asked from
    */
   async forceInjectContentScript(
     tabId: number,
@@ -858,16 +862,18 @@ function forgetPlacementTab(tabId: number, keepHostname: string | null): void {
   });
 }
 
-// Inject when extension icon is clicked (activeTab permission)
+// Inject when the extension icon is clicked (side panel mode; in popup mode Chrome opens the popup
+// instead). The click grants no access of its own: only a page the extension holds the host
+// permission for gets the script
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id !== undefined) {
     const tabId = tab.id; // Capture the value to ensure TypeScript knows it's defined
     void (async () => {
       try {
+        // Refused where the extension has no host permission for the tab's page: the result says so
         await injector.forceInjectContentScript(tabId);
-        // Content script injected via activeTab
       } catch (error) {
-        Logger.error("Failed to inject via activeTab", toError(error), {
+        Logger.error("Failed to inject on a toolbar click", toError(error), {
           component: "Background",
           tabId,
           url: tab.url,
@@ -987,6 +993,8 @@ interface BackgroundMessage {
     tabId?: number;
     origins?: string[];
     promptId?: string;
+    /** PROMPT_USAGE_INCREMENT: what the Prompt selector's read said of `promptId` (handlePromptUsageIncrement) */
+    asRead?: unknown;
   };
 }
 
@@ -1174,8 +1182,23 @@ async function handleRequestPermission(
   }
 }
 
+/**
+ * An Insertion the content script reports (PROMPT_USAGE_INCREMENT): `promptId`, the Platform, the Prompt's Category,
+ * and, optionally, `asRead`, what the Prompt selector's read said of the id (`{ bearers, rank, createdAt }`,
+ * PromptIdAsRead, My-Prompt-Manager-idcm). The use counts on the Prompt the id and `asRead` name: while two Prompts
+ * share the id, storage refusing their new ids, the one of its rank among them. A message without `asRead`, sent by
+ * the content script of an earlier Release still running in an open tab, counts on the first, as before. One whose
+ * `asRead` cannot be read (readPromptIdAsRead) counts nowhere: the first may not be the Prompt inserted.
+ *
+ * The usage event is recorded under the id only when the id names the Prompt in every read, as it names the first
+ * of those that share it: Analytics counts an event on the Prompt its id names, and the later one takes an id of
+ * its own once storage has room, so its use under the shared id would count on the first. A later one's use is
+ * counted on the Prompt alone. A use whose Prompt the id and `asRead` no longer name, its read out of date
+ * (PromptChangedError), counts nowhere, and so does one whose Prompt is no longer in the Library, deleted or cleared
+ * since the Prompt selector opened: neither records an event (My-Prompt-Manager-j89d).
+ */
 async function handlePromptUsageIncrement(
-  data: { promptId?: string; platform?: PlatformType; categoryId?: string | null } | undefined,
+  data: { promptId?: string; platform?: PlatformType; categoryId?: string | null; asRead?: unknown } | undefined,
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
   const promptId = data?.promptId;
@@ -1187,15 +1210,43 @@ async function handlePromptUsageIncrement(
     return;
   }
 
+  const asRead = readPromptIdAsRead(data?.asRead);
+  if (data?.asRead !== undefined && asRead === undefined) {
+    Logger.warn("Use not counted: the message's asRead cannot be read, so the Prompt inserted is not known", {
+      component: "Background",
+      promptId,
+      platform,
+    });
+    sendResponse({ success: false, error: "The Prompt inserted cannot be told from the message" });
+    return;
+  }
+  const laterUnderItsId = asRead !== undefined && asRead.rank > 0;
+
   try {
-    // Record analytics event (parallel operations)
     const usageTracker = UsageTracker.getInstance();
-    await Promise.all([
-      storageManager.incrementUsageCount(promptId),
-      platform ? usageTracker.record(promptId, platform, categoryId) : Promise.resolve()
-    ]);
+    // The event waits for the count, which tells whether the Prompt is there. Counted, or refused by storage for lack
+    // of room, the Prompt found and inserted: recorded. Any other failure records none
+    const counted = storageManager.incrementUsageCount(promptId, asRead);
+    const recorded = platform && !laterUnderItsId
+      ? counted.then(
+        () => usageTracker.record(promptId, platform, categoryId),
+        (error: unknown) => ((error as Partial<AppError> | null)?.type === "STORAGE_QUOTA_EXCEEDED"
+          ? usageTracker.record(promptId, platform, categoryId)
+          : undefined)
+      )
+      : Promise.resolve();
+    await Promise.all([counted, recorded]);
     sendResponse({ success: true });
   } catch (error) {
+    if (error instanceof PromptChangedError) {
+      Logger.info("Use not counted: the Prompt inserted is no longer the one its id names", {
+        component: "Background",
+        promptId,
+        platform,
+      });
+      sendResponse({ success: false, error: getErrorMessage(error) });
+      return;
+    }
     Logger.error("Failed to increment prompt usage", toError(error), {
       component: "Background",
       promptId,
@@ -1216,7 +1267,7 @@ async function handlePromptUsageIncrement(
  * Its logs are worded for both reasons (My-Prompt-Manager-2dqm): a first install has no orphaned tab
  * and re-injects nothing, and a tab that already has the content script is ready without an injection.
  * A tab it could not inject into is logged with its state as queried and what failed, not with the
- * advice an activeTab click shows: within 10s of the worker's start, which an install always is, a tab
+ * advice a click on the toolbar icon shows: within 10s of the worker's start, which an install always is, a tab
  * not loaded yet (discarded by Memory Saver, or still loading) is classed as orphaned by an update, and
  * that advice says the extension was reloaded.
  */

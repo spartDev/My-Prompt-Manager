@@ -234,7 +234,7 @@ test.describe('The quota counts what Chrome counts', () => {
     });
   });
 
-  // Items 1 and (a) of the ticket: the save puts back each Prompt as read
+  // The save puts back each other Prompt as it is stored, so it adds its own bytes alone (My-Prompt-Manager-omo9)
   test('saving a Prompt next to Prompts stored before 1.8.0 and one without a Category', async ({ page, storage, extensionId, extensionErrors }) => {
     test.setTimeout(120_000);
     // Its third write, a byte short, is refused: the editor logs it twice, as the save's and as its form's
