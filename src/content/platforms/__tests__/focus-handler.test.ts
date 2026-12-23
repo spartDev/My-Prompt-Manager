@@ -17,6 +17,7 @@ import { readInputText, textAround, textBeforeCaret } from '../../selector/input
 import type { PlatformStrategy } from '../base-strategy';
 import { ChatGPTStrategy } from '../chatgpt-strategy';
 import { ClaudeStrategy } from '../claude-strategy';
+import { CopilotStrategy } from '../copilot-strategy';
 import { DefaultStrategy } from '../default-strategy';
 import { GeminiStrategy } from '../gemini-strategy';
 import { MistralStrategy } from '../mistral-strategy';
@@ -57,6 +58,12 @@ const select = (field: HTMLElement, start: number, end: number): void => {
 
 const control = (tag: 'textarea' | 'input') => (): HTMLElement =>
   Object.assign(document.createElement(tag), { value: DRAFT });
+
+/** The same field in a page served as application/xhtml+xml, which keeps its tag name lowercase */
+const inXhtml = (make: () => HTMLElement) => (): HTMLElement => {
+  const field = make();
+  return Object.defineProperty(field, 'tagName', { value: field.tagName.toLowerCase() });
+};
 
 /** A contenteditable field, its draft in one paragraph, over the page's editing command or without one */
 const editable = (execCommand: ((field: HTMLElement) => Document['execCommand']) | null) => (): HTMLElement => {
@@ -99,6 +106,8 @@ const quillEditor = (): HTMLElement => {
 const FIELDS: { name: string; strategy: () => PlatformStrategy; make: () => HTMLElement }[] = [
   { name: 'DefaultStrategy, a <textarea>', strategy: () => new DefaultStrategy('example.com'), make: control('textarea') },
   { name: 'DefaultStrategy, an <input>', strategy: () => new DefaultStrategy('example.com'), make: control('input') },
+  { name: 'DefaultStrategy, a <textarea> of an XHTML page', strategy: () => new DefaultStrategy('example.com'), make: inXhtml(control('textarea')) },
+  { name: 'DefaultStrategy, an <input> of an XHTML page', strategy: () => new DefaultStrategy('example.com'), make: inXhtml(control('input')) },
   { name: 'DefaultStrategy, a contenteditable', strategy: () => new DefaultStrategy('example.com'), make: editable(editorCommand) },
   { name: 'DefaultStrategy, a contenteditable with no editing command', strategy: () => new DefaultStrategy('example.com'), make: editable(null) },
   { name: 'LexicalStrategy, a <textarea>', strategy: () => new PerplexityStrategy('www.perplexity.ai'), make: control('textarea') },
@@ -108,6 +117,9 @@ const FIELDS: { name: string; strategy: () => PlatformStrategy; make: () => HTML
   { name: 'ClaudeStrategy, its editor', strategy: () => new ClaudeStrategy('claude.ai'), make: editorOf('ProseMirror') },
   { name: 'GeminiStrategy, its editor', strategy: () => new GeminiStrategy('gemini.google.com'), make: editorOf('ql-editor') },
   { name: 'GeminiStrategy, its Quill instance', strategy: () => new GeminiStrategy('gemini.google.com'), make: quillEditor },
+  { name: 'ChatGPTStrategy, its <textarea>', strategy: () => new ChatGPTStrategy('chatgpt.com'), make: control('textarea') },
+  { name: 'CopilotStrategy, its <textarea>', strategy: () => new CopilotStrategy('copilot.microsoft.com'), make: control('textarea') },
+  { name: 'MistralStrategy, its <textarea>', strategy: () => new MistralStrategy('chat.mistral.ai'), make: control('textarea') },
   { name: 'ChatGPTStrategy, its editor', strategy: () => new ChatGPTStrategy('chatgpt.com'), make: editable(editorCommand) },
   { name: 'MistralStrategy, its editor', strategy: () => new MistralStrategy('chat.mistral.ai'), make: editable(editorCommand) }
 ];

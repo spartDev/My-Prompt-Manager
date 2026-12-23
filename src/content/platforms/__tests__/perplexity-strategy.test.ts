@@ -372,7 +372,7 @@ describe('PerplexityStrategy', () => {
       expect(result.success).toBe(false);
     });
 
-    // My-Prompt-Manager-ikk3: the rule DefaultStrategy follows (takesPrompt in base-strategy.ts)
+    // My-Prompt-Manager-ikk3: the rule DefaultStrategy follows (takesPrompt in selector/inputText.ts)
     it.each([
       ['an <input type="submit">', () => Object.assign(document.createElement('input'), { type: 'submit', value: 'Send' })],
       ['an <input type="checkbox">', () => Object.assign(document.createElement('input'), { type: 'checkbox', value: 'on' })],
