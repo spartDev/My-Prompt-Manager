@@ -250,6 +250,7 @@ test.describe('Add a custom site: a click that gives the form no element', () =>
       const section = page.getByRole('region', { name: 'AI sites' });
       await section.getByRole('button', { name: /Add a custom site/ }).click();
       await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      await expect(section.getByLabel('Website URL *')).toHaveValue(siteUrl);
       const name = section.getByLabel('Display Name');
       await name.fill(SITE_NAME);
       await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
@@ -352,6 +353,7 @@ test.describe('Add a custom site: a key held on Cancel while the picker starts',
       const section = page.getByRole('region', { name: 'AI sites' });
       await section.getByRole('button', { name: /Add a custom site/ }).click();
       await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      await expect(section.getByLabel('Website URL *')).toHaveValue(SITE_URL);
       const name = section.getByLabel('Display Name');
       await name.fill(SITE_NAME);
       await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
