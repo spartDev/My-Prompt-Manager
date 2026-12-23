@@ -4,7 +4,7 @@
  */
 
 import { repairablePlatformHostname } from '../../services/iconPlacementRepairs';
-import { keepsAttribute, keepsIdentifier } from '../../utils/pickedValues';
+import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
 
@@ -43,7 +43,7 @@ const WHOLE_PAGE: BlockCheck = {
 const MAX_DOM_DEPTH = 50; // Maximum depth to prevent infinite loops when traversing DOM
 const MAX_AUDIT_ENTRIES = 50; // Maximum audit log entries to store in memory
 const WARNING_DISMISS_TIMEOUT = 3000; // Auto-dismiss timeout for warning messages (ms)
-const MAX_SELECTOR_PATH_DEPTH = 5; // Maximum depth for CSS selector path generation
+const SELECTOR_PATH_DEPTH = 5; // Levels of a CSS selector path that names the element; one that does not goes further up
 const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
 
 // Sensitive field selectors that should be blocked
@@ -956,7 +956,8 @@ export class ElementPicker {
    * fingerprint would keep it (src/utils/pickedValues.ts), an ancestor's id included: a page's token,
    * or a draft it copies into `data-draft`, goes into the selector only in a shape those rules keep
    * (a token such as `deadbeef123`, a draft that is only `true` or `false`). An id is used only when
-   * no other element of the page has it, the element's and an ancestor's alike
+   * no other element of the page has it, the element's and an ancestor's alike. With none of them, it is
+   * a path of tags and places, five levels long, or longer until it matches the element alone
    */
   private generateSelector(element: Element): string {
     // Try ID first
@@ -993,15 +994,19 @@ export class ElementPicker {
       }
     }
     
-    // Generate path-based selector with nth-child
+    // Generate path-based selector with nth-child, further up than its five levels while it matches
+    // another element too: the fingerprints of two such elements tie, and the content script then places
+    // the button by the first element the selector matches (Codex on PR #639)
     const path: string[] = [];
     let current: Element | null = element;
     
-    while (current && current !== document.body && path.length < MAX_SELECTOR_PATH_DEPTH) { // Limit depth
+    while (current && current !== document.body
+      && (path.length < SELECTOR_PATH_DEPTH || !this.matchesOnlyOne(path.join(' > '), element))) {
       let selector = current.tagName.toLowerCase();
       
-      // Only an id the fingerprint would keep, and that no other element has
-      const ancestorIdSelector = this.uniqueIdSelector(current);
+      // Only an id the fingerprint would keep, and that no other element has; none further up than the
+      // five levels, which is what privacy-policy.md says a selector can hold
+      const ancestorIdSelector = path.length < SELECTOR_PATH_DEPTH ? this.uniqueIdSelector(current) : null;
       if (ancestorIdSelector) {
         path.unshift(ancestorIdSelector);
         break;
@@ -1032,7 +1037,32 @@ export class ElementPicker {
     }
     
     // The path stops below the body: the body itself has none, and is named by its tag
-    return path.join(' > ') || element.tagName.toLowerCase();
+    return path.length > 0 ? this.uniquePath(path, element) : element.tagName.toLowerCase();
+  }
+
+  /**
+   * The selector of this path, which starts at the body when the path alone matches another element
+   * too (a button right under the body, and one in a section). In one longer than a configuration code
+   * takes, `*` stands for each level above the five lowest that it can do without, from the top; only a
+   * page some fifty levels deep leaves it too long, and Export then refuses it. When neither names the
+   * element (it left the page before the click, or a tag above it is no CSS name), it is the path's five
+   * lowest levels
+   */
+  private uniquePath(path: string[], element: Element): string {
+    const names = (candidate: string[]): boolean => this.matchesOnlyOne(candidate.join(' > '), element);
+    const unique = [path, ['body', ...path]].find(names);
+    if (!unique) {
+      return path.slice(-SELECTOR_PATH_DEPTH).join(' > ');
+    }
+    const levels = [...unique];
+    for (let level = 0; level < levels.length - SELECTOR_PATH_DEPTH && levels.join(' > ').length > MAX_SELECTOR_LENGTH; level++) {
+      const name = levels[level];
+      levels[level] = '*';
+      if (!names(levels)) {
+        levels[level] = name;
+      }
+    }
+    return levels.join(' > ');
   }
 
   /**

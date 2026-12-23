@@ -445,3 +445,99 @@ describe('Element picker: a selector that matches one other element', () => {
     expectSelectorNamesOnly(data, send);
   });
 });
+
+// Codex on PR #639 (element-picker.ts:1000): the path stopped five levels up whether or not it told the
+// element picked from another. A pick keeps no text and no id such as `user-1234`, so the fingerprint
+// fits both buttons, and the content script places the button by the first element the path matches
+describe('Element picker: the path of an element whose twin differs only further up', () => {
+  /** `levels` divs around `inner`, each one after a sibling div when `crowded`, so that it needs its place */
+  const nested = (levels: number, inner: string, crowded = false): string =>
+    Array.from({ length: levels }).reduce<string>((html) => `${crowded ? '<div></div>' : ''}<div>${html}</div>`, inner);
+
+  const button = (idAttribute = '') => `<button type="button" name="action"${idAttribute}></button>`;
+
+  /** The pick, once checked: its selector matches the element alone, and so does its configuration code's */
+  const expectPickKept = async (element: HTMLElement): Promise<string> => {
+    const data = pick(element);
+    expect(getElementFingerprintGenerator().findElement(data.fingerprint, data.selector)).toBeNull();
+    expectSelectorNamesOnly(data, element);
+
+    const { positioning } = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(customSiteOf(data)));
+    expect(positioning?.selector).toBe(data.selector);
+    expect(placedBy(positioning?.fingerprint, positioning?.selector)).toBe(element);
+    return data.selector;
+  };
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each([
+    ['an id the pick does not keep', ' id="user-1234"'],
+    ['no id', '']
+  ])('goes up to the section that tells the second button from the first, when it has %s', async (_case, idAttribute) => {
+    document.body.innerHTML = `
+      <main>
+        <section>${nested(4, button())}</section>
+        <section>${nested(4, button(idAttribute))}</section>
+      </main>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[1]))
+      .toBe('section:nth-of-type(2) > div > div > div > div > button');
+  });
+
+  it('starts at the body when all of it matches another element too', async () => {
+    document.body.innerHTML = `<section>${button()}</section><main><section>${button()}</section></main>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[0])).toBe('body > section > button');
+  });
+
+  it('starts at the body for an element right under it, whose place another element has', async () => {
+    document.body.innerHTML = `${button()}<main><div>${button()}</div></main>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[0])).toBe('body > button:nth-child(1)');
+  });
+
+  // A configuration code refuses a selector over 300 characters, so Export would refuse the pick
+  it('leaves out what it can of a path longer than a configuration code takes', async () => {
+    document.body.innerHTML = `
+      <main>
+        <section>${nested(30, button(), true)}</section>
+        <section>${nested(30, button(), true)}</section>
+      </main>`;
+
+    const selector = await expectPickKept(document.querySelectorAll('button')[1]);
+
+    expect(selector.length).toBeLessThanOrEqual(300);
+    expect(selector).toMatch(/^section:nth-of-type\(2\) > \* > .* > div:nth-of-type\(2\) > div:nth-of-type\(2\) > div:nth-of-type\(2\) > div:nth-of-type\(2\) > button$/);
+  });
+
+  // privacy-policy.md: the selector uses the id of an element up to four levels above the one picked
+  it('uses no id of an ancestor more than four levels up', async () => {
+    document.body.innerHTML = `
+      <section>${nested(4, button())}</section>
+      <section id="dm-jane-doe">${nested(4, button())}</section>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[1]))
+      .toBe('section:nth-of-type(2) > div > div > div > div > button');
+  });
+
+  it.each([
+    ['five levels', `<main><section>${nested(6, button())}</section></main>`, 'div > div > div > div > button'],
+    ['three levels, below the body', `<main><section>${button()}</section></main>`, 'main > section > button'],
+    ['one level', `<p></p>${button()}`, 'button:nth-child(2)'],
+    ['an ancestor with an id', `<section id="composer">${nested(3, button())}</section>${nested(4, button())}`, '#composer > div > div > div > button']
+  ])('stays as short as it was when it matches the element alone: %s', (_case, body, selector) => {
+    document.body.innerHTML = body;
+
+    expect(pick(document.querySelectorAll('button')[0]).selector).toBe(selector);
+  });
+
+  it('stays five levels long when no path matches the element, taken out of the page before the click', () => {
+    document.body.innerHTML = `<main>${nested(8, button())}</main>`;
+    const element = document.querySelector('button') as HTMLElement;
+    document.querySelector('main')?.replaceChildren();
+
+    expect(pick(element).selector).toBe('div > div > div > div > button');
+  });
+});
