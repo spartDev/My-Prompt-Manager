@@ -39,7 +39,8 @@ const OTHER_SITE_TAB = { id: 24, url: 'https://example.com/', status: 'complete'
  * A tab at a host the user withheld (Chrome's site access "On click", or the toggle in
  * chrome://extensions) runs no script of the extension and never settles one, even once the host is
  * granted again (seen on Chrome for Testing 158), until its page reloads. A page busy as it loads
- * (a long task) runs a script only once it is done.
+ * (a long task) or held by a dialog runs a script and hears a message only once it is done, in the
+ * order they were sent (tests/e2e/content/hosts-to-grant.spec.ts, "Held by a dialog").
  */
 function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
   const MANIFEST_HOSTS = ['claude.ai', 'chatgpt.com', 'gemini.google.com', 'www.perplexity.ai', 'chat.mistral.ai', 'copilot.microsoft.com', 'm365.cloud.microsoft'];
@@ -86,6 +87,7 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
     if (!withScript.has(tabId)) {
       throw new Error('Could not establish connection. Receiving end does not exist.');
     }
+    await busyUntil.get(tabId);
     messages.push({ tabId, message });
   }) as never);
 
@@ -97,14 +99,11 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
       withScript.delete(tabId);
       stuck.delete(tabId);
     },
-    /** The page of the tab is busy, and runs no script until the function returned is called */
+    /** The page of the tab is busy: until the function returned is called, it runs no script and answers no message */
     busy(tabId: number): () => void {
       let done = (): void => undefined;
       busyUntil.set(tabId, new Promise<void>((resolve) => { done = resolve; }));
-      return () => {
-        busyUntil.delete(tabId);
-        done();
-      };
+      return () => { done(); };
     },
     /** The user withholds the host of these tabs: Chrome removes its grant, and never settles a script run in them */
     withhold(hostname: string, ...tabIds: number[]) {
@@ -322,6 +321,122 @@ describe('background: the hosts the user grants', () => {
 
       await vi.waitFor(() => { expect(page.messages).toHaveLength(2); });
       expect(page.messages.map(({ message }) => message)).toEqual([grantMessage(true), grantMessage(false)]);
+    });
+
+    describe('a tab there that does not answer: a dialog holds its page', () => {
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      /** Both hosts granted, a content script in each tab, the page of `held` held. Fake timers from there */
+      const withHeldTab = async (held: chrome.tabs.Tab, others: chrome.tabs.Tab[]) => {
+        const granted = new Set(['copilot.com', 'copilot.cloud.microsoft']);
+        const tabs = [held, ...others];
+        const page = browser(tabs, granted);
+        const worker = await startServiceWorker();
+        tabs.forEach((tab) => { worker.loaded(tab); });
+        await vi.waitFor(() => { expect(page.injections).toHaveLength(tabs.length); });
+        const release = page.busy(held.id as number);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const heardBy = (tab: chrome.tabs.Tab) => page.messages.filter(({ tabId }) => tabId === tab.id).map(({ message }) => message);
+        return { granted, page, worker, release, heardBy };
+      };
+      const SECOND_TAB = { id: 25, url: 'https://copilot.com/chats/2', status: 'complete' } as chrome.tabs.Tab;
+
+      it('holds back no other tab: a second one at the same host hears the revoke at once', async () => {
+        const { granted, worker, heardBy } = await withHeldTab(COPILOT_COM_TAB, [SECOND_TAB]);
+
+        granted.delete('copilot.com');
+        worker.revoked();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(heardBy(SECOND_TAB)).toEqual([grantMessage(false)]);
+        expect(heardBy(COPILOT_COM_TAB)).toEqual([]);
+      });
+
+      it('holds back the next pass for as long as a page probe, no longer: the other host follows its revoke, then its grant', async () => {
+        const { granted, worker, heardBy } = await withHeldTab(COPILOT_COM_TAB, [WORK_TAB]);
+
+        granted.delete('copilot.cloud.microsoft');
+        worker.revoked();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(heardBy(WORK_TAB)).toEqual([grantMessage(false)]);
+
+        granted.add('copilot.cloud.microsoft');
+        worker.granted();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+
+        expect(heardBy(WORK_TAB)).toEqual([grantMessage(false), grantMessage(true)]);
+        expect(worker.Logger.warn).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['revoked then granted, on, with no second content script', [false, true]],
+        ['revoked, granted, then revoked, off', [false, true, false]]
+      ])('ends, once its dialog closes, on the grant Chrome holds then: %s', async (_name, changes) => {
+        const { granted, page, worker, release, heardBy } = await withHeldTab(COPILOT_COM_TAB, []);
+        for (const isGranted of changes) {
+          if (isGranted) {
+            granted.add('copilot.com');
+            worker.granted();
+          } else {
+            granted.delete('copilot.com');
+            worker.revoked();
+          }
+          await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+        }
+        expect(heardBy(COPILOT_COM_TAB)).toEqual([]);
+
+        release();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+
+        expect(heardBy(COPILOT_COM_TAB)).toEqual(changes.map((isGranted) => grantMessage(isGranted)));
+        expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+      });
+
+      it.each([
+        ['the wait for the old page runs out', false],
+        ['the old page goes', true]
+      ])('revoked, then moved to a granted host, gets the content script there, though %s while the new page is busy as it loads', async (_name, oldPageGoes) => {
+        const tab = { ...COPILOT_COM_TAB };
+        const { granted, page, worker, release } = await withHeldTab(tab, []);
+        granted.delete('copilot.com');
+        worker.revoked();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS / 2);
+
+        tab.url = WORK_TAB.url;
+        page.reload(COPILOT_COM_TAB.id as number);
+        worker.loading(tab);
+        const newPageReady = page.busy(COPILOT_COM_TAB.id as number);
+        worker.loaded(tab);
+        await vi.advanceTimersByTimeAsync(0);
+        if (oldPageGoes) {
+          release();
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS / 2);
+        }
+        expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+
+        newPageReady();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+
+        expect(page.injections).toEqual([COPILOT_COM_TAB.id, COPILOT_COM_TAB.id]);
+      });
+
+      it('leaves no timer behind once the page has answered', async () => {
+        const { granted, worker, release, heardBy } = await withHeldTab(COPILOT_COM_TAB, []);
+        granted.delete('copilot.com');
+        worker.revoked();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBe(1);
+
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(heardBy(COPILOT_COM_TAB)).toEqual([grantMessage(false)]);
+        expect(vi.getTimerCount()).toBe(0);
+      });
     });
 
     it('logs nothing for a tab with no content script to tell', async () => {
