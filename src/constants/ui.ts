@@ -81,3 +81,9 @@ export const DEFAULT_COLORS = {
   /** Default category badge color (purple-500) */
   CATEGORY_BADGE: '#a855f7',
 } as const;
+
+/**
+ * Add Site's reason, and the import preview's, for a site whose hostname another surface gave a custom site
+ * while Chrome asked: that site is left as it is (My-Prompt-Manager-uml4)
+ */
+export const CUSTOM_SITE_ADDED_MEANWHILE = 'A custom site for this hostname was added meanwhile. Nothing was saved.';
