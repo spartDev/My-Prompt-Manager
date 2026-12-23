@@ -8,7 +8,7 @@ People who use AI chats for their work, often more than one, and keep retyping t
 
 ## The moment that counts
 
-**The right Prompt arrives in the chat.** A user is active once they have copied or inserted a Prompt into an AI chat (the owner's brief for the Welcome, ticket My-Prompt-Manager-ojz). An Insertion is that moment; a copy is on the clipboard, one paste short of it. The owner set this goal for the Welcome; taking it for the whole product, and the four ways below, wait for their word (see Undecided). Between two options, take the one that brings the user closer to that moment, even when the other is truer to a mockup.
+**The right Prompt arrives in the chat.** A user is active once they have copied or inserted a Prompt into an AI chat (the owner's brief for the Welcome, ticket My-Prompt-Manager-ojz). An Insertion is that moment; a copy is on the clipboard, one paste short of it. The owner set this goal for the Welcome, then confirmed it for the whole product, with the four ways below (ticket My-Prompt-Manager-chwt). Between two options, take the one that brings the user closer to that moment, even when the other is truer to a mockup.
 
 A feature brings it closer in one of four ways. Say which one:
 
@@ -49,5 +49,4 @@ Nobody can count how many users adopt a feature. So its targets are numbers read
 
 ## Undecided
 
-- **The goal for the whole product, and the four ways** (Start, Find, Reach, Trust): proposed with this file, not yet confirmed by the owner. Until then, frame a feature with them, but never refuse or rank one on them alone.
 - **Team Library**, a Library shared by a small group through a synced folder: designed in January 2025 (`docs/archive/2025-01-15-team-libraries-design.md`), never ticketed. Ask the owner before shaping it.
