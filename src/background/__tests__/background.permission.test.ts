@@ -237,6 +237,45 @@ describe('background: a page that answers no script, as while a dialog of it is 
     expect(injectedTabs()).toEqual([HTTP_TAB.id]);
   });
 
+  // Attempts that run together each find no content script in the page, and each add one
+  it('four attempts asked for meanwhile run one after the other once it answers, and the tab gets the script once', async () => {
+    const letItAnswer = holdThePageOf(HTTPS_TAB.id);
+    const { send } = await startServiceWorker();
+    const page = window as { __promptLibraryInjected?: boolean };
+    const runScript = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: { files?: string[] }) => Promise<unknown>;
+    let running = 0;
+    let mostAtOnce = 0;
+    vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { files?: string[] }) => {
+      running++;
+      mostAtOnce = Math.max(mostAtOnce, running);
+      try {
+        const result = await runScript(injection);
+        await new Promise((resolve) => { setTimeout(resolve, 1); });
+        // The content script marks its page
+        page.__promptLibraryInjected ??= injection.files ? true : undefined;
+        return result;
+      } finally {
+        running--;
+      }
+    }) as never);
+
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        void send('REQUEST_INJECTION', { tabId: HTTPS_TAB.id });
+      }
+      await attemptsEnded();
+      letItAnswer();
+      // Each of the four looks for the script in the page
+      await vi.waitFor(() => { expect(vi.mocked(chrome.scripting.executeScript).mock.calls.length).toBeGreaterThanOrEqual(6); });
+      await attemptsEnded();
+
+      expect(mostAtOnce).toBe(1);
+      expect(injectedTabs()).toEqual([HTTPS_TAB.id]);
+    } finally {
+      delete page.__promptLibraryInjected;
+    }
+  });
+
   it('a site turned off meanwhile: its tab gets nothing', async () => {
     const letItAnswer = holdThePageOf(HTTPS_TAB.id);
     const { send, Logger } = await startServiceWorker();
