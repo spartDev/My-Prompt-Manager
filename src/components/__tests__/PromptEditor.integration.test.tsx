@@ -331,7 +331,7 @@ describe('PromptEditor - text typed in the editor, Admission (real StorageManage
   it('joins an emoji split by a Hidden character, in the title and in the content, in the Category chosen', async () => {
     await chrome.storage.local.set({ prompts: [], categories: defaultCategories });
     let saving: Promise<Prompt> | undefined;
-    const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category?: string }) => {
       saving = PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
       await saving;
     });
@@ -377,7 +377,7 @@ describe('PromptEditor - line breaks the fields cannot hold, in a Prompt restore
   const openStored = async (library: Prompt[] = []) => {
     const [prompt] = await StorageManager.getInstance().getPrompts();
     let saving: Promise<Prompt> | undefined;
-    const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category?: string }) => {
       saving = PromptManager.getInstance().updatePrompt(prompt.id, data);
       await saving;
     });
@@ -548,7 +548,7 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
   // once the save has ended: the test awaits the save itself, not a state polled against a time limit
   const openShareCode = async (code: string): Promise<void> => {
     let saving: Promise<Prompt> | undefined;
-    const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category?: string }) => {
       saving = PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
       await saving;
     });

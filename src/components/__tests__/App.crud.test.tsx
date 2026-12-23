@@ -119,12 +119,12 @@ describe('App prompt workflows', () => {
     await userEvent.click(saveButton);
 
     await waitFor(() => {
-      // The Library read held no other Prompt under its id (My-Prompt-Manager-2jk9)
+      // The Library read held no other Prompt under its id (My-Prompt-Manager-2jk9); no Category picked, so none
+      // written (My-Prompt-Manager-s4jk)
       expect(promptMock.updatePrompt).toHaveBeenCalledWith(basePrompt.id, {
         title: basePrompt.title,
-        content: 'Updated body copy',
-        category: basePrompt.category
-      }, { sharedWhenRead: false });
+        content: 'Updated body copy'
+      }, { bearers: 1, rank: 0, createdAt: basePrompt.createdAt });
     });
 
     expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
@@ -151,7 +151,7 @@ describe('App prompt workflows', () => {
     await userEvent.click(confirmButton);
 
     await waitFor(() => {
-      expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { sharedWhenRead: false });
+      expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { bearers: 1, rank: 0, createdAt: basePrompt.createdAt });
     });
 
     const deleted = await screen.findByTestId('toast');
@@ -190,7 +190,7 @@ describe('App prompt workflows', () => {
     await user.click(await screen.findByRole('button', { name: /^delete$/i }));
 
     // The deletion is being written: the Prompts left stay listed, not the loading state (My-Prompt-Manager-21d9)
-    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { sharedWhenRead: false });
+    expect(storageMock.deletePrompt).toHaveBeenCalledWith(basePrompt.id, { bearers: 1, rank: 0, createdAt: basePrompt.createdAt });
     expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: `Edit ${report.title}` })).toBeInTheDocument();
     // The editor leaves over 250 ms, its own Category radios with it: the Library filter's pill
