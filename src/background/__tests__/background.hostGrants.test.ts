@@ -103,10 +103,7 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
     busy(tabId: number): () => void {
       let done = (): void => undefined;
       busyUntil.set(tabId, new Promise<void>((resolve) => { done = resolve; }));
-      return () => {
-        busyUntil.delete(tabId);
-        done();
-      };
+      return () => { done(); };
     },
     /** The user withholds the host of these tabs: Chrome removes its grant, and never settles a script run in them */
     withhold(hostname: string, ...tabIds: number[]) {
@@ -395,6 +392,50 @@ describe('background: the hosts the user grants', () => {
 
         expect(heardBy(COPILOT_COM_TAB)).toEqual(changes.map((isGranted) => grantMessage(isGranted)));
         expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+      });
+
+      it.each([
+        ['the wait for the old page runs out', false],
+        ['the old page goes', true]
+      ])('revoked, then moved to a granted host, gets the content script there, though %s while the new page is busy as it loads', async (_name, oldPageGoes) => {
+        const tab = { ...COPILOT_COM_TAB };
+        const { granted, page, worker, release } = await withHeldTab(tab, []);
+        granted.delete('copilot.com');
+        worker.revoked();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS / 2);
+
+        tab.url = WORK_TAB.url;
+        page.reload(COPILOT_COM_TAB.id as number);
+        worker.loading(tab);
+        const newPageReady = page.busy(COPILOT_COM_TAB.id as number);
+        worker.loaded(tab);
+        await vi.advanceTimersByTimeAsync(0);
+        if (oldPageGoes) {
+          release();
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS / 2);
+        }
+        expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+
+        newPageReady();
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS);
+
+        expect(page.injections).toEqual([COPILOT_COM_TAB.id, COPILOT_COM_TAB.id]);
+      });
+
+      it('leaves no timer behind once the page has answered', async () => {
+        const { granted, worker, release, heardBy } = await withHeldTab(COPILOT_COM_TAB, []);
+        granted.delete('copilot.com');
+        worker.revoked();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(vi.getTimerCount()).toBe(1);
+
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(heardBy(COPILOT_COM_TAB)).toEqual([grantMessage(false)]);
+        expect(vi.getTimerCount()).toBe(0);
       });
     });
 

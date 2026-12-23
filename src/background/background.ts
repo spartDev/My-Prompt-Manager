@@ -1043,7 +1043,9 @@ async function tellHostGrant(tabId: number, granted: boolean): Promise<void> {
  * script if it has none and the Site settings have its site on; the pass does not wait for that
  * injection, which runs on its own (one at a time per tab, `injectIfNeeded`), so it does not hold
  * back the next pass. An injection that starts its content script later asks for the grant itself
- * (`GET_HOST_GRANT`). Not granted: the tab is forgotten, so the next grant injects or starts it again.
+ * (`GET_HOST_GRANT`). Not granted: the tab is forgotten first, so the next grant injects or starts it
+ * again, and a tab that moves to a granted host while its old page is waited for gets the content
+ * script there.
  */
 async function applyHostGrantsToOpenTabs(): Promise<void> {
   const tabs = await chrome.tabs.query({});
@@ -1054,11 +1056,13 @@ async function applyHostGrantsToOpenTabs(): Promise<void> {
     }
     try {
       const granted = await isHostGranted(hostname);
+      if (!granted) {
+        // Before the wait for its page: a tab that moves meanwhile keeps the injection its new page started
+        injector.cleanup(tab.id);
+      }
       await tellHostGrant(tab.id, granted);
       if (granted) {
         void injector.injectIfNeeded(tab.id);
-      } else {
-        injector.cleanup(tab.id);
       }
     } catch (error) {
       // The other tabs still follow their grant
