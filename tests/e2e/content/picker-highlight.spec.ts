@@ -55,7 +55,7 @@ const SCALED = {
   'a low body with a scale': 'body { height: 20.4px; transform: scale(0.8); transform-origin: 0 0; }',
 };
 
-/** What a site gives its divs, as the overlay is, that would hide or cut the highlight drawn outside it */
+/** What a site gives its divs, as the overlay and the highlight are, that would hide, cut or move the highlight */
 const PAGE_DIVS = [
   'div { overflow: hidden; }',
   'body > div { contain: content; }',
@@ -63,6 +63,9 @@ const PAGE_DIVS = [
   'div { mask: linear-gradient(#000, #000); }',
   // In per cent of the overlay
   'div { max-width: 100%; max-height: 100%; }',
+  'div { width: 100% !important; }',
+  // offsetWidth, which the scale is read from, rounds it
+  'div { min-width: 100.4px; }',
 ];
 
 /** The blocks scroll in a shadow root of the site's own element, which holds them */
@@ -220,15 +223,17 @@ test.describe("Element picker: its highlight", () => {
   // Read on the picture: where a box is says nothing of what is drawn of it
   for (const css of PAGE_DIVS) {
     test(`is drawn on the four edges of the element, on a page with ${css}`, async ({ context, page, background, extensionId }) => {
-      const { site } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${css}`, body: content });
-      const { at } = NOT_SCROLLED;
+      const { site } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} body .block { left: 500px; } ${css}`, body: content });
+      // Away from the window's right edge, which a scrollbar can cover
+      const at = { x: 600, y: 330 };
       await site.mouse.move(at.x, at.y);
       await expect(site.locator('#mpm-element-info')).toContainText('button');
       // The glide has ended
       await site.waitForFunction(() => document.getElementById('mpm-element-highlight')?.getAnimations().length === 0);
+      expect((await highlightAt(site, at)).off).toBeLessThanOrEqual(1);
       const highlighted = await edgesAt(site, at);
 
-      await site.locator('#mpm-element-highlight').evaluate((highlight) => { highlight.style.visibility = 'hidden'; });
+      await site.locator('#mpm-element-highlight').evaluate((highlight) => { highlight.style.setProperty('visibility', 'hidden', 'important'); });
       await expect.poll(() => site.locator('#mpm-element-highlight').evaluate((highlight) => getComputedStyle(highlight).visibility)).toBe('hidden');
       const without = await edgesAt(site, at);
 
