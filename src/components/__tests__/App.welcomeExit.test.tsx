@@ -437,6 +437,44 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByTestId('welcome')).not.toBeInTheDocument();
       expect(getMockStorageManager().addPacks).not.toHaveBeenCalled();
     });
+
+    // The other order (My-Prompt-Manager-s4jk): the editor is on screen as the opening's read fails, so
+    // Error Loading Data waits for it to close, and nothing typed is lost
+    it('the read failing once the editor is open: the draft stays; Discard then shows Error Loading Data, Try again with the keyboard; Try again: the empty Library, no editor', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2, packs: [] } });
+      let failTheRead: () => void = () => undefined;
+      getMockStorageManager().getCategories.mockImplementationOnce(() => new Promise((_, reject) => {
+        failTheRead = () => { reject(new Error('Storage could not be read')); };
+      }));
+      const keyboard = keyboardAtCommits();
+      await openWelcome(2, keyboard.wrap);
+      const user = userEvent.setup();
+      primary().focus();
+      await user.keyboard('{Enter}');
+      const editor = await screen.findByTestId('editor-sheet');
+      const title = within(editor).getByLabelText(/title/i);
+      await user.type(title, 'Weekly report');
+      keyboard.start();
+
+      act(() => { failTheRead(); });
+      await settle();
+
+      expect(screen.queryByRole('heading', { name: 'Error Loading Data' })).not.toBeInTheDocument();
+      expect(title).toHaveValue('Weekly report');
+      expect(title).toHaveFocus();
+
+      await user.click(within(editor).getByRole('button', { name: 'Cancel' }));
+      await user.click(await screen.findByRole('button', { name: 'Discard' }));
+
+      expect(await screen.findByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText('Your library is empty')).toBeInTheDocument();
+      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      expect(screen.getByRole('button', { name: 'Write your first prompt' })).toHaveFocus();
+      expect(keyboard.onDocument()).toEqual([]);
+      expect(await stored('prompts')).toEqual([]);
+    });
   });
 
   describe('AC3: the add refused, the Welcome stays at its last step, nothing recorded finished, and the user tries again or starts empty', () => {

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
@@ -128,6 +128,14 @@ const GrowingCategories = ({ editor, library }: { editor: Props; library: { add:
   const [list, setList] = useState<Category[]>(editor.categories);
   useEffect(() => { library.add = (category) => { setList(previous => [...previous, category]); }; }, [library]);
   return <PromptEditor {...editor} categories={list} />;
+};
+
+/** Escape in the editor's title in the commit that shows `moved`, once its layout effects have run, before any passive effect */
+const EscapeInTheCommit = ({ moved, children }: { moved: boolean; children: React.ReactNode }) => {
+  useLayoutEffect(() => {
+    if (moved) { title().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); }
+  }, [moved]);
+  return children;
 };
 
 /** A create held by the test: `settle` adds the Category to the Categories, then resolves to it as stored (as useCategories does), `refuse` rejects with the reason */
@@ -286,7 +294,9 @@ describe('PromptEditor - Category', () => {
 });
 
 // My-Prompt-Manager-nvfi: a read moves the Prompt edited to another Category while the editor is open (the
-// Undo of its deleted Category landing). App gives the editor the Prompt in the Category it is stored in now
+// Undo of its deleted Category landing). App gives the editor the Prompt in the Category it is stored in now.
+// Save writes a Category the user picked, and leaves it out otherwise, so storage keeps its own, which that read
+// may not have shown yet (My-Prompt-Manager-s4jk)
 describe('PromptEditor - the Prompt edited moved to another Category by a read', () => {
   // A save still held when its test ends would hold the next tests' transitions (PromptEditor while its save runs)
   const unsettled = new Set<() => void>();
@@ -298,7 +308,7 @@ describe('PromptEditor - the Prompt edited moved to another Category by a read',
   /** The Prompt edited, as App gives it once a read has moved it to Personal */
   const movedToPersonal: Prompt = { ...prompt, category: 'Personal' };
 
-  it('moves the chip with it: Save writes the Category the chip shows', async () => {
+  it('moves the chip with it: Save writes no Category, so the Prompt stays in the one it moved to', async () => {
     const { rerender, props } = renderEdit();
     expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
 
@@ -309,7 +319,34 @@ describe('PromptEditor - the Prompt edited moved to another Category by a read',
     await userEvent.type(content(), ' more');
     await userEvent.click(save());
     await waitFor(() => {
-      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more', category: 'Personal' });
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more' });
+    });
+  });
+
+  it('writes no Category when the user picked none, and no read moved it', async () => {
+    const { props } = renderEdit();
+
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(props.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(vi.mocked(props.onSubmit).mock.calls[0]).toStrictEqual([{ title: 'Meeting Notes', content: 'Body more' }]);
+  });
+
+  it.each([
+    { pick: 'the chosen chip pressed again', chips: ['Work'] },
+    { pick: 'another chip, then the first one again', chips: ['Personal', 'Work'] }
+  ])('writes the Category the user picked, the one the Prompt was in included: $pick', async ({ chips }) => {
+    const { props } = renderEdit();
+    for (const name of chips) {
+      await userEvent.click(chip(name));
+    }
+
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+
+    await waitFor(() => {
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more', category: 'Work' });
     });
   });
 
@@ -339,7 +376,7 @@ describe('PromptEditor - the Prompt edited moved to another Category by a read',
     });
   });
 
-  it('leaves the chosen chip pressed again, and one picked with an arrow key: each is a pick', async () => {
+  it('leaves the chosen chip pressed again: a pick, though it changed nothing', async () => {
     const { rerender, props } = renderEdit();
     await userEvent.click(chip('Work'));
 
@@ -349,11 +386,22 @@ describe('PromptEditor - the Prompt edited moved to another Category by a read',
     // one tells a pick from a press that changed nothing
     rerender(<PromptEditor {...props} prompt={{ ...prompt, category: 'Uncategorized' }} />);
     expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+  });
 
+  // No chip pressed before the arrow: the arrow alone makes the pick
+  it('leaves a chip picked with an arrow key alone, and Save writes it', async () => {
+    const { rerender, props } = renderEdit();
+    act(() => { chip('Work').focus(); });
     await userEvent.keyboard('{ArrowLeft}');
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
-    rerender(<PromptEditor {...props} prompt={{ ...prompt, category: 'Work' }} />);
+
+    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(save());
+    await waitFor(() => {
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body', category: 'Uncategorized' });
+    });
   });
 
   it('leaves a Category the user created in the editor, which it chose', async () => {
@@ -370,21 +418,62 @@ describe('PromptEditor - the Prompt edited moved to another Category by a read',
     expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
   });
 
-  it('keeps the chip on the Category being written while the save runs; the save refused, the chip moves', async () => {
-    let refuse: (error: Error) => void = () => undefined;
-    const onSubmit = vi.fn(() => new Promise<void>((resolve, reject) => { refuse = reject; unsettled.add(resolve); }));
+  /** A change typed and Save pressed, its write held; `settle` ends it, refused with the reason given */
+  const saveHeld = async (before: () => Promise<void> = () => Promise.resolve()) => {
+    let end: (refusal?: Error) => void = () => undefined;
+    const onSubmit = vi.fn(() => new Promise<void>((resolve, reject) => {
+      end = (refusal) => { if (refusal === undefined) { resolve(); } else { reject(refusal); } };
+      unsettled.add(resolve);
+    }));
     const { rerender, props } = renderEdit({ onSubmit });
+    await before();
     await userEvent.type(content(), ' more');
     await userEvent.click(save());
     await screen.findByRole('button', { name: 'Saving…' });
+    return {
+      onSubmit,
+      read: (moved: Prompt) => { rerender(<PromptEditor {...props} prompt={moved} />); },
+      settle: (refusal?: Error) => act(async () => { end(refusal); await Promise.resolve(); })
+    };
+  };
 
-    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+  it('moves the chip while the save runs too, when the user picked none: the save leaves the Prompt there, as Saved says', async () => {
+    const saving = await saveHeld();
+    expect(saving.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more' });
 
-    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
-    await act(async () => { refuse(new Error('Storage is full')); await Promise.resolve(); });
-    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
+    saving.read(movedToPersonal);
+
     expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
-    expect(onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more', category: 'Work' });
+    await saving.settle();
+    await screen.findByRole('button', { name: 'Saved' });
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('keeps a picked chip, the Category being written, while the save runs, and once the save is refused', async () => {
+    const saving = await saveHeld(() => userEvent.click(chip('Uncategorized')));
+
+    saving.read(movedToPersonal);
+
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    await saving.settle(new Error('Storage is full'));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    expect(saving.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more', category: 'Uncategorized' });
+  });
+
+  // CodeRabbit on PR #848: the Escape listener took the handler of a commit in a passive effect, so a key between
+  // the two still met the one before, which knew of no change
+  it('asks on an Escape that comes with the commit of a read that makes the user\'s pick a change', async () => {
+    const onClose = vi.fn();
+    const all: Props = { categories: [...categories], onSubmit: vi.fn(), onClose, prompt };
+    const { rerender } = render(<EscapeInTheCommit moved={false}><PromptEditor {...all} /></EscapeInTheCommit>);
+    // Work, where the Prompt is: a pick, and no change yet
+    await userEvent.click(chip('Work'));
+
+    rerender(<EscapeInTheCommit moved><PromptEditor {...all} prompt={movedToPersonal} /></EscapeInTheCommit>);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
   });
 });
 
