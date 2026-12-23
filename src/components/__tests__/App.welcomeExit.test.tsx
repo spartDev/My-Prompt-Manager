@@ -437,6 +437,44 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByTestId('welcome')).not.toBeInTheDocument();
       expect(getMockStorageManager().addPacks).not.toHaveBeenCalled();
     });
+
+    // The other order (My-Prompt-Manager-s4jk): the editor is on screen as the opening's read fails, so
+    // Error Loading Data waits for it to close, and nothing typed is lost
+    it('the read failing once the editor is open: the draft stays; Discard then shows Error Loading Data, Try again with the keyboard; Try again: the empty Library, no editor', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2, packs: [] } });
+      let failTheRead: () => void = () => undefined;
+      getMockStorageManager().getCategories.mockImplementationOnce(() => new Promise((_, reject) => {
+        failTheRead = () => { reject(new Error('Storage could not be read')); };
+      }));
+      const keyboard = keyboardAtCommits();
+      await openWelcome(2, keyboard.wrap);
+      const user = userEvent.setup();
+      primary().focus();
+      await user.keyboard('{Enter}');
+      const editor = await screen.findByTestId('editor-sheet');
+      const title = within(editor).getByLabelText(/title/i);
+      await user.type(title, 'Weekly report');
+      keyboard.start();
+
+      act(() => { failTheRead(); });
+      await settle();
+
+      expect(screen.queryByRole('heading', { name: 'Error Loading Data' })).not.toBeInTheDocument();
+      expect(title).toHaveValue('Weekly report');
+      expect(title).toHaveFocus();
+
+      await user.click(within(editor).getByRole('button', { name: 'Cancel' }));
+      await user.click(await screen.findByRole('button', { name: 'Discard' }));
+
+      expect(await screen.findByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText('Your library is empty')).toBeInTheDocument();
+      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      expect(screen.getByRole('button', { name: 'Write your first prompt' })).toHaveFocus();
+      expect(keyboard.onDocument()).toEqual([]);
+      expect(await stored('prompts')).toEqual([]);
+    });
   });
 
   describe('AC3: the add refused, the Welcome stays at its last step, nothing recorded finished, and the user tries again or starts empty', () => {
@@ -570,11 +608,12 @@ describe('App: leaving the Welcome for a ready Library', () => {
     });
 
     // My-Prompt-Manager-f39l: the step change hid the Notification of the render on screen, which had
-    // none yet, and React then rendered the failure Notification over the step the Welcome moved to
+    // none yet, and React then rendered the failure Notification over the step the Welcome moved to. The
+    // step stays locked until that render (My-Prompt-Manager-0sip)
     it.each([
       ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
       ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }]
-    ])('%s after the add is refused, before React renders the failure Notification, moves back a step with no Notification, and none comes back at the last step', async (_how, press) => {
+    ])('%s after the add is refused, before React renders the failure Notification, does nothing: it shows on the last step, and the same press then moves back a step and hides it', async (_how, press) => {
       await openingOver({ welcome: { status: 'pending', step: 2 } });
       await openWelcome(2);
       refuseOnce();
@@ -601,6 +640,10 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(alertAtPress, 'the press landed after React rendered the failure Notification: this test no longer presses in the window it guards').toBe(false);
       // Every render and effect the refusal and the press brought has run
       await settle();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+
+      press();
       expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
@@ -679,6 +722,47 @@ describe('App: leaving the Welcome for a ready Library', () => {
       // The add refused, the Packs answer again, and the toggle hides the failure
       fireEvent.click(product());
       expect(product()).toHaveAttribute('aria-pressed', 'false');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    // My-Prompt-Manager-0sip: the step changed during the add, and its refusal then showed the failure
+    // Notification over the step the Welcome had moved to
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }],
+      ['the first dot', () => { fireEvent.click(screen.getByRole('button', { name: 'Step 1 of 3' })); }]
+    ])('%s pressed while the Packs are being added does nothing: the refusal shows on the last step with its Try again; once refused, it changes the step and hides it', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      let refuse = (): void => undefined;
+      vi.mocked(getMockStorageManager().addPacks).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        refuse = () => { reject(Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' })); };
+      }));
+      const waiting = [screen.getByRole('button', { name: 'Back' }), ...within(screen.getByRole('group', { name: 'Steps' })).getAllByRole('button')];
+      expect(waiting).toHaveLength(4);
+
+      fireEvent.click(primary());
+      press();
+
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).toBeInTheDocument();
+        expect(control).toHaveAttribute('aria-disabled', 'true');
+        expect(control).not.toBeDisabled();
+      }
+      act(() => { refuse(); });
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent("Couldn't add the prompts");
+      expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).not.toHaveAttribute('aria-disabled');
+      }
+      await settle();
+      expect(await stored(WELCOME_KEY)).toEqual({ status: 'pending', step: 2 });
+
+      press();
+      expect(screen.getByTestId('welcome')).not.toHaveAttribute('data-welcome-step', '2');
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
@@ -894,6 +978,33 @@ describe('App: leaving the Welcome for a ready Library', () => {
         expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus();
         expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
       });
+    });
+
+    // My-Prompt-Manager-0sip: the primary button keeps the keyboard through a refusal, so each repeat of the
+    // key still down pressed it again, hid the failure Notification and added the Packs once more
+    it('an Enter held on the primary button adds the Packs once: refused, its repeats leave the failure Notification on screen; let go, a fresh Enter adds again', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      // Refused every time: a repeat that presses the button adds again
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      // Room between the repeats for the add to be refused and its Notification to show
+      const user = userEvent.setup({ delay: 30 });
+      act(() => { primary().focus(); });
+
+      await user.keyboard('{Enter>4/}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+      expect(primary()).toHaveFocus();
+
+      await user.keyboard('{Enter}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
     });
 
     it('Start empty stays on the step: the Packs unselected, the primary button, now Start empty, leaves for the Library, then the editor, the failure Notification gone with the Welcome', async () => {

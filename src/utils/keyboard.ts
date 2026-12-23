@@ -108,10 +108,11 @@ export const ignoreHeldSpace = (): void => {
  * `disabled` keeps the keyboard, so the repeats of the Enter that pressed it would press it again each
  * time its work ends: a Settings switch toggled back and forth while the key is down
  * (My-Prompt-Manager-6bvn), a Prompt card's Share shared again (My-Prompt-Manager-zowi). The card's
- * Copy takes it too, and Try again of Error Loading Data, which takes the keyboard while the Enter that
- * brought the screen (on the Welcome's "Add N prompts", on a Category's Delete) can still be down: its
- * repeats would read the Library again unasked (App, My-Prompt-Manager-648m). Space presses a button on
- * its keyup, so a held Space presses it once anyway.
+ * Copy takes it too, the Welcome's primary button, which keeps the keyboard through a refused add of the
+ * Packs (My-Prompt-Manager-0sip), and Try again of Error Loading Data, which takes the keyboard while the
+ * Enter that brought the screen (on the Welcome's "Add N prompts", on a Category's Delete) can still be
+ * down: its repeats would read the Library again unasked (App, My-Prompt-Manager-648m). Space presses a
+ * button on its keyup, so a held Space presses it once anyway.
  * Unlike `ignoreHeldEnter`, it guards only the button it is given to, as long as it has it
  */
 export const ignoreRepeatedEnter = (event: Pick<KeyboardEvent, 'key' | 'repeat' | 'preventDefault'>): void => {
@@ -131,8 +132,9 @@ export const ignoreRepeatedEnter = (event: Pick<KeyboardEvent, 'key' | 'repeat' 
  * its Escape from the Notification, whose repeats would otherwise reach it from the control the keyboard
  * goes to: a modal dialog, on an Escape from inside it (`useModalFocus`, My-Prompt-Manager-lvsq); the
  * editor's own Escape, which asks "Discard changes?", whose Keep editing the repeats would press Escape
- * on, or closes the editor; and a filled search field, which the Escape clears (PromptEditor and
- * SearchBar, My-Prompt-Manager-yvip).
+ * on, or closes the editor; the search field, which the Escape clears, or, empty, lets go of the keyboard
+ * (PromptEditor and SearchBar, My-Prompt-Manager-yvip, My-Prompt-Manager-rwsc); and an open menu, which the
+ * Escape closes (`useDropdownClose`, My-Prompt-Manager-rwsc).
  * Other keys pressed while it is held leave it on; a fresh Escape ends it and goes through. With Escape
  * not heard down, it waits for the next keydown (`waiting`)
  */

@@ -5,9 +5,11 @@
  * (tests/e2e/storage/backup-restore-ids.spec.ts), a pair and every other character as they are.
  *
  * The decoder keeps a leading U+FEFF (`ignoreBOM`): a plain `new TextDecoder()` takes it for a byte order
- * mark and drops it, which Chrome does not do to a string it stores. One model for
- * `src/services/__tests__/storage.backupIds.test.ts` and `src/services/__tests__/storage.backup.property.test.ts`
- * (review round 3 of My-Prompt-Manager-86zn), so neither holds a form the other does not.
+ * mark and drops it, which Chrome does not do to a string it stores. One model (review round 3 of
+ * My-Prompt-Manager-86zn), so no test holds a form another does not: in `src/services/__tests__`,
+ * `storage.backupIds.test.ts`, `storage.loneSurrogates.test.ts`, `promptAdmission.test.ts` and
+ * `promptAdmission.property.test.ts`; in `src/test`, the generators of the properties (`arbitraries.ts`, for
+ * `storage.backup.property.test.ts` too) and `helpers/store-as-chrome.ts`.
  */
 const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder('utf-8', { ignoreBOM: true }) };
 

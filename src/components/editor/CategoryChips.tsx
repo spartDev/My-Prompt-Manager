@@ -7,7 +7,7 @@ import { useRadioGroup } from '../../hooks/useRadioGroup';
 import { CATEGORY_COLOR_FORCED_COLORS, categoryColorForcedColors } from '../../theme/forcedColors';
 import type { Category } from '../../types';
 import { cn } from '../../utils/cn';
-import { ignoreHeldEnter, ignoreHeldEscape } from '../../utils/keyboard';
+import { ignoreHeldEnter, ignoreHeldEscape, keyboardOnAnElement } from '../../utils/keyboard';
 
 export interface CategoryChipsProps {
   /** Visible label of the group, also its accessible name */
@@ -81,6 +81,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   onCreating,
   locked = false
 }) => {
+  const groupId = useId();
   const labelId = useId();
   const nameId = useId();
   const errorId = useId();
@@ -111,6 +112,18 @@ const CategoryChips: FC<CategoryChipsProps> = ({
       onChange(category.name);
     },
     locked
+  });
+
+  // A read of the Categories that takes away the chip with the keyboard, its Category deleted in another
+  // window, as the editor's save reads them again (When the control with the keyboard leaves,
+  // My-Prompt-Manager-s4jk): the chip chosen takes it, or, none chosen, the first, which has the tab stop,
+  // in the commit that removes it. Read while rendering, before that commit; with the keyboard outside the
+  // chips, it stays where it is
+  const keyboardOnAChip = document.getElementById(groupId)?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (keyboardOnAChip && !keyboardOnAnElement()) {
+      radios.current[Math.max(selectedIndex, 0)]?.focus();
+    }
   });
 
   const newColor = PRESET_COLORS[colorIndex];
@@ -231,7 +244,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
     <div className="flex flex-col gap-2">
       <span id={labelId} className="text-xs font-bold text-secondary">{label}</span>
       <div className="flex flex-wrap gap-1.5">
-        <div role="radiogroup" aria-labelledby={labelId} aria-disabled={locked ? true : undefined} className="contents">
+        <div id={groupId} role="radiogroup" aria-labelledby={labelId} aria-disabled={locked ? true : undefined} className="contents">
           {categories.map((category, index) => {
             const checked = index === selectedIndex;
             const dotColor = categoryColorOf(category.color);
@@ -340,6 +353,7 @@ const CategoryChips: FC<CategoryChipsProps> = ({
               onKeyDown={handleEscape}
               aria-disabled={rowWaits ? true : undefined}
               aria-label="Cancel new category"
+              aria-keyshortcuts="Escape"
               title="Cancel"
               className={cn(
                 'w-8 h-8 shrink-0 grid place-items-center rounded-full text-tertiary focus-interactive',

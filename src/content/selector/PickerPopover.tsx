@@ -179,6 +179,7 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
             prompts={prompts}
             index={state.index}
             listKey={searching ? 'search' : state.tab}
+            query={state.query}
             categoryColors={categoryColors}
             emptyMessage={emptyMessage(state)}
             listRef={listRef}

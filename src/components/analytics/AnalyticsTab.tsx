@@ -1,4 +1,4 @@
-import { type FC, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type FC, type ReactNode, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
@@ -33,8 +33,10 @@ import TidyUpCard from './TidyUpCard';
 
 /**
  * Where App asks Analytics to put the keyboard (`takeFocus`): `mostUsed`, the first Most used row left, or the
- * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, as the Library
- * read when the editor closes can give the row that opened it to another Prompt
+ * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, whatever closes
+ * the editor, Delete prompt included, when it was opened on an id another Prompt bore too: a read while it was open
+ * or as it closes, or the deletion of the later Prompt under that id, can give the row that opened it to another
+ * Prompt
  */
 export type AnalyticsLanding = 'mostUsed' | 'content';
 
@@ -89,12 +91,16 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const category = useMemo(() => topCategory(history, prompts), [history, prompts]);
   const allRanked = useMemo(() => rankByUses(history, prompts, Number.POSITIVE_INFINITY), [history, prompts]);
   const ranked = allRanked.slice(0, MOST_USED_ROWS);
+  // A row opens the Library's own Prompt, not its copy with the latest usage (withLatestUsage, one for each, in their
+  // order): App finds by the object which of two Prompts that share an id it is (promptIdAsRead, My-Prompt-Manager-4vkx)
+  const openPrompt = (prompt: Prompt): void => { onEditPrompt?.(livePrompts?.[prompts.indexOf(prompt)] ?? prompt); };
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
-  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the read
-  // that follows can change what a row opens (AnalyticsLanding). In the commit that asks for it, the one that
-  // closes the editor, so the keyboard is never on the document in between (My-Prompt-Manager-dfai)
+  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the editor
+  // was opened on an id another Prompt bore too, as that row can open another Prompt since, or once the read that
+  // follows lands (AnalyticsLanding). In the commit that asks for it, the one that closes the editor, so the
+  // keyboard is never on the document in between (My-Prompt-Manager-dfai)
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (takeFocus === null || loading) { return; }
@@ -103,6 +109,19 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     (row ?? main)?.focus();
     onFocusTaken?.();
   }, [takeFocus, loading, onFocusTaken]);
+
+  // The uses that leave the 30 days as the local day changes in a side panel left open (useUsageStats) can take the
+  // control with the keyboard with them: a Most used row, or, the last use gone, Clear history, View all or Full
+  // Dashboard. The content takes it in the commit that removes that control, never left on the document (When the
+  // control with the keyboard leaves, My-Prompt-Manager-tysr). Read while rendering, before that commit; from a
+  // control of the Section only: the Clear history dialog, on the body, hands it on as it closes (below)
+  const sectionId = useId();
+  const keyboardInSection = document.getElementById(sectionId)?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (keyboardInSection && !keyboardOnAnElement()) {
+      mainRef.current?.focus();
+    }
+  });
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   // Clear History keeps the keyboard while the history is cleared (Loading State, My-Prompt-Manager-bvm1):
   // busy from the press, a press meanwhile doing nothing
@@ -120,16 +139,18 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     initialFocusRef: clearCancelRef
   });
 
-  // The clear has ended, done or failed: the dialog closes, failed too, or the idle dialog would come back with
-  // the keyboard on the document once a later read clears the error. Clear history, which useModalFocus gives the
-  // keyboard back to, has gone with the history, and the error screen has no control: the content takes it, in
-  // the commit that closes the dialog, from the dialog or from no element (a click of the backdrop meanwhile),
-  // never left on the document (My-Prompt-Manager-dwg7). Cancel, Escape and the backdrop keep useModalFocus's way back
-  const clearEndedRef = useRef(false);
+  // The dialog closes, and useModalFocus gives the keyboard back to the Clear history that opened it, on Cancel,
+  // Escape and a click of the backdrop. When that button has gone, the content takes it, in the commit that closes
+  // the dialog, from the dialog or from no element (a click of the backdrop), never left on the document. It goes
+  // with the history as a clear ends, done, or failed, the error screen having no control (My-Prompt-Manager-dwg7);
+  // and under the open dialog with the last use that leaves the 30 days, whatever closes the dialog then, and
+  // another Clear history shown by a use counted since is not that one (My-Prompt-Manager-tysr)
+  const clearOpenerRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (showClearConfirm || !clearEndedRef.current) { return; }
-    clearEndedRef.current = false;
-    if (!keyboardOnAnElement()) {
+    const opener = clearOpenerRef.current;
+    if (showClearConfirm || opener === null) { return; }
+    clearOpenerRef.current = null;
+    if (!opener.isConnected && !keyboardOnAnElement()) {
       mainRef.current?.focus();
     }
   }, [showClearConfirm]);
@@ -139,9 +160,9 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       try {
         await clearHistory();
       } catch {
-        // The hook shows the error: the tab says so at once, with no hold, in place of the data and the dialog
+        // The hook shows the error: the tab says so at once, with no hold, in place of the data and the dialog, which
+        // closes too, or it would come back, idle, once a later read clears the error
       }
-      clearEndedRef.current = true;
       setShowClearConfirm(false);
       return undefined;
     });
@@ -154,7 +175,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const hasData = !error && !isStatsEmpty(history);
 
   return (
-    <div className="h-full flex flex-col bg-app relative">
+    <div id={sectionId} className="h-full flex flex-col bg-app relative">
       {/* Section header: the period counted is the Eyebrow. In the side panel, Full Dashboard goes under
           the title when the row has no room for both (320px), the close button staying at the top right;
           the Notification takes a room under the header there, as a floating pill would cover Full
@@ -228,7 +249,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
               <MostUsedCard
                 ranked={ranked}
                 usedCount={usedCount}
-                onOpenPrompt={onEditPrompt}
+                onOpenPrompt={openPrompt}
                 onViewAll={onExpandDashboard}
               />
             )}
@@ -248,7 +269,10 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
               <div className="mt-3 text-center">
                 <button
                   type="button"
-                  onClick={() => { setShowClearConfirm(true); }}
+                  onClick={event => {
+                    clearOpenerRef.current = event.currentTarget;
+                    setShowClearConfirm(true);
+                  }}
                   className="text-[12.5px] font-semibold text-tertiary hover:text-danger px-2 py-1 rounded-md transition-colors focus-danger"
                 >
                   Clear history
