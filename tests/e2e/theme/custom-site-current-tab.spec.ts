@@ -14,13 +14,17 @@
  * shows in place of a title, but after the site, then after the page once its title comes. Turned off with the keyboard on it, the row hands it to the switch
  * above, never to the document (My-Prompt-Manager-uhbg).
  *
+ * The current tab's own site added from another surface while Chrome asks for Add Site: the reason beside Add
+ * Site and the form's note under the address show together, each in its place (My-Prompt-Manager-uml4).
+ *
  * The label of Pick Element sits on one line, in a row no wider than its card: at 320 px it was cut in two
  * (My-Prompt-Manager-5w61).
  *
  * In the popup (popup.html, 400 x 500) and a side panel 320 x 700, light and dark. Screenshots in
  * CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS (test-results/custom-site-current-tab when unset):
  * nothing-to-offer-<surface>-<theme>.png, filled-<surface>-<theme>.png, pick-element-<surface>-<theme>.png,
- * integrated-sidepanel-<theme>.png, tab-switched-sidepanel-<theme>.png and turned-off-sidepanel-<theme>.png.
+ * integrated-sidepanel-<theme>.png, tab-switched-sidepanel-<theme>.png, turned-off-sidepanel-<theme>.png and
+ * added-meanwhile-<surface>-<theme>.png.
  */
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -29,6 +33,7 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import { type CustomSite, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { seedLibrary } from '../utils/storage';
 
@@ -173,6 +178,65 @@ test.describe('The form on a page Chrome keeps extensions out of', () => {
     }
   }
 });
+
+// My-Prompt-Manager-uml4: the note comes above Add Site in the commit that shows its reason, which is scrolled
+// into view with it all the same
+for (const theme of THEMES) {
+  for (const surface of ['popup', 'sidepanel'] as const) {
+    test(`the current tab's site added from another surface while Chrome asks for Add Site: the reason is in view beside Add Site, with the keyboard, the note under the address, and the site is kept as it was (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      await serveTheSites(context);
+      // The page's grant is the test's; the service worker then asks Chrome itself, allowed ahead of time
+      await allowSiteAccessWhenAsked(context, extensionId, [`${CHAT.url}*`]);
+      await openTab(context, CHAT.url);
+      await page.addInitScript(() => {
+        Object.defineProperty(chrome.permissions, 'request', {
+          configurable: true,
+          value: () => new Promise<boolean>((resolve) => { (window as unknown as { __grant: () => void }).__grant = () => { resolve(true); }; })
+        });
+      });
+      const section = await openSettings(page, storage, extensionId, surface, theme);
+      await openTheForm(section);
+      await expectTheForm(section, CHAT);
+      const addSite = section.getByRole('button', { name: /^(Add Site|Adding Site\.\.\.)$/ });
+      await addSite.focus();
+      await page.keyboard.press('Enter');
+      await expect(addSite).toHaveAccessibleName('Adding Site...');
+
+      const theirs = { hostname: new URL(CHAT.url).hostname, displayName: 'Added meanwhile', enabled: true, dateAdded: 1_760_000_000_000, positioning: { mode: 'custom', selector: '#composer', placement: 'after' } };
+      await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [WIKI, theirs] } });
+      await expect(section.getByRole('switch', { name: 'Added meanwhile' })).toHaveCount(1);
+      const note = section.getByText('The current website (chat.example.com) is already integrated');
+      await expect(note, 'while Chrome asks').toHaveCount(0);
+      await page.evaluate(() => { (window as unknown as { __grant: () => void }).__grant(); });
+
+      const reason = section.getByRole('alert');
+      await expect(reason).toHaveText('A custom site for this hostname was added meanwhile. Nothing was saved.');
+      await expect(note).toBeVisible();
+      await expect(addSite).toHaveAccessibleName('Add Site');
+      await expect(addSite).toBeFocused();
+      for (const [name, locator] of [['the reason', reason], ['Add Site', addSite]] as const) {
+        const seen = await locator.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return { inView: box.top >= 0 && box.bottom <= window.innerHeight, onTop: element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) };
+        });
+        expect(seen, name).toEqual({ inView: true, onTop: true });
+      }
+      await screenshot(page, `added-meanwhile-${surface}-${theme}`);
+      await expectTheForm(section, CHAT);
+      await expect(section.getByLabel('Website URL *')).toHaveAttribute('aria-invalid', 'true');
+      await expect(addRow(section)).toBeDisabled();
+      expect((await storage.get<{ promptLibrarySettings: { customSites: unknown[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).toEqual([WIKI, theirs]);
+
+      // Gone to another tab, the side panel's form is still for its site, with its reason
+      if (surface === 'sidepanel') {
+        await openTab(context, NOTES.url);
+        await expect(addRow(section)).toBeEnabled();
+        await expectTheForm(section, CHAT);
+        await expect(reason).toHaveCount(1);
+      }
+    });
+  }
+}
 
 test.describe('The side panel as the user goes from tab to tab', () => {
   const REASON = `Current site (${WIKI.hostname}) is already integrated`;

@@ -1931,6 +1931,28 @@ describe('AddCustomSiteForm', () => {
       expectForm('', '');
     });
 
+    // My-Prompt-Manager-uml4: the note of the form's own tab waits for the grant, as every change of the tab
+    // does, then stands with Add Site's reason, which it neither replaces nor takes the address mark from
+    it('its own tab\'s site added from another surface while Chrome asks for Add Site: once refused, the reason and the note both show, for the site the form holds', async () => {
+      let answer: (granted: boolean) => void = () => undefined;
+      (chrome.permissions.request as unknown as Mock).mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+      const { change } = renderOn(ACME, { onAddCustomSite: vi.fn(() => Promise.reject(new CustomSiteExistsError('acme.example.com'))) });
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      await screen.findByRole('button', { name: 'Adding Site...' });
+
+      change({ currentTabState: { ...ACME, isCurrentSiteIntegrated: true } });
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      act(() => { answer(true); });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(CUSTOM_SITE_ADDED_MEANWHILE);
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (acme.example.com) is already integrated');
+      change({ currentTabState: NOTES });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+      expect(screen.getByRole('alert')).toHaveTextContent(CUSTOM_SITE_ADDED_MEANWHILE);
+      expect(screen.getByLabelText('Website URL *')).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByLabelText('Website URL *')).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
+    });
+
     describe('while another control asks Chrome for a site', () => {
       /** A request under way; `end` has Chrome answer it */
       const askChrome = () => {
