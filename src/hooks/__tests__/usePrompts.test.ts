@@ -191,8 +191,9 @@ describe('usePrompts', () => {
       const originalPrompt = result.current.prompts[0];
 
       // Act - Update prompt
+      let written: Prompt | undefined;
       await act(async () => {
-        await result.current.updatePrompt('1', { title: 'Updated Title' });
+        written = await result.current.updatePrompt('1', { title: 'Updated Title' });
       });
 
       // Assert - Verify through storage
@@ -201,6 +202,9 @@ describe('usePrompts', () => {
       const updated = prompts.find(p => p.id === '1');
 
       expect(updated?.title).toBe('Updated Title');
+      // Resolved to the Prompt as stored, its Category, left out of the update, included (My-Prompt-Manager-s4jk)
+      expect(written).toEqual(updated);
+      expect(written?.category).toBe(originalPrompt.category);
       expect(updated?.updatedAt).toBeGreaterThan(originalPrompt.updatedAt);
       expect(updated?.createdAt).toBe(originalPrompt.createdAt);
       expect(result.current.prompts.find(p => p.id === '1')?.title).toBe('Updated Title');
