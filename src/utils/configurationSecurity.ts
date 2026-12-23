@@ -575,6 +575,18 @@ const behaviorText = (tokens: readonly CssToken[], read: (token: CssToken) => st
     })
     .join('');
 
+/** How a token reads (`readingOf`), but a comment as `comment` */
+const readingWithComment = (comment: string) => (token: CssToken): string => (token.type === 'comment' ? comment : readingOf(token));
+
+/**
+ * Whether the selector holds what a declaration holds and no selector does: a token of one
+ * (`isDeclarationToken`), or a url's opening (`URL_OPENING`) outside a quoted value. Chromium parses such text
+ * only inside :is() or :where(), which drop what they cannot read, so what is refused for it costs no selector
+ */
+const holdsDeclaration = (tokens: readonly CssToken[]): boolean =>
+  tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) ||
+  URL_OPENING.test(behaviorText(tokens, readingWithComment('\n'), false));
+
 /**
  * Whether the selector holds behavior: (`IE_BEHAVIOR`) outside a quoted value, but before a pseudo-class the
  * browser knows (My-Prompt-Manager-t917): in its text as typed, a comment's text included, or as the browser
@@ -590,16 +602,51 @@ const behaviorText = (tokens: readonly CssToken[], read: (token: CssToken) => st
  * (`behavior:hover /* url(a.htc) *\/`)
  */
 const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
-  const readingWithComment = (comment: string) => (token: CssToken): string => (token.type === 'comment' ? comment : readingOf(token));
   const texts = (pseudoClasses: boolean): string[] => [
     behaviorText(tokens, (token) => token.source, pseudoClasses),
     behaviorText(tokens, readingWithComment(''), pseudoClasses).replace(URL_DROPPED_CHARACTERS, ''),
     behaviorText(tokens, readingWithComment(' '), pseudoClasses).replace(URL_DROPPED_CHARACTERS, '')
   ];
-  const holdsDeclaration =
-    tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) ||
-    URL_OPENING.test(behaviorText(tokens, readingWithComment('\n'), false));
-  return texts(!holdsDeclaration).some((text) => IE_BEHAVIOR.test(text));
+  return texts(!holdsDeclaration(tokens)).some((text) => IE_BEHAVIOR.test(text));
+};
+
+/** The attributes whose value the Element picker compares: a label's, or a data- attribute's; typed with no escape */
+const LABEL_ATTRIBUTE = /^(?:placeholder|aria-label|data-[^\\]+)$/i;
+
+/**
+ * Whether the token at `index` is a label as the Element picker writes one, `[placeholder="…"]`: the closed
+ * quoted value a LABEL_ATTRIBUTE is compared with, no escape in it, nothing else between the brackets. What it
+ * holds is what the page shows, which can be about JavaScript, and the browser only compares it
+ * (My-Prompt-Manager-e4wq). An `href` or a `style` is not one: script is refused there, though a selector runs
+ * none of it
+ */
+const isLabelValue = (tokens: readonly CssToken[], index: number): boolean => {
+  const token = tokens[index];
+  const name = tokens[index - 2] as CssToken | undefined;
+  return (
+    token.type === 'string' &&
+    !token.source.includes('\\') &&
+    isDelim(tokens[index - 1], '=') &&
+    name?.type === 'ident' &&
+    LABEL_ATTRIBUTE.test(name.source) &&
+    tokens[index - 3]?.type === '[' &&
+    tokens[index + 1]?.type === ']'
+  );
+};
+
+/**
+ * Whether the selector holds a script word (`SCRIPT_PATTERNS`), in its text as typed or as the browser reads it
+ * (`readingOf`), the tabs and line breaks an escape writes left out, as the URL parser drops them. Not in a
+ * label's value (`isLabelValue`), unless the selector holds a declaration's text (`holdsDeclaration`): Internet
+ * Explorer, which read CSS 2.1, pairs the quotes after a broken url otherwise, so what Chrome reads as a quoted
+ * value it could read as a declaration (`url(a "x)" [data-x="y);z:url(javascript:alert(1))"]`)
+ */
+const holdsScriptWord = (tokens: readonly CssToken[]): boolean => {
+  const labelsAreText = !holdsDeclaration(tokens);
+  const textOfTokens = (read: (token: CssToken) => string): string =>
+    tokens.map((token, index) => (labelsAreText && isLabelValue(tokens, index) ? '""' : read(token))).join('');
+  const texts = [textOfTokens((token) => token.source), textOfTokens(readingOf).replace(URL_DROPPED_CHARACTERS, '')];
+  return SCRIPT_PATTERNS.some((pattern) => texts.some((text) => pattern.test(text)));
 };
 
 /**
@@ -608,8 +655,9 @@ const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
  * sink. They keep out of a selector what no selector needs: a "<" the browser reads as markup, an event
  * handler written after a "<", an event handler attribute compared with a value, and script words. A
  * "<" escaped or inside a quoted value, a url() or a comment that closes stays, as a character the
- * browser matches, and so does a script word in an id, behavior: in a quoted value, at the end of a longer
- * name or before a pseudo-class in a selector's text, and "on…=" inside a word after a "<" (`month=`).
+ * browser matches, and so does a script word in an id or in the quoted value of a label
+ * (`[placeholder="Ask about JavaScript: closures"]`), behavior: in a quoted value, at the end of a longer name
+ * or before a pseudo-class in a selector's text, and "on…=" inside a word after a "<" (`month=`).
  *
  * A selector that is empty, over 300 characters, or holds a line break, a tab or a NUL character is
  * refused. Any other is read as the browser reads it, as CSS tokens (`tokenizeCss`,
@@ -621,7 +669,8 @@ const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
  *   (`[title="<details "] /* open ontoggle=x *\/`);
  * - a script pattern (`SCRIPT_PATTERNS`) in its text as typed or as the browser reads it (`readingOf`:
  *   escapes read, an id as typed, comments left out, and the tabs and line breaks an escape writes left
- *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`);
+ *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`), but in a label's value as
+ *   the Element picker writes one, in a selector that holds none of a declaration's text (`holdsScriptWord`);
  * - behavior: as a whole name (-ms-behavior:, _behavior: and -behavior: too), outside a quoted value and
  *   not before a pseudo-class the browser knows in a selector that holds none of a declaration's text: a
  *   url (split by a comment or a space, or spelled with escapes, too), a "(" that opens no function, a
@@ -649,11 +698,10 @@ export const isSelectorSafe = (selector: string): boolean => {
   }
 
   const tokens = tokenizeCss(selector);
-  const reading = tokens.map(readingOf).join('').replace(URL_DROPPED_CHARACTERS, '');
   return (
     !tokens.some(holdsMarkup) &&
     !EVENT_HANDLER_MARKUP.test(selector) &&
-    !SCRIPT_PATTERNS.some((pattern) => pattern.test(selector) || pattern.test(reading)) &&
+    !holdsScriptWord(tokens) &&
     !holdsIeBehavior(tokens) &&
     !namesEventHandler(tokens)
   );

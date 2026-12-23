@@ -386,6 +386,9 @@ const SAFE_SELECTORS = [
   'x-behavior:nth-of-type(2) > textarea',
   '.behavior:hover',
   'textarea[placeholder="Use < 1 and month=12"]',
+  'textarea[placeholder="Ask about JavaScript: closures"]',
+  '[placeholder="Type an expression (2+2)"]',
+  'textarea[aria-label="Ask about `code`"]',
   '.composer\u00A0',
   '#a\\<b',
   'textarea[data-placeholder="Ask <anything>"]',
@@ -453,7 +456,11 @@ const UNSAFE_SELECTORS = [
   // The same, in a label, whose value a pick keeps
   '[aria-label="<details "] /* open ontoggle=alert(1) */ > p',
   'a[aria-label="java\\73 cript:alert(1)"]',
-  'a[aria-label="java\\9 script:alert(1)"]'
+  'a[aria-label="java\\9 script:alert(1)"]',
+  // A script word in a label, taken as typed (SAFE_SELECTORS), in a selector that holds a declaration's
+  // text: a brace, or a url broken by a quote, whose quotes CSS 2.1 pairs otherwise (My-Prompt-Manager-e4wq)
+  'div{x:y}[aria-label="javascript:x"]',
+  'p url(a "x)" [aria-label="y);z:url(javascript:alert(1))"]'
 ];
 
 /** Hostnames that are not a public domain */

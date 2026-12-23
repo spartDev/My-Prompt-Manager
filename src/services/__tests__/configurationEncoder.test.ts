@@ -876,6 +876,11 @@ describe('ConfigurationEncoder', () => {
       'my-behavior:nth-child(2)',
       'behavior:nth-of-type(2) > textarea',
       'textarea[placeholder="Use < 1 and month=12"]',
+      // Refused by every Release up to My-Prompt-Manager-e4wq
+      'textarea[placeholder="Ask about JavaScript: closures"]',
+      '[placeholder="Type an expression (2+2)"]',
+      'textarea[aria-label="VBScript: a macro"]',
+      'textarea[placeholder="Ask about `code`"]',
       '.composer\u00A0'
     ];
 
@@ -898,6 +903,7 @@ describe('ConfigurationEncoder', () => {
       'textarea[data-placeholder="Expected behavior: it works"]',
       'textarea[data-placeholder="Expected behaviour: it works"]',
       'textarea[data-placeholder="Use < 1 and month=12"]',
+      'textarea[data-placeholder="Ask about JavaScript: closures"]',
       '#curl\\(1\\)\u00A0'
     ];
 

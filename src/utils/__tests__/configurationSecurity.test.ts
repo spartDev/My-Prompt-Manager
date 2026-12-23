@@ -133,6 +133,9 @@ describe('isSelectorSafe: each script pattern, in a selector a configuration cod
  * name, read as the behavior: property; and a placeholder holding a "<" then "month=", read as an event
  * handler. Release 2.0.1 took those paths, but for one spelled "behaviour", and refused the placeholder
  * for its "<".
+ *
+ * Refused by every Release up to My-Prompt-Manager-e4wq: a script word in the value of a label or a data-
+ * attribute. A selector only compares the value with the page's, and a placeholder can ask about JavaScript.
  */
 describe('isSelectorSafe: what the Element picker writes, or wrote before My-Prompt-Manager-je37', () => {
   afterEach(() => {
@@ -185,6 +188,20 @@ describe('isSelectorSafe: what the Element picker writes, or wrote before My-Pro
       'textarea[data-placeholder="Use < 1 and month=12"]',
       '<textarea data-placeholder="Use &lt; 1 and month=12" data-target></textarea>'
     ],
+    [
+      'a placeholder holding "JavaScript:"',
+      'textarea[placeholder="Ask about JavaScript: closures"]',
+      '<textarea placeholder="Ask about JavaScript: closures" data-target></textarea>'
+    ],
+    ['a placeholder holding "expression ("', '[placeholder="Type an expression (2+2)"]', '<input placeholder="Type an expression (2+2)" data-target>'],
+    ['a label holding "VBScript:"', 'textarea[aria-label="VBScript: a macro"]', '<textarea aria-label="VBScript: a macro" data-target></textarea>'],
+    ['a placeholder holding a backtick', 'textarea[placeholder="Ask about `code`"]', '<textarea placeholder="Ask about `code`" data-target></textarea>'],
+    ['a data value holding "javascript:"', 'a[data-href="javascript:void(0)"]', '<a data-href="javascript:void(0)" data-target></a>'],
+    [
+      'a data value holding a "<" and "javascript:"',
+      'textarea[data-placeholder="<url> or javascript: code"]',
+      '<textarea data-placeholder="&lt;url&gt; or javascript: code" data-target></textarea>'
+    ],
     ['an id that ends with U+00A0, part of the id', '#curl\\(1\\)\u00A0', '<div id="curl(1)\u00A0" data-target></div><div id="curl(1)"></div>']
   ])('%s: taken, and the browser finds the element by it', (_, selector, page) => {
     document.body.innerHTML = page;
@@ -198,7 +215,9 @@ describe('isSelectorSafe: what the Element picker writes, or wrote before My-Pro
  * The script patterns, matched where the browser reads them (My-Prompt-Manager-b9sb): a scheme or
  * expression() in the text as typed or as the browser reads it, escapes read, comments left out, and a
  * tab or a line break an escape writes left out too, as the browser's URL parser drops them; an id as
- * typed. behavior: (behaviour: too) outside a quoted value only, as a whole name, not before a
+ * typed. Not in the quoted value of a label or a data- attribute, typed with no escape, as the Element picker
+ * writes one (My-Prompt-Manager-e4wq): the browser compares it with the page's, and runs nothing. behavior:
+ * (behaviour: too) outside a quoted value only, as a whole name, not before a
  * pseudo-class the browser knows (My-Prompt-Manager-t917): as typed, or as the browser reads it, escapes
  * read and a comment read as nothing and as a space. An event handler as the name of an attribute
  * compared with a value, or as text after a "<", "on" starting a name: in the selector as typed, or inside
@@ -225,6 +244,28 @@ describe('isSelectorSafe: script patterns', () => {
     ['an event handler in a comment after a "<" in a value in single quotes', "[title='<img src=x '] /* onerror=alert(1) */ > p"],
     ['an event handler in a comment after a "<" escaped in an id', '#x\\<details /* open ontoggle=alert(1) */ > p'],
     ['a scheme in a quoted value', 'a[href="javascript:alert(1)"]'],
+    // My-Prompt-Manager-e4wq: in a label's or a data- attribute's quoted value a script word is text, but only
+    // as the Element picker writes one: typed with no escape, closed, in no selector that holds a
+    // declaration's text, where Internet Explorer could read the quotes otherwise; and in no other attribute
+    ['a scheme in a quoted title', '[title="javascript:alert(1)"]'],
+    ['a scheme in a quoted src', 'img[src="javascript:alert(1)"]'],
+    ['expression() in a quoted style', 'div[style="width: expression(1)"]'],
+    ['a scheme in a label, spelled with a hex escape', 'a[aria-label="java\\73 cript:alert(1)"]'],
+    ['a scheme in a placeholder, its colon spelled with an escape', 'textarea[placeholder="javascript\\3a alert(1)"]'],
+    ['a scheme in a placeholder whose quote never closes', 'textarea[placeholder="javascript:alert(1)'],
+    ['a scheme in a placeholder not quoted', 'textarea[placeholder=javascript\\:x]'],
+    ['a scheme after a placeholder that holds one', 'textarea[placeholder="JavaScript: x"] javascript:y'],
+    ['a backtick after a placeholder that holds one', 'textarea[placeholder="`x`"]`'],
+    ['a scheme in a quoted value that no attribute is compared with', 'p:not("javascript:x")'],
+    ['a scheme in a quoted value that follows a comment', 'a[placeholder=/**/"javascript:x"]'],
+    ['a scheme in a quoted value after a label\'s name and no "="', '[placeholder,"javascript:x"]'],
+    ['a scheme in a quoted value after a label\'s name, in no brackets', 'placeholder="javascript:x"]'],
+    ['a scheme in a placeholder whose bracket never closes', '[placeholder="javascript:x"'],
+    ['a scheme in an attribute whose name only ends as a label\'s', 'a[x-placeholder="javascript:x"]'],
+    ['a scheme in an attribute whose name is spelled with an escape', 'a[\\70 laceholder="javascript:x"]'],
+    ['a scheme in a data value after a broken url, whose quotes CSS 2.1 pairs otherwise', 'url(a "x)" [data-x="y);z:url(javascript:alert(1))"]'],
+    ['a scheme in a data value, in a block', 'div{x:url(a.htc)}[data-x="javascript:y"]'],
+    ['a scheme in a data value after U+0085, part of no name in CSS 2.1, then a url', ':\u0085url(a "x)" [data-x="y);z:url(javascript:alert(1))"]'],
     ['a scheme in a value not quoted', 'a[href=javascript\\:alert\\(1\\)]'],
     ['a scheme in a comment, as typed', 'div /* javascript:alert(1) */'],
     ['a scheme spelled with a hex escape in a quoted value, which the browser reads as javascript:', 'a[href="java\\73 cript:alert(1)"]'],
