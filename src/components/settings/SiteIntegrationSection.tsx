@@ -283,11 +283,14 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       }
       await runPermissionRequest(async () => {
         if (await onCustomSiteToggle(hostname, true)) {
+          // Its tabs Chrome granted already hold no script when they loaded while it was off, and the click
+          // that opened the side panel added none (My-Prompt-Manager-qsy6): they wait for no answer
+          void injectIntoOpenTabs(hostname);
           await requestOpenTabOrigins(hostname);
         }
       });
     },
-    [onCustomSiteToggle, requestOpenTabOrigins]
+    [onCustomSiteToggle, requestOpenTabOrigins, injectIntoOpenTabs]
   );
   const requestUnderWay = usePermissionRequestUnderWay();
 

@@ -2,7 +2,8 @@
  * The click on the toolbar icon in side panel mode (My-Prompt-Manager-qsy6): it adds the content script
  * only where a page load does, that is in a page whose own origin Chrome granted, scheme included, and
  * whose site is on. On the http page of a Custom site that is on and that Chrome did not grant over http,
- * it leaves the side panel it opens a word on how to give access; anywhere else it says nothing.
+ * the side panel it opens, or finds open, says how to give access; anywhere else it says nothing. Nothing
+ * is stored.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,13 +38,8 @@ const customSite = (enabled: boolean) => ({ hostname: 'chat.example.com', displa
 const storeSiteSettings = (settings: { platformChoices?: Record<string, boolean>; customSites?: unknown[] }): Promise<void> =>
   chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { platformChoices: {}, customSites: [], ...settings } });
 
-/** What the side panel of the window finds waiting, taken once */
-const takeNotice = async (): Promise<boolean> => {
-  const { takeSiteAccessNotice } = await import('../../services/siteAccessNotice');
-  return takeSiteAccessNotice();
-};
-
 describe('background: a click on the toolbar icon', () => {
+  let tabs: chrome.tabs.Tab[];
   let granted: Set<string>;
   /** The tabs that hold the content script, in the order they got it */
   let scripted: number[];
@@ -53,7 +49,7 @@ describe('background: a click on the toolbar icon', () => {
 
   beforeEach(async () => {
     const mock = getChromeMock();
-    const tabs = [CHATGPT, CLAUDE, SITE_HTTPS, SITE_HTTP, OTHER_HTTP, BROWSER_PAGE];
+    tabs = [CHATGPT, CLAUDE, SITE_HTTPS, SITE_HTTP, OTHER_HTTP, BROWSER_PAGE];
     granted = new Set(['https://chatgpt.com/*', 'https://claude.ai/*']);
     scripted = [];
     vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins = [] }: chrome.permissions.Permissions) =>
@@ -69,7 +65,9 @@ describe('background: a click on the toolbar icon', () => {
       return [{ result: { isInjected: scripted.includes(tabId), orphanedElements: 0 } }];
     }) as never);
     Object.assign(chrome, { sidePanel: { open: vi.fn().mockResolvedValue(undefined) } });
-    Object.assign(chrome.windows, { getCurrent: vi.fn().mockResolvedValue({ id: WINDOW }) });
+    // No side panel open yet: nobody hears the service worker
+    vi.mocked(chrome.runtime.sendMessage).mockReset();
+    vi.mocked(chrome.runtime.sendMessage).mockRejectedValue(new Error('Could not establish connection. Receiving end does not exist.') as never);
     Object.assign(chrome.tabs, { update: vi.fn().mockResolvedValue(undefined) });
 
     vi.resetModules();
@@ -96,6 +94,14 @@ describe('background: a click on the toolbar icon', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
 
+  /** What the side panel of a window is answered when it asks; a word is given once */
+  const takeNotice = async (windowId = WINDOW): Promise<boolean> => {
+    const answer = await new Promise((resolve) => {
+      onMessage({ type: 'TAKE_REFUSED_CLICK', data: { windowId } }, {} as chrome.runtime.MessageSender, resolve);
+    });
+    return (answer as { refused: boolean }).refused;
+  };
+
   describe('adds the content script', () => {
     it('to a page of a Platform that is on', async () => {
       click(CLAUDE);
@@ -117,6 +123,30 @@ describe('background: a click on the toolbar icon', () => {
   });
 
   describe('adds nothing', () => {
+    it('to a tab that went to a site that is off before the script was in', async () => {
+      await storeSiteSettings({ platformChoices: { 'claude.ai': false } });
+      const moving = { ...CHATGPT, id: 8 };
+      tabs.push(moving);
+      let pageAnswers = (): void => undefined;
+      const held = new Promise<void>((resolve) => { pageAnswers = resolve; });
+      const run = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: { target: { tabId: number } }) => Promise<unknown>;
+      vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number } }) => {
+        if (injection.target.tabId === moving.id) {
+          await held;
+        }
+        return run(injection);
+      }) as never);
+
+      click(moving);
+      await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
+      moving.url = 'https://claude.ai/new';
+      pageAnswers();
+      await clickAndWait(OTHER_HTTP);
+
+      expect(scripted).toEqual([CHATGPT.id]);
+      expect(Logger.error).not.toHaveBeenCalled();
+    });
+
     it('to a page of a Custom site turned off, though Chrome granted it', async () => {
       granted.add(HTTPS_GRANT);
       await storeSiteSettings({ customSites: [customSite(false)] });
@@ -158,46 +188,6 @@ describe('background: a click on the toolbar icon', () => {
     });
   });
 
-  // The click is what opens the side panel, so it comes before the switch: the script it added, idle, was
-  // what started on the page once the site was turned on
-  describe('in a tab whose site is off, the site then turned on', () => {
-    it.each([
-      ['a Custom site', SITE_HTTPS, { customSites: [customSite(false)] }, { customSites: [customSite(true)] }],
-      ['a Platform', CLAUDE, { platformChoices: { 'claude.ai': false } }, { platformChoices: { 'claude.ai': true } }]
-    ] as const)('adds the content script then, with no reload and no second click: %s', async (_site, tab, off, on) => {
-      granted.add(HTTPS_GRANT);
-      await storeSiteSettings({ ...off, customSites: 'customSites' in off ? [...off.customSites] : [] });
-      await clickAndWait(tab);
-
-      await storeSiteSettings({ ...on, customSites: 'customSites' in on ? [...on.customSites] : [] });
-
-      await vi.waitFor(() => { expect(scripted).toContain(tab.id); });
-    });
-
-    it('adds nothing while another site is turned on, nor to a tab no click was made in', async () => {
-      granted.add(HTTPS_GRANT);
-      await storeSiteSettings({ platformChoices: { 'claude.ai': false }, customSites: [customSite(false)] });
-      await clickAndWait(SITE_HTTPS);
-
-      await storeSiteSettings({ platformChoices: { 'claude.ai': true }, customSites: [customSite(false)] });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-
-      expect(scripted).toEqual([CHATGPT.id]);
-    });
-
-    it('forgets a tab once closed', async () => {
-      granted.add(HTTPS_GRANT);
-      await storeSiteSettings({ customSites: [customSite(false)] });
-      await clickAndWait(SITE_HTTPS);
-      expect(await chrome.storage.session.get(null)).not.toEqual({});
-
-      const onRemoved = vi.mocked(getChromeMock().tabs.onRemoved.addListener).mock.calls.at(-1)?.[0];
-      onRemoved?.(SITE_HTTPS.id as number, { windowId: WINDOW, isWindowClosing: false });
-
-      await vi.waitFor(async () => { expect(await chrome.storage.session.get(null)).toEqual({}); });
-    });
-  });
-
   describe('says how to give access', () => {
     it.each([
       ['granted over https alone', [HTTPS_GRANT]],
@@ -208,8 +198,12 @@ describe('background: a click on the toolbar icon', () => {
 
       click(SITE_HTTP);
 
-      await vi.waitFor(async () => { expect(await takeNotice()).toBe(true); });
+      // A side panel already open is told, with no address
+      await vi.waitFor(() => { expect(vi.mocked(chrome.runtime.sendMessage).mock.calls).toEqual([[{ type: 'ACTION_CLICK_REFUSED' }]]); });
+      expect(await takeNotice(WINDOW + 1), 'the side panel of another window').toBe(false);
+      expect(await takeNotice()).toBe(true);
       expect(await takeNotice()).toBe(false);
+      expect(await chrome.storage.session.get(null), 'nothing is stored').toEqual({});
     });
 
     it.each([
@@ -226,15 +220,54 @@ describe('background: a click on the toolbar icon', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
 
       expect(await takeNotice()).toBe(false);
+      expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
       expect(Logger.warn).not.toHaveBeenCalled();
       expect(Logger.error).not.toHaveBeenCalled();
+    });
+
+    /** Chrome's answer for the http page, held until the test gives it */
+    const holdTheAnswer = (): (() => void) => {
+      let give = (): void => undefined;
+      const held = new Promise<void>((resolve) => { give = resolve; });
+      const contains = vi.mocked(chrome.permissions.contains).getMockImplementation() as unknown as (permissions: chrome.permissions.Permissions) => Promise<boolean>;
+      vi.mocked(chrome.permissions.contains).mockImplementation((async (permissions: chrome.permissions.Permissions) => {
+        if (permissions.origins?.includes(HTTP_GRANT)) {
+          await held;
+        }
+        return contains(permissions);
+      }) as never);
+      return give;
+    };
+
+    it('to a side panel that asks before Chrome has answered the click', async () => {
+      await storeSiteSettings({ customSites: [customSite(true)] });
+      const chromeAnswers = holdTheAnswer();
+      click(SITE_HTTP);
+
+      const taken = takeNotice();
+      chromeAnswers();
+
+      expect(await taken).toBe(true);
+    });
+
+    it('not once a later click was made elsewhere, though Chrome answers the first one last', async () => {
+      await storeSiteSettings({ customSites: [customSite(true)] });
+      const chromeAnswers = holdTheAnswer();
+      click(SITE_HTTP);
+      await clickAndWait(OTHER_HTTP);
+
+      chromeAnswers();
+      // The first click has ended: it tells the side panels, which then ask
+      await vi.waitFor(() => { expect(chrome.runtime.sendMessage).toHaveBeenCalled(); });
+
+      expect(await takeNotice()).toBe(false);
     });
 
     it('no longer once the next click, made elsewhere, has come: no side panel opened to say it', async () => {
       granted.add(HTTPS_GRANT);
       await storeSiteSettings({ customSites: [customSite(true)] });
       click(SITE_HTTP);
-      await vi.waitFor(async () => { expect(await chrome.storage.session.get(null)).not.toEqual({}); });
+      await vi.waitFor(() => { expect(chrome.runtime.sendMessage).toHaveBeenCalled(); });
 
       await clickAndWait(OTHER_HTTP);
 

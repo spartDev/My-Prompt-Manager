@@ -707,6 +707,42 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     expect(chrome.permissions.request).not.toHaveBeenCalled();
   });
 
+  // My-Prompt-Manager-qsy6: a tab loaded while the site was off has no script, the click on the toolbar icon
+  // that opened the side panel adds none, and REQUEST_PERMISSION goes out only for an origin not granted yet
+  it('turned on, asks for the content script in its open tabs, once saved and not waiting for Chrome\'s answer for the others', async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    givenTabs(['https://ollama.lan/chat', 'http://ollama.lan/chat'], ['https://ollama.lan/*']);
+    holdThePermission();
+    (chrome.runtime.sendMessage as unknown as Mock).mockImplementation(async (message: { type: string; data: { tabId: number } }) => {
+      await Promise.resolve();
+      calls.push(`${message.type} ${String(message.data.tabId)}`);
+    });
+    const onCustomSiteToggle = vi.fn(async () => { await Promise.resolve(); calls.push('saved'); return true; });
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => { expect(calls).toEqual(['saved', 'REQUEST_INJECTION 10', 'REQUEST_INJECTION 11']); });
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['turned off', true, () => Promise.resolve(false)],
+    ['turned on by a save that fails', false, () => Promise.resolve(false)]
+  ])('%s, asks for the content script in none of its tabs', async (_case, enabled, save) => {
+    const user = userEvent.setup();
+    givenTabs(['https://ollama.lan/chat'], ['https://ollama.lan/*']);
+    const onCustomSiteToggle = vi.fn(save);
+    render(<SiteIntegrationSection {...defaultProps} customSites={[{ ...ollama, enabled }]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+
+    expect(onCustomSiteToggle).toHaveBeenCalledWith('ollama.lan', !enabled);
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'REQUEST_INJECTION' }));
+  });
+
   it('turned off, asks Chrome for nothing', async () => {
     const user = userEvent.setup();
     const onCustomSiteToggle = saves();

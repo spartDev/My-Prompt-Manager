@@ -846,7 +846,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
             showToast('No access to this site over http', 'warning', { sub: 'Turn it off and on in Settings', whole: true });
           }
         })
-        .catch((err: unknown) => { Logger.error('Could not read whether a click was refused', toError(err), { component: 'App' }); });
+        .catch((err: unknown) => { Logger.warn('Could not ask whether a click was refused', { component: 'App', error: toError(err).message }); });
     };
     say();
     return onSiteAccessNotice(say);

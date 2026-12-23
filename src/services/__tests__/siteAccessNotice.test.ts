@@ -1,62 +1,50 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { noteActionClick, onSiteAccessNotice, takeSiteAccessNotice } from '../siteAccessNotice';
-
-type ChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
+import { onSiteAccessNotice, takeSiteAccessNotice, tellSidePanelsOfRefusedClick } from '../siteAccessNotice';
 
 const THIS_WINDOW = 7;
-const OTHER_WINDOW = 8;
 
 describe('siteAccessNotice: a click Chrome refused, said by the side panel of its window', () => {
+  const sendMessage = vi.mocked(chrome.runtime.sendMessage) as unknown as ReturnType<typeof vi.fn>;
+
   beforeEach(() => {
     Object.assign(chrome.windows, { getCurrent: vi.fn().mockResolvedValue({ id: THIS_WINDOW }) });
   });
 
-  it('is taken once', async () => {
-    await noteActionClick(THIS_WINDOW, true);
+  it('the service worker tells the side panels no more than that a click was refused, and expects none to be open', async () => {
+    sendMessage.mockRejectedValue(new Error('Could not establish connection. Receiving end does not exist.'));
 
-    expect(await takeSiteAccessNotice()).toBe(true);
-    expect(await takeSiteAccessNotice()).toBe(false);
-    expect(await chrome.storage.session.get(null)).toEqual({});
+    await expect(tellSidePanelsOfRefusedClick()).resolves.toBeUndefined();
+
+    expect(sendMessage.mock.calls).toEqual([[{ type: 'ACTION_CLICK_REFUSED' }]]);
   });
 
-  it('is taken back by the next click of the window, when that one is not refused', async () => {
-    await noteActionClick(THIS_WINDOW, true);
-    await noteActionClick(THIS_WINDOW, false);
+  it.each([
+    [{ refused: true }, true],
+    [{ refused: false }, false],
+    [undefined, false]
+  ])('the side panel asks for its own window: answered %o, a click to say is %s', async (answer, expected) => {
+    sendMessage.mockResolvedValue(answer);
 
-    expect(await takeSiteAccessNotice()).toBe(false);
+    expect(await takeSiteAccessNotice()).toBe(expected);
+
+    expect(sendMessage.mock.calls).toEqual([[{ type: 'TAKE_REFUSED_CLICK', data: { windowId: THIS_WINDOW } }]]);
   });
 
-  it('waits for the side panel of its own window', async () => {
-    await noteActionClick(OTHER_WINDOW, true);
-    expect(await takeSiteAccessNotice()).toBe(false);
-
-    vi.mocked(chrome.windows.getCurrent).mockResolvedValue({ id: OTHER_WINDOW } as never);
-    expect(await takeSiteAccessNotice()).toBe(true);
-  });
-
-  it('keeps no address of the page', async () => {
-    await noteActionClick(THIS_WINDOW, true);
-
-    expect(Object.values(await chrome.storage.session.get(null))).toEqual([true]);
-  });
-
-  it('calls back when a click is refused, not when it is taken, nor for another key or area; and no more once stopped', () => {
-    const listeners: ChangeListener[] = [];
-    vi.mocked(chrome.storage.onChanged.addListener).mockImplementation((listener) => { listeners.push(listener as ChangeListener); });
+  it('calls back when a click is refused, for no other message, and no more once stopped', () => {
     const listener = vi.fn();
     const stop = onSiteAccessNotice(listener);
-    const [handler] = listeners;
+    const handler = vi.mocked(chrome.runtime.onMessage.addListener).mock.calls.at(-1)?.[0] as (message: unknown) => unknown;
 
-    handler({ 'siteAccessRefused:7': { newValue: true } }, 'session');
+    // No answer promised: another listener of the page may give its own
+    expect(handler({ type: 'ACTION_CLICK_REFUSED' })).toBeUndefined();
     expect(listener).toHaveBeenCalledTimes(1);
 
-    handler({ 'siteAccessRefused:7': { oldValue: true } }, 'session');
-    handler({ 'pendingLibraryReview:7': { newValue: { kind: 'neverUsed' } } }, 'session');
-    handler({ 'siteAccessRefused:7': { newValue: true } }, 'local');
+    handler({ type: 'ELEMENT_PICKER_RESULT' });
+    handler(undefined);
     expect(listener).toHaveBeenCalledTimes(1);
 
     stop();
-    expect(chrome.storage.onChanged.removeListener).toHaveBeenCalledWith(handler);
+    expect(chrome.runtime.onMessage.removeListener).toHaveBeenCalledWith(handler);
   });
 });

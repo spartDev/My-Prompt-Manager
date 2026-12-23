@@ -14,8 +14,8 @@ export interface UseSitePermissionsReturn {
    */
   requestOpenTabOrigins: (hostname: string) => Promise<boolean>;
   /**
-   * Has the service worker add the content script to the open tabs of a Custom site just saved, so
-   * its Prompts button comes with no reload. For a site added: REQUEST_PERMISSION comes before the
+   * Has the service worker add the content script to the open tabs of a site just added, imported or
+   * turned on, so its Prompts button comes with no reload. For a site added: REQUEST_PERMISSION comes before the
    * save, when the site is not on yet and its tabs get nothing. Never rejects: a tab left without
    * the script gets it on its next load
    */

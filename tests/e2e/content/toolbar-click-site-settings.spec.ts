@@ -3,18 +3,19 @@
  * (ticket My-Prompt-Manager-qsy6), on the extension as built and with real clicks.
  *
  * - On the page of a Custom site turned off, which Chrome granted, the click opens the side panel and adds
- *   no content script. Turned on then, as the side panel's switch does, the page gets its Prompts button with
- *   no reload and no second click, as it did when the click added the script, idle, to a site turned off.
+ *   no content script. Its switch pressed in the side panel then, of this window or of another, the page gets
+ *   its Prompts button with no reload and no second click, as it did when the click added the script, idle, to
+ *   a site turned off. The same for a Platform.
  * - On the http page of a Custom site that is on, granted over https alone, the click adds nothing, and the
  *   side panel it opens says how to give access; a click there with the side panel open says it again. On the
- *   page of a site not added, it says nothing.
+ *   page of a site not added, it says nothing. No Element picker is offered on that page, its site being added.
  *
  * The click is `Extensions.triggerAction` over CDP, as in toolbar-click-injection.spec.ts, so the browser
  * starts with no extension and installs the build whose manifest grants https://custom-site.example/*, as an
  * earlier add did. Playwright does not list the side panel among the pages: it is read, and drawn, over CDP.
  *
  * A click that adds nothing gives no sign of its own: the test waits for what the same click does tell (the
- * side panel, or the word left for it), then reads the page. The deterministic proof is
+ * side panel, or its Notification), then reads the page. The deterministic proof is
  * src/background/__tests__/background.actionClick.test.ts.
  *
  * Screenshots of the side panel with the Notification, light and dark: test-results/toolbar-click-site-settings/.
@@ -26,11 +27,12 @@ import path from 'node:path';
 import type { BrowserContext, CDPSession, Page, Worker } from '@playwright/test';
 import { chromium } from '@playwright/test';
 
-import { applySiteSettingsChange, parseSiteSettings, SITE_SETTINGS_KEY } from '../../../src/services/siteSettings';
+import { SITE_SETTINGS_KEY } from '../../../src/services/siteSettings';
 import type { CustomSite } from '../../../src/types';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
 import { expect, test } from '../fixtures/extension';
+import { PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 import { animationsDone } from '../utils/animations';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -50,13 +52,16 @@ const PAGE = /* html */ `<!DOCTYPE html><html lang="en"><head><meta charset="utf
 interface Clicked {
   context: BrowserContext;
   worker: Worker;
-  extensionId: string;
   /** Opens the address in a tab of its own, brought to the front */
   open: (url: string) => Promise<Page>;
   /** A click on the toolbar icon, with this page in front */
   clickIcon: (page: Page) => Promise<void>;
   /** Evaluates an expression in the real side panel, or null when none is open */
   inSidePanel: (expression: string) => Promise<unknown>;
+  /** A real mouse click on what `element`, an expression of the side panel's page, finds */
+  pressInSidePanel: (element: string) => Promise<void>;
+  /** A real mouse click on the switch of a site, in the AI sites of the side panel's Settings */
+  pressSwitch: (siteName: string) => Promise<void>;
   /** The real side panel, as drawn */
   drawSidePanel: (file: string) => Promise<void>;
 }
@@ -111,29 +116,64 @@ const withExtension = async (
       if (!panel) {
         return null;
       }
-      const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: panel.targetId, flatten: false });
+      // It can close between the two
+      const attached = await cdp.send('Target.attachToTarget', { targetId: panel.targetId, flatten: false }).catch(() => null);
+      if (!attached) {
+        return null;
+      }
+      const { sessionId } = attached;
+      let stopListening = (): void => undefined;
       try {
-        const answer = new Promise<T>((resolve) => {
-          const handler = (event: { sessionId: string; message: string }): void => {
+        // Null when the side panel closes before it answers, as `window.close()` makes it
+        const answer = new Promise<T | null>((resolve) => {
+          const onMessage = (event: { sessionId: string; message: string }): void => {
             const message = JSON.parse(event.message) as { id?: number; result?: T };
             if (event.sessionId === sessionId && message.id === 1) {
-              cdp.off('Target.receivedMessageFromTarget', handler);
               resolve(message.result as T);
             }
           };
-          cdp.on('Target.receivedMessageFromTarget', handler);
+          const onClosed = (event: { sessionId: string }): void => {
+            if (event.sessionId === sessionId) {
+              resolve(null);
+            }
+          };
+          cdp.on('Target.receivedMessageFromTarget', onMessage);
+          cdp.on('Target.detachedFromTarget', onClosed);
+          stopListening = () => {
+            cdp.off('Target.receivedMessageFromTarget', onMessage);
+            cdp.off('Target.detachedFromTarget', onClosed);
+          };
         });
         await cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: 1, method, params }) });
         return await answer;
       } finally {
-        await cdp.send('Target.detachFromTarget', { sessionId });
+        stopListening();
+        // Gone already once the side panel has closed
+        await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => undefined);
+      }
+    };
+
+    const inSidePanel = async (expression: string): Promise<unknown> =>
+      (await onSidePanel<{ result?: { value?: unknown } }>('Runtime.evaluate', { expression, returnByValue: true }))?.result?.value ?? null;
+    /** A real mouse click in the middle of what `element`, an expression of the side panel's page, finds once it stands still */
+    const pressInSidePanel = async (element: string): Promise<void> => {
+      const middle = `(() => { const found = ${element}; if (!found) { return null; } found.scrollIntoView({ block: 'center', behavior: 'instant' });
+        const box = found.getBoundingClientRect(); return JSON.stringify({ x: box.x + box.width / 2, y: box.y + box.height / 2 }); })()`;
+      let last: unknown = null;
+      await expect.poll(async () => {
+        const before = last;
+        last = await inSidePanel(middle);
+        return last !== null && last === before;
+      }, { timeout: 30_000 }).toBe(true);
+      const at = JSON.parse(last as string) as { x: number; y: number };
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await onSidePanel('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       }
     };
 
     await run({
       context,
       worker,
-      extensionId,
       open: async (url) => {
         const page = await context.newPage();
         await page.goto(url);
@@ -153,8 +193,12 @@ const withExtension = async (
         }
         await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
       },
-      inSidePanel: async (expression) =>
-        (await onSidePanel<{ result?: { value?: unknown } }>('Runtime.evaluate', { expression, returnByValue: true }))?.result?.value ?? null,
+      inSidePanel,
+      pressInSidePanel: pressInSidePanel,
+      pressSwitch: async (siteName) => {
+        await pressInSidePanel(`document.querySelector('[data-testid="tab-settings"]')`);
+        await pressInSidePanel(siteSwitch(siteName));
+      },
       drawSidePanel: async (file) => {
         const drawn = await onSidePanel<{ data: string }>('Page.captureScreenshot', { format: 'png' });
         await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
@@ -178,36 +222,74 @@ const hasScript = (worker: Worker, url: string): Promise<boolean> =>
     return result?.result === true;
   }, url);
 
+/** The switch of a site in the side panel's Settings, an expression of its page */
+const siteSwitch = (siteName: string): string =>
+  `[...document.querySelectorAll('[role="switch"]')].find((control) => (control.getAttribute('aria-labelledby') ?? '').split(' ').some((id) => document.getElementById(id)?.textContent?.trim() === ${JSON.stringify(siteName)}))`;
+
 /** The Notification of the side panel, its text, or null when it shows none */
 const NOTIFICATION = `document.querySelector('[data-testid="toast"]')?.textContent ?? null`;
 
-test('on a Custom site turned off, a toolbar click adds no script; turned on, the page gets its Prompts button with no reload', async ({ extensionErrors }) => {
-  test.slow();
-  await withExtension([site(false)], 'light', extensionErrors.watch, async ({ worker, open, clickIcon, inSidePanel }) => {
-    const page = await open(HTTPS_URL);
-    expect(await hasScript(worker, HTTPS_URL), 'its page load added none').toBe(false);
+/** What tells that a page is the one opened first, never reloaded */
+type MarkedWindow = typeof globalThis & { openedFirst?: boolean };
 
-    await clickIcon(page);
+for (const where of ['the tab in front', 'a tab of another window'] as const) {
+  test(`a toolbar click adds no script on a Custom site turned off, and its switch, pressed in the side panel, brings the Prompts button to ${where} with no reload; so does a Platform's`, async ({ extensionErrors }) => {
+    test.slow();
+    await withExtension([site(false)], 'light', extensionErrors.watch, async ({ context, worker, open, clickIcon, inSidePanel, pressSwitch }) => {
+      const claudeUrl = await routePlatform(context, 'claude');
+      await worker.evaluate(({ key, value }) => chrome.storage.local.set({ [key]: value }), {
+        key: SITE_SETTINGS_KEY,
+        value: { platformChoices: { 'claude.ai': false }, customSites: [site(false)] }
+      });
+      const custom = await open(HTTPS_URL);
+      const claude = await context.newPage();
+      await claude.goto(claudeUrl, { waitUntil: 'domcontentloaded' });
+      await expect(claude.locator(PLATFORM_FIELD.claude)).toBeVisible();
+      for (const page of [custom, claude]) {
+        await page.evaluate(() => { (globalThis as MarkedWindow).openedFirst = true; });
+      }
+      expect(await hasScript(worker, HTTPS_URL), 'its page load added none').toBe(false);
 
-    // The side panel is open and drawn: the injection, which takes a few ms, had its time
-    await expect.poll(() => inSidePanel(`document.querySelector('[data-testid="tab-settings"]') !== null`), { timeout: 30_000 }).toBe(true);
-    await page.waitForTimeout(1000);
-    expect(await hasScript(worker, HTTPS_URL), 'the click added none').toBe(false);
-    expect(await inSidePanel(NOTIFICATION), 'and said nothing').toBeNull();
+      for (const [page, name, button] of [[custom, 'Local chat', custom.locator(ICON)], [claude, 'Claude', promptsButton(claude)]] as const) {
+        await expect(button).toHaveCount(0);
+        await clickIcon(page);
+        // The side panel is open and drawn: the injection, which takes a few ms, had its time
+        await expect.poll(() => inSidePanel(`document.querySelector('[data-testid="tab-settings"]') !== null`), { timeout: 30_000 }).toBe(true);
+        await page.waitForTimeout(1000);
+        if (page === custom) {
+          expect(await hasScript(worker, HTTPS_URL), 'the click added none').toBe(false);
+        }
+        expect(await inSidePanel(NOTIFICATION), 'and said nothing').toBeNull();
 
-    // Turned on, as the side panel's switch does: one write of the Site settings, nothing sent to the tabs
-    const stored = await worker.evaluate(async (key) => (await chrome.storage.local.get(key))[key], SITE_SETTINGS_KEY);
-    const turnedOn = applySiteSettingsChange(parseSiteSettings(stored), { type: 'setCustomSiteEnabled', hostname: CUSTOM_SITE_HOSTNAME, enabled: true }, Date.now());
-    await worker.evaluate(({ key, value }) => chrome.storage.local.set({ [key]: value }), { key: SITE_SETTINGS_KEY, value: turnedOn });
+        if (where === 'a tab of another window') {
+          // The side panel of the window clicked in closes, and the switch is pressed in another window's
+          await inSidePanel('window.close()');
+          await expect.poll(() => inSidePanel('true')).toBeNull();
+          const opened = context.waitForEvent('page');
+          await worker.evaluate((url) => chrome.windows.create({ url, focused: true }), OTHER_URL);
+          const other = await opened;
+          await expect(other.locator('#message')).toBeVisible();
+          await clickIcon(other);
+          await expect.poll(() => inSidePanel(`document.querySelector('[data-testid="tab-settings"]') !== null`), { timeout: 30_000 }).toBe(true);
+        }
+        await pressSwitch(name);
 
-    await expect(page.locator(ICON)).toHaveCount(1, { timeout: 30_000 });
+        await expect(button, `${name}, ${where}`).toHaveCount(1, { timeout: 10_000 });
+        expect(await page.evaluate(() => (globalThis as MarkedWindow).openedFirst), 'never reloaded').toBe(true);
+        if (where === 'a tab of another window') {
+          await inSidePanel('window.close()');
+          await expect.poll(() => inSidePanel('true')).toBeNull();
+          await context.pages().at(-1)?.close();
+        }
+      }
+    });
   });
-});
+}
 
 for (const theme of ['light', 'dark'] as const) {
   test(`on the http page of a Custom site granted over https alone, a toolbar click adds nothing, and the side panel says how to give access (${theme})`, async ({ extensionErrors }) => {
     test.slow();
-    await withExtension([site(true)], theme, extensionErrors.watch, async ({ worker, open, clickIcon, inSidePanel, drawSidePanel }) => {
+    await withExtension([site(true)], theme, extensionErrors.watch, async ({ worker, open, clickIcon, inSidePanel, pressInSidePanel, drawSidePanel }) => {
       const page = await open(HTTP_URL);
       const other = await open(OTHER_URL);
 
@@ -223,7 +305,13 @@ for (const theme of ['light', 'dark'] as const) {
       await page.waitForTimeout(500);
       await drawSidePanel(`side-panel-${theme}.png`);
       await expect(page.locator(ICON)).toHaveCount(0);
-      expect(await worker.evaluate(() => chrome.storage.session.get()), 'said once: nothing waits for another opening').toEqual({});
+      expect(await worker.evaluate(() => chrome.storage.session.get()), 'and nothing is stored').toEqual({});
+
+      // The way it gives is the only one there: no Element picker to press, the site being added already
+      await pressInSidePanel(`document.querySelector('[data-testid="tab-settings"]')`);
+      const addRow = `[...document.querySelectorAll('button')].find((button) => /Add a custom site/.test(button.textContent))`;
+      await expect.poll(() => inSidePanel(`${addRow}?.disabled`)).toBe(true);
+      expect(await inSidePanel(`[...document.querySelectorAll('button')].filter((button) => /Pick Element|Place the icon|Place again/.test(button.textContent)).length`)).toBe(0);
 
       // The side panel closed, the click that opens it says it too
       await inSidePanel('window.close()');
@@ -238,22 +326,25 @@ for (const theme of ['light', 'dark'] as const) {
  * The Notification is two lines high and can show over any Section, or in the editor: its two lines are
  * whole, and no control has a pixel under it (My-Prompt-Manager-apyz). The controls are read at every 2px of
  * the pill's box, the pill letting the pointer through. The side panel's page is opened in a tab, at the
- * widths a side panel takes, and the word a refused click leaves is written as the service worker writes it.
+ * widths a side panel takes, and told of a refused click as the service worker tells it, its answer given here.
  */
 for (const width of [320, 360, 400]) {
   test(`the word on a refused click is read whole and lies over no control, in a side panel ${String(width)}px wide`, async ({ context, storage, extensionId }) => {
+    const worker = context.serviceWorkers().find((candidate) => candidate.url().startsWith(`chrome-extension://${extensionId}/`)) as Worker;
     await seedLibrary(storage, { prompts: [createPromptSeed({ id: 'p1', title: 'Weekly status update' })] });
     const panel = await context.newPage();
+    await panel.addInitScript(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime) as (message: unknown) => Promise<unknown>;
+      const answer = async (message: { type?: string }): Promise<unknown> => (message.type === 'TAKE_REFUSED_CLICK' ? { refused: true } : send(message));
+      Object.assign(chrome.runtime, { sendMessage: answer });
+    });
     await panel.setViewportSize({ width, height: 600 });
     await panel.goto(`chrome-extension://${extensionId}/src/sidepanel.html`);
     const toast = panel.getByTestId('toast');
 
     /** The Notification shown over `place`, its lines and what is under it read */
     const refuseAClick = async (place: string): Promise<void> => {
-      await panel.evaluate(async () => {
-        const { id } = await chrome.windows.getCurrent();
-        await chrome.storage.session.set({ [`siteAccessRefused:${String(id)}`]: true });
-      });
+      await worker.evaluate(() => chrome.runtime.sendMessage({ type: 'ACTION_CLICK_REFUSED' }).catch(() => undefined));
       await expect(toast, place).toContainText(`${NOTICE}${ADVICE}`);
       await animationsDone(panel);
       const read = await toast.evaluate((pill: HTMLElement) => {

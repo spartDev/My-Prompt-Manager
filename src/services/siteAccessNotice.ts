@@ -1,48 +1,33 @@
 /**
  * A click on the toolbar icon that Chrome refused on the http page of a Custom site that is on: the site
  * was granted over https alone (My-Prompt-Manager-v3hk). The service worker, which refuses the click, shows
- * nothing itself: it leaves word for the side panel the click opens, or finds open, which says how to give
- * access. No address is kept, only that a click of that window was refused.
+ * nothing itself: the side panel the click opens, or finds open, says how to give access. The service worker
+ * holds in memory the windows it happened in until then, and nothing is stored. No address is sent, only
+ * that a click of that window was refused.
  */
 
-/** Under a key of its own window: the side panel of another window does not take it */
-const REFUSED_CLICK_PREFIX = 'siteAccessRefused:';
-const refusedClickKey = (windowId: number): string => `${REFUSED_CLICK_PREFIX}${String(windowId)}`;
+const REFUSED_CLICK_MESSAGE = 'ACTION_CLICK_REFUSED';
 
-/**
- * What the last click of a window came to: refused so, or not. One not refused takes back what an earlier
- * click left and no side panel took, which would be said of another page.
- */
-export async function noteActionClick(windowId: number, refused: boolean): Promise<void> {
-  const key = refusedClickKey(windowId);
-  await (refused ? chrome.storage.session.set({ [key]: true }) : chrome.storage.session.remove(key));
+/** From the service worker: a click was refused so. Each side panel open then asks whether it was in its window */
+export async function tellSidePanelsOfRefusedClick(): Promise<void> {
+  // Rejects while no page of the extension is open: the side panel the click opens asks once it is drawn
+  await chrome.runtime.sendMessage({ type: REFUSED_CLICK_MESSAGE }).catch(() => undefined);
 }
 
-/** Whether a click of this window was refused so and not said yet; it is taken once */
+/** Whether a click of this window was refused so and not said yet; the service worker gives it once */
 export async function takeSiteAccessNotice(): Promise<boolean> {
-  const session = (chrome.storage as Partial<typeof chrome.storage>).session;
-  if (!session) {
-    return false;
-  }
   const { id } = await chrome.windows.getCurrent();
-  if (id === undefined) {
-    return false;
-  }
-  const key = refusedClickKey(id);
-  if ((await session.get(key))[key] !== true) {
-    return false;
-  }
-  await session.remove(key);
-  return true;
+  const answer = (await chrome.runtime.sendMessage({ type: 'TAKE_REFUSED_CLICK', data: { windowId: id } })) as { refused?: boolean } | undefined;
+  return answer?.refused === true;
 }
 
 /** Calls back when a click is refused so, in any window, while the side panel is open. Returns the unsubscribe */
 export function onSiteAccessNotice(listener: () => void): () => void {
-  const handler = (changes: Record<string, chrome.storage.StorageChange>, areaName: string): void => {
-    if (areaName === 'session' && Object.entries(changes).some(([key, change]) => key.startsWith(REFUSED_CLICK_PREFIX) && change.newValue !== undefined)) {
+  const handler = (message: unknown): void => {
+    if ((message as { type?: unknown } | null)?.type === REFUSED_CLICK_MESSAGE) {
       listener();
     }
   };
-  chrome.storage.onChanged.addListener(handler);
-  return () => { chrome.storage.onChanged.removeListener(handler); };
+  chrome.runtime.onMessage.addListener(handler);
+  return () => { chrome.runtime.onMessage.removeListener(handler); };
 }

@@ -1,7 +1,7 @@
 /**
  * My-Prompt-Manager-qsy6: Chrome refuses a click on the toolbar icon on the http page of a Custom site that
- * is on, granted over https alone. The service worker, which refuses it, leaves word for the side panel the
- * click opens, which says how to give access. As drawn, and from a real click:
+ * is on, granted over https alone. The side panel the click opens asks the service worker, one already open is
+ * told by it, and it says how to give access. As drawn, and from a real click:
  * tests/e2e/content/toolbar-click-site-settings.spec.ts.
  */
 import { act, render, screen, waitFor } from '@testing-library/react';
@@ -9,9 +9,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
 import { TOAST_SETTINGS_KEY } from '../../hooks/useToast';
-import { noteActionClick } from '../../services/siteAccessNotice';
-
-type ChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
 
 const WINDOW = 7;
 
@@ -29,36 +26,42 @@ const expectNotice = async (): Promise<void> => {
 };
 
 describe('App: a click on the toolbar icon refused on an http page', () => {
+  /** The windows of the service worker whose refused click no side panel has said yet */
+  let refused: Set<number>;
+
   beforeEach(() => {
+    refused = new Set();
+    const answers = vi.mocked(chrome.runtime.sendMessage).getMockImplementation() as ((message: unknown) => Promise<unknown>) | undefined;
+    vi.mocked(chrome.runtime.sendMessage).mockImplementation((async (message: { type: string; data?: { windowId?: number } }) =>
+      (message.type === 'TAKE_REFUSED_CLICK' ? { refused: refused.delete(message.data?.windowId as number) } : answers?.(message))) as never);
     Object.assign(chrome.windows, { getCurrent: vi.fn().mockResolvedValue({ id: WINDOW }) });
   });
 
   it('the side panel the click opens says how to give access, once', async () => {
-    await noteActionClick(WINDOW, true);
+    refused.add(WINDOW);
 
     await openApp('sidepanel');
 
     await expectNotice();
-    expect(await chrome.storage.session.get(null)).toEqual({});
+    expect(refused.size, 'taken').toBe(0);
   });
 
   it('so does a side panel already open', async () => {
-    const listeners: ChangeListener[] = [];
-    vi.mocked(chrome.storage.onChanged.addListener).mockImplementation((listener) => { listeners.push(listener as ChangeListener); });
     await openApp('sidepanel');
     expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
 
-    await noteActionClick(WINDOW, true);
+    refused.add(WINDOW);
     act(() => {
-      for (const listener of listeners) {
-        listener({ [`siteAccessRefused:${String(WINDOW)}`]: { newValue: true } }, 'session');
+      for (const [listener] of vi.mocked(chrome.runtime.onMessage.addListener).mock.calls) {
+        listener({ type: 'ACTION_CLICK_REFUSED' }, {}, () => undefined);
       }
     });
 
     await expectNotice();
   });
 
-  it('says nothing when no click was refused', async () => {
+  it('says nothing when no click of its window was refused', async () => {
+    refused.add(WINDOW + 1);
     await openApp('sidepanel');
 
     expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
@@ -66,7 +69,7 @@ describe('App: a click on the toolbar icon refused on an http page', () => {
 
   it('says nothing with Notifications off, even when their switch is the last thing read', async () => {
     await chrome.storage.local.set({ [TOAST_SETTINGS_KEY]: { enabled: false } });
-    await noteActionClick(WINDOW, true);
+    refused.add(WINDOW);
     let readSwitch = (): void => undefined;
     const held = new Promise<void>((resolve) => { readSwitch = resolve; });
     const read = vi.mocked(chrome.storage.local.get).getMockImplementation() as (keys?: unknown) => Promise<Record<string, unknown>>;
@@ -81,16 +84,16 @@ describe('App: a click on the toolbar icon refused on an http page', () => {
     expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
 
     readSwitch();
-    await waitFor(async () => { expect(await chrome.storage.session.get(null)).toEqual({}); });
+    await waitFor(() => { expect(refused.size).toBe(0); });
     expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
   });
 
   it('the popup takes nothing: Chrome fires no click there', async () => {
-    await noteActionClick(WINDOW, true);
+    refused.add(WINDOW);
 
     await openApp('popup');
 
     expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
-    expect(await chrome.storage.session.get(null)).not.toEqual({});
+    expect(refused.size).toBe(1);
   });
 });
