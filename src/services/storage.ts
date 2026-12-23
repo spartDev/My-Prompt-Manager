@@ -51,6 +51,7 @@ import {
   scrubStored,
   scrubStoredCategories,
   scrubStoredSettings,
+  scrubStoredText,
   togglePin,
   withId
 } from './promptAdmission';
@@ -311,8 +312,8 @@ const withoutRepeatedNames = <T>(entries: readonly T[]): readonly T[] => {
  * own given to each that still carries the id of one before it (withOwnIds). That id is made from the id they
  * share and the Category's name (a UUID of version 5), which no other Category left bears, so the same entries
  * always give the same ids: the list getCategories returns when storage refuses to write this one shows each
- * Category under the id the write leaves it, whichever surface writes it, and whenever
- * (My-Prompt-Manager-c5p0). Not from its rank, which an entry gone from before it would change.
+ * Category under the id the write leaves it, whichever surface writes it, the upgrade pass included, and whenever
+ * (My-Prompt-Manager-c5p0, My-Prompt-Manager-pj9s). Not from its rank, which an entry gone from before it would change.
  */
 const mendedCategories = <T>(entries: readonly T[]): (T | Category)[] =>
   withOwnIds(withoutRepeatedNames(entries), ({ id, name }, attempt) => uuidv5(JSON.stringify([id, name, attempt]), SHARED_ID_NAMESPACE));
@@ -729,6 +730,64 @@ interface PromptsRead {
    * as stored. A writer that frees room can write them with its own change (deleteCategory)
    */
   readonly unwritten?: readonly unknown[];
+}
+
+/** The keys the upgrade pass writes in one set (writeScrubbed): `undefined` leaves the key as it is stored */
+interface ScrubbedWrite {
+  readonly prompts: readonly unknown[] | undefined;
+  readonly categories: readonly unknown[] | undefined;
+  readonly settings: unknown;
+}
+
+/** Two lists of the same entries, the very objects, in the same places */
+const sameEntries = (entries: readonly unknown[], others: readonly unknown[]): boolean =>
+  entries.length === others.length && entries.every((entry, index) => entry === others[index]);
+
+/**
+ * The writes the upgrade pass can make of the raw values it read (upgradeStoredData), each made of less than the
+ * one before it: the pass makes the first, and the next only when Chrome refuses one for lack of room. One with
+ * nothing to write leaves every key `undefined`.
+ *
+ * 1. Everything the pass repairs. The Categories first as the read of them mends them (mendedCategories): two of
+ *    the very same name are one, the first staying, their Prompts naming it already, so nothing is re-pointed
+ *    (My-Prompt-Manager-3dh7), and one that carries the id of one before it takes the id the read shows it under,
+ *    stored or not. Then cleaned, and merged again should the cleaning keep two that it makes the very same. So
+ *    the cleaning keeps the Category a read keeps, and each Category it leaves has the id the screen has for it:
+ *    cleaned with the ids as stored, one it merged away left the id it shared to the next one, and a deletion, a
+ *    rename or a new color of the first, on a screen that had read the two while storage was too full for their
+ *    ids, changed the other (My-Prompt-Manager-pj9s). A Prompt stored without an id, hidden, which cannot be
+ *    edited or deleted, is given one, and one that carries the id of one before it one of its own, as a read
+ *    gives it (renewSharedIds, My-Prompt-Manager-3dh7).
+ * 2. Without the new ids of Prompts that share one (My-Prompt-Manager-i495).
+ * 3. The titles and the contents of the Prompts, cleaned, and nothing else: no new id, and the Categories, the
+ *    names the Prompts and the settings give them left as stored, all together, so a read still shows each
+ *    Category under the id it showed. It only takes bytes away, so storage that holds the Library holds it.
+ */
+function* scrubbedWrites(stored: {
+  readonly prompts: unknown;
+  readonly categories: unknown;
+  readonly settings: unknown;
+}): Generator<ScrubbedWrite, void> {
+  const storedCategories: readonly unknown[] = Array.isArray(stored.categories) ? stored.categories : [];
+  const { entries: cleaned, renames } = scrubStoredCategories(mendedCategories(storedCategories));
+  const entries = withoutRepeatedNames(cleaned);
+  const categories = sameEntries(entries, storedCategories) ? undefined : entries;
+  const scrubbedSettings = scrubStoredSettings(stored.settings, renames);
+  const settings = scrubbedSettings.changed ? scrubbedSettings.settings : undefined;
+
+  const scrubbed = scrubStored(stored.prompts, renames);
+  const identified = identifyStored(scrubbed.entries, uuidv4);
+  const renewed = renewSharedIds(identified.entries, uuidv4);
+  const withoutNewIds = scrubbed.changed || identified.changed ? identified.entries : undefined;
+  yield { prompts: renewed.changed ? renewed.entries : withoutNewIds, categories, settings };
+  if (renewed.changed) {
+    yield { prompts: withoutNewIds, categories, settings };
+  }
+
+  const text = scrubStoredText(stored.prompts);
+  if (categories !== undefined || settings !== undefined || identified.changed || scrubStored(text.entries, renames).changed) {
+    yield { prompts: text.changed ? text.entries : undefined, categories: undefined, settings: undefined };
+  }
 }
 
 export class StorageManager {
@@ -1707,12 +1766,14 @@ export class StorageManager {
    * stored Prompt with a title and content but no id is given one, and a Prompt that carries the id
    * of one before it a new one (renewSharedIds, My-Prompt-Manager-3dh7). It writes nothing when there is
    * nothing to clean, and every key that changed in one atomic
-   * write. Safe to run any number of times.
+   * write. Safe to run any number of times. A Category that carries the id of one before it takes the one the
+   * read shows it under, so each Category the pass leaves is the one a screen that read them before it means by
+   * its id, and one it merged away is found no more (My-Prompt-Manager-pj9s).
    *
-   * The new ids add bytes, which storage close to QUOTA_BYTES refuses: the pass then writes again without
-   * them, as the read does without them, so the cleaning is stored and the pass resolves rather than fail at
-   * every startup (My-Prompt-Manager-i495); the Prompts keep the id they share until a read or a pass with
-   * room gives them theirs. Any other failure fails the pass.
+   * New ids, and the default Category's name over an emptied one, add bytes, which storage close to QUOTA_BYTES
+   * refuses: the pass then writes less (scrubbedWrites), so the cleaning of the text is stored and the pass
+   * resolves rather than fail at every startup (My-Prompt-Manager-i495); a pass with room, or for the ids a read,
+   * makes the repairs it left. Any other failure fails the pass.
    */
   upgradeStoredData(): Promise<{ promptsChanged: boolean; categoriesChanged: boolean }> {
     // Same lock order as updateCategory, CATEGORIES then PROMPTS, with SETTINGS last
@@ -1721,56 +1782,33 @@ export class StorageManager {
         this.mutex.withLock(this.STORAGE_KEYS.SETTINGS, async () => {
           try {
             // Raw values: getPrompts drops malformed entries and getCategories may write the default Category
-            // Two Categories of the very same name are one, the first staying, as the read merges them
-            // (My-Prompt-Manager-3dh7): their Prompts name it already, so nothing is re-pointed. Merged before
-            // the cleaning, so the cleaning finds what it finds after a read, and keeps the Category the read
-            // keeps; and again once cleaned, should the cleaning keep two that it makes the very same
-            const storedCategories = await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES);
-            const firstOfEachName = Array.isArray(storedCategories) ? withoutRepeatedNames(storedCategories) : storedCategories;
-            const scrubbedCategories = scrubStoredCategories(firstOfEachName);
-            const mergedCategories = withoutRepeatedNames(scrubbedCategories.entries);
-            const categories = {
-              ...scrubbedCategories,
-              entries: mergedCategories,
-              changed:
-                scrubbedCategories.changed || firstOfEachName !== storedCategories || mergedCategories !== scrubbedCategories.entries
-            };
-            const scrubbed = scrubStored(await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS), categories.renames);
-            // A Prompt stored without an id is hidden and cannot be edited or deleted: it is given one
-            const identified = identifyStored(scrubbed.entries, uuidv4);
-            // A Prompt that carries the id of one before it cannot be edited or deleted apart from it: it
-            // is given one of its own, as the read gives it (My-Prompt-Manager-3dh7)
-            const renewed = renewSharedIds(identified.entries, uuidv4);
-            const prompts = { entries: renewed.entries, changed: scrubbed.changed || identified.changed || renewed.changed };
-            const settings = scrubStoredSettings(
-              await this.getStorageData<unknown>(this.STORAGE_KEYS.SETTINGS),
-              categories.renames
-            );
-
-            const write = async (written: { entries: unknown[]; changed: boolean }): Promise<boolean> => {
-              if (written.changed || categories.changed || settings.changed) {
-                await this.writeScrubbed({
-                  prompts: written.changed ? written.entries : undefined,
-                  categories: categories.changed ? categories.entries : undefined,
-                  settings: settings.changed ? settings.settings : undefined
+            const writes = scrubbedWrites({
+              prompts: await this.getStorageData<unknown>(this.STORAGE_KEYS.PROMPTS),
+              categories: await this.getStorageData<unknown>(this.STORAGE_KEYS.CATEGORIES),
+              settings: await this.getStorageData<unknown>(this.STORAGE_KEYS.SETTINGS)
+            });
+            let refused: unknown;
+            // Each is made only once the one before it is refused
+            for (const scrubbed of writes) {
+              const promptsChanged = scrubbed.prompts !== undefined;
+              const categoriesChanged = scrubbed.categories !== undefined;
+              try {
+                if (promptsChanged || categoriesChanged || scrubbed.settings !== undefined) {
+                  await this.writeScrubbed(scrubbed);
+                }
+                return { promptsChanged, categoriesChanged };
+              } catch (error) {
+                if (!isQuotaRefusal(error)) {
+                  throw error;
+                }
+                refused = error;
+                Logger.warn('Upgrade pass refused for lack of room', {
+                  component: 'StorageManager',
+                  reason: toError(error).message
                 });
               }
-              return written.changed;
-            };
-
-            try {
-              return { promptsChanged: await write(prompts), categoriesChanged: categories.changed };
-            } catch (error) {
-              if (!renewed.changed || !isQuotaRefusal(error)) {
-                throw error;
-              }
-              Logger.warn('Upgrade pass written without the new ids of Prompts that share one: storage refused them', {
-                component: 'StorageManager',
-                reason: toError(error).message
-              });
-              const withoutNewIds = { entries: identified.entries, changed: scrubbed.changed || identified.changed };
-              return { promptsChanged: await write(withoutNewIds), categoriesChanged: categories.changed };
             }
+            throw refused;
           } catch (error) {
             throw this.handleStorageError(error);
           }
@@ -2036,11 +2074,7 @@ export class StorageManager {
    * drop them, each in its place.
    * Writes only the keys given (`undefined` means the key is left alone), in one atomic set.
    */
-  private async writeScrubbed(scrubbed: {
-    prompts: readonly unknown[] | undefined;
-    categories: readonly unknown[] | undefined;
-    settings: unknown;
-  }): Promise<void> {
+  private async writeScrubbed(scrubbed: ScrubbedWrite): Promise<void> {
     await ensureStorageAvailable();
     await chrome.storage.local.set({
       ...(scrubbed.prompts && { [STORAGE_KEYS.PROMPTS]: scrubbed.prompts }),
