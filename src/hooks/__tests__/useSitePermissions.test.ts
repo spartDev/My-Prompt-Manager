@@ -117,11 +117,27 @@ describe('useSitePermissions', () => {
 
       await result.current.injectIntoOpenTabs('ollama.lan');
 
-      // One still loading gets it from the service worker once loaded
-      expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://ollama.lan/*', status: 'complete' });
+      expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://ollama.lan/*' });
       expect((chrome.runtime.sendMessage as unknown as Mock).mock.calls).toEqual([
         [{ type: 'REQUEST_INJECTION', data: { tabId: 1 } }],
         [{ type: 'REQUEST_INJECTION', data: { tabId: 2 } }],
+      ]);
+    });
+
+    it('asks for a page that still loads a frame it added, not for a tab leaving for another page nor one discarded', async () => {
+      (chrome.tabs.query as unknown as Mock).mockResolvedValue([
+        { id: 1, url: 'https://ollama.lan/', status: 'loading' },
+        { id: 2, url: 'https://ollama.lan/', status: 'loading', pendingUrl: 'https://ollama.lan/next' },
+        { id: 3, url: 'https://ollama.lan/', status: 'unloaded', discarded: true },
+        { id: 4, url: 'https://ollama.lan/', status: 'complete' },
+      ]);
+      const { result } = renderHook(() => useSitePermissions());
+
+      await result.current.injectIntoOpenTabs('ollama.lan');
+
+      expect((chrome.runtime.sendMessage as unknown as Mock).mock.calls).toEqual([
+        [{ type: 'REQUEST_INJECTION', data: { tabId: 1 } }],
+        [{ type: 'REQUEST_INJECTION', data: { tabId: 4 } }],
       ]);
     });
 

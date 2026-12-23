@@ -35,6 +35,7 @@ import { UsageTracker } from "../services/UsageTracker";
 import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
 import { originPatternOf } from "../utils/originPattern";
+import { showsAPageThatStays } from "../utils/pageOfTab";
 import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
@@ -565,8 +566,9 @@ export class ContentScriptInjector {
     try {
       const tab = await chrome.tabs.get(tabId);
 
-      // Check if tab is in a valid state
-      if (!tab.url || tab.status !== "complete") {
+      // `loading` alone refuses nothing: the page may stay, and only load a frame it added. The probe
+      // below waits until its document is ready
+      if (!tab.url || !showsAPageThatStays(tab)) {
         return false;
       }
 
@@ -1473,9 +1475,10 @@ async function handleRequestInjection(
  * activation, 5 s, often gone by the time a person answers Chrome's prompt, and it logged an error for
  * a site granted (My-Prompt-Manager-uyew). What the message says is checked instead, and the Site
  * settings are read now, so a site turned off or removed while Chrome asked gets nothing in its tabs.
- * Chrome matches the tabs to the origins, scheme included and every port; one still loading gets the
- * script once loaded (chrome.tabs.onUpdated). The answer waits for no tab: the page of the extension
- * waits for it before it saves the site, and a tab held by a dialog answers no script while it is open.
+ * Chrome matches the tabs to the origins, scheme included and every port; one that leaves for another
+ * page gets the script on that page (chrome.tabs.onUpdated). The answer waits for no tab: the page of
+ * the extension waits for it before it saves the site, and a tab held by a dialog answers no script while
+ * it is open.
  */
 async function handleRequestPermission(
   origins: string[],
@@ -1486,8 +1489,8 @@ async function handleRequestPermission(
     const granted = origins.length > 0 && (await chrome.permissions.contains({ origins }));
 
     if (granted) {
-      for (const tab of await chrome.tabs.query({ url: origins, status: "complete" })) {
-        if (tab.id !== undefined) {
+      for (const tab of await chrome.tabs.query({ url: origins })) {
+        if (tab.id !== undefined && showsAPageThatStays(tab)) {
           void injector.injectIfNeeded(tab.id);
         }
       }
@@ -1610,8 +1613,8 @@ const OPEN_TABS_LOG_WAIT_MS = 10_000;
  * and re-injects nothing, and a tab that already has the content script is ready without an injection.
  * A tab it could not inject into is logged with its state as queried and what failed, not with the
  * advice a click on the toolbar icon shows: within 10s of the worker's start, which an install always is, a tab
- * not loaded yet (discarded by Memory Saver, or still loading) is classed as orphaned by an update, and
- * that advice says the extension was reloaded.
+ * with no page that stays (discarded by Memory Saver, or leaving for another page) is classed as orphaned
+ * by an update, and that advice says the extension was reloaded.
  */
 async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
   try {

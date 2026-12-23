@@ -594,6 +594,137 @@ describe('background: the hosts the user grants', () => {
    * before the bound, and the Element picker starts there (review round 1 of tickets
    * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b: a page busy 3.5 s got no Prompts button).
    */
+  /**
+   * Chrome gives a tab `loading` again while its page loads a frame it added after its load event, and
+   * tells chrome.tabs.onUpdated nothing as that starts nor ends. A service worker that starts late looks
+   * at the tab in that time: a page refused then never got its Prompts button.
+   */
+  describe('a tab Chrome calls loading as the service worker looks at it', () => {
+    const CUSTOM_TAB = { id: 25, url: 'https://custom-site.example/', status: 'complete' } as chrome.tabs.Tab;
+
+    beforeEach(async () => {
+      await chrome.storage.local.set({
+        [SITE_SETTINGS_KEY]: { platformChoices: {}, customSites: [{ hostname: 'custom-site.example', displayName: 'Team notes', enabled: true, dateAdded: 1 }] }
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** The service worker, and the page of `loaded` in the state given: Chrome told of its load, then its tab changed */
+    const lookedAt = async (loaded: chrome.tabs.Tab, now: Partial<chrome.tabs.Tab>, granted = [new URL(loaded.url as string).hostname]) => {
+      const tab = { ...loaded, ...now };
+      const page = browser([tab], new Set(granted));
+      const worker = await startServiceWorker();
+      return { tab, page, worker };
+    };
+
+    it.each([COPILOT_COM_TAB, WORK_TAB, CUSTOM_TAB])('gives the content script to the page at $url that loads a frame it added, once', async (loaded) => {
+      const { tab, page, worker } = await lookedAt(loaded, { status: 'loading' });
+
+      worker.loaded(loaded);
+      await vi.waitFor(() => { expect(page.injections).toEqual([loaded.id]); });
+
+      // Its frame done, a later look finds the content script there
+      tab.status = 'complete';
+      worker.granted();
+      await settle();
+      expect(page.injections).toEqual([loaded.id]);
+    });
+
+    it.each([COPILOT_COM_TAB, WORK_TAB, CUSTOM_TAB])('runs no script in the page at $url while the tab leaves it, and gives the next page one content script', async (loaded) => {
+      const { tab, page, worker } = await lookedAt(loaded, { status: 'loading', pendingUrl: `${loaded.url as string}?next` });
+
+      worker.loaded(loaded);
+      await settle();
+      expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+
+      Object.assign(tab, { status: 'loading', url: `${loaded.url as string}?next`, pendingUrl: undefined });
+      worker.loading(tab);
+      tab.status = 'complete';
+      worker.loaded(tab);
+      await vi.waitFor(() => { expect(page.injections).toEqual([loaded.id]); });
+      await settle();
+      expect(page.injections).toEqual([loaded.id]);
+    });
+
+    it('adds nothing to the next page when Chrome has not granted its host', async () => {
+      const { tab, page, worker } = await lookedAt(COPILOT_COM_TAB, { status: 'loading', pendingUrl: 'https://copilot.cloud.microsoft/' }, ['copilot.com']);
+      worker.loaded(COPILOT_COM_TAB);
+      await settle();
+
+      Object.assign(tab, { status: 'complete', url: 'https://copilot.cloud.microsoft/', pendingUrl: undefined });
+      worker.loaded(tab);
+      await settle();
+
+      expect(page.injections).toEqual([]);
+      expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+    });
+
+    it('runs no script in a tab Memory Saver discarded', async () => {
+      const { worker } = await lookedAt(COPILOT_COM_TAB, { status: 'unloaded', discarded: true });
+
+      worker.granted();
+      await settle();
+
+      expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
+    });
+
+    it.each([COPILOT_COM_TAB, CUSTOM_TAB])('waits past the bound of a probe for the page at $url, and gives it one content script', async (loaded) => {
+      const { tab, page, worker } = await lookedAt(loaded, { status: 'loading' });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const ready = page.busy(loaded.id as number);
+
+      worker.loaded(loaded);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([]);
+      tab.status = 'complete';
+      worker.loaded(tab);
+      ready();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([loaded.id]); });
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+      expect(page.injections).toEqual([loaded.id]);
+    });
+
+    it('starts nothing from the late answer of a page the tab is leaving by then', async () => {
+      const { tab, page, worker } = await lookedAt(COPILOT_COM_TAB, { status: 'loading' });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const ready = page.busy(COPILOT_COM_TAB.id as number);
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+
+      tab.pendingUrl = 'https://copilot.com/next';
+      ready();
+      await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+
+      expect(page.injections).toEqual([]);
+    });
+
+    describe('the Element picker started there', () => {
+      const pickAt = async (now: Partial<chrome.tabs.Tab>) => {
+        const { tab, page, worker } = await lookedAt(CUSTOM_TAB, now);
+        Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(tab) });
+        return { page, response: await worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id } }, {}) };
+      };
+
+      it('starts on a page that loads a frame it added, given its content script first', async () => {
+        const { page, response } = await pickAt({ status: 'loading' });
+
+        expect(response).toEqual({ success: true, tabId: CUSTOM_TAB.id });
+        expect(page.injections).toEqual([CUSTOM_TAB.id]);
+      });
+
+      it('is refused on a page the tab is leaving, which gets nothing', async () => {
+        const { page, response } = await pickAt({ status: 'loading', pendingUrl: 'https://custom-site.example/next' });
+
+        expect(response).toMatchObject({ success: false });
+        expect(page.injections).toEqual([]);
+      });
+    });
+  });
+
   describe('a page busy as it loads, past the bound of a page probe', () => {
     afterEach(() => {
       vi.useRealTimers();

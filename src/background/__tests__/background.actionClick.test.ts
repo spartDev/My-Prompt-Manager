@@ -124,6 +124,21 @@ describe('background: a click on the toolbar icon', () => {
     });
   });
 
+  // Chrome calls a tab loading for either: only the page that stays gets the script (My-Prompt-Manager-1c88)
+  it.each([
+    ['adds the content script to a page that still loads a frame it added', {}, [CLAUDE.id, CHATGPT.id]],
+    ['adds nothing to a page the tab is leaving, and says nothing', { pendingUrl: 'https://claude.ai/chat/1' }, [CHATGPT.id]]
+  ])('%s', async (_what, leaving, expected) => {
+    const loading = { ...CLAUDE, status: 'loading', ...leaving } as chrome.tabs.Tab;
+    tabs.splice(tabs.indexOf(CLAUDE), 1, loading);
+
+    await clickAndWait(loading);
+
+    expect([...scripted].sort((a, b) => b - a)).toEqual(expected);
+    expect(await takeNotice()).toBe(false);
+    expect(Logger.error).not.toHaveBeenCalled();
+  });
+
   // The hosts Copilot's row lists under "Allow in Chrome" (My-Prompt-Manager-1c88 and j74b): Copilot's
   // switch and Chrome's grant decide there, as at every site
   describe.each([
