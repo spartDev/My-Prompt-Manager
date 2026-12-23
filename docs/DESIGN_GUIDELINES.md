@@ -199,7 +199,7 @@ leading-relaxed /* 1.625 - Comfortable reading */
 **Helper Text:**
 ```tsx
 <p className="text-xs text-tertiary font-medium">
-  100/10000 characters
+  100/20000 characters
 </p>
 ```
 

@@ -96,7 +96,7 @@ The strategy will implement multiple insertion approaches in order of preference
 
 1. **Native Input Events**: Direct value setting with proper event triggering
 2. **ExecCommand**: Using `document.execCommand('insertText')` for contenteditable elements
-3. **DOM Manipulation**: Direct textContent/innerHTML modification as fallback
+3. **Text nodes**: as a fallback, the whole text written as text nodes with a `<br>` between lines (`writeEditableText`), never `innerHTML`
 
 ## Error Handling
 
@@ -163,9 +163,9 @@ async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
 
 ## Security Considerations
 
-### Content Sanitization
+### Content Handling
 
-- All user-generated content MUST reach the page through text sinks only (`textContent`, `value`, `execCommand('insertText')`), never `innerHTML`; Prompt text is Verbatim, never sanitized
+- All user-generated content MUST reach the page through text sinks only (`value`, `execCommand('insertText')` and, in the fallback, text nodes: `writeEditableText` in `src/content/platforms/base-strategy.ts`), never `innerHTML`; Prompt text is Verbatim, never sanitized
 - Follow CSP-compliant event handling patterns
 - Validate all imported configuration data
 

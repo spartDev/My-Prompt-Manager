@@ -134,7 +134,7 @@ This feature implements a comprehensive user notification system that informs us
 2. WHEN changelog content is displayed THEN it SHALL be rendered as React text, never through an HTML sink, so markup in it is shown, never run (the release notes are typed data in the bundle, `src/whatsNew/releaseNotes.ts`)
 3. WHEN external changelog data is fetched THEN the system SHALL verify the source URL matches expected domains only
 4. IF version numbers don't match expected semantic versioning format THEN the system SHALL reject the update notification
-5. WHEN displaying update content THEN the system SHALL strip all executable code and limit to safe HTML elements only
+5. WHEN displaying update content THEN the system SHALL render it as React text, never through an HTML sink, so markup in it is shown, never run
 6. WHEN update data is stored THEN it SHALL be validated against a defined schema before persistence
 7. IF any security validation fails THEN the system SHALL log the incident and fall back to basic version-only notifications
 

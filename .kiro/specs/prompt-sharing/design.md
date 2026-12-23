@@ -108,7 +108,7 @@ export interface EncodedPromptPayloadV1 {
 export interface PromptValidationResult {
   isValid: boolean;
   issues: ValidationIssue[];
-  sanitizedData: SharedPromptData;
+  data: SharedPromptData;
 }
 
 export interface ValidationIssue {
@@ -127,8 +127,8 @@ The encoded prompt will contain only essential, non-sensitive data:
 ```json
 {
   "v": "1.0",           // Version for future compatibility
-  "t": "Prompt Title",  // Sanitized title (max 100 chars)
-  "c": "Prompt content...", // Sanitized content (max 10000 chars)
+  "t": "Prompt Title",  // Title (max 100 chars)
+  "c": "Prompt content...", // Content (max 20,000 chars)
   "cat": "Category Name",   // Category name (max 50 chars)
   "cs": "abc123..."     // Integrity checksum
 }
@@ -143,9 +143,9 @@ The encoded prompt will contain only essential, non-sensitive data:
 - No system paths or sensitive data
 
 **Validation Rules**:
-- Title: 1-100 characters, sanitized
-- Content: 1-10000 characters, sanitized
-- Category: 1-50 characters, sanitized
+- Title: 1-100 characters
+- Content: 1-20,000 characters
+- Category: 1-50 characters
 - All fields: Verbatim, shown only as React text, never through an HTML sink
 
 ## Error Handling
@@ -177,7 +177,7 @@ The encoded prompt will contain only essential, non-sensitive data:
 **PromptEncoder Service**:
 - Test encoding/decoding round-trip
 - Test validation with invalid data
-- Test security sanitization
+- Test that Prompt text round-trips Verbatim, HTML-like tags included (`src/services/__tests__/promptEncoder.test.ts`, `src/services/__tests__/promptEncoder.property.test.ts`)
 - Test error handling for malformed input
 - Test checksum validation
 
@@ -250,7 +250,7 @@ The encoded prompt will contain only essential, non-sensitive data:
 
 ## Security Implementation
 
-### Input Sanitization
+### Input Handling
 
 No text field is sanitized or escaped: Prompt text is Verbatim (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`). Encoding carries the title, content and category exactly as given, and decoding only parses. Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name and checks the lengths when the decoded Prompt is saved.
 
@@ -258,7 +258,7 @@ No text field is sanitized or escaped: Prompt text is Verbatim (`docs/adr/ADR-00
 
 1. **Format Validation**: Check string format and structure
 2. **Size Validation**: Enforce length limits
-3. **Content Sanitization**: Remove potentially harmful content
+3. **Admission**: when the code is previewed, `admit(decode(...))` (`src/components/editor/useShareCodeImport.ts`) removes Hidden characters, trims the title and the Category name, and refuses empty or over-limit text; it never shortens the text or removes anything else
 4. **Checksum Verification**: Ensure data integrity
 5. **Business Logic Validation**: Check against prompt rules
 

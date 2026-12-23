@@ -27,7 +27,7 @@ No text field is sanitized or escaped: Prompt text is Verbatim (`docs/adr/ADR-00
 ```typescript
 export const SIZE_LIMITS = {
   TITLE_MAX: 100,
-  CONTENT_MAX: 10_000,    // ~2-3 pages of text
+  CONTENT_MAX: 20_000,    // PROMPT_LIMITS.content
   CATEGORY_MAX: 50,
   ENCODED_MAX: 50_000,    // ~50KB (clipboard limit safety)
 } as const;
@@ -150,7 +150,7 @@ describe('PromptEncoder Security', () => {
   });
 
   it('should reject oversized prompts', () => {
-    const huge = { title: 'A', content: 'x'.repeat(20_000), category: 'Cat' };
+    const huge = { title: 'A', content: 'x'.repeat(20_001), category: 'Cat' };
     expect(() => encode(huge)).toThrow('too long');
   });
 
