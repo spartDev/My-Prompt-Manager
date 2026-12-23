@@ -60,9 +60,10 @@ const SectionHeader: FC<SectionHeaderProps> = ({ title, eyebrow, eyebrowLive = f
     </header>
     {/* The Notification's room, under the header: its 8px and 4px more above the pill, 8px under it, so
         the line drawn once the content scrolls stands clear of the pill, then the content's own room; 16px
-        from each side at its widest (My-Prompt-Manager-dmoc) */}
+        from each side at its widest (My-Prompt-Manager-dmoc). Opening, it moves the content down: the
+        control with the keyboard there stays in view (My-Prompt-Manager-og9g) */}
     {notification !== undefined && (
-      <NotificationSlot testId="section-notification" className="px-4 pt-1 pb-2">{notification}</NotificationSlot>
+      <NotificationSlot testId="section-notification" className="px-4 pt-1 pb-2" keyboardInView>{notification}</NotificationSlot>
     )}
   </div>
 );

@@ -88,7 +88,7 @@ const PromptCard: FC<PromptCardProps> = ({
 
   const handlePinClick = (e: MouseEvent) => {
     e.stopPropagation();
-    onTogglePin(prompt.id);
+    onTogglePin(prompt);
   };
 
   const handleEditClick = () => {
