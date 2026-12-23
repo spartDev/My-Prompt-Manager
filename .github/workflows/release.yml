@@ -95,6 +95,12 @@ jobs:
           echo "📦 Package.json version: $package_version"
           echo "🏷️ Release version: $release_version"
 
+          # Three integers only: softprops publishes a prerelease before its zip, and an immutable Release can never receive it
+          if ! [[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$release_version is not three integers (X.Y.Z). Nothing was published: delete the tag if one was pushed, on GitHub and locally, then release a version without a suffix (docs/RELEASE_WORKFLOW.md, Troubleshooting)."
+            exit 1
+          fi
+
           if [ "$package_version" != "$release_version" ]; then
             echo "❌ Version mismatch between package.json ($package_version) and release ($release_version)"
             echo "🔧 Please update package.json version to match the release tag"
@@ -429,7 +435,7 @@ jobs:
             exit 0
           fi
           if [ "$assets" != "$ZIP: sha256:$SHA256" ]; then
-            echo "::error::The GitHub Release of $TAG already holds another $ZIP (${assets//$'\n'/, }), not this run's ($ZIP: sha256:$SHA256). Either a Re-run all jobs built a new zip: rerun a tag run with Re-run failed jobs only; or an earlier upload was cut off, leaving an empty $ZIP: delete it, then Re-run failed jobs; or $TAG has a second Release, such as a leftover draft: delete the leftover, then Re-run failed jobs; or an asset of another name is labelled $ZIP, so the Release page shows it as the zip: delete it, then Re-run failed jobs (docs/RELEASE_WORKFLOW.md, Troubleshooting)."
+            echo "::error::The GitHub Release of $TAG already holds another $ZIP (${assets//$'\n'/, }), not this run's ($ZIP: sha256:$SHA256). Nothing was changed. If the Release is still a draft, delete the asset in the way (an empty $ZIP left by an upload that was cut off, an asset of another name labelled $ZIP, or the first zip after a Re-run all jobs), then Re-run failed jobs. If $TAG has a published Release and a leftover draft, delete the draft on the Releases page, then Re-run failed jobs. If it has a published Release only, that Release is immutable, so no rerun can pass: docs/RELEASE_WORKFLOW.md, Troubleshooting, says what is left to do."
             exit 1
           fi
           echo "The GitHub Release of $TAG already holds this run's $ZIP."
