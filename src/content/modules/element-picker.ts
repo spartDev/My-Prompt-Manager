@@ -137,6 +137,8 @@ export class ElementPicker {
   private currentElement: Element | null = null;
   /** Where the pointer last moved to, in the window */
   private pointer: { x: number; y: number } | null = null;
+  /** The press of the mouse under way: the element it was made on, that element's box then, and its place */
+  private press: { element: Element; box: DOMRect; at: { x: number; y: number } } | null = null;
   /** Whether the user's last press was on another element than the highlighted one (handlePress) */
   private pressedElsewhere = false;
   private originalCursor: string = '';
@@ -482,6 +484,7 @@ export class ElementPicker {
     // Clear current element
     this.currentElement = null;
     this.pointer = null;
+    this.press = null;
     this.pressedElsewhere = false;
     
     // Last, as what tells the extension comes once the picker has left the page (tell)
@@ -495,7 +498,7 @@ export class ElementPicker {
    */
   holdBy(port: chrome.runtime.Port): void {
     if (!this.isActive || this.pickId === undefined || port.name !== this.pickId) {
-      port.disconnect();
+      this.release(port);
       return;
     }
     this.letGo();
@@ -508,11 +511,20 @@ export class ElementPicker {
     });
   }
 
+  /**
+   * Closes the port of a pick that has ended, or that another has replaced, with a word first: the service
+   * worker tells that page how. A port that closes with none is of a page left (src/utils/holdPick.ts)
+   */
+  private release(port: chrome.runtime.Port): void {
+    port.postMessage({ type: 'PICK_ENDED' });
+    port.disconnect();
+  }
+
   /** Closes the port that holds the pick, if any, and waits for another from the start */
   private letGo(): void {
     // In an orphaned script Chrome has closed it already
     if (this.hold && !isOrphaned()) {
-      this.hold.disconnect();
+      this.release(this.hold);
     }
     this.hold = null;
     this.looksUnheld = 0;
@@ -654,6 +666,8 @@ export class ElementPicker {
       this.handleMouseMove(event as MouseEvent);
     };
     const boundHandleScroll: EventListener = () => {
+      // What comes under the pointer is then the page's scroll's doing, not the press's
+      this.press = null;
       this.pointAt({ glide: false });
     };
     const boundHandlePress: EventListener = (event: Event) => {
@@ -665,8 +679,11 @@ export class ElementPicker {
     const boundHandleKeyDown: EventListener = (event: Event) => {
       this.handleKeyDown(event as KeyboardEvent);
     };
-    // The page unloads (a reload, a navigation): the pick can no longer come
+    // The page unloads (a reload, a navigation): the pick can no longer come. Chrome closes the port, with no
+    // word of the picker's, and that tells the page that holds the pick: what is sent to a service worker
+    // Chrome has stopped is lost, as it starts none for a page that goes (My-Prompt-Manager-34hd)
     const boundHandlePageHide: EventListener = () => {
+      this.hold = null;
       this.cancel();
     };
     
@@ -730,17 +747,20 @@ export class ElementPicker {
     if (!event.isTrusted) {return;}
     
     this.pointer = { x: event.clientX, y: event.clientY };
+    if ((event.buttons & 1) === 0) {
+      this.press = null;
+    }
     this.pointAt({ glide: true });
   }
 
   /**
    * Takes the element under the pointer, which a click then picks, and draws the highlight on it: as the
    * pointer moves, where the highlight glides to it, and as the page scrolls under a pointer that stays
-   * still
+   * still. Pressed, the mouse keeps the element it was pressed on (stillPressed)
    */
   private pointAt({ glide }: { glide: boolean }): void {
     if (!this.pointer) {return;}
-    const element = document.elementFromPoint(this.pointer.x, this.pointer.y);
+    const element = this.stillPressed(this.pointer) ?? document.elementFromPoint(this.pointer.x, this.pointer.y);
     if (!element) {return;}
 
     if (element !== this.currentElement) {
@@ -758,6 +778,20 @@ export class ElementPicker {
   }
 
   /**
+   * The element the mouse was pressed on, as long as it is pressed, the pointer is in that element's box, and
+   * the page has put something else at the place of the press since: a menu that takes the pointer, a
+   * backdrop, a ripple. A hand moves the mouse a little between the press and the release of a click, which
+   * picked what the page had put there (My-Prompt-Manager-34hd). Where the page has put nothing, the user has
+   * moved the mouse onto what is under it. None once the page has drawn the element again, or removed it
+   */
+  private stillPressed({ x, y }: { x: number; y: number }): Element | null {
+    if (!this.press) {return null;}
+    const { element, box, at } = this.press;
+    const onIt = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+    return onIt && element.isConnected && document.elementFromPoint(at.x, at.y) !== element ? element : null;
+  }
+
+  /**
    * Whether the user presses the mouse on another element than the highlighted one: the page has changed
    * under a pointer that stayed still, with no event the picker hears, a container scrolled in a shadow
    * root say. The highlight then goes to that element, and the click of this press picks nothing. Looked
@@ -769,6 +803,7 @@ export class ElementPicker {
   private handlePress(event: PointerEvent): void {
     if (!event.isTrusted) {return;}
     this.pressedElsewhere = false;
+    this.press = null;
     if (event.pointerType === 'touch') {return;}
     const highlighted = this.currentElement;
     const place = this.highlightPlace();
@@ -776,6 +811,9 @@ export class ElementPicker {
     const drawnAgain = highlighted?.isConnected === false
       && highlighted.localName === this.currentElement?.localName && place === this.highlightPlace();
     this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
+    if (event.pointerType === 'mouse' && this.currentElement && this.pointer) {
+      this.press = { element: this.currentElement, box: this.currentElement.getBoundingClientRect(), at: this.pointer };
+    }
   }
 
   /** Whether the user's click is of a press on another element than the highlighted one (handlePress) */

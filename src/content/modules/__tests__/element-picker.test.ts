@@ -428,8 +428,9 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
   const portOf = (name: string) => {
     const listeners: Array<() => void> = [];
     const disconnect = vi.fn();
-    const port = { name, disconnect, onDisconnect: { addListener: (listener: () => void) => { listeners.push(listener); } } };
-    return { port: port as unknown as chrome.runtime.Port, disconnect, close: () => { for (const listener of listeners) { listener(); } } };
+    const postMessage = vi.fn();
+    const port = { name, disconnect, postMessage, onDisconnect: { addListener: (listener: () => void) => { listeners.push(listener); } } };
+    return { port: port as unknown as chrome.runtime.Port, disconnect, postMessage, close: () => { for (const listener of listeners) { listener(); } } };
   };
 
   beforeEach(() => {
@@ -521,6 +522,60 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
 
     expect(onPage).toEqual([false]);
     expect(cancels()).toEqual([]);
+  });
+
+  /** What the page that holds the pick hears by its port, in order */
+  const heardBy = ({ postMessage, disconnect }: ReturnType<typeof portOf>) => {
+    const heard: string[] = [];
+    postMessage.mockImplementation(() => { heard.push('word'); });
+    disconnect.mockImplementation(() => { heard.push('closed'); });
+    return heard;
+  };
+
+  // The service worker tells that page of these; a port closed with no word is of a page left
+  it.each([
+    ['the element clicked', () => {
+      const button = document.body.appendChild(document.createElement('button'));
+      const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+      userMoves();
+      userClicks(button);
+      elementFromPoint.mockRestore();
+      button.remove();
+    }],
+    ['Escape', () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }],
+    ['its form given up', () => { picker.deactivate('first'); }],
+    ['another pick on the page', () => { picker.activate('second', 'window-pick'); }]
+  ])('closes the port with a word first as the pick ends by %s (My-Prompt-Manager-34hd)', (_ending, end) => {
+    const panel = portOf('panel-pick');
+    const heard = heardBy(panel);
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(panel.port);
+
+    end();
+
+    expect(heard).toEqual(['word', 'closed']);
+  });
+
+  it('refuses a port with a word first', () => {
+    const late = portOf('panel-pick');
+    const heard = heardBy(late);
+
+    picker.holdBy(late.port);
+
+    expect(heard).toEqual(['word', 'closed']);
+  });
+
+  it('says nothing by the port as the page is left: Chrome closes it, and the service worker is told if it runs', () => {
+    const panel = portOf('panel-pick');
+    const heard = heardBy(panel);
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(panel.port);
+
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(heard).toEqual([]);
+    expect(overlay()).toBeNull();
+    expect(cancels()).toEqual([{ type: 'PICKER_CANCELLED', attempt: 'first' }]);
   });
 
   // Closed while the picker starts, or its start's answer lost with a service worker that stopped
@@ -725,6 +780,151 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     backdrop.dispatchEvent(clickOf('mouse'));
 
     expect(picks()).toEqual(['#send']);
+  });
+
+  // Its handler came first when the picker listened on the document too, where the page's was already
+  it("a click after a change the page's own handler makes on the document, before the page's elements hear the press, picks the highlighted element", () => {
+    picker.deactivate();
+    const send = at(30, 200, 'send').element;
+    const backdrop = at(0, 0, 'backdrop').element;
+    elementFromPoint.mockReturnValue(send);
+    const cover = () => { elementFromPoint.mockReturnValue(backdrop); };
+    document.addEventListener('pointerdown', cover, { capture: true, once: true });
+    picker.activate();
+    userMoves({ x: 40, y: 210 });
+
+    press();
+    backdrop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#send']);
+  });
+
+  // A hand moves the mouse a little between the press and the release of a click (My-Prompt-Manager-34hd)
+  describe('the mouse moves while it is pressed', () => {
+    /** Send on the left with Stop on its right, the pointer on Send; `covered` puts a backdrop over both */
+    const sendBesideStop = () => {
+      const send = at(30, 200, 'send').element;
+      const stop = at(150, 200, 'stop').element;
+      const backdrop = at(0, 0, 'backdrop').element;
+      const beneath = (x: number) => (x < 150 ? send : stop);
+      elementFromPoint.mockImplementation(beneath);
+      userMoves({ x: 40, y: 210 });
+      return { send, stop, backdrop, covered: () => { elementFromPoint.mockReturnValue(backdrop); } };
+    };
+    const SEND_BOX = ['30px', '200px', '120px', '40px'];
+
+    it.each([['by a pixel', 41, 210], ['to its last pixel', 149, 239]])('%s, on the element pressed, which the page has covered since: the click picks that element', (_name, x, y) => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press();
+      covered();
+      userMoves({ x, y, held: true });
+      expect(box()).toEqual(SEND_BOX);
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    it('off the element pressed and back on it: the click picks that element', () => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press();
+      covered();
+      userMoves({ x: 150, y: 210, held: true });
+      expect(box()).toEqual(['0px', '0px', '120px', '40px']);
+      userMoves({ x: 41, y: 210, held: true });
+      expect(box()).toEqual(SEND_BOX);
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    // As before My-Prompt-Manager-34hd, each
+    it('a press released on another element picks the one it is released on', () => {
+      sendBesideStop();
+
+      press();
+      userMoves({ x: 160, y: 210, held: true });
+      expect(box()).toEqual(['150px', '200px', '120px', '40px']);
+      document.body.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#stop']);
+    });
+
+    it('onto an element inside the one pressed, on a page that changes nothing: the click picks what it is on', () => {
+      const { send } = sendBesideStop();
+      const icon = send.appendChild(Object.assign(document.createElement('i'), { id: 'icon' }));
+      elementFromPoint.mockImplementation((x) => (x > 40 ? icon : send));
+
+      press();
+      userMoves({ x: 41, y: 210, held: true });
+      icon.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#icon']);
+    });
+
+    const FOLLOWED: Array<[name: string, pointer: { pointerType?: string }, move: () => void]> = [
+      ['a drag off the element by its left, into what the page opened, takes what it is on', {}, () => { userMoves({ x: 29, y: 210, held: true }); }],
+      ['a drag off it by its right', {}, () => { userMoves({ x: 150, y: 210, held: true }); }],
+      ['a drag off it by its top', {}, () => { userMoves({ x: 40, y: 199, held: true }); }],
+      ['a drag off it by its bottom', {}, () => { userMoves({ x: 40, y: 240, held: true }); }],
+      ['a pen takes what the page puts under it', { pointerType: 'pen' }, () => { userMoves({ x: 41, y: 210, held: true }); }],
+      ['a finger takes what is under it', { pointerType: 'touch' }, () => { userMoves({ x: 41, y: 210 }); }],
+      ['a mouse released since, with no click, takes what it moves onto', {}, () => { userMoves({ x: 41, y: 210 }); }],
+      ['a picker started again since takes what the mouse, still pressed, is on', {}, () => {
+        picker.deactivate();
+        picker.activate();
+        userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that scrolls under the pressed mouse gives what comes under it', {}, () => {
+        document.dispatchEvent(new Event('scroll'));
+        userMoves({ x: 41, y: 210, held: true });
+      }]
+    ];
+    it.each(FOLLOWED)('%s', (_name, pointer, move) => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press(pointer);
+      covered();
+      move();
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#backdrop']);
+    });
+
+    it('takes the new node of an element the page draws again as it is pressed', () => {
+      const { send } = sendBesideStop();
+
+      press();
+      send.remove();
+      elementFromPoint.mockReturnValue(at(30, 200, 'send').element);
+      userMoves({ x: 41, y: 210, held: true });
+      document.body.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    it('a second press, the mouse still, is on what the page has put there: it moves the highlight, and picks nothing', () => {
+      const { backdrop, covered } = sendBesideStop();
+
+      press();
+      covered();
+      press();
+      expect(box()).toEqual(['0px', '0px', '120px', '40px']);
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual([]);
+    });
+
+    it('a press on another element than the highlighted one still picks nothing', () => {
+      const { stop } = stopComesOverSend();
+
+      press();
+      userMoves({ x: 41, y: 210, held: true });
+      stop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual([]);
+    });
   });
 
   it.each([

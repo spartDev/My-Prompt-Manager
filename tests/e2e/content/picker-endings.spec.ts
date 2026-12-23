@@ -132,6 +132,40 @@ test.describe('Element picker: what started it is gone', () => {
     await expect.poll(() => sessions(page), { message: 'no pick left in the service worker' }).toBe(0);
   });
 
+  // The page left tells the service worker, which Chrome starts for no page that goes: the form stayed on
+  // "Picking..." until Cancel (My-Prompt-Manager-34hd)
+  for (const [name, leave] of Object.entries({
+    reloaded: (site: Page) => site.reload(),
+    'left for another site': (site: Page) => site.goto(OTHER_URL),
+  })) {
+    test(`the service worker stopped, then the page ${name}: the side panel picks no more, and can pick again`, async ({ context, page, extensionId }) => {
+      const { site, panel } = await pickFromTheRealSidePanel(context, page, extensionId);
+      await stopServiceWorker(page);
+
+      await leave(site);
+
+      await panel.shows('Pick Element');
+      await expect.poll(() => sessions(page), { message: 'no pick left in the service worker' }).toBe(0);
+      await expect(site.locator(OVERLAY)).toHaveCount(0);
+      await panel.press('Pick Element');
+      await pickerIsOn(site);
+      await panel.shows('Picking...');
+      await panel.close();
+    });
+  }
+
+  test('the service worker stopped, then an element clicked: the side panel takes it', async ({ context, page, extensionId }) => {
+    const { site, panel } = await pickFromTheRealSidePanel(context, page, extensionId);
+    await stillPicks(site);
+    await stopServiceWorker(page);
+
+    await site.locator('#send').click();
+
+    await panel.shows('Pick Element');
+    await expect.poll(() => panel.text(), { message: 'the placement of the element picked' }).toContain('Placement');
+    await panel.close();
+  });
+
   test('an older picker window closed after a second one opened: its picker leaves, and the second one\'s pick goes on', async ({ context, page, extensionId, background }) => {
     await page.goto(`chrome-extension://${extensionId}/src/analytics.html`);
     const site = await openSite(context, SITE_URL);

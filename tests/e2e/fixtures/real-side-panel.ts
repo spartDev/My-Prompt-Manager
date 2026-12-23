@@ -14,6 +14,8 @@ export interface RealSidePanel {
   press: (name: string) => Promise<void>;
   /** Waits for a button whose name starts so */
   shows: (name: string) => Promise<void>;
+  /** The text it shows */
+  text: () => Promise<string>;
   /** Closes it, and waits until its page is gone */
   close: () => Promise<void>;
 }
@@ -64,6 +66,7 @@ export const openRealSidePanel = async (opener: Page): Promise<RealSidePanel> =>
   return {
     press: async (name) => { await expect.poll(() => button(name, { pressed: true }), { message: `${name}, pressed in the side panel` }).toBe(true); },
     shows: async (name) => { await expect.poll(() => button(name, { pressed: false }), { message: `${name}, in the side panel` }).toBe(true); },
+    text: async () => String(await evaluate('document.body.innerText')),
     close: async () => {
       await gesture(inThisWindow('close'));
       await expect.poll(async () => (await panels()).length, { message: 'the side panel closed' }).toBe(0);

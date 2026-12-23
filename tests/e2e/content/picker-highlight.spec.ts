@@ -70,6 +70,8 @@ const CHANGED_ON_PRESS = {
   // MUI Select: a backdrop over the window
   'puts a backdrop over itself': { css: '', body: `<div id="plus" role="combobox">Model</div>${onPress('mousedown', `${covering}; document.body.append(cover);`)}` },
   'draws a ripple in the button': { css: '', body: `<button id="plus">+</button>${onPress('mousedown', `${covering}; plus.append(cover); setTimeout(() => { cover.remove(); }, 600);`)}` },
+  // Before any element of the page hears the press: a library that listens on the document
+  'opens a menu from the document': { css: '', body: `<button id="plus">+</button><script>document.addEventListener('pointerdown', () => { ${covering}; document.body.append(cover); }, true);</script>` },
   // Under the pointer at its edge no more, until some time after the release
   'shrinks the button': { css: '#plus { transition: transform 0.2s; } #plus:active { transform: scale(0.8); }', body: '<button id="plus">+</button>' },
 };
@@ -227,20 +229,24 @@ test.describe("Element picker: its highlight", () => {
   const underAt = (site: Page, at: { x: number; y: number }) => site.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, at);
 
   for (const [name, served] of Object.entries(CHANGED_ON_PRESS)) {
-    test(`the first click picks the element highlighted, though the page ${name} as it is pressed`, async ({ context, page, background, extensionId }) => {
-      const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS} ${served.css}`, body: served.body });
-      const at = { x: 302, y: 220 };
-      const picked = pickReceived(form);
-      await site.mouse.move(at.x, at.y);
-      expect(await underAt(site, at)).toBe('plus');
+    // A hand moves the mouse a little between the press and the release (My-Prompt-Manager-34hd)
+    for (const [mouse, moved] of [['stays still', 0], ['moves by a pixel while pressed', 1]] as const) {
+      test(`the first click picks the element highlighted, though the page ${name} as it is pressed: the mouse ${mouse}`, async ({ context, page, background, extensionId }) => {
+        const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS} ${served.css}`, body: served.body });
+        const at = { x: 302, y: 220 };
+        const picked = pickReceived(form);
+        await site.mouse.move(at.x, at.y);
+        expect(await underAt(site, at)).toBe('plus');
 
-      await site.mouse.down();
-      await expect.poll(() => underAt(site, at), { message: 'what the page puts under the pointer' }).not.toBe('plus');
-      await site.mouse.up();
+        await site.mouse.down();
+        await expect.poll(() => underAt(site, at), { message: 'what the page puts under the pointer' }).not.toBe('plus');
+        if (moved > 0) { await site.mouse.move(at.x + moved, at.y); }
+        await site.mouse.up();
 
-      await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(0);
-      expect(await picked).toBe('#plus');
-    });
+        await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(0);
+        expect(await picked).toBe('#plus');
+      });
+    }
   }
 
   test('the first click picks a button the page has drawn again, with a new node, under the pointer', async ({ context, page, background, extensionId }) => {
