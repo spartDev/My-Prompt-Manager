@@ -72,6 +72,16 @@ describe('background: placing the icon of a built-in Platform', () => {
     });
   });
 
+  it('stores nothing for a pick of the page itself, and says so', async () => {
+    const listener = await startServiceWorker();
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });
+
+    const response = await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: 'body', elementType: 'body' } }, { tab: CLAUDE_TAB });
+
+    expect(response).toEqual({ success: false, error: 'The pick names no element of this platform' });
+    expect(await storedRepairs()).toBeUndefined();
+  });
+
   it('keeps no session once the pick is stored, so a second click stores nothing', async () => {
     const listener = await startServiceWorker();
     await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: CLAUDE_TAB.id, repairHostname: 'claude.ai' } });

@@ -14,6 +14,8 @@ What a pick keeps (section 3) is tested: `src/content/modules/__tests__/element-
 
 Two later checks, of the placeholder and of `aria-label`, never decide anything: step 3 has already tested those values.
 
+Before them, on a Platform, the page itself (`<body>` or `<html>`) is refused in the same way, with a reason of its own, `It is the whole page`: not for what it holds, but because the icon goes before the element picked ([ELEMENT_PICKER_IMPLEMENTATION.md](./ELEMENT_PICKER_IMPLEMENTATION.md)).
+
 To block another kind of field, add a selector to `BLOCKED_SELECTORS`.
 
 ## 2. Sensitive pages

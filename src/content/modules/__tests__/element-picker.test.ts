@@ -66,6 +66,73 @@ describe('ElementPicker: its audit in the console follows Debug mode, not the pa
   });
 });
 
+// The icon of a Platform goes before the element picked: before <body>, it left the chat box for the page's
+// corner, and pushed the page down
+describe("ElementPicker: a click on the page itself, its body or its html, on a Platform's page and on another", () => {
+  const setURL = (url: string): void => {
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
+  };
+  const address = window.location.href;
+  let picker: ElementPicker;
+
+  /** Points at the element and clicks it, and gives what the user reads of it */
+  const click = (element: Element): { info: string | null | undefined; warning: string | null | undefined } => {
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 1, clientY: 1, bubbles: true }));
+    const info = document.getElementById('mpm-element-info')?.textContent;
+    document.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    elementFromPoint.mockRestore();
+    return { info, warning: document.getElementById('mpm-security-warning')?.textContent };
+  };
+  const picked = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => message as { type?: string; data?: { selector?: string } })
+    .filter(({ type }) => type === 'ELEMENT_SELECTED').map(({ data }) => data?.selector);
+
+  beforeEach(() => {
+    picker = new ElementPicker();
+    picker.activate();
+  });
+
+  afterEach(() => {
+    picker.deactivate();
+    document.getElementById('mpm-security-warning')?.remove();
+    document.getElementById('send')?.remove();
+    document.body.removeAttribute('id');
+    setURL(address);
+  });
+
+  it.each([
+    ['its body', () => document.body, ''],
+    ['its body, which has an id', () => document.body, 'app'],
+    ['its html', () => document.documentElement, '']
+  ])('refuses %s on a Platform, says why, and picks the next element clicked', (_name, page, id) => {
+    setURL('https://claude.ai/new');
+    document.body.id = id;
+
+    const { info, warning } = click(page());
+
+    expect(warning).toBe('Cannot select this element: It is the whole page. Click the chat box, or a button beside it.');
+    expect(info).toContain('It is the whole page');
+    expect(info).not.toContain('Sensitive');
+    expect(info).not.toContain('security');
+    expect(picked()).toEqual([]);
+
+    const send = document.body.appendChild(Object.assign(document.createElement('button'), { id: 'send' }));
+    click(send);
+    expect(picked()).toEqual(['#send']);
+  });
+
+  it.each([
+    ['its body', () => document.body, 'body'],
+    ['its html', () => document.documentElement, 'html']
+  ])('picks %s on any other site', (_name, page, selector) => {
+    setURL('https://notes.example.com/');
+
+    expect(click(page()).warning).toBeUndefined();
+    expect(picked()).toEqual([selector]);
+  });
+});
+
 describe('ElementPicker: the page unloading', () => {
   const pickers: ElementPicker[] = [];
   const newPicker = (): ElementPicker => {

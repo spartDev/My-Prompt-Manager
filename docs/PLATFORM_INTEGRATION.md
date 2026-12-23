@@ -678,7 +678,7 @@ iconPlacement: {
 
 After fixing the chain, refresh `tests/fixtures/composers/<id>.html` from the live composer with `npm run composers:capture -- --only <id>` (sign in once with `--login`), which runs the chain tests on what it captured.
 
-Until a release fixes the chain, a user can repair it: the Platform's row in Settings says its toolbar changed and offers **Place the icon**, which opens the Element picker on the Platform's tab. The pick is stored under `iconPlacementRepairs` (`src/services/iconPlacementRepairs.ts`) and the icon goes before the picked element; it is dropped on its own once the chain finds its anchor again: its first anchor while the picked element is on the page, a later one only once the grace period is over without it.
+Until a release fixes the chain, a user can repair it: the Platform's row in Settings says its toolbar changed and offers **Place the icon**, which opens the Element picker on the Platform's tab. The pick is stored under `iconPlacementRepairs` (`src/services/iconPlacementRepairs.ts`) and the icon goes before the picked element; the page itself (`<body>` or `<html>`) is refused, in the picker, which says so and stays open, and by `overrideFromPick`; the pick is dropped on its own once the chain finds its anchor again: its first anchor while the picked element is on the page, a later one only once the grace period is over without it.
 
 ### Content Doesn't Insert
 
