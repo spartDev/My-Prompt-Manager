@@ -53,6 +53,12 @@ const PAGE = /* html */ `<!DOCTYPE html><html lang="en"><head><meta charset="utf
 
 type InSidePanel = <Result, Arg = undefined>(read: (arg: Arg) => Result, arg?: Arg) => Promise<Result | null>;
 
+/** What Runtime.callFunctionOn answers: what the function returned, or the error it threw */
+interface Called<Value> {
+  result: { value?: Value };
+  exceptionDetails?: { text: string; exception?: { description?: string } };
+}
+
 /** A control of the side panel: the first the selector finds, or the first of them that an element of this text labels */
 interface Control {
   selector: string;
@@ -68,7 +74,7 @@ interface Clicked {
   open: (url: string) => Promise<Page>;
   /** A click on the toolbar icon, with this page in front */
   clickIcon: (page: Page) => Promise<void>;
-  /** Runs a function in the real side panel's page, given its argument as `page.evaluate` gives it; null when none is open */
+  /** Runs a function in the real side panel's page, given its argument as `page.evaluate` gives it; null when none is open. Throws what the function throws */
   inSidePanel: InSidePanel;
   /** A real mouse click on a control of the side panel */
   pressInSidePanel: (control: Control) => Promise<void>;
@@ -183,12 +189,16 @@ const withExtension = async (
     const inSidePanel: InSidePanel = (read, arg) =>
       onSidePanel(async (send) => {
         const page = await send<{ result: { objectId?: string } }>('Runtime.evaluate', { expression: 'globalThis' });
-        const answer = page && await send<{ result: { value?: ReturnType<typeof read> } }>('Runtime.callFunctionOn', {
+        const answer = page && await send<Called<ReturnType<typeof read>>>('Runtime.callFunctionOn', {
           objectId: page.result.objectId,
           functionDeclaration: read.toString(),
           arguments: [{ value: arg }],
           returnByValue: true
         });
+        // The function threw: null would say that the side panel is closed
+        if (answer?.exceptionDetails) {
+          throw new Error(`In the side panel: ${answer.exceptionDetails.exception?.description ?? answer.exceptionDetails.text}`);
+        }
         return answer?.result.value ?? null;
       });
     /** A real mouse click in the middle of the control, once it stands still */
