@@ -163,6 +163,45 @@ describe('useDropdownClose', () => {
       expect(onClose).not.toHaveBeenCalled();
     });
 
+    // My-Prompt-Manager-rwsc: one Escape, one layer. The Escape that closed the menu went on to the window, where
+    // the Notification closes on Escape, and so did its repeats, from the trigger, which has the keyboard back
+    it('keeps the Escape that closes the menu from the window, and its repeats while it is held, and from the browser, which would close the popup', () => {
+      const onClose = vi.fn();
+      const heardByTheWindow = vi.fn();
+      const { rerender } = renderHook(({ isOpen }) => {
+        const triggerRef = useRef<HTMLButtonElement>(triggerElement);
+        const menuRef = useRef<HTMLDivElement>(menuElement);
+
+        useDropdownClose({
+          isOpen,
+          onClose,
+          triggerRef,
+          menuRef
+        });
+      }, { initialProps: { isOpen: true } });
+      const escapeKey = (type: 'keydown' | 'keyup', repeat = false): KeyboardEvent =>
+        new KeyboardEvent(type, { key: 'Escape', repeat, bubbles: true, cancelable: true });
+      window.addEventListener('keydown', heardByTheWindow);
+
+      try {
+        // Prevented: a real popup stays open, the Notification with it
+        expect(menuElement.dispatchEvent(escapeKey('keydown'))).toBe(false);
+        expect(onClose).toHaveBeenCalledTimes(1);
+        rerender({ isOpen: false });
+        triggerElement.dispatchEvent(escapeKey('keydown', true));
+        triggerElement.dispatchEvent(escapeKey('keydown', true));
+        triggerElement.dispatchEvent(escapeKey('keyup'));
+        expect(heardByTheWindow).not.toHaveBeenCalled();
+
+        // Closed, the menu keeps no Escape
+        triggerElement.dispatchEvent(escapeKey('keydown'));
+        expect(heardByTheWindow).toHaveBeenCalledTimes(1);
+        expect(onClose).toHaveBeenCalledTimes(1);
+      } finally {
+        window.removeEventListener('keydown', heardByTheWindow);
+      }
+    });
+
     it('should not attach Escape listener when closeOnEscape is false', () => {
       const onClose = vi.fn();
 

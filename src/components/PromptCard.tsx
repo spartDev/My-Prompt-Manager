@@ -88,7 +88,7 @@ const PromptCard: FC<PromptCardProps> = ({
 
   const handlePinClick = (e: MouseEvent) => {
     e.stopPropagation();
-    onTogglePin(prompt.id);
+    onTogglePin(prompt);
   };
 
   const handleEditClick = () => {
@@ -111,15 +111,15 @@ const PromptCard: FC<PromptCardProps> = ({
       return;
     }
     // The encoder refuses before anything is written, so Share is never busy for it and its reason
-    // shows at once. The reason is the message, which is never cut, and the sub fits beside it on one
-    // line in the popup and from 376px in the side panel; under 360px both wrap whole
+    // shows at once. The reason is the message, short enough that the sub is whole beside it from 360px
+    // in the side panel (My-Prompt-Manager-nsfd); under 360px the sub has a line of its own
     let shareCode: string;
     try {
       shareCode = encode(prompt);
     } catch (err) {
       logShareFailure(err);
       if (isTooLargeToShare(err)) {
-        showToast('Prompt too large to share', 'error', { sub: 'Shorten it.' });
+        showToast('Too large to share', 'error', { sub: 'Shorten it.' });
       } else {
         showToast("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
       }

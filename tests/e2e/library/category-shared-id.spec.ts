@@ -18,17 +18,25 @@
  * (test-results/shared-category-id when unset): <step>-<surface>-<theme>.png, the steps being categories
  * (both rows), deleted (Other's row with the keyboard, the Notification with Undo) and undone (Work's row
  * back with the keyboard).
+ *
+ * With storage full to the byte, the read cannot store the second one's new id, and the upgrade pass runs in the
+ * service worker while the Categories are on screen (My-Prompt-Manager-pj9s). Foo, Foo and a Hidden character, and
+ * Bar under the id of the second Foo: the pass merges the second Foo into the first, and left Bar the id the screen
+ * has for that Foo, so its Delete deleted Bar, and moved Bar's Prompt. It is now refused, nothing changed, and
+ * Bar's own Delete, from the same screen, deletes Bar. Screenshots pass-listed (the four rows), pass-refused (the
+ * second Foo's sheet, the Notification) and pass-deleted (Bar gone, the Notification).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Worker } from '@playwright/test';
 
 import { type Category, DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
+import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.SHARED_CATEGORY_ID_SCREENSHOTS ?? 'test-results/shared-category-id';
 
@@ -119,6 +127,65 @@ test.describe('Two Categories stored with one id (My-Prompt-Manager-szi4)', () =
         await expect(page.getByText("Couldn't restore Category")).toHaveCount(0);
         await expectNeverOnTheDocument(page, `Work's row, after Undo (${surface}, ${theme})`);
         await shoot(page, height, `undone-${surface}-${theme}.png`);
+      });
+    }
+  }
+});
+
+/** The upgrade pass as a browser startup runs it, in the service worker */
+const runTheUpgradePass = (worker: Worker): Promise<void> =>
+  worker.evaluate(() => { (chrome.runtime.onStartup as unknown as { dispatch: () => void }).dispatch(); });
+
+test.describe('The upgrade pass while the Categories are on screen, storage full (My-Prompt-Manager-pj9s)', () => {
+  const HIDDEN_FOO = 'Foo\u200B';
+  const SHARED = 's';
+  const LIBRARY = [
+    createCategorySeed({ id: 'default', name: DEFAULT_CATEGORY }),
+    createCategorySeed({ id: 'x', name: 'Foo', color: '#3B82F6' }),
+    createCategorySeed({ id: SHARED, name: HIDDEN_FOO, color: '#DB2777' }),
+    createCategorySeed({ id: SHARED, name: 'Bar', color: '#10B981' })
+  ];
+  const IN_BAR = createPromptSeed({ id: 'in-bar', title: 'Summarize', category: 'Bar' });
+
+  for (const { surface, page: entry, width, height } of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${surface} at ${String(width)} x ${String(height)} (${theme}): deleting the Foo the pass merged away is refused, Bar and its Prompt as they were; deleting Bar deletes Bar`, async ({ page, storage, extensionId, context, extensionErrors }) => {
+        extensionErrors.allow('Failed to delete category', 'the upgrade pass merged that Category away, so its deletion is refused');
+        await seedLibrary(storage, { categories: LIBRARY, prompts: [IN_BAR], settings: { ...DEFAULT_SETTINGS, theme } });
+        const worker = await backgroundWorker(context);
+        expect(await leaveRoom(worker, 0)).toBe(0);
+        await page.setViewportSize({ width, height });
+        await page.goto(`chrome-extension://${extensionId}/src/${entry}`);
+        await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);
+        await page.getByTestId('tab-categories').press('Enter');
+        const rows = page.getByTestId('category-row');
+        await expect(rows).toHaveCount(LIBRARY.length);
+        // The read could not store Bar's new id
+        expect((await storage.getCategories()).map(({ id }) => id)).toEqual(['default', 'x', SHARED, SHARED]);
+        await shoot(page, height, `pass-listed-${surface}-${theme}.png`);
+
+        await runTheUpgradePass(worker);
+        await expect.poll(async () => (await storage.getCategories()).map(({ name }) => name)).toEqual([DEFAULT_CATEGORY, 'Foo', 'Bar']);
+        const passed = await storage.getCategories();
+
+        // The third row, the second Foo, as the screen read it before the pass
+        await rows.nth(2).press('Enter');
+        const sheet = page.getByRole('dialog', { name: 'Edit category', exact: true });
+        await sheet.getByRole('button', { name: /delete/i }).press('Enter');
+        await expect(page.getByTestId('toast')).toContainText("Couldn't delete Category");
+        expect(await storage.getCategories()).toEqual(passed);
+        expect(await storage.getPrompts()).toEqual([IN_BAR]);
+        await shoot(page, height, `pass-refused-${surface}-${theme}.png`);
+
+        // Bar, from the same screen
+        await page.keyboard.press('Escape');
+        await expect(sheet).toHaveCount(0);
+        await row(page, 'Bar').press('Enter');
+        await sheet.getByRole('button', { name: /delete/i }).press('Enter');
+        await expect(page.getByTestId('toast')).toContainText('Category deleted');
+        expect((await storage.getCategories()).map(({ name }) => name)).toEqual([DEFAULT_CATEGORY, 'Foo']);
+        expect((await storage.getPrompts()).map(({ title, category }) => ({ title, category }))).toEqual([{ title: IN_BAR.title, category: DEFAULT_CATEGORY }]);
+        await shoot(page, height, `pass-deleted-${surface}-${theme}.png`);
       });
     }
   }

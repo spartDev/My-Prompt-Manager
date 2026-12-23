@@ -8,7 +8,7 @@ A summary of [the full privacy policy](./privacy-policy.md) for Releases 2.0.0 a
 
 ## What stays on your device
 
-- **Read where it works, not kept:** the keys you press and the text in the chat box, to notice `//` and for Undo, and the page's structure, to place the Prompts button.
+- **Read where it works, not kept:** the keys you press and the text in the chat box, to notice `//` and for Undo, and the page's structure, to place the Prompts button; while the Element picker is on, the tag, attributes and position of each element under your pointer, or under a pointer move that the page's own script makes, and the tag and some attributes of the elements that hold it, to tell whether it can be picked and to draw the picker's highlight and information box, until a click reaches the page, even one that script makes.
 - **Stored:** your Prompts, Categories and preferences, the Site settings and Custom sites, and the usage history that the Analytics section counts, in Chrome's local storage (`chrome.storage.local`), which Chrome does not sync. From the version after 2.0.1, the extension's own pages also keep a copy of your theme, and nothing else, in their own storage, not synced either, so they open in it at once; Clear All Data turns it to System. Short-lived state goes in `chrome.storage.session`, emptied when Chrome closes.
 - **Analytics is local:** it is computed on your device from the usage history (which Prompt, its Category, the site and the time of each insertion, never the Prompt's text) and shows the last 30 days. Up to 2.0.0, older entries stay stored until an insertion made while the history holds 9,000 entries or more removes them. From 2.0.1, entries older than 30 days are removed at each insertion, at each Chrome start and on each update; between those moments an entry can stay past 30 days. The history never holds more than 10,000 entries.
 - **Element picker:** its description of the element you pick is stored with the site. It holds the page's full address, the element's identifiers and attributes, and, for an element with little text, its first 50 characters, which can be the start of a draft in the chat box.
@@ -21,15 +21,15 @@ The extension itself sends nothing. These leave only through you:
 - A Share code (one Prompt) or a configuration code (one Custom site, with the Element picker's description), made only when you click Share or Export, compressed but not encrypted.
 - A Backup file of your Prompts and Categories, made only when you click Export in Settings.
 
-What the extension shows inside a site's page, such as the titles and Categories of your Prompts in the Prompt selector, can be read by that site's own scripts, and any website can tell that the extension is installed.
+What the extension shows or keeps inside a site's page, such as the titles and Categories of your Prompts in the Prompt selector, can be read by that site's own scripts, and any website can tell that the extension is installed.
 
 ## Permissions
 
 - **`storage`:** keeps the data above on your device in Chrome's storage. The copy of your theme in the extension's own pages needs no permission.
-- **`activeTab`:** Chrome lets the extension act on the tab you are on when you click its toolbar icon. In side panel mode, that click adds the Prompts button to the tab, only on a site the extension already has access to; on any other site, it leaves the page untouched.
 - **`tabs`:** reads tab addresses, to find the tabs that show a Platform or a site you added, and the current tab's title, to offer it when you add a site. Never sent anywhere.
 - **`sidePanel`:** opens the extension in Chrome's side panel.
 - **`scripting`:** adds the extension's own packaged script to the tabs of the Platforms and of the sites you allowed.
+- **`activeTab`:** 2.0.0 and 2.0.1 also ask for it: when you click the extension's toolbar icon, Chrome lets the extension act on the tab you are on, and in side panel mode that click adds the Prompts button to the tab, only on a Platform or a site you allowed. From the version after 2.0.1, the extension no longer asks for it.
 - **Host permissions:** the addresses of the seven Platforms: `https://claude.ai/*`, `https://chatgpt.com/*`, `https://gemini.google.com/*`, `https://www.perplexity.ai/*`, `https://chat.mistral.ai/*`, `https://copilot.microsoft.com/*`, `https://m365.cloud.microsoft/*`. The extension works on the first five. Microsoft Copilot is not supported in this version: Microsoft now redirects `copilot.microsoft.com` to copilot.com, and a work account to copilot.cloud.microsoft, two addresses this version does not run on.
 - **Optional `https://*/*` and `http://*/*`:** never granted at install; Chrome asks you for one site at a time, when you add a site or use the Element picker on it, and, from the version after 2.0.1, when you turn on a site you added while one of its pages the extension has no access to yet is open.
 
