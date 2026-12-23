@@ -82,32 +82,75 @@ export function checkQuotaAvailability(
   };
 }
 
+// Chrome builds its refusal from "%s quota exceeded", the quota passed first: "Resource::kQuotaBytes quota
+// exceeded" on Chrome 137 and later (settings_storage_quota_enforcer.cc of Chromium branch 7151, Chrome 137,
+// already names it so), "QUOTA_BYTES quota exceeded" on Chrome 136 and before. QUOTA_EXCEEDED
+// is the text read before them. The words must end the message: inside it, they can be a name the user
+// typed, as in "Category with name "quota exceeded" already exists"
+const QUOTA_REFUSAL = /quota[ _]exceeded$/i;
+
+/**
+ * Whether `error` is chrome.storage.local refusing a write past its quota, QUOTA_BYTES. Recorded from an
+ * extension page (tests/e2e/storage/chrome-quota-refusal.spec.ts, My-Prompt-Manager-khzm), Chrome rejects
+ * it with "Resource::kQuotaBytes quota exceeded" on Google Chrome 158 and Chromium 141, and with
+ * "QUOTA_BYTES quota exceeded" on Chromium 133 and 136. StorageManager and UsageTracker give it the type
+ * STORAGE_QUOTA_EXCEEDED, for which App opens the storage warning. Only a message that ends with the
+ * words is one: StorageManager's own refusals are typed before any text is read, and still, a message
+ * that goes on past them is not Chrome's.
+ */
+export function isQuotaRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return QUOTA_REFUSAL.test(message);
+}
+
 const utf8 = new TextEncoder();
 
 // Chrome writes these characters as 6-byte \uXXXX escapes in the JSON it stores
 const ESCAPED_BY_CHROME = /[<\u2028\u2029]/g;
 const escapeLikeChrome = (char: string) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
 
-// Chrome writes an integer past 32 bits, such as a timestamp, as a double: 1793212345678 becomes
-// 1.793212345678e+12, at most 5 bytes longer than its JSON
-const DOUBLE_EXTRA_BYTES = 5;
-const isStoredAsDouble = (value: unknown) =>
-  typeof value === 'number' && Number.isInteger(value) && (value > 2 ** 31 - 1 || value < -(2 ** 31));
+const isInt32 = (value: number) => Number.isInteger(value) && value <= 2 ** 31 - 1 && value >= -(2 ** 31);
+
+/**
+ * How many bytes longer than its JSON Chrome writes a number, negative when shorter. Chrome writes a
+ * 32-bit integer as JSON does, and any other number as a double: from 10^12 on in exponent form with the
+ * digits it needs (1793212345678 as 1.793212345678e+12, 1735689600000 as 1.7356896e+12), and a whole one
+ * below with ".0" after it (2147483648.0). Measured from an extension page (My-Prompt-Manager-7cnp,
+ * tests/e2e/storage/quota-estimates.spec.ts).
+ */
+const doubleExtraBytes = (value: number): number => {
+  if (!Number.isFinite(value) || isInt32(value)) {
+    return 0;
+  }
+  if (Math.abs(value) >= 1e12) {
+    return value.toExponential().length - JSON.stringify(value).length;
+  }
+  return Number.isInteger(value) ? '.0'.length : 0;
+};
 
 /**
  * The bytes `value` takes in chrome.storage.local: the JSON Chrome stores, in UTF-8, as getBytesInUse
- * counts it. It never counts less than Chrome: an integer past 32 bits counts its longest form.
+ * counts it, each number as Chrome writes it, so the difference of two sizes is exact too. It counts more
+ * than Chrome only for what the Library never holds, as Chrome does not store it: a lone surrogate, which
+ * Chrome stores as U+FFFD and Admission writes so before a Prompt or a Category is measured
+ * (My-Prompt-Manager-imoy), and a number that is not finite, which it leaves out of an object.
  */
 export function storedSize(value: unknown): number {
-  let doubles = 0;
+  let extra = 0;
   const json = JSON.stringify(value, (_key, item: unknown) => {
-    if (isStoredAsDouble(item)) {
-      doubles += 1;
+    if (typeof item === 'number') {
+      extra += doubleExtraBytes(item);
     }
     return item;
   });
-  return utf8.encode(json.replace(ESCAPED_BY_CHROME, escapeLikeChrome)).length + doubles * DOUBLE_EXTRA_BYTES;
+  return utf8.encode(json.replace(ESCAPED_BY_CHROME, escapeLikeChrome)).length + extra;
 }
+
+/**
+ * The bytes a key takes in Chrome storage, as getBytesInUse counts them: its name and its JSON (storedSize),
+ * and none when it is absent (`undefined`). Chrome stores null as it stores any other value.
+ */
+export const keyBytes = (key: string, value: unknown): number => (value === undefined ? 0 : key.length + storedSize(value));
 
 /**
  * A size as every storage display shows it, the refusal reasons included: "0 Bytes", "1.5 KB", "10 MB"

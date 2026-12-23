@@ -1,14 +1,14 @@
 /**
  * CategoryBadge Component Tests
  *
- * The Category chip of a Library card: its colors in both modes, its sizes, and that it is display only.
+ * The Category chip of a Library card: its colors in both modes, its size, and that it is display only.
  */
 
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_CATEGORY_COLOR, getSoftBadgeColors, PRESET_COLORS } from '../../constants/colors';
+import { getSoftBadgeColors, PRESET_COLORS } from '../../constants/colors';
 import type { Category } from '../../types';
 import { CategoryBadge } from '../CategoryBadge';
 
@@ -40,26 +40,27 @@ describe('CategoryBadge', () => {
       });
     });
 
-    it('should use the default color when the Category has none', () => {
-      render(<CategoryBadge category={{ id: '1', name: 'Uncolored' }} />);
+    // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, not Ocean Blue
+    it.each([
+      ['stored without a color', undefined],
+      ['stored with an empty color', '']
+    ])('should be grey when the Category is %s, from the tokens in both modes', (_case, color) => {
+      render(<CategoryBadge category={{ id: '1', name: 'Uncolored', ...(color === undefined ? {} : { color }) }} />);
 
-      expectSoftColors(screen.getByText('Uncolored'), DEFAULT_CATEGORY_COLOR);
+      const badge = screen.getByText('Uncolored');
+      for (const suffix of ['', '-dark']) {
+        expect(badge.style.getPropertyValue(`--badge-bg${suffix}`)).toBe('color-mix(in srgb, var(--text-color-tertiary) 13%, transparent)');
+        expect(badge.style.getPropertyValue(`--badge-fg${suffix}`)).toBe('var(--text-color-secondary)');
+      }
     });
   });
 
-  describe('Sizes', () => {
-    const category: Category = { id: '1', name: 'Test', color: '#3B82F6' };
+  describe('Size', () => {
+    // One size, the card footer's: the chip has no size to choose
+    it('should render the small chip of a card footer', () => {
+      render(<CategoryBadge category={{ id: '1', name: 'Test', color: '#3B82F6' }} />);
 
-    it('should render small by default', () => {
-      render(<CategoryBadge category={category} />);
-
-      expect(screen.getByText('Test')).toHaveClass('text-xs');
-    });
-
-    it('should render with medium size', () => {
-      render(<CategoryBadge category={category} size="md" />);
-
-      expect(screen.getByText('Test')).toHaveClass('text-sm');
+      expect(screen.getByText('Test')).toHaveClass('px-2.5', 'py-1', 'text-xs');
     });
   });
 

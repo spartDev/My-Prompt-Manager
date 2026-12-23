@@ -2,9 +2,9 @@
  * E2E: once an update has dropped activeTab, a click on the toolbar icon still adds the Prompts button
  * (ticket My-Prompt-Manager-79h7).
  *
- * The owner dropped `activeTab` from manifest.json on 2026-12-07, after 2.0.0, the Release on the
- * Chrome Web Store. The build installed first has 2.0.0's permissions, activeTab among them, and the
- * update takes it away, as the update from 2.0.0 does; the click comes after. The click's injection
+ * The owner dropped `activeTab` from manifest.json on 2026-12-07; 2.0.1 is the last Release that
+ * declares it. The build installed first has 2.0.1's permissions, activeTab among them, and the
+ * update takes it away, as the update from 2.0.1 does; the click comes after. The click's injection
  * (`chrome.action.onClicked`, then `forceInjectContentScript` of src/background/background.ts) checks
  * the host permission of the tab's site before it injects, so the host permissions are what let it in.
  * This spec clicks on a Platform tab that no content script of the running version has reached.
@@ -30,21 +30,21 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { CDPSession, Worker } from '@playwright/test';
-import { chromium, expect, test } from '@playwright/test';
+import { chromium } from '@playwright/test';
 
 import { applySiteSettingsChange, parseSiteSettings, SITE_SETTINGS_KEY } from '../../../src/services/siteSettings';
 import { copyDistWithManifest } from '../fixtures/dist-copy';
-import { DEFAULT_EXTENSION_PATH } from '../fixtures/extension';
+import { DEFAULT_EXTENSION_PATH, expect, test } from '../fixtures/extension';
 import { serviceWorkerAt, updateExtensionInPlace } from '../fixtures/extension-update';
 import { PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 
 type MarkedWindow = typeof globalThis & { openBeforeInstall?: boolean };
 
-const VERSION_BEFORE_UPDATE = '2.0.0';
-const VERSION_AFTER_UPDATE = '2.0.1';
+const VERSION_BEFORE_UPDATE = '2.0.1';
+const VERSION_AFTER_UPDATE = '2.0.2';
 
-/** permissions of manifest.json at v2.0.0, the Release on the Chrome Web Store */
-const PERMISSIONS_OF_2_0_0 = ['storage', 'activeTab', 'tabs', 'sidePanel', 'scripting'];
+/** permissions of manifest.json at v2.0.1, the same as at v2.0.0 */
+const PERMISSIONS_OF_2_0_1 = ['storage', 'activeTab', 'tabs', 'sidePanel', 'scripting'];
 
 /** What Chrome grants the extension: its API permissions and its host permissions */
 const grantedTo = (worker: Worker) => worker.evaluate(() => chrome.permissions.getAll());
@@ -94,15 +94,15 @@ async function tabTargetAt(cdp: CDPSession, url: string): Promise<string> {
   return target.targetId;
 }
 
-test('after the update that drops activeTab, a toolbar click adds the Prompts button to a Platform tab open since before the install', async () => {
+test('after the update that drops activeTab, a toolbar click adds the Prompts button to a Platform tab open since before the install', async ({ extensionErrors }) => {
   test.slow();
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-toolbar-click-'));
   const extensionPath = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-toolbar-click-build-'));
-  // dist/ with 2.0.0's permissions: the update below is the one from 2.0.0
+  // dist/ with 2.0.1's permissions: the update below is the one from 2.0.1
   copyDistWithManifest(path.resolve(DEFAULT_EXTENSION_PATH), extensionPath, (manifest) => ({
     ...manifest,
     version: VERSION_BEFORE_UPDATE,
-    permissions: PERMISSIONS_OF_2_0_0
+    permissions: PERMISSIONS_OF_2_0_1
   }));
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: 'chromium',
@@ -112,6 +112,8 @@ test('after the update that drops activeTab, a toolbar click adds the Prompts bu
     args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
     timeout: process.env.CI ? 120_000 : 30_000
   });
+  // Launched without launchExtensionContext: the guard watches it from here, its service worker included
+  extensionErrors.watch(context);
   try {
     // Two Platform tabs, open before the install
     const claudeUrl = await routePlatform(context, 'claude');
@@ -134,7 +136,7 @@ test('after the update that drops activeTab, a toolbar click adds the Prompts bu
     const cdp = await browser.newBrowserCDPSession();
     const { id } = await cdp.send('Extensions.loadUnpacked', { path: extensionPath });
     let worker = await serviceWorkerAt(context, id, VERSION_BEFORE_UPDATE);
-    // As 2.0.0, Chrome grants activeTab
+    // As for 2.0.1, Chrome grants activeTab
     expect((await grantedTo(worker)).permissions).toContain('activeTab');
     // The install's injection into the tabs open before it
     await expect(promptsButton(claude)).toHaveCount(1, { timeout: 30_000 });

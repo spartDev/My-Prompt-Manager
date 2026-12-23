@@ -76,7 +76,7 @@ export class AnalyticsPage extends BasePage {
    * Get the "Full Dashboard" header button (sidepanel only, when there is data)
    */
   getExpandDashboardButton(): Locator {
-    return this.page.getByRole('button', { name: 'View full analytics dashboard' });
+    return this.page.getByRole('button', { name: 'Full Dashboard', exact: true });
   }
 
   /**

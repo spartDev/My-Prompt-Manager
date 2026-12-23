@@ -21,10 +21,11 @@ import {
   readSiteSettings,
   upgradeStoredSiteSettings,
 } from "../services/siteSettings";
-import { StorageManager } from "../services/storage";
+import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
-import type { ElementFingerprint, PlatformType } from "../types";
+import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
+import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
 
@@ -232,6 +233,34 @@ const STALE_BUILD_ERROR =
   "The extension was updated on disk. Reload it in chrome://extensions, then refresh this page and try again.";
 
 /**
+ * What Chrome says when the page an injection was for went away while it ran: its tab was closed or
+ * discarded, or it moved to a page the extension cannot script. Each is Chrome's whole message, only its
+ * numbers and its URL left open, so any other failure, one that names a tab or a frame among them, is
+ * still logged. A page Chrome refuses counts as gone because `injectContentScript` checks the permission
+ * and runs a probe script on the page before it injects: a refusal after those means the page changed.
+ * Each was seen in a probe of `chrome.scripting.executeScript` on Chromium 158 (My-Prompt-Manager-grbe)
+ * but the two marked as read in Chromium's source (`extensions/browser/script_executor.cc`,
+ * `extensions/browser/api/execute_code_function.cc`).
+ */
+const PAGE_GONE_MESSAGES: readonly RegExp[] = [
+  // The tab closed before the call; `chrome.tabs.get` ends it with a period, `chrome.scripting` does not
+  /^No tab with id: \d+\.?$/,
+  // The page went while the script was on its way: its tab or window closed, or its tab discarded
+  /^Frame with ID \d+ was removed\.$/,
+  // Its tab went with the frame still waiting (source)
+  /^Tab containing frame with ID \d+ was removed\.$/,
+  // The tab closed, in the words of `chrome.tabs.executeScript`, which `chrome.scripting` does not use (source)
+  /^The tab was closed\.$/,
+  // The tab moved to a site the extension has no permission for; Chrome names it, the extension holding "tabs"
+  /^Cannot access contents of url ".*"\. Extension manifest must request permission to access this host\.$/,
+  // The tab was discarded, its page unloaded
+  /^Cannot access contents of the page\. Extension manifest must request permission to access the respective host\.$/,
+  // The tab moved to a chrome:// page, or to an error page
+  /^Cannot access a chrome:\/\/ URL$/,
+  /^Frame with ID \d+ is showing error page$/,
+];
+
+/**
  * Content script injection controller
  * Handles programmatic injection of content scripts based on site enablement
  */
@@ -427,7 +456,8 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Classify injection error types for appropriate handling
+   * Classify injection error types for appropriate handling. `page_gone`: the page the injection was for
+   * went away while it ran (`PAGE_GONE_MESSAGES`), an ordinary event that logs nothing
    */
   private classifyInjectionError(
     error: Error,
@@ -437,7 +467,7 @@ export class ContentScriptInjector {
     | "tab_access_denied"
     | "orphaned_tab"
     | "network"
-    | "tab_closed"
+    | "page_gone"
     | "security"
     | "unknown" {
     const message = error.message;
@@ -459,8 +489,8 @@ export class ContentScriptInjector {
     if (message.includes("interrupted by user")) {
       return "network";
     }
-    if (message.includes("No tab with id")) {
-      return "tab_closed";
+    if (PAGE_GONE_MESSAGES.some((pattern) => pattern.test(message))) {
+      return "page_gone";
     }
     if (message.includes("violates CSP")) {
       return "security";
@@ -543,7 +573,7 @@ export class ContentScriptInjector {
           }
           break;
         case "network":
-        case "tab_closed":
+        case "page_gone":
           // Transient errors - suppress logging
           break;
         case "security":
@@ -641,11 +671,14 @@ export class ContentScriptInjector {
   /**
    * Injects the content script even into a tab tracked as injected: on a click on the toolbar icon,
    * at an install or an update, on a REQUEST_INJECTION message and for the Element picker. Only where
-   * the extension holds the host permission for the tab's page (`injectContentScript`).
+   * the extension holds the host permission for the tab's page (`injectContentScript`). A failure comes
+   * back with `error`, the advice shown to the user who clicked, and `cause`, what failed, as thrown:
+   * the advice is written for a click (an orphaned tab's "refresh this tab"), the cause holds wherever
+   * the injection was asked from
    */
   async forceInjectContentScript(
     tabId: number,
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; error?: string; cause?: string }> {
     try {
       // Remove from injected and orphaned tabs to force re-injection
       this.injectedTabs.delete(tabId);
@@ -656,6 +689,7 @@ export class ContentScriptInjector {
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
       const errorType = this.classifyInjectionError(toError(error), tabId);
+      const cause = getErrorMessage(error);
 
       // Handle different error types appropriately
       switch (errorType) {
@@ -663,21 +697,25 @@ export class ContentScriptInjector {
           return {
             success: false,
             error: `Permission required for ${hostname}. Please grant permission to use the extension on this site.`,
+            cause,
           };
         case "orphaned_tab":
           return {
             success: false,
             error: `Please refresh this tab and try again. The extension was recently reloaded.`,
+            cause,
           };
         case "tab_access_denied":
           return {
             success: false,
             error: `Cannot access this tab. Please refresh the page and try again.`,
+            cause,
           };
-        case "tab_closed":
+        case "page_gone":
           return {
             success: false,
             error: `Tab is no longer available.`,
+            cause,
           };
         default:
           // Log unexpected errors
@@ -689,6 +727,7 @@ export class ContentScriptInjector {
           return {
             success: false,
             error: getErrorMessage(error),
+            cause,
           };
       }
     }
@@ -954,6 +993,8 @@ interface BackgroundMessage {
     tabId?: number;
     origins?: string[];
     promptId?: string;
+    /** PROMPT_USAGE_INCREMENT: what the Prompt selector's read said of `promptId` (handlePromptUsageIncrement) */
+    asRead?: unknown;
   };
 }
 
@@ -1141,8 +1182,23 @@ async function handleRequestPermission(
   }
 }
 
+/**
+ * An Insertion the content script reports (PROMPT_USAGE_INCREMENT): `promptId`, the Platform, the Prompt's Category,
+ * and, optionally, `asRead`, what the Prompt selector's read said of the id (`{ bearers, rank, createdAt }`,
+ * PromptIdAsRead, My-Prompt-Manager-idcm). The use counts on the Prompt the id and `asRead` name: while two Prompts
+ * share the id, storage refusing their new ids, the one of its rank among them. A message without `asRead`, sent by
+ * the content script of an earlier Release still running in an open tab, counts on the first, as before. One whose
+ * `asRead` cannot be read (readPromptIdAsRead) counts nowhere: the first may not be the Prompt inserted.
+ *
+ * The usage event is recorded under the id only when the id names the Prompt in every read, as it names the first
+ * of those that share it: Analytics counts an event on the Prompt its id names, and the later one takes an id of
+ * its own once storage has room, so its use under the shared id would count on the first. A later one's use is
+ * counted on the Prompt alone. A use whose Prompt the id and `asRead` no longer name, its read out of date
+ * (PromptChangedError), counts nowhere, and so does one whose Prompt is no longer in the Library, deleted or cleared
+ * since the Prompt selector opened: neither records an event (My-Prompt-Manager-j89d).
+ */
 async function handlePromptUsageIncrement(
-  data: { promptId?: string; platform?: PlatformType; categoryId?: string | null } | undefined,
+  data: { promptId?: string; platform?: PlatformType; categoryId?: string | null; asRead?: unknown } | undefined,
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
   const promptId = data?.promptId;
@@ -1154,15 +1210,43 @@ async function handlePromptUsageIncrement(
     return;
   }
 
+  const asRead = readPromptIdAsRead(data?.asRead);
+  if (data?.asRead !== undefined && asRead === undefined) {
+    Logger.warn("Use not counted: the message's asRead cannot be read, so the Prompt inserted is not known", {
+      component: "Background",
+      promptId,
+      platform,
+    });
+    sendResponse({ success: false, error: "The Prompt inserted cannot be told from the message" });
+    return;
+  }
+  const laterUnderItsId = asRead !== undefined && asRead.rank > 0;
+
   try {
-    // Record analytics event (parallel operations)
     const usageTracker = UsageTracker.getInstance();
-    await Promise.all([
-      storageManager.incrementUsageCount(promptId),
-      platform ? usageTracker.record(promptId, platform, categoryId) : Promise.resolve()
-    ]);
+    // The event waits for the count, which tells whether the Prompt is there. Counted, or refused by storage for lack
+    // of room, the Prompt found and inserted: recorded. Any other failure records none
+    const counted = storageManager.incrementUsageCount(promptId, asRead);
+    const recorded = platform && !laterUnderItsId
+      ? counted.then(
+        () => usageTracker.record(promptId, platform, categoryId),
+        (error: unknown) => ((error as Partial<AppError> | null)?.type === "STORAGE_QUOTA_EXCEEDED"
+          ? usageTracker.record(promptId, platform, categoryId)
+          : undefined)
+      )
+      : Promise.resolve();
+    await Promise.all([counted, recorded]);
     sendResponse({ success: true });
   } catch (error) {
+    if (error instanceof PromptChangedError) {
+      Logger.info("Use not counted: the Prompt inserted is no longer the one its id names", {
+        component: "Background",
+        promptId,
+        platform,
+      });
+      sendResponse({ success: false, error: getErrorMessage(error) });
+      return;
+    }
     Logger.error("Failed to increment prompt usage", toError(error), {
       component: "Background",
       promptId,
@@ -1180,18 +1264,27 @@ async function handlePromptUsageIncrement(
  * (decision D1, My-Prompt-Manager-ojz.19), so that chat must answer without a reload. On a fresh
  * install no Site settings are stored (the defaults apply) and no icon placement either, so the
  * count of the placement reports below does nothing.
+ * Its logs are worded for both reasons (My-Prompt-Manager-2dqm): a first install has no orphaned tab
+ * and re-injects nothing, and a tab that already has the content script is ready without an injection.
+ * A tab it could not inject into is logged with its state as queried and what failed, not with the
+ * advice a click on the toolbar icon shows: within 10s of the worker's start, which an install always is, a tab
+ * not loaded yet (discarded by Memory Saver, or still loading) is classed as orphaned by an update, and
+ * that advice says the extension was reloaded.
  */
 async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
   try {
     const allEnabledHosts = enabledHostnames(await readSiteSettings());
 
-    // Get all tabs and identify those that need re-injection
+    // Every open tab of a site the extension works on gets the content script
     const tabs = await chrome.tabs.query({});
     await expectPlacementReports(async () => ({ tabs, enabledHosts: allEnabledHosts }));
-    const reinjectionResults: Array<{
+    const injectionResults: Array<{
       tabId: number;
       hostname: string;
+      status?: string;
+      discarded: boolean;
       success: boolean;
+      cause?: string;
     }> = [];
 
     for (const tab of tabs) {
@@ -1201,12 +1294,15 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
           const hostname = url.hostname;
 
           if (allEnabledHosts.includes(hostname)) {
-            // Try to inject - this will be handled gracefully for orphaned tabs
+            // A failure comes back as a result, the tab orphaned by an update among them
             const result = await injector.forceInjectContentScript(tab.id);
-            reinjectionResults.push({
+            injectionResults.push({
               tabId: tab.id,
               hostname,
+              status: tab.status,
+              discarded: tab.discarded === true,
               success: result.success,
+              cause: result.cause,
             });
           }
         } catch {
@@ -1216,24 +1312,24 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
       }
     }
 
-    // Only log if there were actual issues during re-injection
-    const failedReinjections = reinjectionResults.filter((r) => !r.success);
-    if (failedReinjections.length > 0) {
+    // A warning only when a tab could not get the content script, each with its state and what failed
+    const failedInjections = injectionResults.filter((r) => !r.success);
+    if (failedInjections.length > 0) {
       Logger.warn(
-        `Some tabs could not be re-injected after extension ${reason} (${failedReinjections.length.toString()}/${reinjectionResults.length.toString()} failed). This is normal for orphaned tabs - they will work after refresh.`,
+        `Could not inject the content script into ${failedInjections.length.toString()} of ${injectionResults.length.toString()} open tabs after extension ${reason}`,
         {
           component: "ContentScriptInjector",
-          failedCount: failedReinjections.length,
-          totalTabs: reinjectionResults.length,
-          failedTabIds: failedReinjections.map((r) => r.tabId),
+          failedCount: failedInjections.length,
+          totalTabs: injectionResults.length,
+          failedTabs: failedInjections.map(({ tabId, hostname, status, discarded, cause }) => ({ tabId, hostname, status, discarded, cause })),
         },
       );
-    } else if (reinjectionResults.length > 0) {
+    } else if (injectionResults.length > 0) {
       Logger.info(
-        `Successfully re-injected content scripts in ${reinjectionResults.length.toString()} tabs after extension ${reason}`,
+        `Content script ready in ${injectionResults.length.toString()} open tabs after extension ${reason}`,
         {
           component: "ContentScriptInjector",
-          totalTabs: reinjectionResults.length,
+          totalTabs: injectionResults.length,
         },
       );
     }
@@ -1340,19 +1436,24 @@ async function removeExpiredUsage(): Promise<void> {
 }
 
 /**
- * Write the Site settings an earlier release stored as the list of the Platforms that were on, or
- * whose list it changed after a rollback, back as the Platform choices, on extension update and again at every browser startup, like the pass
- * above. Until it runs, every reader already reads the list as those choices: it only spares later
- * releases from reading the old shape. A failure is logged here and never reaches the caller.
+ * Write back, on extension update and again at every browser startup like the pass above, the Site
+ * settings an earlier release stored as the list of the Platforms that were on, or whose list it
+ * changed after a rollback, as the Platform choices, and those with a Platform choice or a list entry
+ * at a Custom site's host without them (2.0.0 and 2.0.1 stored them, and a release before the
+ * Platform choices leaves them when, after a rollback, it adds a Custom site at a hostname of its
+ * list that is no Platform's). Until it runs, the extension already works on the same hosts: the
+ * write spares later releases from reading the old shape, and a host from being turned on when,
+ * after a rollback to a release before the Platform choices, a Custom site stored before the
+ * rollback is removed there. A failure is logged here and never reaches the caller.
  */
 async function upgradeSiteSettings(): Promise<void> {
   try {
     if (await upgradeStoredSiteSettings()) {
-      Logger.info("Stored the Site settings as Platform choices", { component: "Background" });
+      Logger.info("Upgraded the stored Site settings", { component: "Background" });
     }
   } catch (error) {
     Logger.error(
-      "Error storing the Site settings as Platform choices",
+      "Error upgrading the stored Site settings",
       toError(error),
       { component: "Background", phase: "site_settings_upgrade" },
     );

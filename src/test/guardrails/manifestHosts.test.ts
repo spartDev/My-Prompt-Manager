@@ -20,7 +20,7 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = path.resolve(__dirname, '../../..');
 
-/** host_permissions and the content script matches of manifest.json at v1.9.0, which v2.0.0, the Release on the Chrome Web Store, keeps */
+/** host_permissions and the content script matches of manifest.json at v1.9.0, which v2.0.0 and v2.0.1 keep */
 const HOSTS_OF_1_9_0 = [
   'https://claude.ai/*',
   'https://chatgpt.com/*',
@@ -32,13 +32,14 @@ const HOSTS_OF_1_9_0 = [
 ];
 
 /**
- * permissions of manifest.json: the five of v1.9.0 and v2.0.0 less `activeTab`, which the owner
+ * permissions of manifest.json: the five of v1.9.0, v2.0.0 and v2.0.1 less `activeTab`, which the owner
  * dropped on 2026-12-07 (ticket My-Prompt-Manager-79h7). Every injection, the toolbar click's
  * included, first checks the host permission of the tab's site, which the hosts above grant at
  * install: tests/e2e/content/toolbar-click-injection.spec.ts shows the click adding the Prompts button
- * without activeTab. Only an http Custom site granted https alone lost the click with it (ticket
- * My-Prompt-Manager-v3hk). Dropping it costs nothing on update: a removal never disables the
- * extension, while an addition disables it when it shows a warning, as every host does.
+ * without activeTab. Only an http Custom site granted https alone, all that v2.0.1 and earlier asked for
+ * by its address, lost the click with it; such a site is now asked for by its own scheme (ticket
+ * My-Prompt-Manager-v3hk). Dropping it costs nothing on update: a removal never disables the extension,
+ * while an addition disables it when it shows a warning, as every host does.
  */
 const PERMISSIONS_WITHOUT_ACTIVE_TAB = ['storage', 'tabs', 'sidePanel', 'scripting'];
 

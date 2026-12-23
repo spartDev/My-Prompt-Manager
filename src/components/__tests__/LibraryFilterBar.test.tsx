@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Profiler, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ALL_PROMPTS } from '../../services/libraryFilter';
 import { buildCategory } from '../../test/builders/buildCategory';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import type { LibraryFilter } from '../../types';
 import LibraryFilterBar from '../LibraryFilterBar';
 
@@ -93,12 +96,19 @@ describe('LibraryFilterBar', () => {
     expect(within(pill).getByTestId('category-dot')).toHaveStyle({ backgroundColor: '#3B82F6' });
   });
 
-  it('disables every pill while loading', () => {
-    render(<LibraryFilterBar categories={[work]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} disabled />);
+  // My-Prompt-Manager-pvb5: grey, as the Prompt selector draws it, not Ocean Blue
+  it('shows a Category with no color with a grey dot, the tertiary text token', () => {
+    const plain = buildCategory({ id: 'cat-plain', name: 'Plain' });
+    render(<LibraryFilterBar categories={[work, plain]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
 
-    for (const radio of screen.getAllByRole('radio')) {
-      expect(radio).toBeDisabled();
-    }
+    const dot = within(screen.getByRole('radio', { name: 'Plain' })).getByTestId('category-dot');
+    expect(dot.style.backgroundColor).toBe('var(--text-color-tertiary)');
+    const workDot = within(screen.getByRole('radio', { name: 'Work' })).getByTestId('category-dot');
+    expect(workDot).toHaveStyle({ backgroundColor: '#3B82F6' });
+    // In forced colors the grey, a token, is forced to an empty ring; a Category's own color is kept
+    expect(dot).not.toHaveClass('forced-color-adjust-none');
+    expect(dot).toHaveClass(...NO_CATEGORY_COLOR_FORCED_COLORS.split(' '));
+    expect(workDot).toHaveClass(...CATEGORY_COLOR_FORCED_COLORS.split(' '));
   });
 
   it('scrolls the row sideways with a vertical mouse wheel when it overflows', () => {
@@ -137,6 +147,104 @@ describe('LibraryFilterBar', () => {
     expect(screen.queryByTestId('library-filter-fade-end')).not.toBeInTheDocument();
   });
 
+  // Review round 1 of My-Prompt-Manager-xhtx: a pill can have the keyboard while the Library is read or
+  // written, and a read that lands can empty its Category, which takes the pill away: since
+  // My-Prompt-Manager-y1k1 a Prompt deleted from the editor takes its pill away as the editor closes, and
+  // only the read of an Undo does, taking a deleted Category's Prompts back out of the Default Category
+  // (App.undo.test.tsx)
+  describe('the pill with the keyboard leaves', () => {
+    it('its Category gone, the filter back on All: All takes the keyboard in the commit that removes the pill', () => {
+      const keyboard = keyboardAtCommits();
+      const { rerender } = render(keyboard.wrap(
+        <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />
+      ));
+      const workPill = screen.getByRole('radio', { name: 'Work' });
+      act(() => { workPill.focus(); });
+      keyboard.start();
+
+      rerender(keyboard.wrap(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />));
+
+      expect(workPill).not.toBeInTheDocument();
+      expect(screen.getByRole('radio', { name: 'All' })).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it('with the keyboard outside the row, a pill leaving moves nothing', () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        const { rerender } = render(
+          <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />
+        );
+        elsewhere.focus();
+
+        rerender(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+
+        expect(elsewhere).toHaveFocus();
+      } finally {
+        elsewhere.remove();
+      }
+    });
+
+    it('with the keyboard on no element, a pill leaving leaves it there', () => {
+      const { rerender } = render(
+        <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />
+      );
+
+      rerender(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+
+      expect(document.body).toHaveFocus();
+    });
+  });
+
+  // My-Prompt-Manager-dfai: the editor's way back gives the active pill, All, the keyboard in the commit
+  // that closes the editor, the last Prompt of the active Category deleted; a refused write brings that
+  // Prompt back with its Notification, the Category's pill with it, active (My-Prompt-Manager-y1k1)
+  describe('the keyboard on the active pill, the filter changing with no press', () => {
+    /** The element with the keyboard at the end of each commit, read where keyboardAtCommits reads it */
+    const focusAtCommits = (): { wrap: (tree: ReactNode) => ReactElement; read: Element[] } => {
+      const read: Element[] = [];
+      return {
+        wrap: (tree) => <Profiler id="focus-at-commits" onRender={() => { if (document.activeElement) { read.push(document.activeElement); } }}>{tree}</Profiler>,
+        read
+      };
+    };
+
+    it('follows the active filter: on All, the Category back and active takes it in the commit that changes the filter', () => {
+      const focus = focusAtCommits();
+      const { rerender } = render(focus.wrap(<LibraryFilterBar categories={[personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />));
+      act(() => { screen.getByRole('radio', { name: 'All' }).focus(); });
+      focus.read.length = 0;
+
+      rerender(focus.wrap(<LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />));
+
+      const workPill = screen.getByRole('radio', { name: 'Work' });
+      expect(focus.read).toEqual([workPill]);
+      expect(workPill).toHaveFocus();
+      expect(workPill).toHaveAttribute('tabindex', '0');
+    });
+
+    it('with the keyboard on another pill than the active one, or outside the row, nothing moves', () => {
+      const elsewhere = document.createElement('button');
+      document.body.append(elsewhere);
+      try {
+        const { rerender } = render(<LibraryFilterBar categories={[work, personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+        const pinned = screen.getByRole('radio', { name: 'Pinned' });
+        act(() => { pinned.focus(); });
+
+        rerender(<LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: work.id }} onChange={vi.fn()} />);
+        expect(pinned).toHaveFocus();
+
+        act(() => { elsewhere.focus(); });
+        rerender(<LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'category', categoryId: personal.id }} onChange={vi.fn()} />);
+        expect(elsewhere).toHaveFocus();
+      } finally {
+        elsewhere.remove();
+      }
+    });
+  });
+
   describe('a filter reached from Analytics', () => {
     it('shows its pill after All while it is active, checked', () => {
       renderBar({ kind: 'neverUsed' });
@@ -159,15 +267,21 @@ describe('LibraryFilterBar', () => {
       expect(screen.queryByRole('button', { name: /Clear the/ })).not.toBeInTheDocument();
     });
 
-    it('moves focus to All once its clear button has returned there', async () => {
-      const { rerender } = render(
+    // Its x leaves with the review filter's pill: All takes the keyboard in the commit that removes it,
+    // where a passive effect left it on the document for one commit (My-Prompt-Manager-xhtx)
+    it('moves focus to All once its clear button has returned there, in the commit that removes the button', async () => {
+      const keyboard = keyboardAtCommits();
+      const { rerender } = render(keyboard.wrap(
         <LibraryFilterBar categories={[work, personal]} activeFilter={{ kind: 'neverUsed' }} onChange={vi.fn()} />
-      );
+      ));
 
       await userEvent.click(screen.getByRole('button', { name: 'Clear the Never used filter' }));
-      rerender(<LibraryFilterBar categories={[work, personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />);
+      keyboard.start();
+      rerender(keyboard.wrap(<LibraryFilterBar categories={[work, personal]} activeFilter={ALL_PROMPTS} onChange={vi.fn()} />));
 
       expect(screen.getByRole('radio', { name: 'All' })).toHaveFocus();
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
     });
 
     it('focuses its pill when asked to, once, and says so', () => {

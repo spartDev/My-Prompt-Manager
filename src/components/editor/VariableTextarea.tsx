@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, Ref } from 'react';
 import { useMemo } from 'react';
 
 import { cn } from '../../utils/cn';
@@ -11,10 +11,13 @@ export interface VariableTextareaProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
-  disabled?: boolean;
+  /** While the editor's save runs: the text cannot change, and the field keeps the keyboard at full strength */
+  readOnly?: boolean;
   invalid?: boolean;
   describedBy?: string;
   ariaLabel: string;
+  /** The textarea, for the editor to hand it the keyboard (Keep both, as "This looks familiar" leaves) */
+  ref?: Ref<HTMLTextAreaElement>;
 }
 
 // Mirror and textarea share every rule that decides where a line wraps, so each Variable's mark
@@ -33,10 +36,11 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
   value,
   onChange,
   placeholder,
-  disabled = false,
+  readOnly = false,
   invalid = false,
   describedBy,
-  ariaLabel
+  ariaLabel,
+  ref
 }) => {
   // Each segment keyed by where it starts in the text
   const segments = useMemo(() => {
@@ -51,9 +55,9 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
   return (
     <div
       className={cn(
-        'relative rounded-2xl border bg-subtle transition-colors focus-within:ring-2 focus-within:ring-accent',
-        invalid ? 'border-error' : 'border-input focus-within:border-focus',
-        disabled && 'opacity-60'
+        // focus-input's ring, on the box around the field; in forced colors, which drop a box-shadow, a 2px outline in Highlight
+        'relative rounded-2xl border bg-subtle transition-colors focus-within:ring-2 focus-within:ring-accent forced-colors:focus-within:outline-2 forced-colors:focus-within:outline-[Highlight]',
+        invalid ? 'border-error' : 'border-input focus-within:border-focus'
       )}
     >
       <div aria-hidden="true" data-testid="variable-mirror" className={cn(TEXT_LAYOUT, 'min-h-44 text-primary')}>
@@ -71,12 +75,13 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
         {'\u200b'}
       </div>
       <textarea
+        ref={ref}
         id={id}
         name={name}
         defaultValue={value}
         onChange={(event) => { onChange(event.target.value); }}
         placeholder={placeholder}
-        disabled={disabled}
+        readOnly={readOnly}
         required
         spellCheck={false}
         aria-label={ariaLabel}
@@ -84,7 +89,7 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
         aria-describedby={describedBy}
         className={cn(
           TEXT_LAYOUT,
-          'absolute inset-0 w-full h-full resize-none overflow-hidden bg-transparent border-0 outline-none text-transparent caret-(--text-color-primary) placeholder:text-tertiary selection:bg-accent-selected/60 disabled:cursor-not-allowed'
+          'absolute inset-0 w-full h-full resize-none overflow-hidden bg-transparent border-0 outline-none text-transparent caret-(--text-color-primary) placeholder:text-tertiary selection:bg-accent-selected/60'
         )}
       />
     </div>

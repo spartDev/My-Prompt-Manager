@@ -49,7 +49,7 @@ Linked from nowhere and out of date; kept for history, not as a reference for cu
 
 ### The React 19 migration log (archived 2026-11, My-Prompt-Manager-xds.4)
 
-- `REACT_19_MIGRATION.md`: the log of the move to React 19 (commits, patterns, pitfalls). Its section "Why No Unit Tests for React 19 Hooks?" is wrong: `src/components/__tests__/PromptEditor.test.tsx` unit-tests the `useActionState` editor in happy-dom. The patterns live in the code now, `src/components/PromptEditor.tsx` (`useActionState`) and `src/App.tsx` (`useOptimistic`), and the rule in `CODING_STANDARDS.md`.
+- `REACT_19_MIGRATION.md`: the log of the move to React 19 (commits, patterns, pitfalls). Its section "Why No Unit Tests for React 19 Hooks?" is wrong: `src/components/__tests__/PromptEditor.test.tsx` unit-tests the `useActionState` editor in happy-dom. The patterns live in the code now, `src/components/PromptEditor.tsx` (`useActionState`), and the rule in `CODING_STANDARDS.md`. Its `useOptimistic` pattern for deletions is gone: in a synchronous `startTransition` the optimistic deletion ended a commit later, and the deleted Prompt came back until its write landed, so `src/App.tsx` keeps the ids of the Prompts being deleted in state instead (`deletingIds`, My-Prompt-Manager-y1k1).
 
 ### Reports, plans and generic advice no pointer reached (archived 2026-11, My-Prompt-Manager-zgcb)
 
@@ -61,7 +61,7 @@ No route led to them and no agent read them in 21 days, but they turned up in ag
 - `color-scheme-theme-detection.md`, formerly `docs/improvements/`: the November 2025 change that read Microsoft 365 Copilot's theme from its `color-scheme` property instead of parsing its background color.
 - `2025-01-15-team-libraries-design.md`, formerly `docs/plans/`: a design for Team Libraries shared through a synced folder. Never built.
 - `2026-01-12-usage-analytics-dashboard-design.md`, formerly `docs/plans/`: the design of Analytics, since built (`src/components/analytics/`).
-- `TESTING_BEST_PRACTICES.md`: generic Testing Library and Vitest advice (AAA, query priority, `userEvent`, mocking, checklists) that the model already follows. Its project rules now live in `docs/TESTING.md`: what `vi.restoreAllMocks()` does to the spies of `src/test/setup.ts`, and what each test resets itself.
+- `TESTING_BEST_PRACTICES.md`: generic Testing Library and Vitest advice (AAA, query priority, `userEvent`, mocking, checklists) that the model already follows. Its project rules now live in `docs/testing/unit.md`: what `vi.restoreAllMocks()` does to the spies of `src/test/setup.ts`, and what each test resets itself.
 
 ## Current Documentation
 
@@ -72,7 +72,7 @@ For up-to-date technical documentation, see:
 - **`/docs/COMPONENTS.md`** - Component catalog
 - **`/docs/SERVICES_AND_HOOKS.md`** - Business logic layer
 - **`/docs/PLATFORM_INTEGRATION.md`** - Platform integration guide
-- **`/docs/TESTING.md`** - Testing strategies
+- **`/docs/testing/README.md`** - Testing strategies
 - **`/docs/DESIGN_GUIDELINES.md`** - Design system
 
 ## Note

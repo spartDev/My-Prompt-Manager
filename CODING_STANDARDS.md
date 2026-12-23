@@ -4,7 +4,7 @@ Conventions the linter and type checker don't enforce. Each section names the do
 
 ## Prompt text is Verbatim
 
-Prompt text is checked once, at Admission (`src/services/promptAdmission.ts`), and is Verbatim from then on: read, show, copy and insert it exactly as stored. Any new route that brings text into the Library goes through Admission. Reasons and edge cases: `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`.
+Prompt text is checked once, at Admission (`src/services/promptAdmission.ts`), and is Verbatim from then on: read, show, copy and insert it exactly as stored. Filling in a Prompt's Variables at Insertion (`fillVariables()`, `src/utils/promptVariables.ts`) is the user's own change; a Prompt inserted as is arrives exactly as saved. Any new route that brings text into the Library goes through Admission. Reasons and edge cases: `docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`.
 
 ## Logging
 
@@ -27,7 +27,7 @@ A change to a count, limit or version updates every doc that states it: `grep` t
 - Changing how the popup, background and content scripts exchange messages or store data → `docs/ARCHITECTURE.md`
 - Adding or changing a service or hook → `docs/SERVICES_AND_HOOKS.md`
 - Building or reusing a component → `docs/COMPONENTS.md`
-- Writing tests → `docs/TESTING.md`
+- Writing tests → `docs/testing/README.md`, then the file of your zone in `docs/testing/`
 - Changing a Platform's content script (`src/content`: the Prompts button's placement, Insertion) → `docs/PLATFORM_INTEGRATION.md`
 - Changing the Prompt selector or its `//` trigger (`src/content/selector/`, and the `//` listener, `listenForSelectorTrigger` in `src/content/core/injector.ts`) → `docs/ARCHITECTURE.md` (Content Script Architecture), then `docs/adr/ADR-002-render-the-prompt-selector-with-react-in-a-shadow-root.md`
 - Changing the manifest's hosts or permissions, or how the content script is injected → `docs/PROGRAMMATIC_INJECTION.md`

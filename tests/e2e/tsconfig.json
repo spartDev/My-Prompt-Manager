@@ -6,6 +6,6 @@
     "resolveJsonModule": true,
     "module": "ESNext"
   },
-  "include": ["./**/*.ts", "../../playwright.config.ts"],
+  "include": [".", "../../playwright.config.ts"],
   "exclude": []
 }

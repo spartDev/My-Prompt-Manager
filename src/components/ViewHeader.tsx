@@ -2,9 +2,10 @@ import type { FC, ReactElement, ReactNode } from 'react';
 import { Children, isValidElement } from 'react';
 
 import { useExtensionContext } from '../hooks/useExtensionContext';
-import { Logger } from '../utils';
+import { cn, Logger } from '../utils';
 
 import { AddIcon, AnalyticsIcon, EditIcon, LogoIcon, SettingsIcon } from './icons/HeaderIcons';
+import NotificationSlot from './NotificationSlot';
 
 /**
  * Predefined icon types for the ViewHeader component.
@@ -146,6 +147,13 @@ export interface ViewHeaderProps {
    * context="sidepanel"
    */
   context?: 'popup' | 'sidepanel';
+
+  /**
+   * The Notification in the room the Library makes for it under its title, above the search, or null while
+   * it has none: App gives it under 360px, where the pill, laid out whole, grew onto the search field
+   * (My-Prompt-Manager-dmoc). Left out, the Library makes none, and a Notification floats over its title
+   */
+  notification?: ReactNode;
 
   /**
    * Additional CSS classes to apply to the header element.
@@ -364,7 +372,12 @@ const CloseButton: FC<CloseButtonProps> = ({ onClick, context = 'popup', disable
       onClick={onClick}
       onKeyDown={handleKeyDown}
       disabled={disabled}
-      className="p-2 text-tertiary hover:text-accent hover:bg-muted rounded-lg transition-colors focus-interactive disabled:opacity-50 disabled:cursor-not-allowed"
+      className={cn(
+        'p-2 text-tertiary hover:text-accent hover:bg-muted rounded-lg transition-colors focus-interactive disabled:opacity-50 disabled:cursor-not-allowed',
+        // The side panel's: it holds still while its Section slides in from the left, under a wide
+        // Notification's right end (src/sidepanel.css, My-Prompt-Manager-dclj)
+        context === 'sidepanel' && 'side-panel-close'
+      )}
       title={context === 'sidepanel' ? 'Close side panel' : 'Close'}
       aria-label={context === 'sidepanel' ? 'Close side panel' : 'Close'}
       data-testid="close-modal"
@@ -421,6 +434,7 @@ const ViewHeaderFC: FC<ViewHeaderProps> = ({
   actions,
   context: contextProp,
   className = '',
+  notification,
   children
 }) => {
   // Auto-detect context if not provided
@@ -559,6 +573,12 @@ const ViewHeaderFC: FC<ViewHeaderProps> = ({
           {renderActions()}
         </div>
       </div>
+
+      {/* The Notification's room, under the title, above the search: 12px on each side of the pill, 16px
+          from each side of the screen at its widest, as the search row (My-Prompt-Manager-dmoc) */}
+      {notification !== undefined && (
+        <NotificationSlot testId="section-notification" className="-mt-3 px-4 pb-3">{notification}</NotificationSlot>
+      )}
 
       {/* Children slot for additional content */}
       {otherChildren && (

@@ -1,6 +1,6 @@
 /**
  * The copy of dist/ every test-only build starts from: the custom-site build (custom-site-build.ts),
- * the two What's new builds, at 2.0.0 and at 1.9.0 (whats-new-build.ts), and the build with 2.0.0's
+ * the two What's new builds, at 2.0.0 and at 1.9.0 (whats-new-build.ts), and the build with 2.0.1's
  * permissions (content/toolbar-click-injection.spec.ts). Each changes its manifest only.
  */
 import fs from 'node:fs';

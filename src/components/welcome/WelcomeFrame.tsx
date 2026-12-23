@@ -1,11 +1,13 @@
 import type { FC, ReactNode } from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { prefersReducedMotion } from '../../theme/motion';
 import { cn } from '../../utils';
+import { ignoreRepeatedEnter } from '../../utils/keyboard';
 import { LAST_STEP, STEP_COUNT, type WelcomeAction, type WelcomeDirection } from '../../welcome/reducer';
 import type { WelcomeStep } from '../../welcome/storage';
 import { LogoIcon } from '../icons/HeaderIcons';
+import NotificationSlot from '../NotificationSlot';
 
 export interface WelcomeFrameProps {
   /** The step shown */
@@ -22,6 +24,12 @@ export interface WelcomeFrameProps {
   onAction: (action: WelcomeAction) => void;
   /** The round close button: closes the popup or the side panel, the Welcome left unfinished */
   onClose: () => void;
+  /**
+   * While true, the step does not change (WelcomeHost ignores onAction while the Packs are being added):
+   * Back and the dots wait as the Loading State of docs/DESIGN_GUIDELINES.md says, `aria-disabled` at
+   * full strength with the busy cursor, keeping the keyboard (My-Prompt-Manager-0sip)
+   */
+  stepLocked?: boolean;
   context?: 'popup' | 'sidepanel';
   /**
    * The Notification over the Welcome (App's ToastContainer, in the flow): it takes room under the
@@ -71,72 +79,22 @@ export const WelcomeText: FC<{ children: ReactNode }> = ({ children }) => (
  * Back, from the second step. It pops in when a step change brings it; when the Welcome opens on a
  * step that has it, or a step change keeps it, it is simply there
  */
-const BackButton: FC<{ pop: boolean; onClick: () => void }> = ({ pop, onClick }) => {
+const BackButton: FC<{ pop: boolean; locked: boolean; onClick: () => void }> = ({ pop, locked, onClick }) => {
   // Decided once, as Back appears
   const [pops] = useState(pop);
   return (
     <button
       type="button"
       onClick={onClick}
+      aria-disabled={locked ? true : undefined}
       className={cn(
         // Outlined in the field border color, 3:1 on the frame in both themes
-        'h-12 flex-none rounded-full border-[1.5px] border-input px-5 text-[14.5px] font-bold text-primary hover:bg-card transition-welcome-press focus-secondary',
+        'h-12 flex-none rounded-full border-[1.5px] border-input px-5 text-[14.5px] font-bold text-primary hover:bg-card transition-welcome-press focus-secondary aria-disabled:cursor-wait aria-disabled:hover:bg-transparent',
         pops && 'animate-welcome-back-pop'
       )}
     >
       Back
     </button>
-  );
-};
-
-/**
- * The room of the Notification, under the header, 8px below it. Empty, it takes none. Once a
- * Notification has shown there, it keeps the tallest room one took for as long as the step stays: a
- * Notification that goes (a Pack toggled hides the failure of a refused add) moves no Pack, title or
- * text under the pointer, and the next failure shows in the same room. Mounted anew at each step
- * change, which gives the room back (My-Prompt-Manager-5lf)
- */
-const NotificationSlot: FC<{ children: ReactNode }> = ({ children }) => {
-  const slotRef = useRef<HTMLDivElement>(null);
-  const [room, setRoom] = useState<number | null>(null);
-
-  // The slot's height while a Notification is in it, the tallest kept
-  const keep = useCallback((): void => {
-    const slot = slotRef.current;
-    if (!slot || slot.childElementCount === 0) {
-      return;
-    }
-    const { height } = slot.getBoundingClientRect();
-    if (height > 0) {
-      setRoom((kept) => (kept !== null && kept >= height ? kept : height));
-    }
-  }, []);
-
-  // After each render, before the paint: the one that brings a Notification records its room
-  useLayoutEffect(keep);
-
-  // And when the slot grows outside a render (a late font swap wrapping the pill onto two lines)
-  useEffect(() => {
-    const slot = slotRef.current;
-    if (!slot || typeof ResizeObserver === 'undefined') {
-      return;
-    }
-    const observer = new ResizeObserver(keep);
-    observer.observe(slot);
-    return () => {
-      observer.disconnect();
-    };
-  }, [keep]);
-
-  return (
-    <div
-      ref={slotRef}
-      data-testid="welcome-notification"
-      className={cn('flex-none pt-2', room === null && 'empty:hidden')}
-      style={room === null ? undefined : { minHeight: room }}
-    >
-      {children}
-    </div>
   );
 };
 
@@ -151,7 +109,8 @@ const StepSlot: FC<{ direction: WelcomeDirection; animated: boolean; children: R
   // Decided once, as the step mounts
   const [stepChanged] = useState(direction !== 'none');
 
-  useEffect(() => {
+  // In the commit that shows the step: what had the keyboard, Back or the title before, can leave with it
+  useLayoutEffect(() => {
     if (stepChanged) {
       slotRef.current?.querySelector<HTMLElement>('[data-welcome-title]')?.focus({ preventScroll: true });
     }
@@ -177,9 +136,9 @@ const StepSlot: FC<{ direction: WelcomeDirection; animated: boolean; children: R
  * Back from the second step and the primary button in ink (the accent in dark) over the rest of the
  * width.
  *
- * Keyboard: Enter presses the primary button unless the keyboard is on another control, which keeps
- * its own Enter; ArrowLeft and ArrowRight change step (ArrowRight never finishes). A step change is
- * announced ("Step 2 of 3") and moves the keyboard to the new step's title.
+ * Keyboard: Enter presses the primary button, once however long it is held, unless the keyboard is on
+ * another control, which keeps its own Enter; ArrowLeft and ArrowRight change step (ArrowRight never
+ * finishes). A step change is announced ("Step 2 of 3") and moves the keyboard to the new step's title.
  *
  * Motion: the screen fades in at the opening; a step slides 26px in from the side it comes from as
  * it fades in; the active dot widens; Back pops in. None of them disables, covers or delays the
@@ -187,14 +146,24 @@ const StepSlot: FC<{ direction: WelcomeDirection; animated: boolean; children: R
  *
  * Presentation and keyboard only: the state, its recording and the finish are WelcomeHost's.
  */
-const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, onAction, onClose, context = 'popup', notification, children }) => {
+const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, onAction, onClose, stepLocked = false, context = 'popup', notification, children }) => {
   // Read once: a setting changed while the Welcome is open never starts the opening fade late
   const [animated] = useState(() => !prefersReducedMotion());
   const closeName = context === 'sidepanel' ? 'Close side panel' : 'Close';
+  // The primary button: the landing of the Notification's Try again, which leaves with the keyboard
+  // pressed or closed by Escape (My-Prompt-Manager-o9ro)
+  const primaryRef = useRef<HTMLButtonElement>(null);
 
-  // The latest step and handler, for the one key listener
+  // The latest step and handler, for the one key listener: taken in the commit, as its layout effects
+  // run, so a key acts with the render on screen. A passive effect can run later: React 19.3.1 runs
+  // the passive effects of a commit off the Sync lane (an update from a promise or a timer, such as a
+  // refused add of the Packs settling, not from a click or a key), made outside act and with no layout
+  // effect setting state, in a later task of its Scheduler, once it has yielded to the browser. An
+  // ArrowLeft in between would change step with the handler of the render before, whose step change
+  // hides no Notification (that render had none), and leave the failure Notification over the step
+  // it moves to (My-Prompt-Manager-5frc)
   const latest = useRef({ step, onAction });
-  useEffect(() => {
+  useLayoutEffect(() => {
     latest.current = { step, onAction };
   });
 
@@ -268,8 +237,13 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
 
         {/* The Notification, under the header: the room it takes comes from the step, whose own 12px
             (py-3) stand between it and the title. Keyed by the step: the room a Notification took stays
-            until the step changes */}
-        {notification !== undefined && <NotificationSlot key={step}>{notification}</NotificationSlot>}
+            until the step changes. Its Try again, pressed or closed by Escape, gives the keyboard to the
+            primary button, the same add, before it leaves (My-Prompt-Manager-o9ro) */}
+        {notification !== undefined && (
+          <NotificationSlot key={step} testId="welcome-notification" className="pt-2" landing={primaryRef}>
+            {notification}
+          </NotificationSlot>
+        )}
 
         {/* The step slot: centered in the room left, scrolling there when taller. Clipped sideways for
             the slide, at the screen's edge rather than the content's (-mx/px), so a card's shadow fades
@@ -288,13 +262,14 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
               type="button"
               aria-label={stepName(dot)}
               aria-current={dot === step ? 'step' : undefined}
+              aria-disabled={stepLocked ? true : undefined}
               onClick={() => {
                 onAction({ type: 'goTo', step: dot });
               }}
               // A target of 24 x 24px at least for the pointer and the finger (WCAG 2.5.8), the pill
               // centered in it: the pills stand 24px apart or more, center to center. The mockup's 6px
               // gap left 13px-wide targets too close together
-              className="flex h-6 min-w-6 items-center justify-center rounded-full px-[3px] focus-interactive"
+              className="flex h-6 min-w-6 items-center justify-center rounded-full px-[3px] focus-interactive aria-disabled:cursor-wait"
             >
               <span
                 aria-hidden="true"
@@ -308,17 +283,22 @@ const WelcomeFrame: FC<WelcomeFrameProps> = ({ step, direction, primaryLabel, on
           {step !== 0 && (
             <BackButton
               pop={animated && direction !== 'none'}
+              locked={stepLocked}
               onClick={() => {
                 onAction({ type: 'back' });
               }}
             />
           )}
           <button
+            ref={primaryRef}
             type="button"
             data-testid="welcome-primary"
             onClick={() => {
               onAction({ type: 'next' });
             }}
+            // An Enter held presses it once: it keeps the keyboard through a refused add, and each repeat
+            // would add again (My-Prompt-Manager-0sip)
+            onKeyDown={ignoreRepeatedEnter}
             // relative: painted, and hit, above Back while Back's pop scales it past its box. Ink in
             // light, the accent in dark, where the dark ink hardly stands out from the frame
             className="relative h-12 min-w-0 flex-1 rounded-full bg-welcome-primary px-4 text-[14.5px] font-bold text-on-welcome-primary shadow-welcome-primary hover:bg-welcome-primary/90 active:scale-97 transition-welcome-press focus-primary"

@@ -1,11 +1,12 @@
 /**
  * Gates on the chrome.storage.local fake of src/test/setup.ts, for tests where two contexts of the
- * extension act at once: a read or a removal is held, so another context acts while it waits.
+ * extension act at once: a read, a write or a removal is held, so another context acts while it waits.
  * Each gate wraps the fake's current implementation and holds only the call it names.
  */
 import { vi } from 'vitest';
 
 type Read = (keys: unknown) => Promise<Record<string, unknown>>;
+type Write = (items: Record<string, unknown>) => Promise<void>;
 type Removal = (keys: string | string[]) => Promise<void>;
 
 /** Holds the next read of `key` once it has read storage, until `resume`; `reached` resolves when it is held. */
@@ -24,6 +25,30 @@ export const pauseRead = (key: string): { reached: Promise<void>; resume: () => 
       await gate;
     }
     return result;
+  });
+  return { reached, resume };
+};
+
+/**
+ * Holds the `nth` write that sets `key` (counted from the gate on) before it writes, until `resume`;
+ * `reached` resolves when it is held. The writes before and after it go through.
+ */
+export const pauseWrite = (key: string, nth = 1): { reached: Promise<void>; resume: () => void } => {
+  const write = vi.mocked(chrome.storage.local.set).getMockImplementation() as unknown as Write;
+  let resume!: () => void;
+  let held!: () => void;
+  const gate = new Promise<void>((resolve) => { resume = resolve; });
+  const reached = new Promise<void>((resolve) => { held = resolve; });
+  let writes = 0;
+  vi.mocked(chrome.storage.local.set).mockImplementation(async (items: Record<string, unknown>) => {
+    if (key in items) {
+      writes += 1;
+      if (writes === nth) {
+        held();
+        await gate;
+      }
+    }
+    return write(items);
   });
   return { reached, resume };
 };

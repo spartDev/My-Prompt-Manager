@@ -10,6 +10,28 @@ export interface Prompt {
   pinned?: boolean; // Pinned Prompts always appear first in the Library (absent = unpinned)
 }
 
+/**
+ * What the read of the Library a screen shows said of the id it gives a writer of one Prompt (updatePrompt,
+ * deletePrompt, togglePinned and incrementUsageCount of StorageManager), so the writer finds the Prompt by more
+ * than its id (My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm). Made by promptIdAsRead, read by findAsRead
+ * (src/utils/promptIdAsRead.ts)
+ */
+export interface PromptIdAsRead {
+  /**
+   * How many Prompts of that read bore the id: 1 for an id of its own, more while storage refused the read's new
+   * ids (My-Prompt-Manager-3dh7). Once storage holds another number of Prompts under an id several bore (a read gave
+   * the later ones ids of their own, a deletion took one), the writer refuses it
+   */
+  readonly bearers: number;
+  /** The Prompt's rank among them, in the stored order: 0 for the first, -1 for a Prompt not in that read */
+  readonly rank: number;
+  /**
+   * When the Prompt was created: the one of that rank in storage, or the first for an id of its own, was created
+   * then, or another took its place and the writer refuses it
+   */
+  readonly createdAt: number;
+}
+
 // Usage Analytics types
 // Known platform IDs with autocomplete support
 export type KnownPlatformType = 'claude' | 'chatgpt' | 'gemini' | 'perplexity' | 'copilot' | 'mistral' | 'm365copilot' | 'custom';
@@ -39,17 +61,55 @@ export interface Category {
   color?: string; // hex color code (optional)
 }
 
-/** What deleting a Category changed, kept so the deletion can be undone */
-export interface DeletedCategory {
-  category: Category;
+/**
+ * What deleting a Category changed, kept so the deletion can be undone.
+ *
+ * Declared as a class with a private member and a private constructor so it is nominal, as StoredPrompt
+ * is (ADR-001): an object literal or an object spread can never be assigned to it, and only
+ * StorageManager.deleteCategory makes one (My-Prompt-Manager-uqrd). restoreCategory gives back the name it
+ * carries as the Library held it, "" or over the limit included, which every other route refuses, so it
+ * must hold only what a deletion took. It widens to its fields, so the UI reads them as before.
+ */
+export declare class DeletedCategory {
+  private readonly _deleted: never;
+  private constructor();
+  readonly category: Category;
   /**
    * Its place among the stored entries under the categories key, those that are not a Category
    * counted: where restoreCategory puts it back in storage. Not its place on screen, as a read skips
    * those entries
    */
-  index: number;
+  readonly index: number;
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
-  movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
+  readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
+  /**
+   * Every Prompt that bore the id of one it moved, when two or more bore it, as the deletion wrote them, in the
+   * stored order: two Prompts can share an id (My-Prompt-Manager-3dh7), and the deletion writes the one they share
+   * when storage refuses their new ids. Each comes with its text, its time of creation, which no edit changes, its
+   * last edit before the deletion, and, if the deletion moved it, the time of the move: from these, the Undo tells
+   * which of the Prompts under the id then are ones it moved, and leaves where it is one they cannot tell
+   * (matchMoves, restoreCategory, My-Prompt-Manager-37g7, My-Prompt-Manager-idcm). Only in memory, from the deletion
+   * to its Undo: never stored nor exported
+   */
+  readonly sharedBearers: ReadonlyArray<
+    Readonly<Pick<Prompt, 'id' | 'title' | 'content' | 'createdAt' | 'updatedAt'> & { movedAt: number | undefined }>
+  >;
+  /**
+   * The Prompts the deletion gave an id of their own, each with the id it shared with a Prompt before it: the
+   * new ids the read could not write, storage being too full, which the deletion wrote with its own change,
+   * as the room it freed could hold them. The Undo gives each back the id it shared when storage cannot hold
+   * the new one beside what it puts back (restoreCategory, My-Prompt-Manager-ejjq). Only in memory, from the
+   * deletion to its Undo: never stored nor exported
+   */
+  readonly renewedIds: ReadonlyArray<{ readonly id: string; readonly sharedId: string }>;
+  /**
+   * The other Categories that held its name, ignoring case, when it was deleted, the name the Undo gives
+   * back, cleaned, each with its id and the very name it had then. One that holds the name at the Undo under
+   * that name is as it was, so the Undo does with the two what the upgrade pass would have done; any other,
+   * one renamed since included, took the name since, and the Undo is refused (restoreCategory,
+   * My-Prompt-Manager-7aim)
+   */
+  readonly namesakes: ReadonlyArray<{ readonly id: string; readonly name: string }>;
 }
 
 // Sort order types for prompts
@@ -79,18 +139,6 @@ export interface StorageData {
   prompts: Prompt[];
   categories: Category[];
   settings: Settings;
-}
-
-// Form data interfaces for components
-export interface PromptFormData {
-  title: string;
-  content: string;
-  category: string;
-}
-
-export interface CategoryFormData {
-  name: string;
-  color?: string;
 }
 
 // Custom site interface for site integration
@@ -164,21 +212,6 @@ export interface EncodedCustomSitePayloadV1 {
     d?: string;
   };
   c: string;
-}
-
-// View type for navigation state
-export type ViewType = 'library' | 'add' | 'edit';
-
-// UI state interfaces
-export interface AppState {
-  prompts: Prompt[];
-  categories: Category[];
-  currentView: ViewType;
-  selectedPrompt: Prompt | null;
-  searchQuery: string;
-  selectedCategory: string | null;
-  loading: boolean;
-  error: string | null;
 }
 
 // Error types (string union for better tree-shaking - erased at compile time)

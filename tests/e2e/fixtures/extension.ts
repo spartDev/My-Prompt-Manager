@@ -8,6 +8,7 @@ import { test as base, chromium } from '@playwright/test';
 import type { Category, Prompt, Settings } from '../../../src/types';
 import { parseWelcomeRecord, WELCOME_KEY } from '../../../src/welcome/storage';
 import { parseWhatsNewRecord, WHATS_NEW_KEY } from '../../../src/whatsNew/storage';
+import { createExtensionErrorGuard, type ExtensionErrors } from './extension-errors';
 
 /** The extension Chromium loads: the build in dist/, unless a spec sets another with test.use({ extensionPath }) */
 export const DEFAULT_EXTENSION_PATH = path.resolve(process.cwd(), 'dist');
@@ -17,7 +18,14 @@ type ExtensionOptions = {
 };
 
 type ExtensionFixtures = {
+  /**
+   * The test's guard against errors on the extension's pages and in its service worker
+   * (fixtures/extension-errors.ts): any it meets fails the test at its end, unless the test allows it
+   */
+  extensionErrors: ExtensionErrors;
   context: BrowserContext;
+  /** The extension's background (service worker), looked up once per test and shared by `storage` and `extensionId` */
+  background: BackgroundTarget;
   page: Page;
   extensionId: string;
   storage: ExtensionStorage;
@@ -52,13 +60,9 @@ export const waitForBackgroundTarget = async (context: BrowserContext): Promise<
       .backgroundPages()
       .find((page) => page.url().startsWith('chrome-extension://'));
 
-  // In CI, we need to be more patient and try different approaches
-  if (isCI) {
-    // Wait for the extension to fully load first
-    await new Promise(resolve => setTimeout(resolve, 3000));
-
-    console.log('[CI] Waiting for extension background target...');
-  }
+  // No fixed pause before the first look: the worker is returned as soon as it is registered, or awaited
+  // through the 'serviceworker' event below, and callers wait on chrome.storage and the first-install
+  // records themselves (ensureStorageReady, waitForFirstInstallRecords) before they read or write
 
   let attemptCount = 0;
   while (Date.now() < deadline) {
@@ -275,10 +279,14 @@ export const createStorageController = (target: BackgroundTarget): ExtensionStor
   };
 };
 
+/** The guard of the test running in this worker, which every context launched below reports to */
+let runningTestGuard: ExtensionErrors | undefined;
+
 /**
  * Launches Chromium on the profile in `userDataDir` with the extension of `extensionPath` loaded,
  * its start-up tab closed. The `context` fixture launches it on a fresh profile; a test that
- * restarts the browser closes its context and launches again on the same profile.
+ * restarts the browser closes its context and launches again on the same profile. The running
+ * test's `extensionErrors` guard watches each context it launches.
  *
  * Chromium installs an extension loaded with --load-extension afresh at every launch: each launch
  * fires `onInstalled` with reason 'install', never 'update', and keeps `chrome.storage.local`.
@@ -312,6 +320,7 @@ export const launchExtensionContext = async (userDataDir: string, extensionPath:
     // Increase timeouts for CI environments
     timeout: process.env.CI ? 120_000 : 30_000,
   });
+  runningTestGuard?.watch(context);
 
   for (const page of context.pages()) {
     await page.close();
@@ -347,7 +356,31 @@ export const waitForFirstInstallRecords = async (storage: ExtensionStorage): Pro
 export const test = base.extend<ExtensionOptions & ExtensionFixtures>({
   extensionPath: [DEFAULT_EXTENSION_PATH, { option: true }],
 
-  context: async ({ extensionPath }, use) => {
+  // Set up before any context and torn down after the last one closes, so it sees every error
+  extensionErrors: [
+    async ({}, use, testInfo) => {
+      const guard = createExtensionErrorGuard();
+      runningTestGuard = guard;
+      try {
+        await use(guard);
+      } finally {
+        runningTestGuard = undefined;
+      }
+      await guard.settled();
+      // A test that failed (or timed out, or skipped itself) before its end may not have reached the
+      // step that provokes an allowed error: its errors are reported, its unused allowances are not
+      const report = guard.report({ testFailed: testInfo.status !== 'passed' });
+      if (report !== undefined) {
+        throw new Error(report);
+      }
+    },
+    { auto: true },
+  ],
+
+  context: async ({ extensionPath, extensionErrors }, use) => {
+    // The guard is set up before this context and torn down after it closes; launchExtensionContext
+    // gives it the context
+    void extensionErrors;
     const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-claude-ext-'));
     const context = await launchExtensionContext(userDataDir, extensionPath);
 
@@ -359,8 +392,11 @@ export const test = base.extend<ExtensionOptions & ExtensionFixtures>({
     }
   },
 
-  storage: async ({ context }, use) => {
-    const background = await waitForBackgroundTarget(context);
+  background: async ({ context }, use) => {
+    await use(await waitForBackgroundTarget(context));
+  },
+
+  storage: async ({ background }, use) => {
     const controller = createStorageController(background);
 
     // Every test starts on a first install: reset only once its records are written, or one lands after the reset
@@ -374,8 +410,7 @@ export const test = base.extend<ExtensionOptions & ExtensionFixtures>({
     }
   },
 
-  extensionId: async ({ context }, use) => {
-    const background = await waitForBackgroundTarget(context);
+  extensionId: async ({ background }, use) => {
     const extensionId = new URL(background.url()).host;
     await use(extensionId);
   },

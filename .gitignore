@@ -10,8 +10,8 @@ dist-e2e-whats-new/
 dist-e2e-without-notes/
 build/
 
-# Node.js dependencies
-node_modules/
+# Node.js dependencies; no trailing slash, so it also ignores a worktree's node_modules, a symlink
+node_modules
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -61,6 +61,8 @@ test-results/
 test-results-linux/
 test-results.json
 playwright-report/
+blob-report/
+all-blob-reports/
 
 # Git worktrees (.claude/worktrees is where Claude Code creates them)
 .worktrees/

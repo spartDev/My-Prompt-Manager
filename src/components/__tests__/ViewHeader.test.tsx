@@ -630,6 +630,17 @@ describe('ViewHeader', () => {
 
         expect(screen.getByLabelText(/close side panel/i)).toBeInTheDocument();
       });
+
+      // My-Prompt-Manager-dclj (Codex on PR #669): the side panel's close button holds still while its
+      // Section slides in from the left, off a wide Notification's right end; the hold is
+      // src/sidepanel.css's, proven frame by frame in tests/e2e/sidepanel/notification-close-button.spec.ts
+      it('the side panel\'s close button carries the hook of its hold, the popup\'s does not', () => {
+        const { rerender } = render(<ViewHeader.CloseButton onClick={vi.fn()} context="sidepanel" />);
+        expect(screen.getByRole('button', { name: 'Close side panel' })).toHaveClass('side-panel-close');
+
+        rerender(<ViewHeader.CloseButton onClick={vi.fn()} context="popup" />);
+        expect(screen.getByRole('button', { name: 'Close' })).not.toHaveClass('side-panel-close');
+      });
     });
 
     describe('Multiple Actions with Composable API', () => {

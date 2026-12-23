@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 
+import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import * as promptEncoder from '../../services/promptEncoder';
 import type { Category, Prompt } from '../../types';
 import type { ShowToast } from '../../types/hooks';
@@ -47,7 +48,7 @@ describe('PromptCard - Basic Rendering', () => {
     const onTogglePin = vi.fn();
     render(<PromptCard {...mockProps} onTogglePin={onTogglePin} />);
     await userEvent.click(screen.getByRole('button', { name: 'Pin Test Prompt' }));
-    expect(onTogglePin).toHaveBeenCalledWith('1');
+    expect(onTogglePin).toHaveBeenCalledWith(mockPrompt);
   });
 
   it('should open the prompt for editing from the card', async () => {
@@ -514,6 +515,41 @@ describe('PromptCard - Share Button', () => {
     }, { timeout: 1000 });
   });
 
+  // These two click with fireEvent: userEvent.setup() puts a clipboard of its own in place of the mock
+  it('says a Prompt too large to share is too large and to shorten it, never to try again', async () => {
+    // 20,000 CJK characters, the most content Admission admits: the real encoder makes a
+    // Share code of some 81,000 characters of them, twice the longest one may be, and refuses it
+    let seed = 1;
+    const content = Array.from({ length: 20_000 }, () => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return String.fromCharCode(0x4E_00 + (seed % 20_000));
+    }).join('');
+
+    render(<PromptCard {...getMockProps()} prompt={{ ...mockPrompt, content }} />);
+    fireEvent.click(screen.getByLabelText(/share test prompt/i));
+
+    await waitFor(() => {
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+    });
+    expect(mockShowToast).toHaveBeenCalledWith('Too large to share', 'error', { sub: 'Shorten it.' });
+    const [message, , options] = mockShowToast.mock.calls[0];
+    expect(`${message} ${options?.sub ?? ''}`).not.toMatch(/try again/i);
+    expect(mockWriteText).not.toHaveBeenCalled();
+  });
+
+  it('asks to try again when the clipboard refuses the Share code', async () => {
+    mockEncode.mockReturnValue('encoded-string');
+    mockWriteText.mockRejectedValue(new DOMException('Document is not focused.', 'NotAllowedError'));
+
+    render(<PromptCard {...getMockProps()} />);
+    fireEvent.click(screen.getByLabelText(/share test prompt/i));
+
+    await waitFor(() => {
+      expect(mockWriteText).toHaveBeenCalledWith('encoded-string');
+      expect(mockShowToast).toHaveBeenCalledWith("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
+    });
+  });
+
   it('should execute share handler successfully with valid encoding', async () => {
     // Note: This validates the successful execution path of the share handler.
     // Error handling is thoroughly tested in "should show error toast when encoding fails"
@@ -531,18 +567,6 @@ describe('PromptCard - Share Button', () => {
     await waitFor(() => {
       expect(mockEncode).toHaveBeenCalledWith(mockPrompt);
     });
-  });
-
-  it('should have loading state support with disabled and aria-busy attributes', () => {
-    // This test verifies that the button has proper loading state UI setup.
-    // The keyboard navigation tests validate the complete workflow including actual loading states.
-
-    render(<PromptCard {...getMockProps()} />);
-    const shareButton = screen.getByLabelText(/share test prompt/i);
-
-    // Verify initial state: not disabled and not busy
-    expect(shareButton).not.toBeDisabled();
-    expect(shareButton).toHaveAttribute('aria-busy', 'false');
   });
 
   it('should support keyboard navigation with Enter key', async () => {
@@ -575,5 +599,201 @@ describe('PromptCard - Share Button', () => {
       expect(mockEncode).toHaveBeenCalledWith(mockPrompt);
       expect(mockShowToast).toHaveBeenCalledWith('Share code copied', 'success', { sub: expect.any(String) });
     });
+  });
+});
+
+// My-Prompt-Manager-zowi: Share was disabled while its Share code was written to the clipboard, and
+// Chrome takes the keyboard from a disabled button. It follows the Loading State of
+// docs/DESIGN_GUIDELINES.md (useBusyButton): aria-disabled, never disabled, the spinner in place of
+// its icon and "Sharing <title>...", at full strength, the keyboard kept; a press meanwhile writes
+// nothing; a write that works ends it at once, one the clipboard refuses no sooner than
+// RETRY_FAILURE_HOLD_MS after the press. A Prompt the encoder refuses is never busy
+describe('PromptCard - Share busy while its Share code is written', () => {
+  const prompt: Prompt = {
+    id: 'standup',
+    title: 'Standup notes',
+    content: 'Summarize what I did yesterday and what I plan today.',
+    category: 'Work',
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  };
+
+  const renderCard = (overrides: Partial<Prompt> = {}) => {
+    const showToast = vi.fn<ShowToast>();
+    render(
+      <PromptCard
+        prompt={{ ...prompt, ...overrides }}
+        categories={[{ id: 'work', name: 'Work', color: '#2563EB' }]}
+        onEdit={vi.fn()}
+        onCopy={vi.fn()}
+        onTogglePin={vi.fn()}
+        showToast={showToast}
+      />
+    );
+    return { showToast, share: screen.getByRole('button', { name: /^Shar(e|ing) Standup notes/ }) };
+  };
+
+  /**
+   * A clipboard whose every write waits until the test answers it. Put in place after userEvent.setup(),
+   * which puts a clipboard of its own on navigator
+   */
+  const holdTheClipboard = () => {
+    const pending: { resolve: () => void; reject: (reason: unknown) => void }[] = [];
+    const writeText = vi.fn((_text: string) => new Promise<void>((resolve, reject) => { pending.push({ resolve, reject }); }));
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, writable: true, configurable: true });
+    return {
+      writeText,
+      written: () => { pending.shift()?.resolve(); },
+      refused: () => { pending.shift()?.reject(new DOMException('Write permission denied.', 'NotAllowedError')); }
+    };
+  };
+
+  let encode: MockInstance<typeof promptEncoder.encode>;
+  beforeEach(() => {
+    encode = vi.spyOn(promptEncoder, 'encode').mockReturnValue('encoded-string');
+  });
+  afterEach(() => {
+    encode.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it('while the write runs: aria-disabled and never disabled, the spinner in place of its icon and "Sharing Standup notes...", at full strength, the keyboard kept; a press, Enter or Space writes nothing more', async () => {
+    const user = userEvent.setup();
+    const clipboard = holdTheClipboard();
+    const { showToast, share } = renderCard();
+
+    act(() => { share.focus(); });
+    await user.keyboard('{Enter}');
+
+    expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+    expect(clipboard.writeText).toHaveBeenCalledWith('encoded-string');
+    expect(share).toHaveAccessibleName('Sharing Standup notes...');
+    expect(share).toHaveAttribute('aria-disabled', 'true');
+    expect(share).toBeEnabled();
+    expect(share).toHaveFocus();
+    expect(share.className).not.toMatch(/opacity/);
+    expect(share).toHaveClass('aria-disabled:cursor-wait');
+    expect(share.querySelector('.animate-spin')).toBeInTheDocument();
+    expect(share.querySelector('svg')).not.toBeInTheDocument();
+    expect(showToast).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}');
+    await user.keyboard(' ');
+    await user.click(share);
+    expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(share).toHaveAttribute('aria-disabled', 'true');
+    expect(share).toHaveFocus();
+
+    await act(async () => { clipboard.written(); await Promise.resolve(); });
+    await waitFor(() => { expect(share).not.toHaveAttribute('aria-disabled'); });
+    expect(share).toHaveAccessibleName('Share Standup notes');
+    expect(share).toHaveFocus();
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith('Share code copied', 'success', { sub: 'Standup notes' });
+  });
+
+  // Review round 1 of My-Prompt-Manager-zowi: a write that works ends the busy state at once, so the
+  // repeats of an Enter held on Share, which keeps the keyboard, shared again each time it ended
+  it('an Enter held on Share shares once: its repeats write nothing and show nothing, and a new Enter shares again', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, writable: true, configurable: true });
+    const { showToast, share } = renderCard();
+    act(() => { share.focus(); });
+
+    // One keydown, then five repeats, a tick apart: the write ends between two of them
+    await user.keyboard('{Enter>6/}');
+    await waitFor(() => { expect(share).not.toHaveAttribute('aria-disabled'); });
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith('Share code copied', 'success', { sub: 'Standup notes' });
+    expect(share).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(writeText).toHaveBeenCalledTimes(2); });
+
+    // Space acts as it is let go, once however long it is held
+    await waitFor(() => { expect(share).not.toHaveAttribute('aria-disabled'); });
+    await user.keyboard('[Space>6/]');
+    await waitFor(() => { expect(writeText).toHaveBeenCalledTimes(3); });
+    await waitFor(() => { expect(share).not.toHaveAttribute('aria-disabled'); });
+    expect(writeText).toHaveBeenCalledTimes(3);
+    expect(showToast).toHaveBeenCalledTimes(3);
+    expect(share).toHaveFocus();
+  });
+
+  it('a write that works: "Share code copied" and the idle Share as soon as it ends, not held', async () => {
+    vi.useFakeTimers();
+    const clipboard = holdTheClipboard();
+    const { showToast, share } = renderCard();
+    act(() => { share.focus(); });
+
+    act(() => { share.click(); });
+    expect(share).toHaveAttribute('aria-disabled', 'true');
+
+    await act(async () => { clipboard.written(); await vi.advanceTimersByTimeAsync(0); });
+    expect(showToast).toHaveBeenCalledWith('Share code copied', 'success', { sub: 'Standup notes' });
+    expect(share).not.toHaveAttribute('aria-disabled');
+    expect(share).toHaveAccessibleName('Share Standup notes');
+    expect(share).toHaveFocus();
+  });
+
+  it(`a write the clipboard refuses: Share busy until ${String(RETRY_FAILURE_HOLD_MS)} ms after the press, a press meanwhile writing nothing; then "Couldn't share Prompt" with the idle Share, the keyboard on it`, async () => {
+    vi.useFakeTimers();
+    const clipboard = holdTheClipboard();
+    const { showToast, share } = renderCard();
+    act(() => { share.focus(); });
+
+    act(() => { share.click(); });
+    await act(async () => { clipboard.refused(); await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+    expect(share).toHaveAccessibleName('Sharing Standup notes...');
+    expect(share).toHaveAttribute('aria-disabled', 'true');
+    expect(showToast).not.toHaveBeenCalled();
+    act(() => { share.click(); });
+    expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith("Couldn't share Prompt", 'error', { sub: 'Please try again.' });
+    expect(share).toHaveAccessibleName('Share Standup notes');
+    expect(share).not.toHaveAttribute('aria-disabled');
+    expect(share).toHaveFocus();
+
+    // Idle, a press writes again
+    act(() => { share.click(); });
+    expect(clipboard.writeText).toHaveBeenCalledTimes(2);
+  });
+
+  it('a Prompt too large to share is refused before the write: never busy, "Too large to share" at once, the keyboard on Share', async () => {
+    encode.mockRestore();
+    const clipboard = holdTheClipboard();
+    // 20,000 CJK characters, the most content Admission admits: the real encoder refuses their Share code
+    let seed = 1;
+    const content = Array.from({ length: 20_000 }, () => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return String.fromCharCode(0x4E_00 + (seed % 20_000));
+    }).join('');
+    const { showToast, share } = renderCard({ content });
+    act(() => { share.focus(); });
+    const changes: string[] = [];
+    const observer = new MutationObserver((records) => {
+      changes.push(...records.map(record => record.attributeName ?? ''));
+    });
+    observer.observe(share, { attributes: true, attributeFilter: ['aria-disabled', 'disabled', 'aria-label'] });
+
+    act(() => { share.click(); });
+
+    // At once, with no wait
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(showToast).toHaveBeenCalledWith('Too large to share', 'error', { sub: 'Shorten it.' });
+    await act(async () => { await Promise.resolve(); });
+    changes.push(...observer.takeRecords().map(record => record.attributeName ?? ''));
+    observer.disconnect();
+    expect(changes, 'the changes of the attributes that say Share is busy').toEqual([]);
+    expect(share).toHaveAccessibleName('Share Standup notes');
+    expect(share).not.toHaveAttribute('aria-disabled');
+    expect(share).toHaveFocus();
+    expect(clipboard.writeText).not.toHaveBeenCalled();
   });
 });

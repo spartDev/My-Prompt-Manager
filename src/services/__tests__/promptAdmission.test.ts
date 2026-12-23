@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_CATEGORY } from '../../constants';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import type { Prompt } from '../../types';
 import type { AdmittedPrompt, StoredPrompt } from '../promptAdmission';
 import {
@@ -10,7 +11,9 @@ import {
   admitNew,
   admitRestored,
   matchStoredCategory,
+  PROMPT_LIMITS,
   planCategoryMerge,
+  readmitCategoryName,
   readPrompts,
   recordUse,
   repointPrompt,
@@ -175,6 +178,41 @@ describe('admit', () => {
       expect(contentOf(`a${tags('gbeng')}${cancelTag}b`)).toBe('ab');
     });
 
+    describe('nested in lone halves (My-Prompt-Manager-jqca)', () => {
+      /**
+       * A tag character is U+DB40 then a low half from U+DC00 to U+DC7F: `letter` in tag characters, with
+       * `inside` between its two halves, which removing `inside` joins
+       */
+      const around = (inside: string, letter: string): string =>
+        `\uDB40${inside}${String.fromCharCode(0xdc00 + (letter.codePointAt(0) ?? 0))}`;
+
+      it.each([
+        ['a tag character between its halves', `${around(tags('\u0001'), 'i')}Hi`],
+        ['a zero-width space between its halves', `${around('\u200B', 'i')}Hi`],
+        ['two levels', `${around(around(tags('\u0001'), 'o'), 'k')}Hi`],
+        ['three levels, a zero-width space inside', `${around(around(around('\u200B', 'a'), 'o'), 'k')}Hi`],
+        ['one beside another', `Hi${around(tags('\u0001'), 'o')}${around(tags('\u0001'), 'k')}`]
+      ])('removes a tag character that removing another joins: %s', (_name, input) => {
+        expect(contentOf(input)).toBe('Hi');
+        expect(contentOf(contentOf(input) ?? '')).toBe('Hi');
+      });
+
+      it('removes nothing else: a low half above U+DC7F joins U+DB40 into a character that is kept', () => {
+        // U+DB40 and U+DD00 make U+E0100, variation selector 17
+        expect(contentOf(`a\uDB40${tags('\u0001')}\uDD00b`)).toBe('a\u{E0100}b');
+      });
+
+      it('keeps a flag only when its tag characters are all there before one pass, as repeating the pass does', () => {
+        const england = `${blackFlag}${tags('gbeng')}${cancelTag}`;
+        const allAtOnce = [...'gbeng', '\u007F'].map((letter) => around(tags('\u0001'), letter)).join('');
+        // The tag character for `g` comes one pass later than the others: none is left when it comes
+        const oneLater = [around(around(tags('\u0001'), 'x'), 'g'), ...[...'beng', '\u007F'].map((letter) => around(tags('\u0001'), letter))].join('');
+
+        expect(contentOf(`${blackFlag}${allAtOnce}`)).toBe(england);
+        expect(contentOf(`${blackFlag}${oneLater}`)).toBe(blackFlag);
+      });
+    });
+
     it('removes them from every field, before trimming and before the required check', () => {
       expect(
         admit({ title: '\u200B Hello \u200B', content: 'C', category: 'Work\u200B' })
@@ -184,6 +222,63 @@ describe('admit', () => {
         ok: false,
         errors: { content: { reason: 'empty' } }
       });
+    });
+  });
+
+  // My-Prompt-Manager-imoy: Chrome stores each lone surrogate as U+FFFD, so Admission writes it that way first
+  describe('a lone surrogate (half of a pair, alone)', () => {
+    it.each([
+      ['a high half', 'a\uD800b', 'a\uFFFDb'],
+      ['a low half', 'a\uDC00b', 'a\uFFFDb'],
+      ['a high half at the end', 'ab\uDBFF', 'ab\uFFFD'],
+      ['a low half at the start', '\uDFFFab', '\uFFFDab'],
+      ['two high halves, then two low ones: the two in the middle are a pair', '\uD83D\uD83D\uDE00\uDE00', '\uFFFD\u{1F600}\uFFFD'],
+      ['a low half, then a high one: no pair in that order', '\uDE00\uD83D', '\uFFFD\uFFFD'],
+      ['a lone U+DB40, beside a low half no tag character has', '\uDB40a\uDC49', '\uFFFDa\uFFFD']
+    ])('writes %s as U+FFFD, in every field, as Chrome stores it', (_name, input, expected) => {
+      expect(asChromeStoresIt(input)).toBe(expected);
+      expect(admit({ title: input, content: input, category: input })).toEqual({
+        ok: true,
+        text: { title: expected, content: expected, category: expected }
+      });
+    });
+
+    it.each([
+      ['an emoji, a pair', '\u{1F600}'],
+      ['emoji joined by U+200D', '\u{1F469}\u200D\u{1F4BB}'],
+      ['the England flag', '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}'],
+      ['U+FFFD the user typed', 'a\uFFFDb']
+    ])('keeps %s as it is', (_name, input) => {
+      expect(admit({ ...valid, content: input })).toEqual({ ok: true, text: { ...valid, content: input } });
+    });
+
+    it('joins an emoji split by a Hidden character: the Hidden character is removed first', () => {
+      expect(admit({ title: '\uD83D\u200B\uDE00', content: 'Hi \uD83D\u{E0041}\uDE00', category: '\uD83D\uFEFF\u202E\uDE00' })).toEqual({
+        ok: true,
+        text: { title: '\u{1F600}', content: 'Hi \u{1F600}', category: '\u{1F600}' }
+      });
+    });
+
+    it('changes nothing in text it has admitted', () => {
+      const admission = admit({ title: ' a\uD800 ', content: '\uDC00\u200B\uD83D \uDE00', category: 'Work\uDBFF' });
+
+      expect(admission.ok && admit(admission.text)).toEqual(admission);
+    });
+
+    it('takes one character of the limit, as the U+FFFD written for it does: admitted at the limit, refused one over', () => {
+      for (const field of ['title', 'content', 'category'] as const) {
+        const max = PROMPT_LIMITS[field];
+
+        expect(admit({ ...valid, [field]: '\uD800'.repeat(max) })).toEqual({ ok: true, text: { ...valid, [field]: '\uFFFD'.repeat(max) } });
+        expect(admit({ ...valid, [field]: `${'x'.repeat(max)}\uD800` })).toMatchObject({
+          ok: false,
+          errors: { [field]: { reason: 'too_long', length: max + 1, max } }
+        });
+      }
+    });
+
+    it('is not a Hidden character: a field that holds nothing else is not empty', () => {
+      expect(admit({ title: '\uD800', content: '\uD800', category: '\uD800' }).ok).toBe(true);
     });
   });
 });
@@ -320,6 +415,16 @@ describe('scrubStored (the upgrade pass)', () => {
     expect(result.entries[3]).toEqual({ ...entry, content: 'x'.repeat(30_000) });
   });
 
+  it('removes nested tag characters in one run, so a second run changes nothing (My-Prompt-Manager-jqca)', () => {
+    // A Backup restored before the fix could store 'ok' as two tag characters, each one level deep
+    const nested = { ...entry, content: 'Hi\uDB40\u{E0001}\uDC6F\uDB40\u{E0001}\uDC6B', title: 'T\uDB40\uDB40\u{E0001}\uDC6F\uDC6B' };
+
+    const first = scrubStored([nested]);
+
+    expect(first).toEqual({ changed: true, entries: [{ ...entry, content: 'Hi', title: 'T' }] });
+    expect(scrubStored(first.entries)).toEqual({ changed: false, entries: first.entries });
+  });
+
   it('keeps the invisible characters that are part of ordinary writing', () => {
     const family = { ...entry, content: '\u{1F468}\u200D\u{1F469}\u200D\u{1F467} \u200E' };
 
@@ -371,10 +476,10 @@ describe('scrubStored (the upgrade pass)', () => {
     });
 
     it('only cleans a name that merely resembles a merged one', () => {
-      const lookalike = { ...entry, category: 'wo\u{200B}rk' };
+      const resembling = { ...entry, category: 'wo\u{200B}rk' };
       const clean = { ...entry, category: 'work' };
 
-      expect(scrubStored([lookalike], renames)).toEqual({ changed: true, entries: [clean] });
+      expect(scrubStored([resembling], renames)).toEqual({ changed: true, entries: [clean] });
       expect(scrubStored([clean], renames)).toEqual({ changed: false, entries: [clean] });
     });
   });
@@ -686,6 +791,48 @@ describe('matchStoredCategory (a restored Prompt takes the stored spelling of it
     expect(matchStoredCategory('Play', stored)).toBe('Play');
     expect(matchStoredCategory('   ', stored)).toBe('   ');
     expect(matchStoredCategory('work', undefined)).toBe('work');
+  });
+
+  // Found by the property in storage.backup.property.test.ts: restored into a Library that had not yet
+  // written its default Category, a Prompt of UncategorizeD made a Category of that name beside it
+  it('spells the default Category as the Library does when it is not stored yet, ignoring case', () => {
+    expect(matchStoredCategory('UncategorizeD', undefined)).toBe(DEFAULT_CATEGORY);
+    expect(matchStoredCategory(' uncategorized\u{200B}', [{ id: 'c1', name: 'Work' }])).toBe(DEFAULT_CATEGORY);
+    // A name an earlier Release left beside it ignoring case keeps its Prompts
+    expect(matchStoredCategory('UNCATEGORIZED', [{ id: 'c1', name: 'uncategorized' }])).toBe('uncategorized');
+  });
+});
+
+// My-Prompt-Manager-1d9p: the upgrade pass keeps a stored name, cleaned, or merges its Category into
+// the default Category when cleaning empties the name; the Undo gives back the name the pass keeps and
+// refuses the one it merges away
+describe('readmitCategoryName (the Undo of a deleted Category admits its name as the upgrade pass admits a stored one)', () => {
+  const uncategorized = { id: 'default', name: DEFAULT_CATEGORY };
+  const overLimit = 'L'.repeat(PROMPT_LIMITS.category + 1);
+
+  it.each([
+    ['"" (which admit() refuses)', '', ''],
+    ['a name over the limit (which admit() refuses)', overLimit, overLimit],
+    ['a name over the limit with spaces and a Hidden character around it', ` ${overLimit}\u{200B} `, overLimit],
+    ['an admitted name', 'Work', 'Work'],
+    ['a name with spaces and a Hidden character around it', ' Work\u{200B} ', 'Work']
+  ])('gives back %s as the upgrade pass keeps it', (_, name, kept) => {
+    expect(scrubStoredCategories([uncategorized, { id: 'c1', name }]).entries).toEqual([uncategorized, { id: 'c1', name: kept }]);
+
+    expect(readmitCategoryName(name)).toEqual({ ok: true, text: kept });
+  });
+
+  it.each([
+    ['a space', ' '],
+    ['a zero-width space', '\u{200B}'],
+    ['spaces around a zero-width space', ' \u{200B} ']
+  ])('refuses a name of only %s, as admit() does, whose Category the upgrade pass merges into the default Category', (_, name) => {
+    const pass = scrubStoredCategories([uncategorized, { id: 'c1', name }]);
+    expect(pass.entries).toEqual([uncategorized]);
+    expect(pass.renames.get(name)).toBe(DEFAULT_CATEGORY);
+
+    expect(readmitCategoryName(name)).toEqual(admit({ category: name }));
+    expect(readmitCategoryName(name)).toMatchObject({ ok: false, errors: { category: { reason: 'empty', message: 'Category name is required' } } });
   });
 });
 

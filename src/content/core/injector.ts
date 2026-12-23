@@ -143,9 +143,11 @@ export class PromptLibraryInjector {
       positioning: null
     };
 
-    // SPA navigation detection
+    // SPA navigation detection. The address is read when its watch starts (setupSPAMonitoring), on a
+    // site that is on: on a site turned off the script does not follow the page's address
+    // (My-Prompt-Manager-9rq3)
     this.spaState = {
-      lastUrl: window.location.href,
+      lastUrl: '',
       navigationDetected: false,
       routeChangeTimeout: null
     };
@@ -202,6 +204,9 @@ export class PromptLibraryInjector {
       // A site that is off waits for a change of the Site settings that turns it on
       if (!this.state.isSiteEnabled) {
         debug('Site is disabled, minimal initialization only (following the Site settings)', { hostname: this.state.hostname });
+        // A turn-off read here, as an in-page navigation starts over, reaches no change of the Site
+        // settings: it forgets the page's focus as a turn-off does
+        this.selector.forgetFocus();
         this.state.isInitialized = true; // Mark as initialized to prevent re-initialization
         return;
       }
@@ -234,6 +239,9 @@ export class PromptLibraryInjector {
   private async initializeForEnabledSite(): Promise<void> {
     try {
       debug('Performing full initialization for enabled site', { hostname: this.state.hostname });
+
+      // Only now does the page get a listener of its focus: none while the site is off
+      this.selector.followFocus();
 
       // Inject CSS styles
       injectCSS();
@@ -461,13 +469,18 @@ export class PromptLibraryInjector {
     this.eventManager.addTrackedEventListener(document, 'input', onSlash, true);
   }
 
+  /** Stops listening for the element picker's selector test; null while the injector does not listen */
+  private stopListeningForSelectorTests: (() => void) | null = null;
+
   /**
-   * Sets up the message listener for the element picker's selector test
+   * Sets up the message listener for the element picker's selector test, once: each start calls it,
+   * and a listener added at each would answer every test once per start. A full cleanup removes it.
    */
   private setupMessageListener(): void {
+    if (this.stopListeningForSelectorTests) {return;}
     debug('Setting up message listener', { hostname: this.state.hostname });
 
-    chrome.runtime.onMessage.addListener((message: Record<string, unknown>, _sender, sendResponse) => {
+    const listener: Parameters<typeof chrome.runtime.onMessage.addListener>[0] = (message: Record<string, unknown>, _sender, sendResponse) => {
       debug('Received message', { action: message.action });
 
       if (message.action === 'testSelector') {
@@ -478,7 +491,9 @@ export class PromptLibraryInjector {
         sendResponse({ success: false, error: 'Unknown message action' });
       }
       return true; // Keep message channel open for async response
-    });
+    };
+    chrome.runtime.onMessage.addListener(listener);
+    this.stopListeningForSelectorTests = () => { chrome.runtime.onMessage.removeListener(listener); };
 
     debug('Message listener setup completed');
   }
@@ -526,6 +541,8 @@ export class PromptLibraryInjector {
     if (wasSiteEnabled && !this.state.isSiteEnabled) {
       debug('Site disabled, performing partial cleanup', { hostname: this.state.hostname });
       this.partialCleanup();
+      // Turned off, it keeps nothing of the page's focus; a start over on the site keeps it
+      this.selector.forgetFocus();
     } else if (!wasSiteEnabled && this.state.isSiteEnabled) {
       debug('Site enabled, performing full initialization', { hostname: this.state.hostname });
       await this.startOnEnabledSite();
@@ -680,6 +697,8 @@ export class PromptLibraryInjector {
    * Sets up SPA monitoring for navigation detection
    */
   private setupSPAMonitoring(): void {
+    // The page's address as the site starts; a cleanup forgets it
+    this.spaState.lastUrl = window.location.href;
     // Monitor URL changes for SPA navigation
     const checkUrlChange = () => {
       const currentUrl = window.location.href;
@@ -1837,6 +1856,8 @@ export class PromptLibraryInjector {
       clearInterval(this.state.spaMonitoringInterval as unknown as NodeJS.Timeout);
       this.state.spaMonitoringInterval = null;
     }
+    // The address is no longer followed: its last reading goes
+    this.spaState.lastUrl = '';
 
     if (this.customSelectorRetry.timeoutId) {
       clearTimeout(this.customSelectorRetry.timeoutId as unknown as NodeJS.Timeout);
@@ -1896,6 +1917,8 @@ export class PromptLibraryInjector {
       clearInterval(this.state.spaMonitoringInterval as unknown as NodeJS.Timeout);
       this.state.spaMonitoringInterval = null;
     }
+    // The address is no longer followed: its last reading goes
+    this.spaState.lastUrl = '';
 
     if (this.customSelectorRetry.timeoutId) {
       clearTimeout(this.customSelectorRetry.timeoutId as unknown as NodeJS.Timeout);
@@ -1933,6 +1956,10 @@ export class PromptLibraryInjector {
 
     // Clear caches
     this.selectorCache.clear();
+
+    // The next start sets it up again: a page the injector left answers no selector test
+    this.stopListeningForSelectorTests?.();
+    this.stopListeningForSelectorTests = null;
 
     this.repair.dispose();
     this.stopFollowingSiteSettings?.();

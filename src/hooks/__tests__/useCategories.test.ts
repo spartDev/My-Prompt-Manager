@@ -599,6 +599,31 @@ describe('useCategories', () => {
       expect(names(await StorageManager.getInstance().getCategories())).toEqual(afterTheUndo);
     });
 
+    // A Category given the deleted one's name during the Undo's 6 s refuses the restore. Still loading,
+    // New would stay disabled, and an empty Library on Loading your prompts..., which shows only while
+    // there is no Prompt to show (My-Prompt-Manager-nj6u, My-Prompt-Manager-21d9).
+    // The name is taken in another popup or side panel: a creation in this one would show Category
+    // created, which replaces the Undo. This one reads the Categories again when the user leaves
+    // Settings, which leaves the Undo shown
+    it('refused, a Category of that name created meanwhile elsewhere: it rejects, and the hook stops loading, with no error, its list as it was and no read of the Categories', async () => {
+      const { result, deleted } = await workDeleted();
+      await StorageManager.getInstance().saveCategory({ name: 'Work', color: '#10B981' });
+      await act(async () => { await result.current.refreshCategories(); });
+      const listBeforeTheUndo = result.current.categories;
+      expect(names(listBeforeTheUndo)).toEqual([...beforeTheUndo, 'Work']);
+      const reads = getMockStorageManager().getCategories;
+      const readsBeforeTheUndo = reads.mock.calls.length;
+
+      await act(async () => {
+        await expect(result.current.restoreCategory(deleted)).rejects.toThrow('already exists');
+      });
+
+      expect(result.current.loading).toBe(false);
+      expect(result.current.error).toBeNull();
+      expect(result.current.categories).toEqual(listBeforeTheUndo);
+      expect(reads).toHaveBeenCalledTimes(readsBeforeTheUndo);
+    });
+
     it('a read started before the Undo that ends after it does not bring back the list from before the Undo', async () => {
       const { result, deleted } = await workDeleted();
       let endTheEarlierRead: (categories: Category[]) => void = () => undefined;
@@ -614,6 +639,40 @@ describe('useCategories', () => {
       });
 
       expect(names(result.current.categories)).toEqual(afterTheUndo);
+    });
+  });
+
+  // Two Categories with one id, which only a hand edit leaves: the storage deleted the first alone while
+  // the hook took every Category with that id off the screen, and the Undo was refused, the other holding
+  // the id (My-Prompt-Manager-szi4)
+  describe('two Categories stored with one id', () => {
+    const stored = async (): Promise<Category[]> => (await chrome.storage.local.get('categories')).categories as Category[];
+
+    it('deleting the first leaves the hook\'s list as stored, and the Undo puts it back beside the other', async () => {
+      const work = buildCategory({ id: 'work', name: 'Work', color: '#3B82F6' });
+      await chrome.storage.local.set({
+        categories: [buildCategory({ id: 'cat-1', name: DEFAULT_CATEGORY }), work, buildCategory({ id: 'work', name: 'Other', color: '#8B5CF6' })]
+      });
+      const { result } = renderHook(() => useCategories());
+      await waitFor(() => { expect(result.current.loading).toBe(false); });
+      expect(result.current.categories.map(category => category.name)).toEqual([DEFAULT_CATEGORY, 'Work', 'Other']);
+
+      let deleted: DeletedCategory | undefined;
+      await act(async () => { deleted = await result.current.deleteCategory('work'); });
+
+      expect(deleted?.category).toEqual(work);
+      expect(result.current.categories).toEqual(await stored());
+      expect(result.current.categories.map(category => category.name)).toEqual([DEFAULT_CATEGORY, 'Other']);
+
+      await act(async () => {
+        if (deleted) {
+          await result.current.restoreCategory(deleted);
+        }
+      });
+
+      expect(result.current.categories).toEqual(await stored());
+      expect(result.current.categories.map(category => category.name)).toEqual([DEFAULT_CATEGORY, 'Work', 'Other']);
+      expect(result.current.error).toBeNull();
     });
   });
 

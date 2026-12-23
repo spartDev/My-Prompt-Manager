@@ -1,6 +1,6 @@
 import type { ToastType } from './components';
 
-import type { AppError, Category, DeletedCategory, Prompt, UsageEvent } from './index';
+import type { AppError, Category, DeletedCategory, Prompt, PromptIdAsRead, UsageEvent } from './index';
 
 /**
  * Type guard function that validates an unknown value is of type T.
@@ -29,11 +29,15 @@ export interface UsePromptsReturn {
   /** A failed load only: a failed save rejects to its caller instead */
   error: AppError | null;
   createPrompt: (prompt: Omit<Prompt, 'id' | 'createdAt' | 'updatedAt' | 'usageCount' | 'lastUsedAt'>) => Promise<void>;
-  updatePrompt: (id: string, updates: Partial<Prompt>) => Promise<void>;
-  deletePrompt: (id: string) => Promise<void>;
-  togglePin: (id: string) => Promise<void>;
-  searchPrompts: (query: string) => Prompt[];
-  filterByCategory: (category: string | null) => Prompt[];
+  /**
+   * Resolves to the Prompt as stored, with what `updates` left out as storage held it. `asRead`: what the read the id
+   * came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9)
+   */
+  updatePrompt: (id: string, updates: Partial<Prompt>, asRead?: PromptIdAsRead) => Promise<Prompt>;
+  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9) */
+  deletePrompt: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
+  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-idcm) */
+  togglePin: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
   /** Never rejects: true once the Prompts are read, false when the read failed (its error in `error`) */
   refreshPrompts: () => Promise<boolean>;
 }
@@ -119,20 +123,27 @@ export interface ToastAction {
 }
 
 export interface ToastOptions {
-  /** Second, lighter part of the Notification, cut with an ellipsis when it does not fit: the object's name or the reason */
+  /**
+   * Second, lighter part of the Notification: the object's name or the reason. Cut with an ellipsis
+   * when it does not fit, but in a side panel under 360px, where it takes lines of its own under the
+   * message and is never cut (My-Prompt-Manager-2dqm)
+   */
   sub?: string;
   /** Milliseconds on screen; by default 2.7 s for success and info, 6 s for error and warning */
   duration?: number;
   action?: ToastAction;
   /**
    * For a Notification that must be read whole wherever it shows (the exit of the Welcome): its sub
-   * takes a line of its own under the message, and neither is cut. Left out, the sub is cut as above
+   * takes a line of its own under the message, and neither is cut. Left out, the sub is cut as above,
+   * but in a side panel under 360px, where every Notification is laid out so
    */
   whole?: boolean;
   /**
    * For a Notification that follows one whose action the user pressed, which left with the keyboard
-   * on it (the Welcome's Try again refused again): its own action takes the keyboard as it shows,
-   * unless the keyboard is on an element already. Left out, a Notification never takes the keyboard
+   * on it (the Welcome's Try again refused again): its own action takes the keyboard as it shows, when
+   * the keyboard is on no element or still on the landing the pressed action gave it to (the Welcome's
+   * primary button, My-Prompt-Manager-o9ro), not from a control the user has moved it to. Left out, a
+   * Notification never takes the keyboard
    */
   focusAction?: boolean;
 }
@@ -146,7 +157,7 @@ export interface Toast {
   action?: ToastAction;
   /** Read whole: the sub on a line of its own, nothing cut (ToastOptions.whole) */
   whole?: boolean;
-  /** Its action takes the keyboard as it shows, when the keyboard is on no element (ToastOptions.focusAction) */
+  /** Its action takes the keyboard as it shows, from no element or the landing the last one gave it to (ToastOptions.focusAction) */
   focusAction?: boolean;
 }
 
@@ -165,6 +176,11 @@ export interface UseToastReturn {
   settingsLoaded: boolean;
   showToast: ShowToast;
   hideToast: (id: string) => void;
+  /**
+   * The Notification showToast last showed, unless hidden since, read at once: until React renders it,
+   * `toast` still holds the one before. For a handler a key can run in between (My-Prompt-Manager-f39l)
+   */
+  latestToast: () => Toast | null;
   /** Stops the time of the Notification on screen while it is hovered or focused */
   pauseToast: (id: string) => void;
   /** Runs out the time it had left */

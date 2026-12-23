@@ -1,7 +1,14 @@
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { type Duplex, PassThrough, Writable } from 'node:stream';
 
-import type { Page } from 'playwright';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type BrowserContext, type BrowserType, type ConnectOverCDPOptions, chromium, errors, type Page, type Worker } from 'playwright';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SUPPORTED_PLATFORMS } from '../../src/config/platforms';
 import {
@@ -9,11 +16,19 @@ import {
   CASE_FIELDS,
   CASES,
   type CaseResult,
+  CONNECT_TIMEOUT_MS,
+  checkPlatform,
   cleanUp,
   cleanUpNote,
+  connectBrowser,
+  DEADLINE_CLOSE_MS,
+  DEADLINE_WRITE_MS,
+  extensionIdFrom,
+  extensionIdOf,
   FIELD_CLICK_ATTEMPTS,
   fieldTextOf,
   formatReport,
+  interruptedNote,
   judgeLateToolbar,
   judgeSlash,
   judgeSteady,
@@ -22,7 +37,11 @@ import {
   overlayIsFallback,
   ownsField,
   parseLiveCheckArgs,
-  runCase
+  requireBuild,
+  runCase,
+  ScriptTabs,
+  STOP_DEADLINE_MS,
+  stopOnSignals
 } from '../live-check';
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -31,7 +50,7 @@ describe('parseLiveCheckArgs', () => {
   it('builds this checkout and checks every Platform in the signed-in Chromium profile by default', () => {
     const options = parseLiveCheckArgs([], {});
 
-    expect(options).toMatchObject({ only: [], build: true, channel: 'chromium', headless: false, login: false, standIn: false });
+    expect(options).toMatchObject({ only: [], build: true, channel: 'chromium', headless: false, login: false, standIn: false, cdp: null });
     expect(options.dist).toBe(path.join(ROOT, 'dist'));
     expect(options.profile).toMatch(/live-check-profile$/);
   });
@@ -53,6 +72,10 @@ describe('parseLiveCheckArgs', () => {
     });
   });
 
+  it('checks a Platform named twice in --only once, where it is first named', () => {
+    expect(parseLiveCheckArgs(['--only', 'perplexity,claude, perplexity'], {}).only).toEqual(['perplexity', 'claude']);
+  });
+
   it.each([
     [['--only', 'bard'], 'Unknown platform bard'],
     [['--dist'], '--dist needs a value'],
@@ -60,6 +83,1420 @@ describe('parseLiveCheckArgs', () => {
     [['--fast'], 'Unknown option --fast']
   ])('refuses %j', (argv, message) => {
     expect(() => parseLiveCheckArgs(argv, {})).toThrow(message);
+  });
+});
+
+describe('parseLiveCheckArgs --cdp', () => {
+  const CDP = 'http://127.0.0.1:9222';
+
+  it('checks in the browser at the URL, never building: it loaded the build when it started', () => {
+    expect(parseLiveCheckArgs(['--cdp', CDP, '--no-build'], {})).toMatchObject({ cdp: CDP, build: false });
+    expect(parseLiveCheckArgs(['--cdp', CDP], {})).toMatchObject({ cdp: CDP, build: false, dist: path.join(ROOT, 'dist') });
+  });
+
+  it('reads the build the browser loaded from --dist, and the options of the run itself', () => {
+    const options = parseLiveCheckArgs(['--only', 'claude,perplexity', '--cdp', 'ws://127.0.0.1:9222/devtools/browser/abc', '--dist', '/tmp/old/dist', '--timeout', '8000'], {});
+
+    expect(options).toMatchObject({
+      cdp: 'ws://127.0.0.1:9222/devtools/browser/abc',
+      only: ['claude', 'perplexity'],
+      dist: '/tmp/old/dist',
+      build: false,
+      timeout: 8000
+    });
+  });
+
+  it('takes the environment\'s profile without refusing: only an option on the command line is refused', () => {
+    expect(parseLiveCheckArgs(['--cdp', CDP], { LIVE_CHECK_PROFILE: '/tmp/profile' })).toMatchObject({ cdp: CDP });
+  });
+
+  it.each([
+    [['--cdp', CDP, '--headless'], '--cdp does not go with --headless: the cases run in your browser as you started it'],
+    [['--headless', '--cdp', CDP], '--cdp does not go with --headless'],
+    [['--cdp', CDP, '--login'], '--cdp does not go with --login: sign in to each Platform in your browser itself'],
+    [['--login', '--cdp', CDP], '--cdp does not go with --login'],
+    [['--cdp', CDP, '--profile', '/tmp/profile'], '--cdp does not go with --profile'],
+    [['--cdp', CDP, '--channel', 'chrome'], '--cdp does not go with --channel'],
+    [['--cdp', CDP, '--stand-in'], '--cdp does not go with --stand-in: its routes would answer your own tabs of the Platforms with the stand-ins'],
+    [['--cdp'], '--cdp needs a value'],
+    [['--cdp', '--headless'], '--cdp needs a value'],
+    [['--cdp', '9222'], '--cdp takes the browser\'s debugging URL, such as http://127.0.0.1:9222']
+  ])('refuses %j', (argv, message) => {
+    expect(() => parseLiveCheckArgs(argv, {})).toThrow(message);
+  });
+});
+
+describe('extensionIdFrom', () => {
+  it('writes the first 32 hex digits of the SHA-256 a to p, as Chromium does (its id_util test: "test")', () => {
+    expect(extensionIdFrom(Buffer.from('test'))).toBe('jpignaibiiemhngfjkcpokkamffknabf');
+  });
+});
+
+describe('extensionIdOf', () => {
+  let folder: string;
+
+  beforeEach(() => {
+    folder = mkdtempSync(path.join(tmpdir(), 'live-check-dist-'));
+  });
+
+  afterEach(() => {
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  const build = (manifest: Record<string, unknown>): string => {
+    const dist = path.join(folder, 'dist');
+    mkdirSync(dist);
+    writeFileSync(path.join(dist, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'My Prompt Manager', ...manifest }));
+    return dist;
+  };
+
+  it('gives the ID of the folder\'s real path, the same through a symbolic link', () => {
+    const dist = build({});
+    const link = path.join(folder, 'link');
+    symlinkSync(dist, link);
+
+    expect(extensionIdOf(dist)).toBe(extensionIdFrom(Buffer.from(realpathSync.native(dist))));
+    expect(extensionIdOf(link)).toBe(extensionIdOf(dist));
+    expect(extensionIdOf(dist)).toMatch(/^[a-p]{32}$/);
+  });
+
+  // Chromium reads the folder's name in its case on disk: on macOS, --dist .../other-dist names the
+  // folder Other-Dist, and the browser that loaded it gives it the ID of Other-Dist
+  it('gives the ID of each name in its case on disk, not as typed, where the file system ignores case', (context) => {
+    const dist = path.join(folder, 'Other-Dist');
+    mkdirSync(dist);
+    writeFileSync(path.join(dist, 'manifest.json'), JSON.stringify({ manifest_version: 3, name: 'My Prompt Manager' }));
+    const typed = path.join(folder, 'other-dist');
+    if (!existsSync(typed)) {
+      context.skip();
+    }
+
+    expect(extensionIdOf(typed)).toBe(extensionIdOf(dist));
+    expect(extensionIdOf(typed)).toBe(extensionIdFrom(Buffer.from(path.join(realpathSync.native(folder), 'Other-Dist'))));
+  });
+
+  it('gives the ID of the manifest\'s key when it has one, wherever the folder is', () => {
+    const key = Buffer.from('a public key').toString('base64');
+
+    expect(extensionIdOf(build({ key }))).toBe(extensionIdFrom(Buffer.from('a public key')));
+  });
+
+  // A throwaway RSA public key (its SubjectPublicKeyInfo, base64), made for this test, and the ID
+  // Chrome for Testing 158 gave an unpacked extension whose manifest held it as its key, bare,
+  // wrapped in PEM lines, those lines indented, and with a line break inside the BEGIN marker
+  // alike: Chromium first takes out each run of whitespace that holds a line break, spaces and tabs
+  // around it included, then strips the PEM header and footer
+  const KEY = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAygVAWKQde4W6QCPCAbjJI86whxBOFTCCWSbEJZmurlNG16Cs5ycNSD5Ou/xfN1E/IQqF8KqH'
+    + '+xLsQwmxMdGg08u8s9XcVQSvZMDsOUXKxAlrH/DMS7jzCScz4yi+LS9lZn720kTWEaJ2j+RDzW8i6VzTvqs7OQFb7XmOueAcUhusgkn11lnKBe9ImOMCZZGW3OGu8xyG'
+    + 'cE7VH/3QKIkFFpcT2v0cVAgqLoXcND0+GWmAr8EDyWL7j2uAymrKXDPam6dWI72cJWeeALrLZffiiQLavz1S62efzABcdqL7ad7uk6YeM9f7h7aipLrpbMEuczEkbmQn'
+    + 'x0LwXAoN8++2AwIDAQAB';
+  const CHROMIUM_ID = 'ifabknjaajoobcgfbgnliljhgaahjnjc';
+  const LINES = KEY.match(/.{1,64}/g) ?? [];
+
+  it.each([
+    ['bare', KEY],
+    ['wrapped in PEM lines', ['-----BEGIN PUBLIC KEY-----', ...LINES, '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines whose BEGIN marker a line break splits', ['-----BEGIN PUBLIC KEY', '-----', ...LINES, '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines whose BEGIN marker a space, a tab and a line break split', ['-----BEGIN PUBLIC KEY \t', '-----', ...LINES, '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines that end with spaces and tabs', ['-----BEGIN PUBLIC KEY-----  ', ...LINES.map((line) => `${line} \t`), '-----END PUBLIC KEY-----'].join('\r\n')],
+    ['in PEM lines indented by two spaces', ['-----BEGIN PUBLIC KEY-----', ...LINES.map((line) => `  ${line}`), '-----END PUBLIC KEY-----', ''].join('\n')],
+    ['in PEM lines indented by a tab', ['-----BEGIN PUBLIC KEY-----', ...LINES.map((line) => `\t${line}`), '-----END PUBLIC KEY-----', ''].join('\n')]
+  ])('gives the ID Chromium gives a manifest\'s key %s', (_form, key) => {
+    expect(extensionIdOf(build({ key }))).toBe(CHROMIUM_ID);
+  });
+
+  /** What extensionIdOf throws for the build in dist: the key's error, or 'no error' */
+  const errorOf = (dist: string): string => {
+    try {
+      extensionIdOf(dist);
+      return 'no error';
+    } catch (err: unknown) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  };
+
+  // Chromium's base64 is strict: none of these loads in Chrome for Testing 158 ("Value 'key' is
+  // missing or invalid."), so the browser at --cdp would hold no build, and the run would wrongly
+  // point at --load-extension
+  it('stops before the browser is touched, naming the key, when Chromium refuses it: a space each side of the base64', () => {
+    const dist = build({ key: `-----BEGIN PUBLIC KEY----- ${KEY} -----END PUBLIC KEY-----` });
+
+    const message = errorOf(dist);
+
+    expect(message).toBe(`The manifest's key in ${path.join(dist, 'manifest.json')} is one Chromium refuses: its base64 is not as Chromium `
+      + 'decodes it (A-Z, a-z, 0-9, + and / alone, padded with = to a multiple of 4, not empty: no space or tab, and no line break unless '
+      + `the key is wrapped in PEM lines). Chromium then loads no extension from ${dist} (Chromium's error: "Value 'key' is missing `
+      + 'or invalid."): correct the key or remove it, then build again. Nothing checked.');
+    expect(message).not.toContain('--load-extension');
+  });
+
+  const BASE64 = 'its base64 is not as Chromium decodes it';
+  const NO_WRAPPER = 'it begins with -----BEGIN, but no KEY----- follows, or no -----END follows that';
+  const NOT_A_STRING = 'it is not a string';
+  /** KEY in PEM lines, this text inside its first line, after 10 characters */
+  const pemWithInside = (inside: string): string =>
+    ['-----BEGIN PUBLIC KEY-----', `${KEY.slice(0, 10)}${inside}${KEY.slice(10, 64)}`, ...LINES.slice(1), '-----END PUBLIC KEY-----'].join('\n');
+
+  it.each([
+    ['a space inside a line of PEM', pemWithInside(' '), BASE64],
+    ['a tab inside a line of PEM', pemWithInside('\t'), BASE64],
+    ['a no-break space inside a line of PEM', pemWithInside(' '), BASE64],
+    ['bare, a line break at its end', `${KEY}\n`, BASE64],
+    ['bare, a space before it', ` ${KEY}`, BASE64],
+    ['bare, in base64url', KEY.replaceAll('+', '-').replaceAll('/', '_'), BASE64],
+    ['bare, not padded to a multiple of 4', 'YQ', BASE64],
+    ['bare, = before its end', 'YQ==YQ==', BASE64],
+    ['empty', '', BASE64],
+    ['in PEM lines around nothing', '-----BEGIN PUBLIC KEY----------END PUBLIC KEY-----', BASE64],
+    ['in PEM lines whose BEGIN is lowercase', ['-----begin PUBLIC KEY-----', ...LINES, '-----END PUBLIC KEY-----'].join('\n'), BASE64],
+    ['in PEM lines with no END', ['-----BEGIN PUBLIC KEY-----', ...LINES].join('\n'), NO_WRAPPER],
+    ['in PEM lines whose END comes before KEY-----', '-----BEGIN -----END KEY-----', NO_WRAPPER],
+    ['a number', 42, NOT_A_STRING],
+    ['null', null, NOT_A_STRING]
+  ])('stops, naming the key, on a key Chromium refuses: %s', (_form, key, why) => {
+    const dist = build({ key });
+
+    const message = errorOf(dist);
+
+    expect(message).toContain(`The manifest's key in ${path.join(dist, 'manifest.json')} is one Chromium refuses: ${why}`);
+    expect(message).toContain(`Chromium then loads no extension from ${dist}`);
+  });
+
+  // The limit counts the UTF-8 bytes of the key once the JSON is read, line breaks and the text
+  // after -----END included: a line break the file writes as \n is 1 byte (Chrome for Testing 158
+  // loaded 102400 bytes, refused 102401). build() writes each line break as \n
+  const pemOfBytes = (bytes: number, after: string): string => {
+    const base64 = Buffer.alloc(76_725, 7).toString('base64');
+    const key = `-----BEGIN PUBLIC KEY-----${base64}-----END PUBLIC KEY-----`;
+    return key + 'x'.repeat(bytes - key.length - Buffer.byteLength(after)) + after;
+  };
+
+  it.each([
+    ['102400 bytes', pemOfBytes(102_400, ''), true],
+    ['102400 bytes, the last a line break the file writes as \\n (2 characters there)', pemOfBytes(102_400, '\n'), true],
+    ['102400 characters, one of them é: 102401 bytes', pemOfBytes(102_401, 'é'), false],
+    ['102401 bytes, the last a line break', pemOfBytes(102_401, '\n'), false]
+  ])('reads a key up to 102400 bytes long, as Chromium does: %s', (_form, key, read) => {
+    const dist = build({ key });
+
+    if (read) {
+      expect(extensionIdOf(dist)).toBe(extensionIdFrom(Buffer.alloc(76_725, 7)));
+    } else {
+      expect(errorOf(dist)).toContain(`is one Chromium refuses: it is 102401 bytes long, and Chromium takes 102400 at most.`);
+    }
+  });
+
+  it('names the folder when it holds no build', () => {
+    expect(() => extensionIdOf(folder)).toThrow(`No build in ${folder}: run npm run build, then start the browser with it`);
+  });
+});
+
+/**
+ * A browser connected over CDP, with no browser: the service workers running, and those that
+ * start when a tab opens a page of an extension it loaded. A page of an extension it did not load
+ * is refused, as Chromium refuses it (net::ERR_BLOCKED_BY_CLIENT). A wait for a worker ends at its
+ * timeout, or at once when its signal aborts, as Playwright's waitForEvent does
+ */
+function fakeBrowser({ running = [], loaded, wakes = [] }: { running?: string[]; loaded: string[]; wakes?: string[] }) {
+  const worker = (url: string) => ({ url: () => url }) as unknown as Worker;
+  const workers = running.map(worker);
+  let waiting: { predicate: (worker: Worker) => boolean; resolve: (worker: Worker) => void } | undefined;
+  const page = {
+    goto: vi.fn((url: string) => {
+      if (!loaded.some((id) => url.startsWith(`chrome-extension://${id}/`))) {
+        return Promise.reject(new Error(`page.goto: net::ERR_BLOCKED_BY_CLIENT at ${url}`));
+      }
+      for (const woken of wakes.map(worker)) {
+        workers.push(woken);
+        if (waiting?.predicate(woken)) {
+          waiting.resolve(woken);
+        }
+      }
+      return Promise.resolve(null);
+    }),
+    close: vi.fn(() => Promise.resolve())
+  };
+  const context = {
+    serviceWorkers: () => [...workers],
+    waitForEvent: (_event: string, { predicate, timeout, signal }: { predicate: (worker: Worker) => boolean; timeout: number; signal?: AbortSignal }) =>
+      new Promise<Worker>((resolve, reject) => {
+        waiting = { predicate, resolve };
+        const timer = setTimeout(() => { reject(new Error(`Timeout ${String(timeout)}ms exceeded while waiting for event "serviceworker"`)); }, timeout);
+        const abort = () => {
+          clearTimeout(timer);
+          reject(new Error('The operation was aborted.'));
+        };
+        if (signal?.aborted) {
+          abort();
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+      }),
+    newPage: vi.fn(() => Promise.resolve(page))
+  } as unknown as BrowserContext;
+  return { context, page };
+}
+
+describe('checkPlatform', () => {
+  it('closes the tab of each case whose page fails to load, so none is left in a browser it connected to', async () => {
+    const pages: { close: ReturnType<typeof vi.fn> }[] = [];
+    const context = {
+      newPage: vi.fn(() => {
+        const page = {
+          on: vi.fn(),
+          goto: () => Promise.reject(new Error('page.goto: net::ERR_ABORTED at https://copilot.microsoft.com/\nCall log:')),
+          close: vi.fn(() => Promise.resolve())
+        };
+        pages.push(page);
+        return Promise.resolve(page);
+      }),
+      newCDPSession: () => Promise.resolve({ send: () => Promise.resolve({}) })
+    } as unknown as BrowserContext;
+
+    const results = await checkPlatform(context, 'copilot', parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222'], {}));
+
+    expect(results.map(({ detail }) => detail)).toEqual(CASES.map(() => 'error: page.goto: net::ERR_ABORTED at https://copilot.microsoft.com/'));
+    expect(pages).toHaveLength(CASES.length);
+    for (const page of pages) {
+      expect(page.close).toHaveBeenCalled();
+    }
+  });
+
+  /**
+   * A browser whose tabs fail to load, each numbered as it opens: events keeps, in order, each
+   * command sent to a tab over a CDP session of its own and each load begun in it
+   */
+  const browserOfTabs = (events: string[]) => {
+    let opened = 0;
+    return {
+      newPage: vi.fn(() => {
+        const tab = ++opened;
+        return Promise.resolve({
+          tab,
+          on: vi.fn(),
+          goto: () => {
+            events.push(`tab ${String(tab)}: load`);
+            return Promise.reject(new Error('page.goto: net::ERR_ABORTED'));
+          },
+          close: vi.fn(() => Promise.resolve())
+        });
+      }),
+      newCDPSession: (page: { tab: number }) => Promise.resolve({
+        send: (method: string, params: object) => {
+          events.push(`tab ${String(page.tab)}: ${method} ${JSON.stringify(params)}`);
+          return Promise.resolve({});
+        }
+      })
+    } as unknown as BrowserContext;
+  };
+
+  // connectBrowser's noDefaults leaves each tab its own focus: one of the maintainer's brought in
+  // front would hide the case's tab, and its first click would wait until it times out
+  it('has each case\'s tab count as focused and visible before it loads, in a browser it connected to', async () => {
+    const events: string[] = [];
+
+    await checkPlatform(browserOfTabs(events), 'copilot', parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222'], {}));
+
+    expect(events).toEqual(CASES.flatMap((_case, index) => [
+      `tab ${String(index + 1)}: Emulation.setFocusEmulationEnabled {"enabled":true}`,
+      `tab ${String(index + 1)}: load`
+    ]));
+  });
+
+  it('leaves the focus of the tabs to Playwright in the Chromium it launches, which has every tab count as focused', async () => {
+    const events: string[] = [];
+
+    await checkPlatform(browserOfTabs(events), 'copilot', parseLiveCheckArgs(['--no-build'], {}));
+
+    expect(events).toEqual(CASES.map((_case, index) => `tab ${String(index + 1)}: load`));
+  });
+});
+
+describe('ScriptTabs: an interrupted run (--cdp)', () => {
+  /**
+   * A browser whose new tabs are fake pages: the first a case's page (fakePage) whose typing waits
+   * until the test lets it go, the others blank. It also holds a tab of the maintainer's, which the
+   * script never opened
+   */
+  function browserWithCase(text = '') {
+    const casePage = fakePage({ editor: true, text });
+    const events: string[] = [];
+    let letKeysGo = (): void => undefined;
+    const keysHeld = new Promise<void>((resolve) => { letKeysGo = resolve; });
+    const type = casePage.page.keyboard.type.bind(casePage.page.keyboard);
+    casePage.page.keyboard.type = vi.fn(async (typed: string) => {
+      events.push(`typing ${typed}`);
+      await keysHeld;
+      await type(typed);
+      events.push(`typed ${typed}`);
+    });
+    const caseTab = Object.assign(casePage.page, { close: vi.fn(() => Promise.resolve()) });
+    const blankTab = () => ({ close: vi.fn(() => Promise.resolve()) }) as unknown as Page;
+    const maintainersTab = blankTab();
+    const opened: Page[] = [];
+    const context = {
+      pages: () => [maintainersTab, ...opened],
+      newPage: vi.fn(() => {
+        const page = opened.length === 0 ? caseTab : blankTab();
+        opened.push(page);
+        return Promise.resolve(page);
+      })
+    } as unknown as BrowserContext;
+    return { context, casePage, caseTab, maintainersTab, opened, events, letKeysGo };
+  }
+
+  it('lets the keys under way end, empties the field of what the case typed, then closes every tab the script opened and no other', async () => {
+    const { context, casePage, maintainersTab, opened, events, letKeysGo } = browserWithCase();
+    const tabs = new ScriptTabs();
+    const caseTab = await tabs.open(context);
+    const manifestTab = await tabs.open(context);
+    const progress = { typed: false, owned: [] as readonly string[] };
+    tabs.begin(caseTab, 'chatgpt', 'slash-empty', progress);
+    const running = runCase(caseTab, SUPPORTED_PLATFORMS.chatgpt, 'slash-empty', 10, progress).catch((err: unknown) => err);
+    await vi.waitFor(() => { expect(events).toEqual(['typing //']); });
+
+    const stopping = tabs.stop();
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    // Not a key while the case's own are under way
+    expect(casePage.keys).toEqual([]);
+    letKeysGo();
+
+    await expect(stopping).resolves.toBe('');
+    expect(events).toEqual(['typing //', 'typed //']);
+    expect(casePage.keys).toEqual(['Escape', 'ControlOrMeta+A', 'Backspace']);
+    expect(casePage.field()).toBe('');
+    expect(opened).toEqual([caseTab, manifestTab]);
+    expect(caseTab.close).toHaveBeenCalled();
+    expect(manifestTab.close).toHaveBeenCalled();
+    expect(maintainersTab.close).not.toHaveBeenCalled();
+    await running;
+  });
+
+  it('leaves the field as it was when it holds text the case did not type, and says so, naming the Platform and the case', async () => {
+    const { context, casePage, letKeysGo } = browserWithCase('Mon brouillon');
+    letKeysGo();
+    const tabs = new ScriptTabs();
+    const page = await tabs.open(context);
+    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: CASE_FIELDS['slash-empty'].typed });
+
+    await expect(tabs.stop()).resolves.toBe('; chatgpt, // in an empty field: field holds text the case did not type, left as it was: check for a draft');
+    expect(casePage.field()).toBe('Mon brouillon');
+  });
+
+  it('names the Platform and the case whose field it could not empty: the draft is in that Platform\'s field', () => {
+    expect(interruptedNote('perplexity', 'slash-inside', cleanUpNote(true, 'not emptied')))
+      .toBe('; perplexity, \'Hi //there\': field NOT emptied after, check for a draft');
+    expect(interruptedNote('perplexity', 'icon-steady', cleanUpNote(true, 'emptied'))).toBe('');
+  });
+
+  it('closes every tab it opened, the case\'s included, without waiting for the case\'s cleanup, and opens none after', async () => {
+    const { context, caseTab, maintainersTab } = browserWithCase();
+    const tabs = new ScriptTabs();
+    const page = await tabs.open(context);
+    const manifestTab = await tabs.open(context);
+    // Keys that never end: the cleanup waits for them
+    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: [], keys: new Promise<void>(() => undefined) });
+    void tabs.stop();
+
+    await tabs.closeAll();
+
+    expect(caseTab.close).toHaveBeenCalled();
+    expect(manifestTab.close).toHaveBeenCalled();
+    expect(maintainersTab.close).not.toHaveBeenCalled();
+    await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
+  });
+
+  it('aborts its signal as the stop begins, and refuses a tab or a case from then on, while the case\'s cleanup has not ended', async () => {
+    const { context } = browserWithCase();
+    const tabs = new ScriptTabs();
+    const page = await tabs.open(context);
+    // Keys that never end: the cleanup waits for them
+    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: [], keys: new Promise<void>(() => undefined) });
+    let stopped = false;
+
+    void tabs.stop().then(() => { stopped = true; });
+
+    expect(tabs.signal.aborted).toBe(true);
+    await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
+    expect(() => { tabs.begin(page, 'chatgpt', 'icon-steady', { typed: false, owned: [] }); }).toThrow('interrupted: case not run');
+    expect(stopped).toBe(false);
+  });
+
+  it('aborts its signal at closeAll, called alone, and opens no tab after', async () => {
+    const { context, caseTab } = browserWithCase();
+    const tabs = new ScriptTabs();
+    await tabs.open(context);
+
+    await tabs.closeAll();
+
+    expect(tabs.signal.aborted).toBe(true);
+    expect(caseTab.close).toHaveBeenCalled();
+    await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
+  });
+
+  it('types no key of the case after it, and opens no tab and begins no case', async () => {
+    const { context, casePage, letKeysGo } = browserWithCase();
+    letKeysGo();
+    const tabs = new ScriptTabs();
+    const page = await tabs.open(context);
+    const progress = { typed: false, owned: [] as readonly string[] };
+    tabs.begin(page, 'chatgpt', 'slash-inside', progress);
+
+    await tabs.stop();
+
+    await expect(runCase(page, SUPPORTED_PLATFORMS.chatgpt, 'slash-inside', 10, progress)).rejects.toThrow('interrupted: no key typed');
+    expect(casePage.page.keyboard.type).not.toHaveBeenCalled();
+    await expect(tabs.open(context)).rejects.toThrow('interrupted: no tab opened');
+    expect(() => { tabs.begin(page, 'chatgpt', 'slash-inside', progress); }).toThrow('interrupted: case not run');
+  });
+
+  it('cleans up once when the case ends as the run is interrupted', async () => {
+    const { context, casePage, letKeysGo } = browserWithCase('//');
+    letKeysGo();
+    const tabs = new ScriptTabs();
+    const page = await tabs.open(context);
+    tabs.begin(page, 'chatgpt', 'slash-empty', { typed: true, owned: CASE_FIELDS['slash-empty'].typed });
+
+    await expect(Promise.all([tabs.end(), tabs.stop()])).resolves.toEqual(['', '']);
+    expect(casePage.keys).toEqual(['Escape', 'ControlOrMeta+A', 'Backspace']);
+  });
+
+  it('closes a tab still opening when the run stops', async () => {
+    let open = (_page: Page): void => undefined;
+    const late = { close: vi.fn(() => Promise.resolve()) } as unknown as Page;
+    const context = { newPage: () => new Promise<Page>((resolve) => { open = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    const opening = tabs.open(context);
+
+    const stopping = tabs.stop();
+    open(late);
+
+    await expect(opening).rejects.toThrow('interrupted: no tab opened');
+    await stopping;
+    expect(late.close).toHaveBeenCalled();
+  });
+
+  it('ends the stop only once the browser has closed a tab it gave after the stop began', async () => {
+    let open = (_page: Page): void => undefined;
+    let closeEnds = (): void => undefined;
+    const late = { close: vi.fn(() => new Promise<void>((resolve) => { closeEnds = resolve; })) } as unknown as Page;
+    const context = { newPage: () => new Promise<Page>((resolve) => { open = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    const opening = tabs.open(context).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    let stopped = false;
+    void tabs.stop().then(() => { stopped = true; });
+
+    open(late);
+    await vi.waitFor(() => { expect(late.close).toHaveBeenCalledTimes(1); });
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect(stopped).toBe(false);
+
+    closeEnds();
+    await vi.waitFor(() => { expect(stopped).toBe(true); });
+    await expect(opening).resolves.toBe('interrupted: no tab opened');
+  });
+});
+
+describe('stopOnSignals: Ctrl-C, a SIGTERM or the terminal closing during a --cdp run', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  const writeError = (code: 'EPIPE' | 'EIO') => Object.assign(new Error(`write ${code}`), { code });
+  const epipe = () => writeError('EPIPE');
+  /**
+   * A stream whose reader is gone, each write failing: a pipe, as `2>&1 | tee run.log` once the same
+   * Ctrl-C ended tee (EPIPE), or a terminal that closed (EIO)
+   */
+  const brokenPipe = (onWrite: (text: string) => void = () => undefined, code: 'EPIPE' | 'EIO' = 'EPIPE') => new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      onWrite(chunk.toString());
+      callback(writeError(code));
+    }
+  });
+
+  /** A stream that keeps each write in the run's events, as `stderr: …` or `stdout: …` */
+  const recorded = (name: 'stdout' | 'stderr', events: string[]) => new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      events.push(`${name}: ${chunk.toString()}`);
+      callback();
+    }
+  });
+
+  /** A Platform the run checked whole before the interruption */
+  const CHECKED: CaseResult[] = [{ platform: 'claude', case: 'slash-empty', pass: true, detail: 'selector open, field ""' }];
+
+  /**
+   * The script's tab, with a case under way in it: icon-steady on Perplexity, cut short while typing
+   * `Hello world`, its field holding `Hel`. Its keys end at once, or never, as in a frozen tab; the
+   * tab's close says so in events (a browser that answers) or never ends
+   */
+  async function caseCutShort(events: string[] = [], { keysEnd = true, answers = true } = {}) {
+    const casePage = fakePage({ editor: true, text: 'Hel' });
+    const tab = Object.assign(casePage.page, {
+      close: vi.fn(() => {
+        events.push('tab closed');
+        return answers ? Promise.resolve() : new Promise<void>(() => undefined);
+      })
+    });
+    const tabs = new ScriptTabs();
+    const page = await tabs.open({ newPage: () => Promise.resolve(tab) } as unknown as BrowserContext);
+    const { typed, typing } = CASE_FIELDS['icon-steady'];
+    const progress = { typed: true, owned: [...typed, ...typing], keys: keysEnd ? Promise.resolve() : new Promise<void>(() => undefined) };
+    tabs.begin(page, 'perplexity', 'icon-steady', progress);
+    return { tabs, tab, field: casePage.field };
+  }
+
+  const FROZEN_NOTE = '; perplexity, icon not moving while typing: field NOT emptied after, check for a draft';
+
+  /** The script's tabs: one it opened, whose close says so in events (a browser that answers) or never ends */
+  async function scriptTabs(events: string[] = [], { answers = true } = {}) {
+    const tab = {
+      close: vi.fn(() => {
+        events.push('tab closed');
+        return answers ? Promise.resolve() : new Promise<void>(() => undefined);
+      })
+    } as unknown as Page;
+    const tabs = new ScriptTabs();
+    const page = await tabs.open({ newPage: () => Promise.resolve(tab) } as unknown as BrowserContext);
+    return { tabs, tab, page };
+  }
+
+  /** Options of a --cdp run whose cases wait 10 ms at most */
+  const CDP_RUN = parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222', '--timeout', '10'], {});
+
+  /** The tab of 'Hi //there' among the tabs of a Platform's pass: the third case */
+  const HI_THERE_TAB = 3;
+
+  /**
+   * A browser whose tabs fail to load, but those numbered in hiThereTabs (the first pass's
+   * HI_THERE_TAB by default): Perplexity's 'Hi //there', each in a page of its own. There the extension opens the
+   * Prompt selector on the // and takes it out, so the case passes with the field reading
+   * `Hi there`, and the Backspace of the case's cleanup leaves a line break, as an editor may: the
+   * cleanup ends 'not emptied'. onTab is called as the browser opens each tab, numbered from 1, and
+   * as it closes one. fields reads the field of each 'Hi //there' page, in the order they opened
+   */
+  function browserLeavingDraft(onTab: (event: 'open' | 'close', tab: number) => void = () => undefined, hiThereTabs: readonly number[] = [HI_THERE_TAB]) {
+    const fields: (() => string)[] = [];
+    const hiTherePage = () => {
+      const hiThere = fakePage({ editor: true, backspaceLeaves: '\n' });
+      let selectorOpen = false;
+      const type = hiThere.page.keyboard.type.bind(hiThere.page.keyboard);
+      hiThere.page.keyboard.type = vi.fn((typed: string) => {
+        selectorOpen ||= typed === '//';
+        return selectorOpen ? Promise.resolve() : type(typed);
+      });
+      const locator = hiThere.page.locator.bind(hiThere.page);
+      hiThere.page.locator = ((selector: string) => Object.assign(locator(selector), {
+        isVisible: () => Promise.resolve(selectorOpen && selector.endsWith('[role="dialog"]'))
+      })) as Page['locator'];
+      fields.push(hiThere.field);
+      return Object.assign(hiThere.page, { goto: () => Promise.resolve(null) });
+    };
+    const tab = (number: number, page: object) => Object.assign(page, {
+      on: vi.fn(),
+      close: vi.fn(() => {
+        onTab('close', number);
+        return Promise.resolve();
+      })
+    });
+    let opened = 0;
+    const context = {
+      newPage: vi.fn(() => {
+        opened++;
+        onTab('open', opened);
+        return Promise.resolve(tab(opened, hiThereTabs.includes(opened)
+          ? hiTherePage()
+          : { goto: () => Promise.reject(new Error('page.goto: net::ERR_ABORTED')) }));
+      }),
+      newCDPSession: () => Promise.resolve({ send: () => Promise.resolve({}) })
+    } as unknown as BrowserContext;
+    return { context, fields };
+  }
+
+  const HI_THERE_NOTE = '; perplexity, \'Hi //there\': field NOT emptied after, check for a draft';
+
+  it.each([
+    ['as the tab of \'Hi //there\' closes', 'close', 3],
+    ['as the next case\'s tab opens', 'open', 4]
+  ] as const)('names in the Interrupted line a case of the Platform cut short whose field may keep a draft, the signal coming between two cases %s', async (_when, event, at) => {
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
+    const { context, fields } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === event && tab === at) {
+        signals.emit('SIGINT');
+      }
+    });
+
+    const checked = await checkPlatform(context, 'perplexity', CDP_RUN, tabs);
+    // As main: the Platform cut short is not reported, its lines dropped
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    await report(await stopped, 'in time');
+
+    expect(checked[2]).toMatchObject({ case: 'slash-inside', pass: true, detail: `selector open, field "Hi there"${cleanUpNote(true, 'not emptied')}` });
+    expect(fields.map((field) => field())).toEqual(['\n']);
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the script's tabs are closed${HI_THERE_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('names at the deadline a case of the Platform cut short whose field may keep a draft, and that the disconnect outlived the cleanup', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+    const { context } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === 'close' && tab === 3) {
+        signals.emit('SIGTERM');
+      }
+    });
+
+    await checkPlatform(context, 'perplexity', CDP_RUN, tabs);
+    // As main once the cleanup ended: a disconnect that never ends
+    await interruption.current?.stopped;
+    void interruption.disconnect(() => new Promise<void>(() => undefined));
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
+
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the disconnect took more than 15 s; the script's tabs are closed${HI_THERE_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('does not repeat in the Interrupted line the note of a Platform checked whole: its own line says it', async () => {
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const results: CaseResult[] = [];
+    const interruption = stopOnSignals(tabs, results, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
+    // Perplexity's five tabs, then Claude's first, as the signal comes
+    const { context } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === 'open' && tab === CASES.length + 1) {
+        signals.emit('SIGINT');
+      }
+    });
+
+    // As main: each Platform checked whole is reported
+    for (const id of ['perplexity', 'claude']) {
+      const checked = await checkPlatform(context, id, CDP_RUN, tabs);
+      if (!interruption.current) {
+        results.push(...checked);
+      }
+    }
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    await report(await stopped, 'in time');
+
+    expect(results.map(({ platform }) => platform)).toEqual(CASES.map(() => 'perplexity'));
+    expect(results[2].detail).toContain(cleanUpNote(true, 'not emptied'));
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      `stdout: ${formatReport(results)}`
+    ]);
+  });
+
+  it.each([
+    ['as its \'Hi //there\' tab closes', HI_THERE_TAB],
+    ['as its last tab closes', CASES.length]
+  ] as const)('names once each draft the run left when --only names Perplexity twice, the signal coming in the last pass %s', async (_when, tabOfPass) => {
+    const events: string[] = [];
+    const signals = new EventEmitter();
+    const tabs = new ScriptTabs();
+    const results: CaseResult[] = [];
+    const interruption = stopOnSignals(tabs, results, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit: vi.fn() });
+    const options = parseLiveCheckArgs(['--cdp', 'http://127.0.0.1:9222', '--only', 'perplexity,perplexity', '--timeout', '10'], {});
+    const tabsBeforeLastPass = (options.only.length - 1) * CASES.length;
+    const { context, fields } = browserLeavingDraft((tabEvent, tab) => {
+      if (tabEvent === 'close' && tab === tabsBeforeLastPass + tabOfPass) {
+        signals.emit('SIGINT');
+      }
+    }, options.only.map((_id, pass) => pass * CASES.length + HI_THERE_TAB));
+
+    // As main: a pass over each Platform --only names, each checked whole reported
+    for (const id of options.only) {
+      const checked = await checkPlatform(context, id, options, tabs);
+      if (!interruption.current) {
+        results.push(...checked);
+      }
+    }
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    await report(await stopped, 'in time');
+
+    // Each field left holding a draft is named once: in its case's line, or in the Interrupted line
+    const drafts = fields.filter((field) => field() !== '').length;
+    const named = events.join('').split('field NOT emptied after, check for a draft').length - 1;
+    expect(drafts).toBeGreaterThan(0);
+    expect(named).toBe(drafts);
+  });
+
+  it('starts the stop before it writes, and closes the script\'s tabs when stdout and stderr are pipes whose reader is gone', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs, tab } = await scriptTabs(events);
+    const stop = tabs.stop.bind(tabs);
+    vi.spyOn(tabs, 'stop').mockImplementation(() => {
+      events.push('stop');
+      return stop();
+    });
+    const signals = new EventEmitter();
+    const stdout = brokenPipe();
+    const stderr = brokenPipe((text) => { events.push(`write ${text.trim().split(':')[0]}`); });
+    const stderrClosed = new Promise((resolve) => { stderr.on('close', resolve); });
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, [], { signals, stdout, stderr, exit });
+
+    // The terminal's Ctrl-C, then npm's
+    signals.emit('SIGINT');
+    signals.emit('SIGINT');
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    // The write's EPIPE comes on a later tick, then the stream closes: an error nobody handled would end the script first
+    await stderrClosed;
+
+    expect(events.slice(0, 2)).toEqual(['stop', 'write SIGINT']);
+    expect(events).toContain('tab closed');
+    expect(tabs.stop).toHaveBeenCalledTimes(1);
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    // What main writes next fails the same way, on either stream: not the script's end either
+    expect(() => stdout.emit('error', epipe())).not.toThrow();
+    expect(() => stderr.emit('error', epipe())).not.toThrow();
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it('ends the run on SIGHUP, as when the terminal closes: the field emptied, the tab closed, exit 129, the writes to the gone terminal ignored', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs, tab, field } = await caseCutShort(events);
+    const signals = new EventEmitter();
+    const stdout = brokenPipe(() => undefined, 'EIO');
+    const stderr = brokenPipe((text) => { events.push(`write ${text.trim().split(':')[0]}`); }, 'EIO');
+    const stderrClosed = new Promise((resolve) => { stderr.on('close', resolve); });
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, [], { signals, stdout, stderr, exit });
+
+    signals.emit('SIGHUP');
+    expect(interruption.current?.code).toBe(129);
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    await stderrClosed;
+
+    expect(events).toEqual(['write SIGHUP', 'tab closed']);
+    expect(field()).toBe('');
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(() => stdout.emit('error', writeError('EIO'))).not.toThrow();
+    expect(exit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129]
+  ] as const)('closes the script\'s tabs at the deadline when the cleanup does not end, then exits on %s with %i', async (signal, code) => {
+    vi.useFakeTimers();
+    const { tabs, tab } = await caseCutShort([], { keysEnd: false });
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: new PassThrough(), stderr: new PassThrough(), exit });
+
+    signals.emit(signal);
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS - 1);
+    expect(tab.close).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(tab.close).toHaveBeenCalled();
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(code); });
+  });
+
+  it('writes at the deadline, before it exits, the Interrupted line with the case\'s note, then the lines of the Platforms checked whole', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    // A frozen tab: the keys under way never end, and the cleanup waits for them
+    const { tabs, field } = await caseCutShort(events, { keysEnd: false });
+    const signals = new EventEmitter();
+    const exit = vi.fn((code: number) => { events.push(`exit ${String(code)}`); });
+    stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalled(); });
+
+    expect(events).toEqual([
+      'stderr: \nSIGINT: ending the case under way, then closing the script\'s tabs\n',
+      'tab closed',
+      `stderr: Interrupted: the cleanup took more than 15 s; the script's tabs are closed${FROZEN_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`,
+      'exit 130'
+    ]);
+    expect(field()).toBe('Hel');
+  });
+
+  it('says at the deadline that the script\'s tabs may still be open when the browser did not close them within DEADLINE_CLOSE_MS, and exits', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs, tab } = await caseCutShort([], { keysEnd: false, answers: false });
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS - 1);
+    expect(tab.close).toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open'
+        + `${FROZEN_NOTE}; the other tabs stay open. Nothing checked.\n`
+    ]);
+  });
+
+  it('says at the deadline what the case\'s own cleanup found once it ended (a field emptied: no note), and that the disconnect is what outlived it', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort();
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGTERM');
+    // The field emptied and the tab closed: main then begins a disconnect that never ends
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    const close = vi.fn(() => new Promise<void>(() => undefined));
+    void interruption.disconnect(close);
+    expect(close).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
+
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the disconnect took more than 15 s; the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('says at the deadline that the run did not stop when the cleanup ended and main has not begun to disconnect', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    // No case under way: main waits on a step that neither the closed tabs nor the stop's signal end
+    const { tabs, tab } = await scriptTabs(events);
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await expect(interruption.current?.stopped).resolves.toBe('');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(2)).toEqual([
+      'stderr: Interrupted: the cleanup ended, but the run did not stop within 15 s; the script\'s tabs are closed; the other tabs stay open. Nothing checked.\n'
+    ]);
+  });
+
+  it('writes the run\'s last lines once: none at the deadline when main has written them', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort();
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    const interruption = stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    const { stopped, report } = interruption.current ?? expect.unreachable('no interruption');
+    // As main does once it has disconnected
+    await report(await stopped, 'in time');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the script\'s tabs are closed; the other tabs stay open. The Platforms checked before:\n',
+      `stdout: ${formatReport(CHECKED)}`
+    ]);
+  });
+
+  it('exits DEADLINE_WRITE_MS after it wrote its last lines at the deadline, when the reader of a full pipe does not take them', async () => {
+    vi.useFakeTimers();
+    const { tabs } = await caseCutShort([], { keysEnd: false });
+    const signals = new EventEmitter();
+    // Each write waits for a reader that never reads
+    const stalled = () => new Writable({ write: () => undefined });
+    const exit = vi.fn();
+    stopOnSignals(tabs, CHECKED, { signals, stdout: stalled(), stderr: stalled(), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_WRITE_MS - 1);
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(exit).toHaveBeenCalledWith(130);
+  });
+
+  it.each([
+    ['the stop\'s own', false],
+    ['the case\'s own, begun once the case ended', true]
+  ] as const)('says at the deadline that the script\'s tabs may still be open while the close of a tab has not ended: %s', async (_origin, closedByCase) => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    // The keys end and the field is emptied, but the browser never closes the tab
+    const { tabs, tab } = await caseCutShort([], { answers: false });
+    if (closedByCase) {
+      // As checkPlatform ends a case: its cleanup, then its tab's close
+      await tabs.end();
+      void tabs.close(tab);
+    }
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+  });
+
+  it('writes the lines of the Platforms checked whole to stdout at the deadline while stderr takes nothing, the Interrupted line first', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    const { tabs } = await caseCutShort([], { keysEnd: false });
+    const signals = new EventEmitter();
+    // A stderr whose reader never reads: each write is kept, and none ends
+    const stderr = { on: () => stderr, write: (text: string) => { events.push(`stderr: ${text}`); return false; } } as unknown as NodeJS.WritableStream;
+    const exit = vi.fn((code: number) => { events.push(`exit ${String(code)}`); });
+    stopOnSignals(tabs, CHECKED, { signals, stdout: recorded('stdout', events), stderr, exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_WRITE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(events.slice(1)).toEqual([
+      `stderr: Interrupted: the cleanup took more than 15 s; the script's tabs are closed${FROZEN_NOTE}; the other tabs stay open. The Platforms checked before:\n`,
+      `stdout: ${formatReport(CHECKED)}`,
+      'exit 130'
+    ]);
+  });
+
+  it('waits at the deadline, DEADLINE_CLOSE_MS at most, for a tab still opening: says it may still be open, and closes it once it opens', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    let answer = (_page: Page): void => undefined;
+    const late = { close: vi.fn(() => Promise.resolve()) } as unknown as Page;
+    // A browser that gives the new tab only after the deadline
+    const context = { newPage: () => new Promise<Page>((resolve) => { answer = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    const opened = tabs.open(context).then(() => 'opened', (err: unknown) => (err instanceof Error ? err.message : String(err)));
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + DEADLINE_CLOSE_MS - 1);
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+
+    // The tab comes at last: closed, never given to a case
+    answer(late);
+    await expect(opened).resolves.toBe('interrupted: no tab opened');
+    expect(late.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('says at the deadline that the script\'s tabs may still be open when a tab given after it is closed, but the browser never ends that close', async () => {
+    vi.useFakeTimers();
+    const events: string[] = [];
+    let answer = (_page: Page): void => undefined;
+    const late = { close: vi.fn(() => new Promise<void>(() => undefined)) } as unknown as Page;
+    const context = { newPage: () => new Promise<Page>((resolve) => { answer = resolve; }) } as unknown as BrowserContext;
+    const tabs = new ScriptTabs();
+    // Never settles: the tab's close never ends
+    void tabs.open(context).catch(() => undefined);
+    const signals = new EventEmitter();
+    const exit = vi.fn();
+    stopOnSignals(tabs, [], { signals, stdout: recorded('stdout', events), stderr: recorded('stderr', events), exit });
+
+    signals.emit('SIGINT');
+    // The browser gives the tab within DEADLINE_CLOSE_MS: the script closes it, and the close never ends
+    await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS + 500);
+    answer(late);
+    await vi.advanceTimersByTimeAsync(DEADLINE_CLOSE_MS);
+    await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+    expect(late.close).toHaveBeenCalledTimes(1);
+    expect(events.slice(1)).toEqual([
+      'stderr: Interrupted: the cleanup took more than 15 s; the browser did not close the script\'s tabs within 2 s, so they may still be open; '
+        + 'the other tabs stay open. Nothing checked.\n'
+    ]);
+  });
+
+  describe('during the connect, before the script has a tab', () => {
+    const CDP = 'http://127.0.0.1:9222';
+    /** The Interrupted line of a run stopped during the connect: it names what may have held it */
+    const CONNECT_INTERRUPTED = 'Interrupted: during the connect to the browser, before the script opened a tab: a tab with a dialog open, or '
+      + 'whose page no longer responds, may have held it; the browser\'s tabs stay open. Nothing checked.\n';
+    /** A browser connectOverCDP gives: its default context, and its close (the disconnect) */
+    const connectedBrowser = () => {
+      const browser = {
+        contexts: () => [{ on: vi.fn() }],
+        close: vi.fn(() => Promise.resolve())
+      };
+      return browser;
+    };
+    const asBrowserType = (connectOverCDP: () => Promise<unknown>) => ({ connectOverCDP }) as unknown as Pick<BrowserType, 'connectOverCDP'>;
+
+    // A dialog open in a tab, or a page that no longer responds, holds the connect CONNECT_TIMEOUT_MS
+    it('ends the run at once on Ctrl-C while a tab holds the connect: the Interrupted line names the connect, exit 130', async () => {
+      const events: string[] = [];
+      const signals = new EventEmitter();
+      const exit = vi.fn();
+      const stdout = recorded('stdout', events);
+      const run = stopOnSignals(new ScriptTabs(), [], { signals, stdout, stderr: recorded('stderr', events), exit });
+      const held = new Promise<never>(() => undefined);
+      let settled = false;
+
+      void run.connect(() => connectBrowser(CDP, asBrowserType(() => held), stdout)).finally(() => { settled = true; });
+      signals.emit('SIGINT');
+      await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(130); });
+
+      expect(events).toEqual([
+        `stdout: Connecting to ${CDP}…\n`,
+        'stderr: \nSIGINT: leaving the connect to the browser\n',
+        `stderr: ${CONNECT_INTERRUPTED}`
+      ]);
+      expect(exit).toHaveBeenCalledTimes(1);
+      expect(settled).toBe(false);
+    });
+
+    it('does not give main the browser or the error of a connect that ends after the signal: the script exits', async () => {
+      const signals = new EventEmitter();
+      const exit = vi.fn();
+      const run = stopOnSignals(new ScriptTabs(), [], { signals, stdout: new PassThrough(), stderr: new PassThrough(), exit });
+      const connects: ((browser: unknown) => void)[] = [];
+      const fails: ((err: Error) => void)[] = [];
+      const outcomes: string[] = [];
+
+      void run.connect(() => connectBrowser(CDP, asBrowserType(() => new Promise((resolve) => { connects.push(resolve); })), new PassThrough()))
+        .then(() => outcomes.push('session'), () => outcomes.push('error'));
+      void run.connect(() => connectBrowser(CDP, asBrowserType(() => new Promise((_resolve, reject) => { fails.push(reject); })), new PassThrough()))
+        .then(() => outcomes.push('session'), () => outcomes.push('error'));
+      signals.emit('SIGTERM');
+      connects[0](connectedBrowser());
+      fails[0](new errors.TimeoutError('browserType.connectOverCDP: Timeout 30000ms exceeded.'));
+      await vi.waitFor(() => { expect(exit).toHaveBeenCalledWith(143); });
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+
+      expect(outcomes).toEqual([]);
+    });
+
+    it('gives main the browser of a connect that ended before any signal, and a later signal ends the run as it does once connected', async () => {
+      const events: string[] = [];
+      const signals = new EventEmitter();
+      const exit = vi.fn();
+      const { tabs } = await scriptTabs(events);
+      const run = stopOnSignals(tabs, [], { signals, stdout: new PassThrough(), stderr: recorded('stderr', events), exit });
+      const browser = connectedBrowser();
+
+      const session = await run.connect(() => connectBrowser(CDP, asBrowserType(() => Promise.resolve(browser)), new PassThrough()));
+      signals.emit('SIGINT');
+      signals.emit('SIGINT');
+      const { stopped, report } = run.current ?? expect.unreachable('no interruption');
+      await run.disconnect(session.close);
+      await report(await stopped, 'in time');
+
+      expect(browser.close).toHaveBeenCalled();
+      expect(events).toEqual([
+        'stderr: \nSIGINT: ending the case under way, then closing the script\'s tabs\n',
+        'stderr: SIGINT again: the cleanup goes on\n',
+        'tab closed',
+        'stderr: Interrupted: the script\'s tabs are closed; the other tabs stay open. Nothing checked.\n'
+      ]);
+      expect(exit).not.toHaveBeenCalled();
+    });
+
+    // Under npm run one Ctrl-C can come twice, and behind `tee -i` stderr may take each line slowly
+    it('says on a second Ctrl-C during the connect that the script is exiting, as it has no cleanup to go on', async () => {
+      const events: string[] = [];
+      const signals = new EventEmitter();
+      const exit = vi.fn();
+      const slowStderr = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          events.push(`stderr: ${chunk.toString()}`);
+          setTimeout(callback, 200);
+        }
+      });
+      const run = stopOnSignals(new ScriptTabs(), [], { signals, stdout: new PassThrough(), stderr: slowStderr, exit });
+
+      void run.connect(() => new Promise<never>(() => undefined));
+      signals.emit('SIGINT');
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      signals.emit('SIGINT');
+      // stderr takes each line 200 ms, so the third lands at about 405 ms: the test takes 436-642 ms at load 26-57
+      await vi.waitFor(() => { expect(events).toHaveLength(3); }, { timeout: 2_000 });
+
+      expect(events).toEqual([
+        'stderr: \nSIGINT: leaving the connect to the browser\n',
+        `stderr: ${CONNECT_INTERRUPTED}`,
+        'stderr: SIGINT again: the script is already exiting\n'
+      ]);
+      expect(exit).toHaveBeenCalledTimes(1);
+      expect(exit).toHaveBeenCalledWith(130);
+    });
+
+    it('passes on the error of a connect that failed before any signal', async () => {
+      const run = stopOnSignals(new ScriptTabs(), [], { signals: new EventEmitter(), stdout: new PassThrough(), stderr: new PassThrough(), exit: vi.fn() });
+      const refused = new Error('browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9222');
+
+      await expect(run.connect(() => connectBrowser(CDP, asBrowserType(() => Promise.reject(refused)), new PassThrough()))).rejects.toBe(refused);
+    });
+  });
+});
+
+describe('requireBuild', () => {
+  const ID = 'aiiidacdpkppkbjapekobmhpkbnoghmi';
+  const OTHER = 'abcdefghijklmnopabcdefghijklmnop';
+  const BUILD = { dist: '/checkout/dist', id: ID, url: 'http://127.0.0.1:9222' };
+
+  it('takes the service worker of the build that runs, opening no tab', async () => {
+    const { context } = fakeBrowser({ running: [`chrome-extension://${OTHER}/background.js`, `chrome-extension://${ID}/service-worker-loader.js`], loaded: [OTHER, ID] });
+
+    const worker = await requireBuild(context, BUILD, 10);
+
+    expect(worker.url()).toBe(`chrome-extension://${ID}/service-worker-loader.js`);
+    expect(context.newPage).not.toHaveBeenCalled();
+  });
+
+  it('wakes a stopped worker with the build\'s manifest in a tab of its own, then closes that tab', async () => {
+    const { context, page } = fakeBrowser({ loaded: [ID], wakes: [`chrome-extension://${ID}/service-worker-loader.js`] });
+
+    const worker = await requireBuild(context, BUILD, 10);
+
+    expect(worker.url()).toBe(`chrome-extension://${ID}/service-worker-loader.js`);
+    expect(page.goto).toHaveBeenCalledWith(`chrome-extension://${ID}/manifest.json`);
+    expect(page.close).toHaveBeenCalled();
+  });
+
+  it('stops, naming the build and how to load it, when the browser has not loaded it: another extension\'s worker is not it', async () => {
+    const { context, page } = fakeBrowser({ running: [`chrome-extension://${OTHER}/service-worker-loader.js`], loaded: [OTHER] });
+
+    await expect(requireBuild(context, BUILD, 10)).rejects.toThrow(
+      `The browser at http://127.0.0.1:9222 has not loaded the build /checkout/dist (extension ${ID}): start it with `
+      + '--disable-extensions-except=/checkout/dist --load-extension=/checkout/dist, as docs/testing/live-check.md says. Nothing checked.'
+    );
+    expect(page.close).toHaveBeenCalled();
+  });
+
+  it('stops, naming the build, when it is loaded but its service worker does not start', async () => {
+    const { context, page } = fakeBrowser({ loaded: [ID] });
+
+    await expect(requireBuild(context, BUILD, 10)).rejects.toThrow(
+      `The browser at http://127.0.0.1:9222 has loaded the build /checkout/dist (extension ${ID}), but its service worker did not start within 0.01 s`
+    );
+    expect(page.close).toHaveBeenCalled();
+  });
+
+  // Ctrl-C while the worker does not start: the wait no longer runs on to --timeout (20 s by
+  // default), past STOP_DEADLINE_MS, whose line would then say the run did not stop
+  it('ends its wait for the service worker at once when the run stops, the manifest\'s tab closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { context, page } = fakeBrowser({ loaded: [ID] });
+      const tabs = new ScriptTabs();
+      let ended: string | undefined;
+      void requireBuild(context, BUILD, 20_000, tabs).then(
+        () => { ended = 'a worker'; },
+        (err: unknown) => { ended = err instanceof Error ? err.message : String(err); }
+      );
+      // The manifest's tab opened: the wait for the worker is under way
+      await vi.advanceTimersByTimeAsync(0);
+      expect(page.goto).toHaveBeenCalledWith(`chrome-extension://${ID}/manifest.json`);
+
+      await tabs.stop();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(ended).toBe('interrupted: the service worker no longer awaited');
+      expect(page.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('connectBrowser', () => {
+  const CDP = 'http://127.0.0.1:9222';
+  /** Playwright's call log of a connect, one line per step it reached (as Chrome for Testing 158 gave them) */
+  const callLog = (...steps: string[]): string =>
+    ['browserType.connectOverCDP: Timeout 30000ms exceeded.', 'Call log:', ...steps.map((step) => `  - ${step}`)].join('\n');
+  const PREPARING = '<ws preparing> retrieving websocket url from http://127.0.0.1:9222';
+  const CONNECTING = '<ws connecting> ws://127.0.0.1:9222/devtools/browser/abc';
+  const CONNECTED = '<ws connected> ws://127.0.0.1:9222/devtools/browser/abc';
+  const connectFailing = (err: Error) => vi.fn(() => Promise.reject(err));
+
+  it('says it connects, naming the URL, before the connect begins: it may take CONNECT_TIMEOUT_MS', async () => {
+    const written: string[] = [];
+    const out = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        written.push(chunk.toString());
+        callback();
+      }
+    });
+    let writtenAtConnect: string[] = [];
+    const refused = new Error('browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9222');
+    const connectOverCDP = vi.fn(() => {
+      writtenAtConnect = [...written];
+      return Promise.reject(refused);
+    });
+
+    await expect(connectBrowser(CDP, { connectOverCDP } as unknown as Pick<BrowserType, 'connectOverCDP'>, out)).rejects.toBe(refused);
+
+    expect(writtenAtConnect).toEqual(['Connecting to http://127.0.0.1:9222…\n']);
+    expect(written).toEqual(writtenAtConnect);
+  });
+
+  // A dialog already open in a tab of the browser, which Chromium does not report, or a page stuck
+  // in a script: every command to that tab waits, Page.enable included, so connectOverCDP never
+  // gets through to the tabs, once connected to the browser (Chrome for Testing 158, headed and headless)
+  it('says that a tab with a dialog open or a page that does not respond holds the connect, and what to do, when the connect times out once connected to the browser', async () => {
+    const timeout = new errors.TimeoutError(callLog(PREPARING, CONNECTING, CONNECTED));
+    const connectOverCDP = connectFailing(timeout);
+
+    const connecting = connectBrowser(CDP, { connectOverCDP } as unknown as Pick<BrowserType, 'connectOverCDP'>, new PassThrough());
+
+    await expect(connecting).rejects.toThrow(
+      'The browser at http://127.0.0.1:9222 did not let the script into its tabs within 30 s: a tab answers nothing while it has a dialog '
+      + 'open (an alert, a confirm, a prompt, a "Leave site?") or while its page no longer responds. Answer the dialog in that tab, or close '
+      + 'the tab that does not respond, then run the check again. Nothing checked.'
+    );
+    await expect(connecting).rejects.not.toThrow('Timeout 30000ms exceeded');
+    await expect(connecting).rejects.toMatchObject({ cause: timeout });
+    expect(connectOverCDP).toHaveBeenCalledWith(CDP, { timeout: CONNECT_TIMEOUT_MS, noDefaults: true });
+    expect(CONNECT_TIMEOUT_MS).toBe(30_000);
+  });
+
+  // No tab was reached: a port that accepts the connection and never answers (a frozen browser, a
+  // wrong endpoint). Playwright's call log names the step that hung, so its error goes on as it is
+  it.each([
+    ['its debugging URL never answers', [PREPARING]],
+    ['its WebSocket never opens', [PREPARING, CONNECTING]]
+  ])('passes on as it is a connect that times out before it is connected to the browser: %s', async (_when, steps) => {
+    const timeout = new errors.TimeoutError(callLog(...steps));
+
+    await expect(connectBrowser(CDP, { connectOverCDP: connectFailing(timeout) } as unknown as Pick<BrowserType, 'connectOverCDP'>, new PassThrough()))
+      .rejects.toBe(timeout);
+  });
+
+  it('passes on any other error of the connect as it is: one that names no dialog', async () => {
+    const refused = new Error('browserType.connectOverCDP: connect ECONNREFUSED 127.0.0.1:9222');
+
+    await expect(connectBrowser(CDP, { connectOverCDP: connectFailing(refused) } as unknown as Pick<BrowserType, 'connectOverCDP'>, new PassThrough()))
+      .rejects.toBe(refused);
+  });
+
+  // Playwright's defaults would have each of the maintainer's tabs read prefers-color-scheme: light
+  // and count as focused and visible, and would send every download to a folder Playwright deletes
+  // as it disconnects (Chrome for Testing 158, measured with and without noDefaults)
+  it('connects with noDefaults, leaving the browser its own color scheme, focus and downloads, and the dialogs to the maintainer', async () => {
+    const context = { on: vi.fn() };
+    const browser = { contexts: () => [context], close: vi.fn(() => Promise.resolve()) };
+    const connectOverCDP = vi.fn(() => Promise.resolve(browser));
+
+    const session = await connectBrowser(CDP, { connectOverCDP } as unknown as Pick<BrowserType, 'connectOverCDP'>, new PassThrough());
+
+    expect(connectOverCDP).toHaveBeenCalledWith(CDP, { timeout: CONNECT_TIMEOUT_MS, noDefaults: true });
+    expect(session.context).toBe(context);
+    expect(context.on).toHaveBeenCalledWith('dialog', expect.any(Function));
+    await session.close();
+    expect(browser.close).toHaveBeenCalled();
+  });
+
+  // An endpoint that opens the WebSocket, then closes it (code 1001, going away): Playwright 1.65
+  // rejects at once, not with a timeout, its call log holding "<ws connected>" all the same
+  it('passes on as it is an error of the connect that is no timeout, even once connected to the browser', async () => {
+    const closed = new Error(['browserType.connectOverCDP: Target page, context or browser has been closed', 'Call log:',
+      ...[PREPARING, CONNECTING, CONNECTED, '<ws disconnected> ws://127.0.0.1:9222/devtools/browser/abc code=1001 reason='].map((step) => `  - ${step}`)]
+      .join('\n'));
+
+    await expect(connectBrowser(CDP, { connectOverCDP: connectFailing(closed) } as unknown as Pick<BrowserType, 'connectOverCDP'>, new PassThrough()))
+      .rejects.toBe(closed);
+  });
+
+  describe('over the real Playwright, at an endpoint on this computer that stands in for a browser', () => {
+    /** How long the real connectOverCDP waits here, in ms, rather than CONNECT_TIMEOUT_MS */
+    const SHORT_TIMEOUT_MS = 1_000;
+    const shortChromium = {
+      connectOverCDP: (endpoint: string, options?: ConnectOverCDPOptions) => chromium.connectOverCDP(endpoint, { ...options, timeout: SHORT_TIMEOUT_MS })
+    } as unknown as Pick<BrowserType, 'connectOverCDP'>;
+    let server: Server;
+    let url: string;
+    const sockets = new Set<Duplex>();
+
+    /**
+     * Answers /json/version as a browser does, and opens the WebSocket it names (the handshake
+     * alone): then, silent, it never answers a command, as a browser whose tab holds a dialog
+     * leaves Playwright's own unanswered; else it closes the WebSocket (1001, going away) once the
+     * first command comes: closed before it, Playwright 1.65 may miss the close and wait for its timeout
+     */
+    const serve = async (mode: 'silent' | 'closing'): Promise<void> => {
+      server = createServer((_request, response) => {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ Browser: 'Stand-in/1.0', webSocketDebuggerUrl: `${url.replace('http', 'ws')}/devtools/browser/stand-in` }));
+      });
+      server.on('upgrade', (request: IncomingMessage, socket: Duplex) => {
+        sockets.add(socket);
+        const accept = createHash('sha1').update(`${String(request.headers['sec-websocket-key'])}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+        socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+        if (mode === 'closing') {
+          socket.once('data', () => { socket.end(Buffer.from([0x88, 0x02, 0x03, 0xe9])); });
+        }
+      });
+      await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+      url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+    };
+
+    afterEach(async () => {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+      sockets.clear();
+      await new Promise((resolve) => { server.close(resolve); });
+    });
+
+    // What the rewrite reads is Playwright's own call log, not one these tests write: a Playwright
+    // that no longer logs "<ws connected>" as the WebSocket opens fails here
+    it('says what to do when the connect times out once the WebSocket is open', async () => {
+      await serve('silent');
+
+      const err: unknown = await connectBrowser(url, shortChromium, new PassThrough()).then(() => 'connected', (reason: unknown) => reason);
+
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe(`The browser at ${url} did not let the script into its tabs within 30 s: a tab answers nothing while it `
+        + 'has a dialog open (an alert, a confirm, a prompt, a "Leave site?") or while its page no longer responds. Answer the dialog in that tab, '
+        + 'or close the tab that does not respond, then run the check again. Nothing checked.');
+      const { cause } = err as Error;
+      expect(cause).toBeInstanceOf(errors.TimeoutError);
+      expect((cause as Error).message).toContain(`Timeout ${String(SHORT_TIMEOUT_MS)}ms exceeded`);
+      expect((cause as Error).message).toContain('<ws connected>');
+    });
+
+    it('passes on as it is the error of a WebSocket closed once open, which is no timeout', async () => {
+      await serve('closing');
+
+      const err: unknown = await connectBrowser(url, shortChromium, new PassThrough()).then(() => 'connected', (reason: unknown) => reason);
+
+      expect(err).not.toBeInstanceOf(errors.TimeoutError);
+      expect((err as Error).message).toContain('browserType.connectOverCDP: Target page, context or browser has been closed');
+      expect((err as Error).message).toContain('<ws connected>');
+      expect((err as Error).message).not.toContain('did not let the script into its tabs');
+    });
   });
 });
 
@@ -654,6 +2091,30 @@ describe('afterCase', () => {
     const { page } = fakePage({ editor: true });
 
     await expect(afterCase(page, SUPPORTED_PLATFORMS.claude, { typed: true, owned: [] })).resolves.toBe('');
+  });
+
+  it('gives up on a field it cannot click well before an interrupted run\'s deadline, and warns', async () => {
+    vi.useFakeTimers();
+    try {
+      const { page, waitForFunction } = fakePage({ editor: true, text: '//' });
+      // As Playwright's click: waits for the element until its timeout, 30 s when none is given
+      const unclickable = {
+        click: (options?: { timeout?: number }) => new Promise<void>((_resolve, reject) => {
+          setTimeout(() => { reject(new Error('elementHandle.click: Timeout exceeded')); }, options?.timeout ?? 30_000);
+        }),
+        dispose: () => Promise.resolve(),
+        evaluate: () => Promise.resolve('//')
+      };
+      waitForFunction.mockImplementation(() => Promise.resolve({ asElement: () => unclickable }));
+      let note: string | undefined;
+      void afterCase(page, SUPPORTED_PLATFORMS.chatgpt, { typed: true, owned: CASE_FIELDS['slash-empty'].typed }).then((value) => { note = value; });
+
+      await vi.advanceTimersByTimeAsync(STOP_DEADLINE_MS - 1);
+
+      expect(note).toBe('; field NOT emptied after, check for a draft');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('empties a field that holds only what the case typed, its // included', async () => {
