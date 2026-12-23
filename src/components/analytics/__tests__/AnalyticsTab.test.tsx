@@ -746,4 +746,45 @@ describe('AnalyticsTab', () => {
       expect(panel).toHaveClass('border', 'border-default', ...FILL_EDGE_FORCED_COLORS.split(' '), 'forced-colors:focus:outline-solid');
     });
   });
+
+  // My-Prompt-Manager-tysr: in a side panel left open past midnight, useUsageStats lets go of the uses that leave the
+  // 30 days, with no press of the user's, and the controls that stood for them go
+  describe('where the keyboard goes as the local day changes', () => {
+    /** The Section with the keyboard on the control `find` gives, then its history on the new day */
+    const newDay = (find: () => HTMLElement, history: UsageEvent[]) => {
+      const keyboard = keyboardAtCommits();
+      const tab = () => keyboard.wrap(<AnalyticsTab context="sidepanel" onExpandDashboard={vi.fn()} />);
+      const { rerender } = render(tab());
+      const control = find();
+      control.focus();
+      keyboard.start();
+      mockUseUsageStats.mockReturnValue(createMockReturn({ history, stats: { totalUses: history.length } as UsageStats }));
+      rerender(tab());
+      expect(keyboard.commits()).toBeGreaterThan(0);
+      expect(keyboard.onDocument()).toEqual([]);
+      return control;
+    };
+
+    it.each(['Clear history', 'View all', 'Full Dashboard', 'Code Review Helper, 3 uses. Open'])(
+      'the content takes it from %s, gone with the last use of the period',
+      name => {
+        const control = newDay(() => screen.getByRole('button', { name }), []);
+
+        expect(control).not.toBeInTheDocument();
+        expect(screen.getByTestId('stats-empty')).toBeInTheDocument();
+        expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+      }
+    );
+
+    it('stays on a Most used row whose Prompt is still used in the period, whatever its new rank', () => {
+      // Code Review Helper, first with 3 uses, keeps one, the least recent of the three left
+      const control = newDay(
+        () => screen.getByRole('button', { name: 'Code Review Helper, 3 uses. Open' }),
+        [event('p2', TUE), event('p2', WED), event('p3', WED), event('p1', TUE)]
+      );
+
+      expect(screen.getAllByTestId('most-used-row').indexOf(control)).toBe(2);
+      expect(control).toHaveFocus();
+    });
+  });
 });

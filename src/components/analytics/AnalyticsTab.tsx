@@ -1,4 +1,4 @@
-import { type FC, type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type FC, type ReactNode, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
@@ -109,6 +109,19 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     (row ?? main)?.focus();
     onFocusTaken?.();
   }, [takeFocus, loading, onFocusTaken]);
+
+  // The uses that leave the 30 days as the local day changes in a side panel left open (useUsageStats) can take the
+  // control with the keyboard with them: a Most used row, or, the last use gone, Clear history, View all or Full
+  // Dashboard. The content takes it in the commit that removes that control, never left on the document (When the
+  // control with the keyboard leaves, My-Prompt-Manager-tysr). Read while rendering, before that commit; from a
+  // control of the Section only: the Clear history dialog, on the body, has its own ways back
+  const sectionId = useId();
+  const keyboardInSection = document.getElementById(sectionId)?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (keyboardInSection && !keyboardOnAnElement()) {
+      mainRef.current?.focus();
+    }
+  });
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   // Clear History keeps the keyboard while the history is cleared (Loading State, My-Prompt-Manager-bvm1):
   // busy from the press, a press meanwhile doing nothing
@@ -160,7 +173,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const hasData = !error && !isStatsEmpty(history);
 
   return (
-    <div className="h-full flex flex-col bg-app relative">
+    <div id={sectionId} className="h-full flex flex-col bg-app relative">
       {/* Section header: the period counted is the Eyebrow. In the side panel, Full Dashboard goes under
           the title when the row has no room for both (320px), the close button staying at the top right;
           the Notification takes a room under the header there, as a floating pill would cover Full
