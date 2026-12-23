@@ -54,7 +54,8 @@ export function getCSS(): string {
       Color tokens: the popup's semantic tokens (src/theme/tokens.css) under the same names, declared on
       the button so the Platform's styles cannot reach them. Light values here, dark values on
       .dark-theme (set by ThemeManager from the extension's theme). Every rule below reads them through
-      var(): no color is written anywhere else in this file.
+      var(): no color is written anywhere else in this file, but the system colors of the user's palette
+      in forced colors (ButtonText, Highlight, HighlightText), in their @media block alone.
     */
     .prompt-library-pill {
       --background-color-accent: #6d28d9;
@@ -166,6 +167,32 @@ export function getCSS(): string {
     .prompt-library-pill.prompt-library-icon-relative {
       position: relative;
       z-index: 10;
+    }
+
+    /*
+      Forced colors (My-Prompt-Manager-te7g): the button's fills, all it is drawn by, are forced to
+      Canvas, so it lay on the page as a bare label or glyph, alike at rest, under the pointer and open.
+      It takes the edge of a filled button (Forced Colors in docs/DESIGN_GUIDELINES.md), inside its box,
+      where it takes no room: 1px, 2px under the pointer. With the keyboard its focus ring replaces it.
+      Open, its badge is filled with Highlight, as a switch that is on. System colors, not tokens: the
+      only ones forced colors keep. [aria-expanded], always set, adds weight: without it, a page that
+      clears the outline of button:focus:not(:focus-visible), as Bootstrap does, would take the edge off
+    */
+    @media (forced-colors: active) {
+      .prompt-library-pill[aria-expanded]:not(:focus-visible) {
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+      }
+
+      .prompt-library-pill[aria-expanded]:hover:not(:focus-visible) {
+        outline-width: 2px;
+        outline-offset: -2px;
+      }
+
+      .prompt-library-pill[aria-expanded="true"] .prompt-library-pill-badge {
+        background: Highlight;
+        color: HighlightText;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {

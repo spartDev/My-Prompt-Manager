@@ -12,8 +12,9 @@ import { isApplePlatform } from '../utils/modifierKey';
  * colors, which drop the halo, as an outline of the pill in Highlight.
  *
  * Presentation only: it knows nothing of the search, and the shortcut itself is handled by the app.
- * Escape clears a filled field and keeps the keyboard in it, the repeats of the key held reaching
- * nothing; in an empty field it lets go of the keyboard, and is left to the browser, which closes the popup.
+ * Escape is the field's own: it goes no further, nor do the repeats of the key held, so a Notification
+ * showing stays. It clears a filled field and keeps the keyboard in it; in an empty field it lets go of
+ * the keyboard, and is left to the browser, which closes the popup.
  */
 const SearchBar: FC<SearchBarProps> = ({
   value,
@@ -34,12 +35,13 @@ const SearchBar: FC<SearchBarProps> = ({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Escape') { return; }
+    // One Escape, one layer: it would go on to the window, where the Notification closes on Escape, its Undo
+    // with it (My-Prompt-Manager-rwsc). Held, its repeats reach nothing until it is let go (My-Prompt-Manager-yvip):
+    // they would find a field just cleared empty and let go of the keyboard, then reach the window from the document
+    event.stopPropagation();
+    ignoreHeldEscape();
     if (filled) {
       event.preventDefault();
-      event.stopPropagation();
-      // Held, its repeats reach nothing until it is let go (My-Prompt-Manager-yvip): they would find the
-      // field empty and let go of the keyboard, then reach the window, where the Notification closes on Escape
-      ignoreHeldEscape();
       onClear();
     } else {
       event.currentTarget.blur();

@@ -10,10 +10,10 @@
  *   U+FFFD in its place, so the next restore of the same Backup did not find the Prompt by its id and added
  *   it a second time, under the same stored id; a Category renamed in between was not found by its id
  *   either, and came back beside itself. The restore now matches the id as Chrome stores it.
- * - A Category name that holds a lone surrogate, which Admission keeps (My-Prompt-Manager-imoy waits on that
- *   rule): Chrome stores it with U+FFFD in its place too, so the restore did not find the Category its Prompt
- *   names, and made a second one of the same stored name, with no color, at each restore. The restore now
- *   matches the name as Chrome stores it.
+ * - A Category name that holds a lone surrogate, which Admission kept then: Chrome stores it with U+FFFD in
+ *   its place too, so the restore did not find the Category its Prompt names, and made a second one of the
+ *   same stored name, with no color, at each restore. The restore now matches the name as Chrome stores it,
+ *   and Admission writes it so (My-Prompt-Manager-imoy, lone-surrogate.spec.ts).
  *
  * The Backup is read from a file, as Import reads it: JSON escapes each lone surrogate (`\ud800`), and
  * parsing the file gives it back. The stored ids and names are read as JSON inside the page, where a lone

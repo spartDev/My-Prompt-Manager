@@ -7,7 +7,7 @@
  * lands as drawn, and that no control is under it, is proven in
  * tests/e2e/sidepanel/section-notification.spec.ts.
  */
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -68,6 +68,26 @@ const sidePanelNarrow = (narrow: boolean): void => {
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn()
   })) as unknown as typeof window.matchMedia;
+};
+
+/** A side panel whose width the test changes: under 360px or not, its listeners told as Chrome tells them */
+const resizableSidePanel = (narrow: boolean): ((next: boolean) => void) => {
+  let matches = narrow;
+  const listeners = new Set<() => void>();
+  window.matchMedia = vi.fn((query: string) => ({
+    get matches() { return query === NARROW ? matches : false; },
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: (_type: string, listener: () => void) => { if (query === NARROW) { listeners.add(listener); } },
+    removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
+    dispatchEvent: vi.fn()
+  })) as unknown as typeof window.matchMedia;
+  return (next) => {
+    matches = next;
+    act(() => { for (const listener of listeners) { listener(); } });
+  };
 };
 
 const renderApp = async (context: 'popup' | 'sidepanel'): Promise<void> => {
@@ -389,5 +409,65 @@ describe('App: a Category sheet\'s Notification under 360px (My-Prompt-Manager-d
     const pills = await pillsOf(() => act(user), message);
 
     expect(pills).toEqual([{ text: expect.stringContaining(message) as string, floating: false, inRoom: true, underHeader: true }]);
+  });
+
+  // My-Prompt-Manager-og9g: the room follows the side panel's width, so a resize across 360px moves the
+  // Notification between the room and the top of the screen, a new pill. The keyboard on its Undo fell to
+  // the document with the old pill, and the Category's Undo has no other way back to it
+  it.each([
+    { from: 'under 360px', to: 'from 360px', narrow: true },
+    { from: 'from 360px', to: 'under 360px', narrow: false }
+  ])('resized from $from to $to with the keyboard on the Undo of "Category deleted": the Undo in its new place keeps it', async ({ narrow }) => {
+    const resize = resizableSidePanel(narrow);
+    const user = userEvent.setup();
+    await openCategories(user);
+    await user.click(screen.getByRole('button', { name: 'Edit category Work' }));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    act(() => { undo.focus(); });
+
+    resize(!narrow);
+
+    const moved = screen.getByRole('button', { name: 'Undo' });
+    expect(moved).not.toBe(undo);
+    if (narrow) {
+      expect(expectFloating()).toContainElement(moved);
+    } else {
+      expect(expectInTheSectionsRoom()).toContainElement(moved);
+    }
+    expect(moved).toHaveFocus();
+  });
+
+  // Review og9g r1: Error Loading Data takes the place of a Section while the keyboard is on the Undo in
+  // its room, and the Notification moves to the pill floating over it. Its new Undo takes the keyboard back
+  // in the commit that moves it, before App's own layout effect, which gives Try again the keyboard only
+  // when it is on no element: the keyboard stays on Undo, and Try again does not take it (App.tsx, as
+  // Error Loading Data shows). Here the read of the Library as Settings is left by its tab, which leaves
+  // the cards in place while it runs, refused once the keyboard is on Undo
+  it('the keyboard on the Undo in the room as Error Loading Data takes the screen: Undo, in the pill floating over it, keeps it; Try again does not take it', async () => {
+    const user = userEvent.setup();
+    await openCategories(user);
+    await user.click(screen.getByRole('button', { name: 'Edit category Work' }));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Edit category' })).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+    await selectSection(user, 'Settings');
+    let refuse: (error: Error) => void = () => undefined;
+    getMockStorageManager().getPrompts.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+    await selectSection(user, 'Library');
+    expect(expectInTheSectionsRoom()).toHaveTextContent('Category deleted');
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    act(() => { undo.focus(); });
+
+    act(() => { refuse(new Error('Storage unavailable')); });
+
+    expect(await screen.findByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
+    const pills = screen.getAllByTestId('toast');
+    expect(pills).toHaveLength(1);
+    expect(screen.queryByTestId('section-notification')).not.toBeInTheDocument();
+    const moved = within(pills[0]).getByRole('button', { name: 'Undo' });
+    expect(moved).not.toBe(undo);
+    expect(moved).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Try again' })).not.toHaveFocus();
   });
 });

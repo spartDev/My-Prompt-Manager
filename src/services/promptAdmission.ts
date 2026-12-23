@@ -181,6 +181,23 @@ function removeHiddenCharacters(text: string): string {
   return removeTagCharacters(text.replace(HIDDEN_CHARACTERS, ''));
 }
 
+/**
+ * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
+ * low half (U+DC00 to U+DFFF) not after a high half.
+ */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Text as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
+ * Chrome writes a string it is given (tests/e2e/storage/lone-surrogate.spec.ts). Admission writes text in
+ * this form (admit, My-Prompt-Manager-imoy), so what it returns is what the Library gives back. A restore
+ * also compares a Backup's ids, which are not admitted, and its Category names with the stored ones in it:
+ * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
+ * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn). Text read from
+ * storage holds no lone surrogate, so the upgrade pass has none to write.
+ */
+export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
+
 /** Title and category are labels and are trimmed; content is never trimmed. */
 const TRIMMED: Record<PromptField, boolean> = {
   title: true,
@@ -192,9 +209,10 @@ const TRIMMED: Record<PromptField, boolean> = {
 export type PromptTextPatch = { [K in PromptField]?: string | undefined };
 
 /**
- * Admits Prompt text: removes Hidden characters, trims title and category, and refuses
- * (never shortens) text that is empty or over the limits. Pure, so it doubles as the
- * form's "would this be admitted?" check. Admitting admitted text changes nothing.
+ * Admits Prompt text: removes Hidden characters, writes each lone surrogate as U+FFFD, as
+ * Chrome stores it (asStored), trims title and category, and refuses (never shortens) text
+ * that is empty or over the limits. Pure, so it doubles as the form's "would this be
+ * admitted?" check. Admitting admitted text changes nothing.
  *
  * Takes the full text (create, Share code, restore) or a patch (an edit, or a Category
  * name on its own); a patch checks and returns only the fields that are present.
@@ -211,7 +229,9 @@ export function admit(input: PromptTextPatch): Admission<PromptTextPatch> {
       continue;
     }
 
-    const cleaned = removeHiddenCharacters(raw);
+    // asStored after the Hidden characters are removed: removing one can join two halves into a pair, an
+    // emoji split by U+200B, which is kept. One character for one, so no length changes
+    const cleaned = asStored(removeHiddenCharacters(raw));
     const value = TRIMMED[field] ? cleaned.trim() : cleaned;
     const max = PROMPT_LIMITS[field];
     admitted[field] = value;
@@ -373,6 +393,22 @@ export function scrubStored(
   raw: unknown,
   renames: ReadonlyMap<string, string> = NO_RENAMES
 ): { entries: unknown[]; changed: boolean } {
+  return scrubFields(raw, FIELDS, renames);
+}
+
+/**
+ * scrubStored for the title and the content alone, the category as it is stored: what the upgrade pass writes when
+ * storage has no room for its other repairs, the Categories then left as stored too (scrubbedWrites in storage.ts).
+ */
+export function scrubStoredText(raw: unknown): { entries: unknown[]; changed: boolean } {
+  return scrubFields(raw, ['title', 'content'], NO_RENAMES);
+}
+
+function scrubFields(
+  raw: unknown,
+  fields: readonly PromptField[],
+  renames: ReadonlyMap<string, string>
+): { entries: unknown[]; changed: boolean } {
   if (!Array.isArray(raw)) {
     return { entries: [], changed: false };
   }
@@ -386,7 +422,7 @@ export function scrubStored(
 
     let scrubbed: Record<string, unknown> | undefined;
 
-    for (const field of FIELDS) {
+    for (const field of fields) {
       const value = entry[field];
       if (typeof value !== 'string') {
         continue;
@@ -752,22 +788,6 @@ export function admitRestored(
 }
 
 /**
- * A lone surrogate: half of a pair, alone. A high half (U+D800 to U+DBFF) not followed by a low half, or a
- * low half (U+DC00 to U+DFFF) not after a high half.
- */
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
-
-/**
- * Text as Chrome stores it: each lone surrogate replaced by U+FFFD, every other character as it is, as
- * Chrome writes a string it is given (tests/e2e/storage/backup-restore-ids.spec.ts). Not Admission, which
- * keeps a lone surrogate: what it should make of one waits on My-Prompt-Manager-imoy. A restore compares a
- * Backup's ids and Category names with the stored ones in this form, the one Chrome wrote them in:
- * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
- * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn).
- */
-export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
-
-/**
  * Restore (Backup), the Category a Prompt names: a Backup names it by exact name, but the
  * Library may spell it differently (`Work` for a Backup's `work`), because Category names are
  * unique ignoring case. Returns the stored spelling when the name, once admitted, equals a
@@ -785,7 +805,7 @@ export function matchStoredCategory(name: string, storedCategories: unknown): st
     return name;
   }
 
-  const admitted = asStored(admission.text.category);
+  const admitted = admission.text.category;
   const stored = Array.isArray(storedCategories)
     ? storedCategories.flatMap((entry: unknown) => (isRecord(entry) && typeof entry.name === 'string' ? [entry.name] : []))
     : [];

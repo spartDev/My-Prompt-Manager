@@ -82,7 +82,8 @@ export function encode(prompt: Prompt): string {
 
     // A code decode would refuse is not made: one too long, or one that decompresses to more than
     // decode takes (JSON writes a lone surrogate in six characters, so some 13,330 of them, fewer than
-    // the 20,000 characters Admission admits, are too many)
+    // the 20,000 characters Admission admits, are too many; a Prompt of the Library holds none, as
+    // Admission writes each as U+FFFD, My-Prompt-Manager-imoy)
     if (encoded.length > PROMPT_SHARING_SIZE_LIMITS.ENCODED_MAX || json.length > DECOMPRESSED_MAX) {
       // The code size_limit_exceeded is in every build: the Prompt card reads it to say "Shorten it."
       // rather than "Please try again." (My-Prompt-Manager-lmur); a development build adds the lengths

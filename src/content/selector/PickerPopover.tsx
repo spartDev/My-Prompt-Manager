@@ -113,6 +113,10 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
 
   /** A click on a tab: shows that tab's Prompts and gives the focus back to the search field. */
   const selectTab = (tab: TabKey): void => {
+    // The selector is closing: the focus is no longer its own
+    if (store.getState().phase !== 'list') {
+      return;
+    }
     // Choosing a tab leaves the search: the list is that tab's again
     store.dispatch({ type: 'setQuery', query: '' });
     store.dispatch({ type: 'selectTab', tab });
@@ -179,6 +183,7 @@ export const PickerPopover: FC<PickerPopoverProps> = ({ store, placement }) => {
             prompts={prompts}
             index={state.index}
             listKey={searching ? 'search' : state.tab}
+            query={state.query}
             categoryColors={categoryColors}
             emptyMessage={emptyMessage(state)}
             listRef={listRef}

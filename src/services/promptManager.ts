@@ -71,8 +71,9 @@ export class PromptManager {
     }
   }
 
-  // `asRead`: what the read the id came from said of it, so StorageManager refuses an id given since to another
-  // Prompt than the one chosen (PromptChangedError, My-Prompt-Manager-2jk9)
+  // `asRead`: what the read the id came from said of it, so StorageManager edits the Prompt of the card's rank among
+  // those that share the id, and refuses an id given since to another Prompt than the one chosen
+  // (PromptChangedError, My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm)
   async updatePrompt(
     id: string,
     updates: { title?: string; content?: string; category?: string },
