@@ -1716,6 +1716,9 @@ test.describe('Site integration Settings on the tokens', () => {
         const afterArrow = await settledScrollTop(content);
         await page.keyboard.press('PageDown');
         await expect.poll(scrollTop, 'the content scrolled on by Page Down').toBeGreaterThan(afterArrow);
+        // Pressed between the last frame of Page Down's scroll and its scrollend, End is dropped by Chrome, and
+        // the content stays where Page Down left it: 4 times in 40, with no wait
+        await settledScrollTop(content);
         await page.keyboard.press('End');
         await expect.poll(() => wholeInViewOf(warning, content), 'the warning, after End').toBe(true);
         expect(await seenOnScreen(warning), 'the warning').toEqual({ onTop: true, inView: true });
