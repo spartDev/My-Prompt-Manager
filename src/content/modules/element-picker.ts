@@ -559,16 +559,18 @@ export class ElementPicker {
    * Create overlay for visual feedback. What it holds is placed from its corner, so its size only gives the
    * scale it is drawn at: in per cent it would have the height of a transformed body, which can be 0.
    *
-   * No CSS the page has for its divs reaches the overlay or the highlight: `all` takes every property from it
-   * but `direction` and `unicode-bidi`, which place no box that has its left, top, width and height. The page
-   * acts on them through its `<html>` and `<body>` alone, whose zoom and scale placeHighlight reads, though
-   * not a rotation
+   * For the overlay and the highlight, no rule of the page for its divs places, sizes, clips or hides them:
+   * `all` takes every property from it but `direction` and `unicode-bidi`, which place no box that has its
+   * left, top, width and height. The page acts on them through its `<html>` and `<body>` alone, whose zoom and
+   * scale placeHighlight reads, though not a rotation. In a contrast theme they keep their own colors or take
+   * the system's, as the page does (`forced-color-adjust`)
    */
   private createOverlay(): void {
     this.overlay = document.createElement('div');
     this.overlay.id = 'mpm-element-picker-overlay';
     keepStyle(this.overlay, {
       all: 'initial',
+      'forced-color-adjust': 'inherit',
       position: 'fixed',
       top: '0',
       left: '0',
@@ -588,6 +590,7 @@ export class ElementPicker {
     this.highlightBox.id = 'mpm-element-highlight';
     keepStyle(this.highlightBox, {
       all: 'initial',
+      'forced-color-adjust': 'inherit',
       position: 'absolute',
       'box-sizing': 'border-box',
       border: '2px solid #7c3aed',

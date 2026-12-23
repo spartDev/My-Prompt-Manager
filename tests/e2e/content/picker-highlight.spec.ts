@@ -20,6 +20,7 @@ import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { openWithPicker as openPageWithPicker, pickReceived } from '../fixtures/picker-window';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { edgeAsDrawn } from '../utils/forcedColors';
 import { seedLibrary } from '../utils/storage';
 
 const SITE_URL = 'https://chat.example.com/';
@@ -241,6 +242,28 @@ test.describe("Element picker: its highlight", () => {
       expect(Object.keys(without).filter((edge) => highlighted[edge] !== without[edge])).toEqual(['left', 'right', 'top', 'bottom']);
     });
   }
+
+  // The system's text color, white in a dark contrast theme, would not show on this page, which stays white
+  test('is purple in forced colors, on a page that keeps its own colors in them', async ({ context, page, background, extensionId }) => {
+    const { site } = await openWithPicker(context, page, background, extensionId, {
+      css: `${RESET} :root { forced-color-adjust: none; background: #fff; } body .block { left: 500px; border: 0; background: #fff; }`, body: content,
+    });
+    await site.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+    const forced = await site.evaluate(() => {
+      const probe = document.body.appendChild(document.createElement('span'));
+      probe.style.cssText = 'forced-color-adjust: auto; color: rgb(1, 2, 3)';
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return color;
+    });
+    expect(forced, 'a color of an element that takes the forced ones').toBe('rgb(255, 255, 255)');
+    await isOnTheBlockAt(site, { x: 600, y: 330 }, 'in forced colors');
+
+    const edges = await edgeAsDrawn(site, site.locator('#mpm-element-highlight'), { color: 'rgb(124, 58, 237)', surface: 'rgb(255, 255, 255)' });
+
+    // Its border is 2 px wide
+    for (const { side, least } of edges) { expect(least, side).toBeGreaterThan(1.9); }
+  });
 
   /** The pointer on a block, then the shadow root's container scrolled: another block is under it */
   const scrolledInAShadowRoot = async (site: Page) => {
