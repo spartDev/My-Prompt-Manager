@@ -941,6 +941,30 @@ describe('changeSiteSettings', () => {
     expect(saved.customSites).toEqual([{ ...mine, dateAdded: expect.any(Number) as number }]);
   });
 
+  // My-Prompt-Manager-uml4 with My-Prompt-Manager-w52f: a site is known by its hostname, never by its name, and
+  // only one that is added is cleaned
+  it('a name that is, once cleaned, the one another surface has just added: refused at its hostname, cleaned when told to replace it, and a site of its own at another hostname', async () => {
+    const theirs = customSite({ displayName: 'Team chat' });
+    await store({ platformChoices: {}, customSites: [theirs], debugMode: false });
+    const before = await stored();
+    const { dateAdded: _dateAdded, ...site } = customSite({
+      displayName: ' \u202ETeam\u200B chat ',
+      positioning: { mode: 'custom', selector: '#composer', placement: 'after', description: '\u200BBy the composer' }
+    });
+    const dated = { dateAdded: expect.any(Number) as number };
+
+    const refused = await changeSiteSettings({ type: 'addCustomSite', site }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(CustomSiteExistsError);
+    expect(await stored()).toEqual(before);
+
+    const elsewhere = await changeSiteSettings({ type: 'addCustomSite', site: { ...site, hostname: 'other.example.com' } });
+    expect(elsewhere.customSites.map(({ hostname, displayName }) => [hostname, displayName])).toEqual([['chat.example.com', 'Team chat'], ['other.example.com', 'Team chat']]);
+
+    const replaced = await changeSiteSettings({ type: 'addCustomSite', site, replace: true });
+    expect(replaced.customSites).toContainEqual({ ...site, displayName: 'Team chat', positioning: { ...site.positioning, description: 'By the composer' }, ...dated });
+    expect(replaced.customSites).toHaveLength(2);
+  });
+
   it('two surfaces adding a site of one hostname at once: the first is kept, the second refused', async () => {
     await store({ platformChoices: {}, customSites: [], debugMode: false });
     const { dateAdded: _dateAdded, ...site } = customSite();
