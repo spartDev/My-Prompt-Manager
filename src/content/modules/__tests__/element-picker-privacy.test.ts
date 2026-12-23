@@ -20,6 +20,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
+import { userClicks, userMoves } from '../../../test/helpers/trusted-events';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { ElementPicker } from '../element-picker';
@@ -183,8 +184,8 @@ const pick = (element: HTMLElement): { fingerprint: ElementFingerprint; selector
   const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
   try {
     picker.activate();
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 10, clientY: 10, bubbles: true }));
-    document.dispatchEvent(new MouseEvent('click', { clientX: 10, clientY: 10, bubbles: true }));
+    userMoves({ x: 10, y: 10 });
+    userClicks();
   } finally {
     picker.deactivate();
     elementFromPoint.mockRestore();

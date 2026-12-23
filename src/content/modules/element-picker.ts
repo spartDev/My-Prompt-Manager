@@ -113,6 +113,14 @@ interface ElementPickerListeners {
   pagehide?: EventListener;
 }
 
+/**
+ * Whether this click is the user's own on what the pointer is on: of a mouse, a pen or a finger, or of an
+ * assistive tool that activates an element, which Chrome sends as a mouse's press and click. Neither the
+ * page's script (not trusted) nor a key on the control that has the focus (no `detail`) says anything of the
+ * element highlighted (My-Prompt-Manager-2hxy)
+ */
+const isPointerClick = (event: MouseEvent): boolean => event.isTrusted && event.detail > 0;
+
 export class ElementPicker {
   private isActive = false;
   /** The start of the service worker this activation came from, if any */
@@ -718,6 +726,9 @@ export class ElementPicker {
     // Prevent default to avoid interference
     event.stopPropagation();
     
+    // The page's script moves no pointer (My-Prompt-Manager-2hxy)
+    if (!event.isTrusted) {return;}
+    
     this.pointer = { x: event.clientX, y: event.clientY };
     this.pointAt({ glide: true });
   }
@@ -767,13 +778,8 @@ export class ElementPicker {
     this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
   }
 
-  /**
-   * Whether this click is of a press on another element than the highlighted one (handlePress). A click of
-   * a key (no `detail`) or of the page's script (not trusted) has no press: it is on the highlighted
-   * element (My-Prompt-Manager-2hxy)
-   */
-  private clickedElsewhere(event: MouseEvent): boolean {
-    if (!event.isTrusted || event.detail === 0) {return false;}
+  /** Whether the user's click is of a press on another element than the highlighted one (handlePress) */
+  private clickedElsewhere(): boolean {
     const elsewhere = this.pressedElsewhere;
     this.pressedElsewhere = false;
     return elsewhere;
@@ -795,6 +801,9 @@ export class ElementPicker {
     event.stopPropagation();
     event.stopImmediatePropagation();
     
+    // Another's click is kept from the page too, and picks, refuses and logs nothing
+    if (!isPointerClick(event)) {return;}
+    
     // The site first: a click on a sensitive one ends the picker, whatever it is on
     const domainCheck = this.isDomainSensitive();
     if (this.currentElement && domainCheck.sensitive) {
@@ -809,7 +818,7 @@ export class ElementPicker {
     }
 
     // The user picks what they saw highlighted, so the next click is the one that picks
-    if (this.clickedElsewhere(event)) {return;}
+    if (this.clickedElsewhere()) {return;}
     
     if (this.currentElement) {
       // Check if element is blocked

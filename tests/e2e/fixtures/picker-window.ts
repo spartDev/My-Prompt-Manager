@@ -3,7 +3,7 @@
  * (OPEN_PICKER_WINDOW), so its closing is a window's, which most specs, on popup.html?picker=true in a
  * tab, do not have.
  */
-import type { Page, Worker } from '@playwright/test';
+import { type BrowserContext, expect, type Page, type Worker } from '@playwright/test';
 
 /**
  * Opens the picker window for the tab at `url`, asked for by `opener`, a page of the extension. It opens
@@ -37,3 +37,26 @@ export const pressPickElement = async (surface: Page): Promise<void> => {
   await section.getByRole('button', { name: /Manual Configuration/ }).click();
   await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
 };
+
+/** A page with this HTML at `url`, 1000 x 600, with the picker on it, started from a picker window, whose form takes the element picked */
+export const openWithPicker = async (
+  context: BrowserContext, opener: Page, background: Page | Worker, extensionId: string, { url, html }: { url: string; html: string }
+): Promise<{ site: Page; form: Page }> => {
+  await context.route(`${url}**`, (route) => route.fulfill({ contentType: 'text/html', body: html }));
+  await opener.goto(`chrome-extension://${extensionId}/src/analytics.html`);
+  const site = await context.newPage();
+  await site.setViewportSize({ width: 1000, height: 600 });
+  await site.goto(url);
+  const form = await openPickerWindow(background, opener, url);
+  await pressPickElement(form);
+  await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1, { timeout: 15_000 });
+  await site.bringToFront();
+  return { site, form };
+};
+
+/** The selector of the next pick the form receives */
+export const pickReceived = (form: Page): Promise<string> => form.evaluate(() => new Promise<string>((resolve) => {
+  chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
+    if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
+  });
+}));
