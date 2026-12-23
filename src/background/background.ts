@@ -14,10 +14,12 @@ import {
   type PlacementReportResponse,
   repairablePlatformHostname,
 } from "../services/iconPlacementRepairs";
+import { noteActionClick } from "../services/siteAccessNotice";
 import {
   enabledCustomSite,
   enabledHostnames,
   isHostnameEnabled,
+  onSiteSettingsChanged,
   readSiteSettings,
   upgradeStoredSiteSettings,
 } from "../services/siteSettings";
@@ -25,6 +27,7 @@ import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
 import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
+import { originPatternOf } from "../utils/originPattern";
 import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
@@ -331,7 +334,6 @@ export class ContentScriptInjector {
       }
     }
 
-    let hostname = "unknown";
     try {
       const tab = await chrome.tabs.get(tabId);
       if (!tab.url) {
@@ -339,7 +341,6 @@ export class ContentScriptInjector {
       }
 
       const url = new URL(tab.url);
-      hostname = url.hostname;
 
       // Don't inject on extension or browser pages
       if (this.isRestrictedUrl(tab.url)) {
@@ -347,7 +348,7 @@ export class ContentScriptInjector {
       }
 
       // Check if site should have content script
-      const shouldInject = await this.shouldInjectForSite(hostname);
+      const shouldInject = await this.shouldInjectForSite(url);
       if (shouldInject) {
         await this.injectContentScript(tabId);
         this.injectedTabs.add(tabId);
@@ -378,12 +379,13 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Determine if content script should be injected for the given hostname
+   * Determine if content script should be injected in the page at the given address
    */
-  private async shouldInjectForSite(hostname: string): Promise<boolean> {
+  private async shouldInjectForSite(url: URL): Promise<boolean> {
+    const { hostname } = url;
     try {
-      // First, check if we have the required permissions for this hostname
-      const hasPermission = await this.hasPermissionForHostname(hostname);
+      // First, check if we have the required permission for this page
+      const hasPermission = await this.hasPermissionForPage(url);
       if (!hasPermission) {
         return false;
       }
@@ -399,26 +401,21 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Check if the extension has permission for the given hostname
+   * Whether Chrome granted the page's own origin, scheme included, on every port: a grant of
+   * https://<host>/* lets no script into http://<host>/ (My-Prompt-Manager-qsy6)
    */
-  private async hasPermissionForHostname(hostname: string): Promise<boolean> {
-    try {
-      const origins = [`https://${hostname}/*`, `http://${hostname}/*`];
-
-      // Check if we have permission for any of the origins
-      for (const origin of origins) {
-        const hasPermission = await chrome.permissions.contains({
-          origins: [origin],
-        });
-        if (hasPermission) {
-          return true;
-        }
-      }
-
+  private async hasPermissionForPage(url: URL): Promise<boolean> {
+    // The schemes a site can be granted over: Chrome refuses the pattern of some others
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
       return false;
+    }
+    try {
+      return await chrome.permissions.contains({
+        origins: [originPatternOf(url)],
+      });
     } catch (error) {
       Logger.error(
-        `[ContentScriptInjector] Error checking permissions for ${hostname}`,
+        `[ContentScriptInjector] Error checking permissions for ${url.hostname}`,
         toError(error),
       );
       return false;
@@ -519,10 +516,11 @@ export class ContentScriptInjector {
         throw new Error("Tab has no URL");
       }
 
-      const hostname = new URL(tab.url).hostname;
+      const url = new URL(tab.url);
+      const { hostname } = url;
 
       // Double-check permissions right before injection
-      const hasPermission = await this.hasPermissionForHostname(hostname);
+      const hasPermission = await this.hasPermissionForPage(url);
       if (!hasPermission) {
         throw new Error(`No permission to inject into ${hostname}`);
       }
@@ -669,12 +667,38 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Injects the content script even into a tab tracked as injected: on a click on the toolbar icon,
-   * at an install or an update, on a REQUEST_INJECTION message and for the Element picker. Only where
-   * the extension holds the host permission for the tab's page (`injectContentScript`). A failure comes
-   * back with `error`, the advice shown to the user who clicked, and `cause`, what failed, as thrown:
-   * the advice is written for a click (an orphaned tab's "refresh this tab"), the cause holds wherever
-   * the injection was asked from
+   * A click on the toolbar icon, on the page at `pageUrl`: adds the content script where a page load does,
+   * on a page Chrome granted whose site is on, and tells what else the click came to:
+   * - `site_off`: a page Chrome granted, its site turned off, or removed;
+   * - `http_refused`: the http page of a Custom site that is on, which Chrome did not grant over http;
+   * - `refused`: any other page Chrome did not grant.
+   */
+  async injectOnActionClick(
+    tabId: number,
+    pageUrl: string,
+  ): Promise<"on_site" | "site_off" | "http_refused" | "refused"> {
+    const url = new URL(pageUrl);
+    const settings = await readSiteSettings();
+    if (await this.hasPermissionForPage(url)) {
+      if (!isHostnameEnabled(settings, url.hostname)) {
+        return "site_off";
+      }
+      await this.forceInjectContentScript(tabId);
+      return "on_site";
+    }
+    return url.protocol === "http:" && enabledCustomSite(settings, url.hostname)
+      ? "http_refused"
+      : "refused";
+  }
+
+  /**
+   * Injects the content script even into a tab tracked as injected: on a click on the toolbar icon
+   * (`injectOnActionClick`), at an install or an update, on a REQUEST_INJECTION message and for the
+   * Element picker. It does not check the Site settings: the Element picker picks on a site not added yet.
+   * Only where the extension holds the host permission for the tab's page (`injectContentScript`). A
+   * failure comes back with `error`, the advice shown to the user who picks, and `cause`, what failed, as
+   * thrown: the advice is written for a click (an orphaned tab's "refresh this tab"), the cause holds
+   * wherever the injection was asked from
    */
   async forceInjectContentScript(
     tabId: number,
@@ -822,6 +846,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   injector.cleanup(tabId);
   forgetPickerSession(tabId);
   forgetPlacementTab(tabId, null);
+  // Fails as the browser shuts down, which empties chrome.storage.session
+  chrome.storage.session.remove(clickedWhileOffKey(tabId)).catch(() => undefined);
 });
 
 // A tab whose page Chrome swapped (a prerender, a discard) gets a new id: its placement on the
@@ -864,23 +890,53 @@ function forgetPlacementTab(tabId: number, keepHostname: string | null): void {
 
 // Inject when the extension icon is clicked (side panel mode; in popup mode Chrome opens the popup
 // instead). The click grants no access of its own: only a page the extension holds the host
-// permission for gets the script
-chrome.action.onClicked.addListener((tab) => {
-  if (tab.id !== undefined) {
-    const tabId = tab.id; // Capture the value to ensure TypeScript knows it's defined
-    void (async () => {
-      try {
-        // Refused where the extension has no host permission for the tab's page: the result says so
-        await injector.forceInjectContentScript(tabId);
-      } catch (error) {
-        Logger.error("Failed to inject on a toolbar click", toError(error), {
-          component: "Background",
-          tabId,
-          url: tab.url,
-        });
-      }
-    })();
+// permission for gets the script, and only while its site is on
+chrome.action.onClicked.addListener(({ id: tabId, url, windowId }) => {
+  if (tabId === undefined || !url) {
+    return;
   }
+  void (async () => {
+    try {
+      const outcome = await injector.injectOnActionClick(tabId, url);
+      if (outcome === "site_off") {
+        await chrome.storage.session.set({ [clickedWhileOffKey(tabId)]: true });
+      }
+      await noteActionClick(windowId, outcome === "http_refused");
+    } catch (error) {
+      Logger.error("Failed to inject on a toolbar click", toError(error), {
+        component: "Background",
+        tabId,
+        url,
+      });
+    }
+  })();
+});
+
+/**
+ * The tabs the icon was clicked in while their site was off, in chrome.storage.session as the service
+ * worker can stop before the switch is pressed. That click opens the side panel, where the user turns the
+ * site on: the tab gets its content script then, with no reload nor second click. A key per tab, so that
+ * two clicks never write over each other
+ */
+const CLICKED_WHILE_OFF_PREFIX = "clickedWhileOff:";
+function clickedWhileOffKey(tabId: number): string {
+  return `${CLICKED_WHILE_OFF_PREFIX}${tabId.toString()}`;
+}
+
+onSiteSettingsChanged(() => {
+  void (async () => {
+    try {
+      const tabIds = Object.keys(await chrome.storage.session.get(null))
+        .filter((key) => key.startsWith(CLICKED_WHILE_OFF_PREFIX))
+        .map((key) => Number(key.slice(CLICKED_WHILE_OFF_PREFIX.length)));
+      // Only where the site is on by now (injectIfNeeded)
+      await Promise.all(tabIds.map((tabId) => injector.injectIfNeeded(tabId)));
+    } catch (error) {
+      Logger.error("Failed to inject into the tabs of a site turned on", toError(error), {
+        component: "Background",
+      });
+    }
+  })();
 });
 
 // Initialize the extension on service worker start

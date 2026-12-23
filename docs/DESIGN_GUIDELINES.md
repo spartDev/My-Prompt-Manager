@@ -1235,7 +1235,7 @@ drawn after a key press), unless the user has moved it meanwhile (My-Prompt-Mana
 the commit that shows the Notification, so an Escape pressed as it lands closes it from Try again, the
 keyboard going to the primary button, never to the document (My-Prompt-Manager-qu0d).
 
-One Notification is read whole wherever it shows: the exit of the Welcome on the Library, "9 prompts
+Two Notifications are read whole wherever they show. One is the exit of the Welcome on the Library, "9 prompts
 added" then "Open your AI chat and type //" (My-Prompt-Manager-ojz.19), whose `//` is the next step.
 It is marked on the Notification itself (`whole` of `ToastOptions`), not on the screen, so every other
 Notification of the Library keeps the one-line pill, from 360px (above). The pill grows as with `wrap` (`w-max min-h-10
@@ -1263,6 +1263,14 @@ Its time runs from the add's end, about 60ms after the click, and stops while it
 focused, as any Notification's. All that time it stays off the first card, whose Copy has the
 keyboard: 167px above it in the popup, 145px in a 320 x 600 side panel, where it is in the Library's
 room and the card gives way below it.
+
+The other says what to do too: "No access to this site over http", then "Turn it off and on in Settings", a
+warning, 6s, in the side panel once Chrome refused a click on the toolbar icon (My-Prompt-Manager-qsy6,
+`docs/PROGRAMMATIC_INJECTION.md`). It can show over any Section and in the editor. It is 256px wide and 48px
+high, from 36px to 292px at 360px: a longer line would reach the close button there, as a pill read whole
+by choice keeps the width of its lines. No control is under it at 320, 360 and 400px, whatever the Section and
+its scroll (`tests/e2e/content/toolbar-click-site-settings.spec.ts`). It leaves as the editor opens, as the
+other does.
 
 ```tsx
 <div role="status" className="
