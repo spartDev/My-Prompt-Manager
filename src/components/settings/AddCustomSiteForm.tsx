@@ -81,6 +81,12 @@ const OTHER_SCHEME_NAMES = new Set(['ftp', 'ws', 'wss', 'file']);
  */
 const HOSTNAME_CHARACTERS = /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/;
 
+/** Whether the extension already has the site of `hostname`: a built-in Platform, or a Custom site */
+const isAlreadyAdded = (hostname: string, { siteConfigs, customSites }: Pick<AddCustomSiteFormProps, 'siteConfigs' | 'customSites'>) =>
+  getPlatformByHostname(hostname) !== undefined
+  || Object.keys(siteConfigs).includes(hostname)
+  || customSites.some((site) => site.hostname === hostname);
+
 /**
  * Why Add Site was refused. Every refusal shows beside Add Site, which keeps the keyboard, so it is in
  * view with it: in the popup the address is scrolled out of view (My-Prompt-Manager-rifi). `address`: the
@@ -175,14 +181,23 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   // The current tab as the form knows it. In the side panel the user goes from tab to tab with the form
   // open (usePickerWindow): opened on a page with no site to add, the form follows the tab until one fills
   // it in; filled or used, it is for that site, and a tab activated since, or another address of the tab,
-  // changes nothing in it, its note included. What its own tab says goes on being read: its page's title,
-  // or its site added meanwhile from another surface, which shows the note. A change that comes while
-  // a pick, Add Site or another control's request to Chrome runs, its own tab's too, waits for its end
-  // (My-Prompt-Manager-uhbg)
+  // changes nothing in it, its note included. What its own tab says goes on being read, its page's title;
+  // and its site added or removed meanwhile from another surface shows or hides the note, whatever the tab
+  // the user is on. A change that comes while a pick, Add Site or another control's request to Chrome runs,
+  // its own tab's too, waits for its end (My-Prompt-Manager-uhbg)
   const [formTab, setFormTab] = useState(currentTabState);
   const keepsItsTab = used || newSiteUrl !== '';
-  if (formTab !== currentTabState && !pickWaits && (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl)) {
-    setFormTab(currentTabState);
+  if (!pickWaits) {
+    if (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl) {
+      if (formTab !== currentTabState) {
+        setFormTab(currentTabState);
+      }
+    } else if (formTab.currentTabUrl !== null) {
+      const integrated = isAlreadyAdded(new URL(formTab.currentTabUrl).hostname, { siteConfigs, customSites });
+      if (formTab.isCurrentSiteIntegrated !== integrated) {
+        setFormTab({ ...formTab, isCurrentSiteIntegrated: integrated });
+      }
+    }
   }
   const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = formTab;
 
@@ -287,7 +302,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     }
 
     // Check if already exists
-    if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
+    if (isAlreadyAdded(hostname, { siteConfigs, customSites })) {
       refuse('address', 'This site is already added');
       return;
     }
