@@ -139,6 +139,19 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
   // whole Library, which the storage fake copies at each read and write: 1.9 to 2.0 s at loads of 16
   // to 20 on 10 cores. Raised for loads of 236 to 575, at which the 150-Prompt restore of
   // storage.test.ts ran up to 21 times slower than at a load of 22 (My-Prompt-Manager-lb0v).
+  it('takes the pin off a pinned Prompt when a Backup edited by hand holds a pin that is not true or false', async () => {
+    const pinned = buildPrompt({ id: 'pinned', pinned: true });
+    await chrome.storage.local.set({ prompts: [pinned] });
+    const backup = { ...pinned, title: 'Restored', pinned: 'yes' } as unknown as Prompt;
+
+    const outcome = await restoreInOneBatch(context(), [backup]);
+
+    expect(outcome).toEqual({ imported: ['pinned'], refused: [], stopped: undefined });
+    const [restored] = await storedPrompts();
+    expect(restored).toMatchObject({ id: 'pinned', title: 'Restored' });
+    expect(restored).not.toHaveProperty('pinned');
+  });
+
   it('measures the Library once for a Backup of 1000 Prompts, and each restored Prompt a bounded number of times', { timeout: 60_000 }, async () => {
     const library = Array.from({ length: 50 }, (_, i) => buildPrompt({ id: `library-${String(i)}`, title: `Library ${String(i)}` }));
     await chrome.storage.local.set({ prompts: library });
@@ -511,7 +524,7 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
     });
 
     // Every write keeps the stored entries that are not readable Prompts, after the Prompts
-    // (withUnreadable): a stored list that holds only such an entry is not empty, and gains the comma
+    // (StoredPrompts): a stored list that holds only such an entry is not empty, and gains the comma
     // between it and the new Prompt
     it.each<[string, unknown[]]>([
       ['a Prompt of the Library', [buildPrompt({ id: 'stored', title: 'Stored', content: 'Body' })]],

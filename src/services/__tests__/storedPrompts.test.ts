@@ -87,6 +87,19 @@ describe('StoredPrompts', () => {
       expect(admitted.createdAt).toBe(CREATED);
     });
 
+    // The entry with the changes alone would keep its pin: a change writes the fields a Prompt has, and none it lost
+    it('holds the whole Prompt when the writer made it without a field its entry has', () => {
+      const unpinned = readPrompt({ ...whole, title: 'Restored', pinned: 'yes' });
+      if (unpinned === null) {
+        throw new Error('The test Prompt is not readable');
+      }
+      expect(unpinned).not.toHaveProperty('pinned');
+
+      const list = changing(read(LIBRARY), 'whole', () => unpinned);
+
+      expect(entryOf(list, 'whole')).toEqual({ ...unpinned });
+    });
+
     it('without a Prompt keeps every other entry as stored, a Prompt of the same id included', () => {
       const twin = { ...beforeUsage, title: 'Twin' };
 
