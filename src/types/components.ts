@@ -13,7 +13,8 @@ export interface PromptCardProps {
   categories: Category[];
   onEdit: (prompt: Prompt) => void;
   onCopy: (prompt: Prompt) => void;
-  onTogglePin: (id: string) => void;
+  /** The Prompt of the card, not its id alone: two Prompts can share one (My-Prompt-Manager-idcm) */
+  onTogglePin: (prompt: Prompt) => void;
   showToast: ShowToast;
   isSelected?: boolean;
   searchQuery?: string;
@@ -87,7 +88,8 @@ export interface LibraryViewProps {
   focusSearch?: boolean;
   onSearchFocused?: () => void;
   onEditPrompt: (prompt: Prompt) => void;
-  onTogglePin: (id: string) => void;
+  /** The Prompt of the card, not its id alone: two Prompts can share one (My-Prompt-Manager-idcm) */
+  onTogglePin: (prompt: Prompt) => void;
   onCopyPrompt: (prompt: Prompt) => void;
   showToast: ShowToast;
   onLibraryFilterChange: (filter: LibraryFilter) => void;

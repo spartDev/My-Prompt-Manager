@@ -1749,6 +1749,25 @@ describe('AddCustomSiteForm', () => {
       expect(screen.getByLabelText('Display Name')).toHaveValue('');
     });
 
+    // My-Prompt-Manager-uhbg: only an address typed stopped the fill, so the current tab's title took the
+    // place of a name typed before the tab was read
+    it('keeps a name typed before the current tab is read, and fills no address', async () => {
+      const user = userEvent.setup();
+      const { rerender, props } = renderForm();
+      const name = screen.getByLabelText('Display Name');
+      await user.type(name, 'Team chat');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://chat.example.com/', currentTabTitle: 'Chat Example', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(name).toHaveValue('Team chat');
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+    });
+
     // My-Prompt-Manager-nzbl: the auto-fill ran whenever the address was empty, so an address emptied
     // to type another filled itself again at once with the current tab's, and the name with it
     it('an address the user empties stays empty, and the name they typed stays theirs: the auto-fill runs only as the form opens', async () => {

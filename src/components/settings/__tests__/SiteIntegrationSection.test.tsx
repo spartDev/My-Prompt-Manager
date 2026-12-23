@@ -2240,20 +2240,40 @@ describe('SiteIntegrationSection - the side panel follows the active tab of its 
     expect(screen.getByLabelText('Display Name')).toHaveValue('Other');
   });
 
-  it('open on a new tab, the form is filled by the site the user goes to in it: never named after the address Chrome titles the page with, but after the page once it has a title', async () => {
+  it.each([
+    ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x', 'Localhost'],
+    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret', 'Acme.example'],
+    ['https://acme.example.com/%D7%A9%D7%9C', '\u202aacme.example.com/\u05e9\u05dc\u202c', 'Acme.example']
+  ])('open on a new tab, the form is filled by the site the user goes to in it, %s: never named after the address Chrome titles the page with, but after the page once it has a title', async (url, address, site) => {
     await renderPanel();
     await tabs.switchTo({ id: 5, url: 'chrome://newtab/', title: 'New Tab' });
     await openTheForm();
     expect(screen.getByLabelText('Website URL *')).toHaveValue('');
 
-    const url = 'http://localhost:56884/app/c/123?model=x';
-    await tabs.updateActive({ status: 'loading', url, title: 'localhost:56884/app/c/123?model=x' });
+    await tabs.updateActive({ status: 'loading', url, title: address });
     expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
-    expect(screen.getByLabelText('Display Name')).toHaveValue('Localhost');
+    expect(screen.getByLabelText('Display Name')).toHaveValue(site);
 
     await tabs.updateActive({ title: 'Acme Chat' });
     expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
     expect(screen.getByLabelText('Display Name')).toHaveValue('Acme Chat');
+  });
+
+  it.each([
+    ['https://duck.ai/', 'Duck.ai', 'Duck.ai'],
+    ['https://example.com/news/today', 'example.com', 'example.com'],
+    ['http://localhost:3000/app', 'localhost:3000', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example', 'b\u00fccher.example'],
+    ['https://www.acme.example.com/chat', 'www.acme.example.com', 'www.acme.example.com'],
+    // Chrome titles an untitled page the same: the site's name, not told apart
+    ['https://example.com/', 'example.com', 'Example'],
+    ['https://www.example.com/', 'example.com', 'Example']
+  ])('on %s, a page that titles itself "%s", the form is named "%s"', async (url, title, name) => {
+    await renderPanel();
+    await tabs.switchTo({ id: 6, url, title });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue(name);
   });
 
   it.each(['Enter', ' '] as const)('Add a custom site turned off with the keyboard on it: the last switch of the card takes it in that commit, never the document nor the row turned off, and "%s" held presses nothing there', async (key) => {

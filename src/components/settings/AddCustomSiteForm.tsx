@@ -173,8 +173,9 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   // open (usePickerWindow): opened on a page with no site to add, the form follows the tab until one fills
   // it in; filled or used, it is for that site, and a tab activated since, or another address of the tab,
   // changes nothing in it, its note included. What its own tab says goes on being read: its page's title,
-  // or its site added meanwhile from another surface, which shows the note. While a pick, Add Site or
-  // another control's request to Chrome runs, nothing is read, its own tab included (My-Prompt-Manager-uhbg)
+  // or its site added meanwhile from another surface, which shows the note. A change that comes while
+  // a pick, Add Site or another control's request to Chrome runs, its own tab's too, waits for its end
+  // (My-Prompt-Manager-uhbg)
   const [formTab, setFormTab] = useState(currentTabState);
   const keepsItsTab = used || newSiteUrl !== '';
   if (formTab !== currentTabState && !pickWaits && (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl)) {

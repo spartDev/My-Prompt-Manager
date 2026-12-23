@@ -121,12 +121,26 @@ const hostnameOf = (url: string | null): string | null => {
 };
 
 /**
- * Whether `title` is the tab's own address, which Chrome gives, without its scheme, for a page that has no
- * title: until it has one, or for good ("localhost:3000/app/c/123?model=x"). Read back as an address it is at
- * the tab's host, whatever Chrome changed in the rest to show it (My-Prompt-Manager-uhbg)
+ * Whether `title` is the tab's own address, which Chrome gives for a page that has no title: until it has
+ * one, or for good ("localhost:3000/app/c/123?model=x"). Chrome drops its scheme and its "www." (but for a
+ * domain that starts with it, www.com), and puts one shown with right-to-left letters between two invisible
+ * marks, U+202A and U+202C. Read back as an address it is at the tab's host, whatever Chrome changed in the
+ * rest to show it. The host alone is a page's own title ("Duck.ai") but when it is what Chrome gives: all
+ * lowercase, for an address with nothing after the host (My-Prompt-Manager-uhbg)
  */
-const isAddressAsTitle = (title: string, url: string): boolean =>
-  hostnameOf(`https://${title.replace(/^https?:\/\//, '')}`) === hostnameOf(url);
+const isAddressAsTitle = (title: string, url: string): boolean => {
+  const address = title.replace(/^\u202a|\u202c$/g, '');
+  const shown = hostnameOf(`https://${address.replace(/^https?:\/\//, '')}`);
+  const host = hostnameOf(url);
+  if (shown === null || (shown !== host && shown !== host?.replace(/^www\./, ''))) {
+    return false;
+  }
+  if (/[/?#]/.test(address)) {
+    return true;
+  }
+  const { pathname, search, hash } = new URL(url);
+  return address === address.toLowerCase() && pathname + search + hash === '/';
+};
 
 export function usePickerWindow({
   context = 'popup',

@@ -33,7 +33,8 @@ export interface UsePromptsReturn {
   updatePrompt: (id: string, updates: Partial<Prompt>, asRead?: PromptIdAsRead) => Promise<void>;
   /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9) */
   deletePrompt: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
-  togglePin: (id: string) => Promise<void>;
+  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-idcm) */
+  togglePin: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
   /** Never rejects: true once the Prompts are read, false when the read failed (its error in `error`) */
   refreshPrompts: () => Promise<boolean>;
 }

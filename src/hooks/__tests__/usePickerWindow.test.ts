@@ -146,7 +146,7 @@ describe('usePickerWindow: the current tab on a page Chrome keeps extensions out
   });
 });
 
-// My-Prompt-Manager-uhbg: Settings read the current tab once per visit
+// My-Prompt-Manager-uhbg: the form was named after the address, path and query included
 describe('usePickerWindow: the current tab on a page that has given no title', () => {
   const titleOf = async (url: string, title: string) => {
     vi.mocked(chrome.tabs.query).mockImplementation((() => Promise.resolve([{ id: 1, url, title }])) as never);
@@ -155,8 +155,21 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
     return result.current.currentTabState.currentTabTitle;
   };
 
+  // As Chromium 158 titles them, measured: "www." dropped, but where the domain starts with it; and between
+  // two invisible marks, U+202A and U+202C, an address shown with right-to-left letters
   it.each([
     ['https://acme.example.com/', 'acme.example.com'],
+    ['https://www.acme.example.com/', 'acme.example.com'],
+    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret'],
+    ['http://www.acme.example.com:3000/app', 'acme.example.com:3000/app'],
+    ['https://www.xn--bcher-kva.example/', 'b\u00fccher.example'],
+    ['https://www.xn--bcher-kva.example/x', 'b\u00fccher.example/x'],
+    ['https://www.com/', 'www.com'],
+    ['https://www.com/app', 'www.com/app'],
+    ['https://acme.example.com/%D7%A9%D7%9C', '\u202aacme.example.com/\u05e9\u05dc\u202c'],
+    ['https://xn--mgbh0fb.xn--kgbechtv/', '\u202a\u0645\u062b\u0627\u0644.\u0625\u062e\u062a\u0628\u0627\u0631\u202c'],
+    ['http://localhost:3000/', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/', 'b\u00fccher.example'],
     ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x'],
     ['https://acme.example.com/c/a%20b#top', 'acme.example.com/c/a b#top'],
     ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example/lesen'],
@@ -171,8 +184,27 @@ describe('usePickerWindow: the current tab on a page that has given no title', (
       expect(await titleOf('https://acme.example.com/app', title)).toBe(title);
     }
   );
+
+  // Chrome's own is all lowercase, and holds the path, the query and the fragment of an address that has one
+  it.each([
+    ['https://duck.ai/', 'Duck.ai'],
+    ['http://localhost:3000/', 'Localhost:3000'],
+    ['https://xn--bcher-kva.example/', 'B\u00fccher.example'],
+    ['https://www.acme.example.com/', 'WWW.Acme.example.com'],
+    ['https://www.example.com/', 'Example.com'],
+    ['https://www.example.com/news/today', 'example.com'],
+    ['https://example.com/news/today', 'example.com'],
+    ['http://localhost:3000/app', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example'],
+    ['https://www.acme.example.com/chat', 'www.acme.example.com'],
+    ['https://acme.example.com/?model=x', 'acme.example.com'],
+    ['https://acme.example.com/#top', 'acme.example.com']
+  ])('at %s, a page that titles itself with its domain, "%s": its title is kept', async (url, title) => {
+    expect(await titleOf(url, title)).toBe(title);
+  });
 });
 
+// My-Prompt-Manager-uhbg: Settings read the current tab once per visit
 describe('usePickerWindow: the side panel follows the active tab of its window', () => {
   const WIKI = { id: 1, url: 'https://wiki.example.com/start', title: 'Wiki' };
   const NOTES = { id: 2, url: 'https://notes.example.com/', title: 'Notes' };
