@@ -545,6 +545,103 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_PERMISSION', data: { origins: ['https://ollama.lan/*', 'http://ollama.lan/*'] } });
   });
 
+  describe('its open tabs, once imported (My-Prompt-Manager-uyew)', () => {
+    const HTTP_TAB_URL = 'http://ollama.lan:3000/chat';
+    const HTTPS_TAB_URL = 'https://ollama.lan/';
+    const injectionsAsked = () => (chrome.runtime.sendMessage as unknown as Mock).mock.calls
+      .map(([message]) => message as { type: string; data?: { tabId?: number } })
+      .filter((message) => message.type === 'REQUEST_INJECTION')
+      .map((message) => message.data?.tabId);
+
+    const importOllama = async (onAddCustomSite: Mock, onShowToast?: Mock) => {
+      const user = userEvent.setup();
+      const code = await ConfigurationEncoder.encode({ ...ollama, enabled: true });
+      const settings = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} onShowToast={onShowToast} />);
+      await user.click(getAddButton());
+      await user.click(screen.getByText('Import Configuration'));
+      await user.type(screen.getByLabelText('Encoded configuration string'), code);
+      await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
+      await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
+      return { user, ...settings };
+    };
+
+    it('get the content script with no reload, asked for once the site is saved, the import not waiting for them', async () => {
+      givenTabs([HTTP_TAB_URL, HTTPS_TAB_URL]);
+      // The page of a tab never answers (frozen, or held by a dialog)
+      (chrome.runtime.sendMessage as unknown as Mock).mockImplementation((message: { type: string }) =>
+        (message.type === 'REQUEST_INJECTION' ? new Promise(() => undefined) : Promise.resolve({ success: true })));
+      const askedBeforeTheSave: unknown[] = [];
+      const onAddCustomSite = vi.fn(async () => {
+        await Promise.resolve();
+        askedBeforeTheSave.push(...injectionsAsked());
+      });
+
+      await importOllama(onAddCustomSite);
+
+      await waitFor(() => { expect(injectionsAsked()).toEqual([10, 11]); });
+      expect(askedBeforeTheSave).toEqual([]);
+      expect(onAddCustomSite).toHaveBeenCalledTimes(1);
+      await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+    });
+
+    it.each([
+      { reason: 'Chrome refuses its origins', granted: false, save: () => Promise.resolve(), said: /Permission denied/ },
+      { reason: 'it cannot be saved', granted: true, save: () => Promise.reject(new Error('Not saved')), said: /Failed to import configuration/ }
+    ])('get nothing when $reason', async ({ granted, save, said }) => {
+      givenTabs([HTTP_TAB_URL]);
+      (chrome.permissions.request as unknown as Mock).mockResolvedValue(granted);
+
+      await importOllama(vi.fn(save));
+
+      expect(await screen.findByText(said)).toBeInTheDocument();
+      expect(injectionsAsked()).toEqual([]);
+    });
+
+    // With My-Prompt-Manager-uml4: Import Configuration does not replace the site the other surface added
+    // while Chrome asked. Nothing is saved then, so nothing is asked for its tabs; Replace & Import asks
+    it('get nothing when a site of its hostname was added while Chrome asked; then the script, once Replace & Import has saved it', async () => {
+      givenTabs([HTTP_TAB_URL, HTTPS_TAB_URL]);
+      const askedBeforeTheSave: unknown[] = [];
+      const onAddCustomSite = vi.fn(async (_site: unknown, { replace }: { replace: boolean }) => {
+        await Promise.resolve();
+        askedBeforeTheSave.push(...injectionsAsked());
+        if (!replace) {
+          throw new CustomSiteExistsError('ollama.lan');
+        }
+      });
+      const { user, rerender } = await importOllama(onAddCustomSite);
+      expect(await screen.findByText(CUSTOM_SITE_ADDED_MEANWHILE)).toBeInTheDocument();
+      expect(injectionsAsked()).toEqual([]);
+
+      rerender(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onAddCustomSite={onAddCustomSite} />);
+      await user.click(screen.getByRole('button', { name: 'Replace & Import' }));
+
+      await waitFor(() => { expect(injectionsAsked()).toEqual([10, 11]); });
+      expect(onAddCustomSite.mock.calls.map(([, { replace }]) => replace)).toEqual([false, true]);
+      expect(askedBeforeTheSave).toEqual([]);
+    });
+
+    it.each([
+      { ending: 'saved: they get the script', save: () => Promise.resolve(), asked: [10], said: ['Configuration imported', 'success', { sub: 'ollama.lan' }] },
+      { ending: 'refused, a site of its hostname added meanwhile: they get nothing', save: () => Promise.reject(new CustomSiteExistsError('ollama.lan')), asked: [], said: ['Site already added', 'error', { sub: 'ollama.lan' }] }
+    ])('with Settings left while Chrome asks, the site then $ending, and one Notification says which', async ({ save, asked, said }) => {
+      givenTabs([HTTP_TAB_URL]);
+      let grant: (granted: boolean) => void = () => undefined;
+      (chrome.permissions.request as unknown as Mock).mockImplementation(() => new Promise<boolean>((resolve) => { grant = resolve; }));
+      const onAddCustomSite = vi.fn(save);
+      const onShowToast = vi.fn();
+      const { unmount } = await importOllama(onAddCustomSite, onShowToast);
+      await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+
+      unmount();
+      await act(async () => { grant(true); await Promise.resolve(); });
+
+      await waitFor(() => { expect(onShowToast.mock.calls).toEqual([said]); });
+      expect(onAddCustomSite).toHaveBeenCalledTimes(1);
+      expect(injectionsAsked()).toEqual(asked);
+    });
+  });
+
   it('turned on, asks Chrome for the origin of each of its open tabs not granted yet, once it is saved as on', async () => {
     const user = userEvent.setup();
     const calls: string[] = [];
@@ -564,23 +661,6 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     await waitFor(() => {
       expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_PERMISSION', data: { origins: ['http://ollama.lan/*'] } });
     });
-  });
-
-  // Review round 1: answered more than 5 s after the click, the service worker's re-request after
-  // REQUEST_PERMISSION is refused for want of a gesture. An injection per tab needs none
-  it('once granted, asks the service worker to inject into each of its open tabs of the origin granted', async () => {
-    const user = userEvent.setup();
-    givenTabs(['http://ollama.lan:3000/chat', 'http://ollama.lan/other', 'https://ollama.lan/'], ['https://ollama.lan/*']);
-    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={saves()} />);
-
-    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
-
-    await waitFor(() => {
-      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 10 } });
-    });
-    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 11 } });
-    // The https tab's origin was granted before: no injection asked for it
-    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 12 } });
   });
 
   // Review round 1: a save that fails leaves the site off, so Chrome's prompt would ask for a site that stays off
