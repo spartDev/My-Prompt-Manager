@@ -1992,8 +1992,9 @@ const isNoListener = (error: unknown): boolean => /Receiving end does not exist/
  * How long the Element picker waits for a page that runs no script yet: one busy as it loads (a long
  * task) or held by a dialog answers once it is done, a tab at a host the user withheld never does, and
  * is answered with an error once this passes. Looked at every PICKER_LISTENER_RETRY_MS from the start,
- * so a stop (the form that asked given up, Settings left) or a closed tab ends it at once: the page's
- * other requests for a site's permission wait for this start (src/hooks/usePermissionRequest.ts).
+ * so a stop (the form that asked given up, Settings left) or a closed tab ends it at once. The form's
+ * Add Site and Cancel wait for this start; the page's other requests for a site's permission do not
+ * (startThePicker of src/hooks/usePickerWindow.ts).
  */
 export const PICKER_PAGE_WAIT_MS = 15_000;
 

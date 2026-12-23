@@ -2121,11 +2121,12 @@ describe('SiteIntegrationSection - the keyboard as a method is chosen', () => {
  * Settings whose Custom sites' switches save at once: a site turned on is saved as on, as SettingsView
  * resolves it, so its switch then asks Chrome for its open tabs' origins
  */
-const SettingsWithSwitches = ({ initial }: { initial: CustomSite[] }) => {
+const SettingsWithSwitches = ({ initial, siteConfigs = baseSiteConfigs }: { initial: CustomSite[]; siteConfigs?: typeof baseSiteConfigs }) => {
   const [sites, setSites] = useState<CustomSite[]>(initial);
   return (
     <SiteIntegrationSection
       {...defaultProps}
+      siteConfigs={siteConfigs}
       interfaceMode="sidepanel"
       customSites={sites}
       onCustomSiteToggle={async (hostname, enabled) => {
@@ -2137,8 +2138,9 @@ const SettingsWithSwitches = ({ initial }: { initial: CustomSite[] }) => {
   );
 };
 
-// My-Prompt-Manager-nzbl: four controls ask Chrome for a site's permission (Add Site, Pick Element's
-// start, Import Configuration or Replace & Import, a Custom site's switch turned on), and each waited
+// My-Prompt-Manager-nzbl: these controls ask Chrome for a site's permission (Add Site, Pick Element's
+// start, Import Configuration or Replace & Import, a Custom site's switch turned on, and since
+// My-Prompt-Manager-1c88 the switch of a host to grant turned on), and each of the first four waited
 // only for its own request or Add Site's, so a second request started while the first was pending:
 // Settings left and opened again, Add Site pressed while Pick Element's start or a switch waited, Pick
 // Element pressed while a switch waited, a switch turned on while Add Site or Pick Element's start waited
@@ -2323,6 +2325,101 @@ describe('SiteIntegrationSection - one request to Chrome at a time', () => {
     act(() => { answer(true); });
     await screen.findByRole('button', { name: 'Picking...' });
     await waitFor(() => { expect(off).not.toHaveAttribute('aria-disabled'); });
+  });
+
+  /** The Microsoft Copilot row, with its hosts to grant under it (My-Prompt-Manager-1c88 and j74b) */
+  const copilotRow = { 'copilot.microsoft.com': { name: 'Microsoft Copilot', icon: () => <span>C</span> } } as unknown as typeof baseSiteConfigs;
+
+  it('while Chrome asks for copilot.com, every control that would ask it waits: the other host, a Custom site that is off, Add Site and Pick Element; a site that is on stays free; answered, all are free', async () => {
+    const answer = holdEachPermission();
+    render(<SettingsWithSwitches initial={[ollama, wiki]} siteConfigs={copilotRow} />);
+    const user = await openTheForm();
+    const personal = await screen.findByRole('switch', { name: 'copilot.com' });
+
+    await user.click(personal);
+    expect(chrome.permissions.request).toHaveBeenCalledExactlyOnceWith({ origins: ['https://copilot.com/*'] });
+    expect(within(personal).getByTestId('switch-spinner')).toBeInTheDocument();
+    expect(personal).toHaveFocus();
+    const waiting = [
+      screen.getByRole('switch', { name: 'copilot.cloud.microsoft' }),
+      screen.getByRole('switch', { name: 'Ollama' }),
+      screen.getByRole('button', { name: 'Add Site' }),
+      screen.getByRole('button', { name: 'Pick Element' }),
+      getAddButton()
+    ];
+    for (const control of waiting) {
+      await pressEveryWay(user, control);
+      expectWaiting(control);
+    }
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('switch', { name: 'Ollama' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByLabelText('Website URL *')).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Wiki' })).not.toHaveAttribute('aria-disabled');
+
+    act(() => { answer(false); });
+    await waitFor(() => { expect(personal).not.toHaveAttribute('aria-disabled'); });
+    for (const control of waiting) {
+      expect(control).not.toHaveAttribute('aria-disabled');
+    }
+  });
+
+  it('while a Custom site\'s switch waits for Chrome, the hosts\' switches that are off wait with no spinner and ask nothing; answered, a host asks for itself', async () => {
+    const answer = holdEachPermission();
+    // Chrome holds copilot.cloud.microsoft: its switch is on, and turning it off asks nothing
+    (chrome.permissions.contains as unknown as Mock).mockImplementation(({ origins }: { origins: string[] }) => Promise.resolve(origins[0] === 'https://copilot.cloud.microsoft/*'));
+    render(<SettingsWithSwitches initial={[ollama]} siteConfigs={copilotRow} />);
+    const user = userEvent.setup();
+    const personal = await screen.findByRole('switch', { name: 'copilot.com' });
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledExactlyOnceWith({ origins: ['http://ollama.lan/*'] }); });
+
+    await pressEveryWay(user, personal);
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+    expect(personal).toHaveFocus();
+    expectWaiting(personal);
+    expect(within(personal).queryByTestId('switch-spinner')).toBeNull();
+    expect(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' })).not.toHaveAttribute('aria-disabled');
+
+    act(() => { answer(false); });
+    await waitFor(() => { expect(personal).not.toHaveAttribute('aria-disabled'); });
+    await user.click(personal);
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(2);
+    expect(chrome.permissions.request).toHaveBeenLastCalledWith({ origins: ['https://copilot.com/*'] });
+    act(() => { answer(false); });
+  });
+
+  // A page held by a dialog answers the start only once it is closed, or after 15 s: Chrome's prompt has
+  // gone by then, and no other control waits for that page (the note of My-Prompt-Manager-1c88)
+  it('Pick Element started on a page that does not answer: once Chrome has granted it, the switches that ask are free; Settings left and opened again, so is every control', async () => {
+    const answer = holdEachPermission();
+    (chrome.runtime.sendMessage as unknown as Mock).mockImplementation((message: { type: string }) =>
+      (message.type === 'START_ELEMENT_PICKER' ? new Promise(() => undefined) : Promise.resolve({ success: true })));
+    const { unmount } = render(<SettingsWithSwitches initial={[ollama]} siteConfigs={copilotRow} />);
+    const user = await openTheForm();
+    const personal = await screen.findByRole('switch', { name: 'copilot.com' });
+    const off = screen.getByRole('switch', { name: 'Ollama' });
+    await user.click(screen.getByRole('button', { name: 'Pick Element' }));
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+    expectWaiting(personal);
+    expectWaiting(off);
+
+    act(() => { answer(true); });
+    await waitFor(() => { expect(chrome.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'START_ELEMENT_PICKER' })); });
+    expect(personal).not.toHaveAttribute('aria-disabled');
+    expect(off).not.toHaveAttribute('aria-disabled');
+    // The form's own controls wait for its picker to start, whatever the page
+    expectWaiting(screen.getByRole('button', { name: 'Add Site' }));
+    expectWaiting(screen.getByRole('button', { name: 'Cancel' }));
+
+    unmount();
+    render(<SettingsWithSwitches initial={[ollama]} siteConfigs={copilotRow} />);
+    expect(await screen.findByRole('switch', { name: 'copilot.com' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('switch', { name: 'Ollama' })).not.toHaveAttribute('aria-disabled');
+    await openTheForm();
+    for (const name of ['Add Site', 'Cancel', 'Pick Element']) {
+      expect(screen.getByRole('button', { name })).not.toHaveAttribute('aria-disabled');
+    }
+    expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'STOP_ELEMENT_PICKER', data: { pickId: expect.any(String) } });
   });
 
   it('while a Custom site\'s switch waits for Chrome, the import preview\'s Import Configuration asks Chrome nothing: it waits, free once Chrome answers', async () => {

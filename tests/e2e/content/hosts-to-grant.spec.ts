@@ -20,14 +20,18 @@
  *   tab, so the service worker tells the content script before anything else. The Prompts button
  *   goes, a // typed there stays, and the button comes back when the host is granted again, with no
  *   reload.
+ * - Granted while Copilot is off: the page open there gets the Prompts button as the Microsoft Copilot
+ *   switch is turned on, with no reload (My-Prompt-Manager-ot6c).
+ * - Held by a dialog as Pick Element starts there: once Chrome has granted the page, the switches that ask
+ *   Chrome wait for it no longer, and Settings left frees every control at once, not after 15 s.
  *
  * Each host runs on the stand-in of its Platform's composer (fixtures/platform-pages.ts): Copilot's
  * textarea, and the Lexical editor read at copilot.cloud.microsoft with Copilot's own slash menu.
  * Screenshots, light and dark, in test-results/hosts-to-grant/.
  */
-import type { BrowserContext, Page } from '@playwright/test';
+import type { BrowserContext, Dialog, Page } from '@playwright/test';
 
-import { DEFAULT_CATEGORY } from '../../../src/types';
+import { type CustomSite, DEFAULT_CATEGORY } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
 import { HOSTS_TO_GRANT_EXTENSION_PATH } from '../fixtures/hosts-to-grant-build';
 import { insertionPill } from '../fixtures/insertion-flow';
@@ -197,6 +201,94 @@ test.describe('Withheld while its page is open', () => {
       });
     }
   }
+});
+
+test.describe('Granted, from Settings in the side panel', () => {
+  test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
+
+  const openSettings = async (page: Page, extensionId: string): Promise<void> => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(`chrome-extension://${extensionId}/src/sidepanel.html`);
+    await page.getByTestId('tab-settings').click();
+  };
+
+  for (const host of HOSTS) {
+    test(`${host.hostname}: open since before the Microsoft Copilot switch was turned on, the page gets the Prompts button with no reload`, async ({ context, page, storage, extensionId }) => {
+      await seedLibrary(storage, { prompts: [REVIEW], settings: { theme: 'light' } });
+      await storage.seed({ promptLibrarySettings: { platformChoices: { 'copilot.microsoft.com': false }, customSites: [] } });
+      const chat = await openAt(context, host, host.hostname);
+      await chat.waitForLoadState('load');
+      await openSettings(page, extensionId);
+      const copilot = page.getByRole('switch', { name: 'Microsoft Copilot', exact: true });
+      await expect(copilot).toHaveAttribute('aria-checked', 'false');
+      // Chrome's grant stands while Copilot is off
+      await expect(page.getByRole('switch', { name: host.hostname, exact: true })).toHaveAttribute('aria-checked', 'true');
+      await expect(promptsButton(chat)).toHaveCount(0);
+
+      await copilot.click();
+
+      await expect(copilot).toHaveAttribute('aria-checked', 'true');
+      await expect(promptsButton(chat)).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+      await expect(promptsButton(chat)).toHaveCount(1);
+    });
+  }
+
+  test('copilot.com held by a dialog as Pick Element starts there: the switches that ask Chrome are free meanwhile, and Settings left frees the form at once', async ({ context, page, storage, extensionId }) => {
+    /** A switch, a button or a row freed for good reason comes within this; the page is waited for 15 s */
+    const SOON = { timeout: 5_000 };
+    const [host] = HOSTS;
+    const ollama: CustomSite = { hostname: 'ollama.lan', displayName: 'Ollama', enabled: false, dateAdded: 1_760_000_000_000 };
+    await seedLibrary(storage, { prompts: [REVIEW], settings: { theme: 'light', interfaceMode: 'sidepanel' } });
+    await storage.seed({ promptLibrarySettings: { platformChoices: {}, customSites: [ollama] } });
+    await setHostGrant(context, extensionId, 'copilot.cloud.microsoft', false);
+    await openSettings(page, extensionId);
+    const section = page.getByRole('region', { name: 'AI sites' });
+    const openForm = async (): Promise<void> => {
+      await section.getByRole('button', { name: /Add a custom site/ }).click();
+      await section.getByRole('button', { name: /Manual Configuration/ }).click();
+    };
+    // The form opened first: at copilot.com, a site the extension works on, no form opens. Its tab opened
+    // since is the active one, which Pick Element picks on from the side panel
+    await openForm();
+    const chat = await openAt(context, host, host.hostname);
+    await expect(promptsButton(chat)).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+    const opened: Promise<Dialog> = chat.waitForEvent('dialog');
+    await chat.evaluate(() => { setTimeout(() => { alert('Still there?'); }, 0); });
+    const dialog = await opened;
+
+    await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+    await expect(section.getByRole('button', { name: 'Picking...', exact: true })).toBeVisible();
+    // Off, each would ask Chrome: the page's request is over, though the page has not answered
+    const wouldAsk = [
+      section.getByRole('switch', { name: 'Ollama', exact: true }),
+      section.getByRole('switch', { name: 'copilot.cloud.microsoft', exact: true })
+    ];
+    for (const control of wouldAsk) {
+      await expect(control).toHaveAttribute('aria-checked', 'false');
+      await expect(control).not.toHaveAttribute('aria-disabled', SOON);
+    }
+    // The form waits for its own picker
+    await expect(section.getByRole('button', { name: 'Add Site', exact: true })).toHaveAttribute('aria-disabled', 'true');
+
+    await page.getByTestId('tab-library').click();
+    await page.getByTestId('tab-settings').click();
+    // Another tab than copilot.com, where a form opens
+    await page.bringToFront();
+    await expect(section.getByRole('button', { name: /Add a custom site/ })).toBeEnabled(SOON);
+    await expect(section.getByRole('button', { name: /Add a custom site/ })).not.toHaveAttribute('aria-disabled', SOON);
+    await openForm();
+    for (const name of ['Pick Element', 'Add Site', 'Cancel']) {
+      await expect(section.getByRole('button', { name, exact: true })).not.toHaveAttribute('aria-disabled', SOON);
+    }
+    for (const control of wouldAsk) {
+      await expect(control).not.toHaveAttribute('aria-disabled', SOON);
+    }
+
+    // The page answers at last: the pick given up starts nothing on it
+    await dialog.accept();
+    await chat.waitForTimeout(1_000);
+    await expect(chat.locator('#mpm-element-picker-overlay')).toHaveCount(0);
+  });
 });
 
 test.describe('Revoked with the call Settings makes', () => {

@@ -30,7 +30,8 @@ interface SwitchProps {
  * where it falls under). The knob slides with the spring curve; both durations are motion tokens.
  *
  * Busy while its own change saves (My-Prompt-Manager-6bvn): Settings passes busy to the switch of an AI
- * site or Custom site, and Debug mode's, while that switch's change saves, and no other; the Notifications
+ * site or Custom site, and Debug mode's, while that switch's change saves, to the switch of a host to
+ * grant while Chrome answers it (My-Prompt-Manager-1c88 and j74b), and to no other; the Notifications
  * switch saves at once and is never busy. Busy, it is aria-disabled, never disabled, as
  * Chrome takes the keyboard from a disabled button: it keeps the keyboard and its colors at full
  * strength, its knob shows a spinner in the accent, the busy cursor, and a press does nothing. As it
@@ -40,8 +41,9 @@ interface SwitchProps {
  * button on its keyup, so one pressed during the wait and let go after it would otherwise toggle it, a
  * site turned on from a press that was refused.
  *
- * Waiting, while another control asks Chrome for a site's permission (a Custom site's switch that is off,
- * whose change would ask Chrome too, My-Prompt-Manager-nzbl), it is all that busy is but the spinner.
+ * Waiting, while another control asks Chrome for a site's permission (the switch of a Custom site or of a
+ * host to grant that is off, whose change would ask Chrome too, My-Prompt-Manager-nzbl), it is all that
+ * busy is but the spinner.
  *
  * In forced colors, which force both fills to Canvas, the switch draws its state in system colors, which
  * they keep (My-Prompt-Manager-8r1d): a 1px edge in ButtonText inside the track, a Highlight track when

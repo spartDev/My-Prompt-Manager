@@ -1,7 +1,9 @@
-import { type FC, useId, useRef, useState } from 'react';
+import { type FC, useCallback, useId, useState } from 'react';
 
 import { COPILOT_REDIRECT_HOSTNAME, M365_WORK_ACCOUNT_HOSTNAME } from '../../config/platforms';
+import { type BusyResult, useBusyButtons } from '../../hooks/useBusyButton';
 import { useHostGrants } from '../../hooks/useHostGrants';
+import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUnderWay } from '../../hooks/usePermissionRequest';
 import { requestHostGrant, revokeHostGrant } from '../../services/hostGrants';
 import { cn, Logger, toError } from '../../utils';
 import { DebugInfoIcon } from '../icons/SettingsIcons';
@@ -41,11 +43,15 @@ interface HostGrantLineProps {
   granted: boolean;
   kept: boolean;
   outcome: OutcomeKind | null;
+  /** Chrome has not answered its own change yet */
+  busy: boolean;
+  /** Off while the page asks Chrome for another site's permission: turned on, it would ask Chrome too */
+  waiting: boolean;
   onChange: (host: string, granted: boolean) => void;
 }
 
 /** One host to grant: its name, the account it serves, and the switch that asks Chrome for it or gives it back */
-const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, onChange }) => {
+const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, busy, waiting, onChange }) => {
   const id = useId();
   const nameId = `${id}-name`;
   const accountId = `${id}-account`;
@@ -64,6 +70,8 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, o
         <Switch
           checked={granted}
           onChange={(next) => { onChange(host, next); }}
+          busy={busy}
+          waiting={waiting}
           labelledBy={nameId}
           describedBy={[account ? accountId : null, kept ? keptId : null, outcome ? outcomeId : null].filter(Boolean).join(' ')}
         />
@@ -95,13 +103,19 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, o
  * in the user's click; turning it off gives the grant back. Owner decision of 2026-12-07, tickets
  * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b. The extension works at a host once Chrome holds
  * its grant and the row's switch is on, or, where the user kept a Custom site, that site's switch.
+ *
+ * Turned on, a switch is this page's request for a site's permission until Chrome answers
+ * (usePermissionRequest, My-Prompt-Manager-nzbl): it waits while another control's is under way, and the
+ * others wait for it, the other host's switch too while it is off. Turned off, it asks Chrome nothing and
+ * never waits. Its own change keeps it busy, with the keyboard, until the grant is read again.
  */
 const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }) => {
   const headingId = useId();
   const { grants, readFailed, readAgain } = useHostGrants();
   const [outcomes, setOutcomes] = useState<Readonly<Record<string, Outcome | null>>>({});
-  // A host whose request or revoke has not settled: Chrome's prompt may still be open
-  const pending = useRef(new Set<string>());
+  // Each switch from its press until Chrome's answer is read: Chrome's prompt may still be open
+  const { busy, run } = useBusyButtons();
+  const requestUnderWay = usePermissionRequestUnderWay();
 
   // Once Chrome holds something else for a host, whoever changed it, its outcome was about an
   // earlier ask: it goes, and does not come back if the grant returns to what it was
@@ -113,44 +127,39 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
     ));
   }
 
+  /** Asks Chrome for the host, or gives its grant back; resolves to what shows what it came to, if not what was asked */
+  const changeGrant = useCallback(async (host: string, grant: boolean): Promise<BusyResult> => {
+    setOutcomes((previous) => ({ ...previous, [host]: null }));
+    let done: boolean | Error;
+    try {
+      // Called before anything is awaited: Chrome shows its prompt only in the user's gesture
+      done = await (grant ? runPermissionRequest(() => requestHostGrant([host])) : revokeHostGrant([host]));
+    } catch (error) {
+      done = toError(error);
+      Logger.error(grant ? "Couldn't ask Chrome for a host to grant" : "Couldn't give back a host's grant", done, {
+        component: 'HostGrantSwitches',
+        hostname: host
+      });
+    }
+    // The switch shows what Chrome holds once the change settled, not what was asked
+    const read = await readAgain();
+    const granted = read?.[host];
+    let kind: OutcomeKind | null;
+    if (grant) {
+      kind = done instanceof Error ? 'request-failed' : done ? null : 'refused';
+    } else {
+      // A wider grant (every site) still covers the host, or Chrome refused to remove it
+      kind = done instanceof Error || granted === true ? 'kept' : null;
+    }
+    return kind ? () => { setOutcomes((previous) => ({ ...previous, [host]: { kind, granted } })); } : undefined;
+  }, [readAgain]);
+
   const change = (host: string, grant: boolean): void => {
-    if (pending.current.has(host)) {
+    // Read at the press too: another control's request may have started since the last render
+    if (grant && permissionRequestUnderWay()) {
       return;
     }
-    let asked: Promise<boolean>;
-    try {
-      // First, with nothing awaited before it: Chrome shows its prompt only in the user's gesture
-      asked = grant ? requestHostGrant([host]) : revokeHostGrant([host]);
-    } catch (error) {
-      asked = Promise.reject(toError(error));
-    }
-    pending.current.add(host);
-    setOutcomes((previous) => ({ ...previous, [host]: null }));
-
-    void (async () => {
-      let done: boolean | Error;
-      try {
-        done = await asked;
-      } catch (error) {
-        done = toError(error);
-        Logger.error(grant ? "Couldn't ask Chrome for a host to grant" : "Couldn't give back a host's grant", done, {
-          component: 'HostGrantSwitches',
-          hostname: host
-        });
-      }
-      // The switch shows what Chrome holds once the change settled, not what was asked
-      const read = await readAgain();
-      const granted = read?.[host];
-      let kind: OutcomeKind | null;
-      if (grant) {
-        kind = done instanceof Error ? 'request-failed' : done ? null : 'refused';
-      } else {
-        // A wider grant (every site) still covers the host, or Chrome refused to remove it
-        kind = done instanceof Error || granted === true ? 'kept' : null;
-      }
-      setOutcomes((previous) => ({ ...previous, [host]: kind && { kind, granted } }));
-      pending.current.delete(host);
-    })();
+    void run(host, () => changeGrant(host, grant));
   };
 
   if (grants === null && !readFailed) {
@@ -177,6 +186,8 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
                 granted={grants[host] ?? false}
                 kept={keptHosts.includes(host)}
                 outcome={current}
+                busy={busy.has(host)}
+                waiting={requestUnderWay && !grants[host]}
                 onChange={change}
               />
             );

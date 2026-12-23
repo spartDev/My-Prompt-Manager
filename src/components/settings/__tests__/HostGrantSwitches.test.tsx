@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { permissionRequestUnderWay, runPermissionRequest } from '../../../hooks/usePermissionRequest';
 import HostGrantSwitches from '../HostGrantSwitches';
 
 /**
@@ -209,26 +210,130 @@ describe('HostGrantSwitches', () => {
     expect(personal).toHaveAccessibleDescription('Personal account');
   });
 
-  it('asks Chrome once while its prompt is open, however often the switch is pressed', async () => {
-    const user = userEvent.setup();
-    const prompt = deferred<boolean>();
-    permissions().request.mockReturnValue(prompt.promise);
-    render(<HostGrantSwitches hosts={HOSTS} />);
-    const personal = await hostSwitch('copilot.com');
+  /**
+   * One request to Chrome for a site's permission at a time in a page, whichever control asks
+   * (My-Prompt-Manager-nzbl): the hosts' switches are such controls. With the other controls of
+   * Settings: SiteIntegrationSection.test.tsx, "one request to Chrome at a time"
+   */
+  describe('one request to Chrome at a time', () => {
+    /** A switch whose own change Chrome has not answered: busy, its spinner turning, never disabled */
+    const expectBusy = (control: HTMLElement): void => {
+      expect(control).toHaveAttribute('aria-disabled', 'true');
+      expect(control).toBeEnabled();
+      expect(within(control).getByTestId('switch-spinner')).toBeInTheDocument();
+    };
+    /** A switch another control's request stands in the way of: as busy, but with no spinner */
+    const expectWaiting = (control: HTMLElement): void => {
+      expect(control).toHaveAttribute('aria-disabled', 'true');
+      expect(control).toBeEnabled();
+      expect(within(control).queryByTestId('switch-spinner')).not.toBeInTheDocument();
+    };
+    const expectFree = (control: HTMLElement): void => { expect(control).not.toHaveAttribute('aria-disabled'); };
 
-    await user.click(personal);
-    await user.click(personal);
-    expect(permissions().request).toHaveBeenCalledTimes(1);
-    // The other host is not held up
-    permissions().request.mockReturnValue(new Promise(() => { /* open */ }));
-    await user.click(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' }));
-    expect(permissions().request).toHaveBeenCalledTimes(2);
+    it('while its prompt is open, the switch pressed is busy and keeps the keyboard, the other host waits, and no press asks Chrome again; answered, each is free', async () => {
+      const user = userEvent.setup();
+      const prompt = deferred<boolean>();
+      permissions().request.mockReturnValue(prompt.promise);
+      render(<HostGrantSwitches hosts={HOSTS} />);
+      const personal = await hostSwitch('copilot.com');
+      const work = screen.getByRole('switch', { name: 'copilot.cloud.microsoft' });
+      act(() => { personal.focus(); });
 
-    // Once the prompt is answered, the switch asks again
-    await act(async () => { prompt.resolve(false); await prompt.promise; });
-    await waitFor(() => { expect(personal).toHaveAccessibleDescription(/You didn't allow it/); });
-    await user.click(personal);
-    expect(permissions().request).toHaveBeenCalledTimes(3);
+      await user.keyboard(' ');
+      expect(permissions().request).toHaveBeenCalledTimes(1);
+      expectBusy(personal);
+      expect(personal).toHaveFocus();
+      expectWaiting(work);
+
+      await user.keyboard('{Enter}');
+      await user.click(personal);
+      await user.click(work);
+      act(() => { work.focus(); });
+      await user.keyboard('{Enter}');
+      expect(work).toHaveFocus();
+      expect(permissions().request).toHaveBeenCalledTimes(1);
+
+      act(() => { personal.focus(); });
+      await act(async () => { prompt.resolve(false); await prompt.promise; });
+      await waitFor(() => { expect(personal).toHaveAccessibleDescription(/You didn't allow it/); });
+      expectFree(personal);
+      expectFree(work);
+      expect(personal).toHaveFocus();
+
+      permissions().request.mockReturnValue(new Promise(() => { /* open */ }));
+      await user.click(work);
+      expect(permissions().request).toHaveBeenCalledTimes(2);
+      expect(permissions().request).toHaveBeenLastCalledWith({ origins: [origin('copilot.cloud.microsoft')] });
+      expectBusy(work);
+      expectWaiting(personal);
+    });
+
+    it.each([
+      ['allowed', () => { held.add(origin('copilot.com')); return Promise.resolve(true); }],
+      ['refused', () => Promise.resolve(false)],
+      ['refused by Chrome itself, with an error', () => Promise.reject(new Error('This function must be called during a user gesture'))],
+      ['thrown by Chrome at the call', () => { throw new Error('Extension context invalidated'); }]
+    ])('%s, the request is over: no control stays held', async (_what, answer: () => Promise<boolean>) => {
+      const user = userEvent.setup();
+      permissions().request.mockImplementation(answer);
+      render(<HostGrantSwitches hosts={HOSTS} />);
+      const personal = await hostSwitch('copilot.com');
+
+      await user.click(personal);
+
+      expect(permissions().request).toHaveBeenCalledTimes(1);
+      await waitFor(() => { expectFree(personal); });
+      expectFree(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' }));
+      expect(permissionRequestUnderWay()).toBe(false);
+    });
+
+    it('Settings left while Chrome asks: the page still waits for the prompt, open on, Settings opened again too; its answer frees everything', async () => {
+      const prompt = deferred<boolean>();
+      permissions().request.mockReturnValue(prompt.promise);
+      const { unmount } = render(<HostGrantSwitches hosts={HOSTS} />);
+      fireEvent.click(await hostSwitch('copilot.com'));
+
+      unmount();
+      render(<HostGrantSwitches hosts={HOSTS} />);
+      const personal = await hostSwitch('copilot.com');
+      const work = screen.getByRole('switch', { name: 'copilot.cloud.microsoft' });
+      expectWaiting(personal);
+      expectWaiting(work);
+      fireEvent.click(personal);
+      expect(permissions().request).toHaveBeenCalledTimes(1);
+
+      await act(async () => { prompt.resolve(false); await prompt.promise; });
+      await waitFor(() => { expectFree(personal); });
+      expectFree(work);
+      expect(permissionRequestUnderWay()).toBe(false);
+    });
+
+    it('turned off, a switch asks Chrome nothing: it never waits, and nothing waits for it', async () => {
+      const other = deferred<undefined>();
+      const removed = deferred<boolean>();
+      held.add(origin('copilot.com'));
+      permissions().remove.mockReturnValue(removed.promise);
+      render(<HostGrantSwitches hosts={HOSTS} />);
+      const personal = await hostSwitch('copilot.com');
+      const work = screen.getByRole('switch', { name: 'copilot.cloud.microsoft' });
+      let request: Promise<undefined> = Promise.resolve(undefined);
+      act(() => { request = runPermissionRequest(() => other.promise); });
+      expectWaiting(work);
+      expectFree(personal);
+
+      fireEvent.click(personal);
+      expect(permissions().remove).toHaveBeenCalledExactlyOnceWith({ origins: [origin('copilot.com')] });
+      expectBusy(personal);
+
+      await act(async () => { other.resolve(undefined); await request; });
+      // Chrome has not taken the grant back yet: that holds nothing else
+      expect(permissionRequestUnderWay()).toBe(false);
+      expectFree(work);
+      held.delete(origin('copilot.com'));
+      await act(async () => { removed.resolve(true); await removed.promise; });
+      await waitFor(() => { expect(personal).toHaveAttribute('aria-checked', 'false'); });
+      expectFree(personal);
+    });
   });
 
   it('says when Chrome\'s permissions cannot be read, and shows no switch it cannot bear out', async () => {

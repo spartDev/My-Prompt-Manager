@@ -822,11 +822,13 @@ describe('usePickerWindow: Settings left while a pick is under way', () => {
     expect(permissionRequestUnderWay()).toBe(false);
   });
 
-  it('before the start has its answer: that pick ends too', async () => {
+  // My-Prompt-Manager-1c88: a page held by a dialog keeps that answer up to 15 s, Chrome's prompt gone
+  it('before the start has its answer: that pick ends too, and this page asks Chrome for nothing any more', async () => {
     vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => new Promise(() => undefined)) as never);
     const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
     act(() => { void result.current.startElementPicker(); });
     await waitFor(() => { expect(sentPickId()).toEqual(expect.any(String)); });
+    expect(permissionRequestUnderWay()).toBe(false);
 
     unmount();
 

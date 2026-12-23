@@ -4,12 +4,15 @@
  * "Allow in Chrome" lists copilot.com (personal account) and copilot.cloud.microsoft (work account),
  * each with a switch named by its host that shows whether Chrome holds the host's grant. Turning one
  * on asks Chrome for the host in the user's gesture; turning it off gives the grant back. A Custom site
- * the user kept at one of them shows one info line there.
+ * the user kept at one of them shows one info line there. A page asks Chrome for one site's permission at a
+ * time, whichever control asks (My-Prompt-Manager-nzbl): a host's switch and a Custom site's wait for each
+ * other.
  *
  * Playwright cannot accept Chrome's permission prompt (tests/e2e/fixtures/hosts-to-grant-build.ts), so:
  * - before the grant, on dist/ as built, the request is replaced in the page by one that records what
- *   it was asked and answers as a user who refuses: what the switch asks, and the refusal, are proven;
- *   Chrome's own prompt and an accepted grant from it are not;
+ *   it was asked and answers as a user who refuses, at once or when the test says so: what the switch asks,
+ *   the refusal, and what waits while Chrome asks are proven; Chrome's own prompt and an accepted grant
+ *   from it are not;
  * - granted, from launchWithOptionalGrant (dist/ as built holding both grants as optional ones, as after
  *   the user's grant): the revoke from the Settings switch is Chrome's own, and every open Settings follows it;
  * - on the test build loaded as is, the grant the user takes away and gives back in chrome://extensions
@@ -67,10 +70,12 @@ const openCopilotRow = async (page: Page, extensionId: string, surface: Surface,
 
 const hostSwitch = (row: Locator, host: string): Locator => row.getByRole('switch', { name: host, exact: true });
 
-/** The view at rest, pointer away and transitions over */
+/** The view at rest, pointer away and transitions over; a busy switch's spinner never ends, and turns on */
 const shoot = async (page: Page, name: string): Promise<void> => {
   await page.mouse.move(0, 0);
-  await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => undefined))));
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+    .map((animation) => animation.finished.catch(() => undefined))));
   await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}.png` });
 };
 
@@ -108,6 +113,29 @@ const refuseChromePrompt = (page: Page): Promise<void> =>
       return Promise.resolve(false);
     }) as typeof chrome.permissions.request;
   });
+
+/** As refuseChromePrompt, but the prompt stays open until refuseNow */
+const holdChromePrompt = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const asked: { origins: string[]; activation: boolean }[] = [];
+    const held = window as unknown as { asked: typeof asked; refuseNow: () => void };
+    held.asked = asked;
+    chrome.permissions.request = ((permissions: chrome.permissions.Permissions) => {
+      asked.push({ origins: permissions.origins ?? [], activation: navigator.userActivation.isActive });
+      return new Promise<boolean>((resolve) => { held.refuseNow = () => { resolve(false); }; });
+    }) as typeof chrome.permissions.request;
+  });
+
+const refuseNow = (page: Page): Promise<void> =>
+  page.evaluate(() => { (window as unknown as { refuseNow: () => void }).refuseNow(); });
+
+/** A switch that does nothing for now, never disabled: busy with its own change, its spinner turning, or waiting for another's, with none */
+const expectHeld = async (control: Locator, why: 'busy' | 'waiting'): Promise<void> => {
+  await expect(control).toHaveAttribute('aria-disabled', 'true');
+  await expect(control).toHaveJSProperty('disabled', false);
+  await expect(control).toHaveCSS('cursor', 'wait');
+  await expect(control.getByTestId('switch-spinner')).toHaveCount(why === 'busy' ? 1 : 0);
+};
 
 const askedOfChrome = (page: Page): Promise<RecordedRequest[]> =>
   page.evaluate(() => (window as unknown as { asked: RecordedRequest[] }).asked);
@@ -177,6 +205,66 @@ test.describe('The switches of the hosts to grant, as built, before any grant', 
       }
       expect(await isGranted(context, PERSONAL)).toBe(false);
       expect(await isGranted(context, WORK)).toBe(false);
+    });
+
+    test(`while Chrome asks for a host, the other host and a Custom site that is off wait, and the reverse; answered, each is free (${theme})`, async ({ page, storage, extensionId, context }) => {
+      // Open at an address Chrome has not granted: turned on, its switch asks Chrome for it
+      const ollama: CustomSite = { hostname: 'ollama.lan', displayName: 'Ollama', enabled: false, dateAdded: 1_760_000_000_000 };
+      await context.route('http://ollama.lan/**', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!DOCTYPE html><title>Ollama</title>' }));
+      const site = await context.newPage();
+      await site.goto('http://ollama.lan/');
+      await page.bringToFront();
+      for (const surface of ['popup', 'sidepanel'] as const) {
+        await seedSettings(storage, theme, [ollama]);
+        const row = await openCopilotRow(page, extensionId, surface, theme);
+        await holdChromePrompt(page);
+        const personal = hostSwitch(row, PERSONAL);
+        const work = hostSwitch(row, WORK);
+        const custom = page.getByRole('switch', { name: 'Ollama', exact: true });
+
+        await personal.focus();
+        await page.keyboard.press('Space');
+        await expectHeld(personal, 'busy');
+        await expect(personal).toBeFocused();
+        for (const waiting of [work, custom]) {
+          await expectHeld(waiting, 'waiting');
+          // Forced: Playwright waits for a control that is aria-disabled, which a user presses all the same
+          await waiting.click({ force: true });
+          await waiting.press('Enter');
+          await expect(waiting).toBeFocused();
+          await expect(waiting).toHaveAttribute('aria-checked', 'false');
+        }
+        expect(await askedOfChrome(page), 'one request, whatever was pressed').toEqual([{ origins: [`https://${PERSONAL}/*`], activation: true }]);
+        await row.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await expectWhole(page, row);
+        await shoot(page, `asking-for-a-host-${surface}-${theme}`);
+        await refuseNow(page);
+        await expect(personal).toHaveAccessibleDescription(`Personal account ${REFUSED}`);
+        for (const control of [personal, work, custom]) {
+          await expect(control).not.toHaveAttribute('aria-disabled');
+        }
+
+        // The other way: the Custom site's switch asks, the hosts' wait
+        await custom.focus();
+        await page.keyboard.press('Space');
+        await expect.poll(async () => (await askedOfChrome(page)).map(({ origins }) => origins)).toEqual([[`https://${PERSONAL}/*`], ['http://ollama.lan/*']]);
+        for (const waiting of [personal, work]) {
+          await expectHeld(waiting, 'waiting');
+          await waiting.click({ force: true });
+          await waiting.press('Space');
+          await expect(waiting).toBeFocused();
+        }
+        expect(await askedOfChrome(page)).toHaveLength(2);
+        await row.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await shoot(page, `asking-for-a-custom-site-${surface}-${theme}`);
+        await refuseNow(page);
+        for (const control of [personal, work, custom]) {
+          await expect(control).not.toHaveAttribute('aria-disabled');
+        }
+        await work.click();
+        await expect.poll(async () => (await askedOfChrome(page)).at(-1)?.origins).toEqual([`https://${WORK}/*`]);
+        await refuseNow(page);
+      }
     });
 
     test(`a Custom site kept at copilot.com shows one info line on that host, and no other action (${theme})`, async ({ page, storage, extensionId }) => {
