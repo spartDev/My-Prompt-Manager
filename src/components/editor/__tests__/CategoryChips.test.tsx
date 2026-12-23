@@ -2,11 +2,13 @@
  * The colors of the editor's Category chips: a Category's dot, and the chip chosen in its Category's color
  * (the chip rule). A Category with no color is grey, as the Prompt selector draws it (My-Prompt-Manager-pvb5).
  * The shortcut the new Category row's Cancel announces (My-Prompt-Manager-rwsc).
+ * Where the keyboard goes when a read takes away the chip that has it (My-Prompt-Manager-s4jk).
  */
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { getSoftBadgeColors } from '../../../constants/colors';
+import { type KeyboardAtCommits, keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../../theme/forcedColors';
 import type { Category } from '../../../types';
 import CategoryChips from '../CategoryChips';
@@ -72,5 +74,46 @@ describe('CategoryChips new Category row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New category' }));
 
     expect(screen.getByRole('button', { name: 'Cancel new category' })).toHaveAttribute('aria-keyshortcuts', 'Escape');
+  });
+});
+
+describe('CategoryChips when a read takes away the chip with the keyboard (My-Prompt-Manager-s4jk)', () => {
+  const writing: Category = { id: 'writing', name: 'Writing', color: '#10B981' };
+
+  const chips = (keyboard: KeyboardAtCommits, categories: Category[], value: string) =>
+    keyboard.wrap(
+      <>
+        <button type="button">Elsewhere</button>
+        <CategoryChips label="Category" categories={categories} value={value} onChange={vi.fn()} />
+      </>
+    );
+
+  it.each([
+    { chosen: 'the chip chosen', value: 'Writing', landing: 'Writing' },
+    { chosen: 'the first chip, which has the tab stop when the Category chosen is not among them,', value: 'Gone', landing: 'Plain' }
+  ])('$chosen takes it in the same commit', ({ value, landing }) => {
+    const keyboard = keyboardAtCommits();
+    const { rerender } = render(chips(keyboard, [plain, work, writing], 'Work'));
+    act(() => { chip('Work').focus(); });
+    keyboard.start();
+
+    rerender(chips(keyboard, [plain, writing], value));
+
+    expect(chip(landing)).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('a keyboard outside the chips stays where it is, and one on no element is left there', () => {
+    const keyboard = keyboardAtCommits();
+    const { rerender } = render(chips(keyboard, [plain, work, writing], 'Work'));
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    act(() => { elsewhere.focus(); });
+
+    rerender(chips(keyboard, [plain, writing], 'Writing'));
+    expect(elsewhere).toHaveFocus();
+
+    act(() => { elsewhere.blur(); });
+    rerender(chips(keyboard, [plain], 'Plain'));
+    expect(document.body).toHaveFocus();
   });
 });

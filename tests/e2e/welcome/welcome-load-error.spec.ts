@@ -25,6 +25,10 @@
  * editor it opens 250ms later waits behind that screen. Try again, from the keyboard, leads where Start
  * empty leads: the empty Library with the editor on a new Prompt, the keyboard in its title field. No
  * dead end. One screenshot, start-empty-after-try-again-light.png.
+ *
+ * My-Prompt-Manager-s4jk: the same read held until that editor is open with a title typed, then refused. The
+ * editor stays, with its title; Discard closes it on Error Loading Data, the keyboard on Try again, which
+ * brings the empty Library, "Write your first prompt" with the keyboard.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -113,6 +117,27 @@ const failTheFirstCategoriesReads = ({ message, count }: { message: string; coun
     return get(keys);
   };
 };
+
+/** In the page, before its own scripts: the first read of the Categories waits until the test refuses it */
+const holdTheFirstCategoriesRead = (message: string): void => {
+  const state: { refuse?: () => void } = {};
+  (window as Window & { __heldCategoriesRead?: { refuse?: () => void } }).__heldCategoriesRead = state;
+  const local = chrome.storage.local;
+  const get = local.get.bind(local) as (keys?: unknown) => Promise<Record<string, unknown>>;
+  (local as unknown as { get: (keys?: unknown) => Promise<Record<string, unknown>> }).get = (keys) => {
+    if (String(keys) === 'categories' && state.refuse === undefined) {
+      return new Promise((_, reject) => { state.refuse = () => { reject(new Error(message)); }; });
+    }
+    return get(keys);
+  };
+};
+
+const refuseTheHeldCategoriesRead = (page: Page): Promise<boolean> =>
+  page.evaluate(() => {
+    const refuse = (window as Window & { __heldCategoriesRead?: { refuse?: () => void } }).__heldCategoriesRead?.refuse;
+    refuse?.();
+    return refuse !== undefined;
+  });
 
 const categoriesReadsRejected = (page: Page): Promise<number | undefined> =>
   page.evaluate(() => (window as Window & { __categoriesReads?: { rejected: number } }).__categoriesReads?.rejected);
@@ -322,5 +347,44 @@ test.describe('Error Loading Data after the Welcome\'s Packs', () => {
     await animationsDone(page);
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'start-empty-after-try-again-light.png') });
+  });
+
+  test('My-Prompt-Manager-s4jk: Start empty at a first opening whose Categories read fails once its editor is open: the title typed stays; Discard closes it on Error Loading Data, Try again with the keyboard, which brings the empty Library', async ({ page, storage, extensionId }) => {
+    await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2, packs: [] }, settings: { ...DEFAULT_SETTINGS, theme: 'light' } });
+    await page.addInitScript(holdTheFirstCategoriesRead, READ_FAILURE);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.setViewportSize({ width: WIDTH, height: HEIGHT });
+    await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
+    await page.getByTestId('welcome-primary').press('Enter');
+    const editor = page.getByTestId('editor-sheet');
+    const titleField = editor.getByLabel(/title/i);
+    await expect(titleField).toBeFocused();
+    await page.keyboard.type('Weekly report');
+
+    expect(await refuseTheHeldCategoriesRead(page)).toBe(true);
+    // Time for the screen the refused read brings
+    await page.waitForTimeout(300);
+
+    const title = page.getByRole('heading', { name: ERROR_TITLE });
+    await expect(title).toHaveCount(0);
+    await expect(titleField).toHaveValue('Weekly report');
+    await expect(titleField).toBeFocused();
+
+    await page.keyboard.press('Escape');
+    const discard = page.getByRole('button', { name: 'Discard', exact: true });
+    await expect(discard).toBeVisible();
+    await discard.focus();
+    await page.keyboard.press('Enter');
+
+    await expect(title).toBeVisible();
+    await expect(page.getByText(READ_FAILURE)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Try again' })).toBeFocused();
+
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByText('Your library is empty')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Write your first prompt' })).toBeFocused();
+    await expect(editor).toHaveCount(0);
+    expect(await storage.getPrompts()).toHaveLength(0);
   });
 });
