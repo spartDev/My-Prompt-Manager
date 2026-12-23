@@ -511,12 +511,12 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
           category: saved.category
         });
         savedNoticeRef.current = { message: 'Prompt saved', sub: data.title };
-        // Kept in a Category that is not the one read here, as an Undo or another window changed it since
-        // (My-Prompt-Manager-s4jk): the Categories are read again before "Saved", so its chip is there to choose.
-        // That read failing puts Error Loading Data in the editor's place: it closes, its save done, or Try again
-        // would bring it back on the text from before the save
-        if (data.category === undefined && saved.category !== storedCategory && !(await refreshCategories())) {
-          handleEditorClose();
+        // Kept in a Category that is not the one read here, as an Undo or another window changed it since, or whose
+        // chip is not there, the Undo's read of the Categories having failed (My-Prompt-Manager-s4jk): the
+        // Categories are read again before "Saved", so its chip is there to choose. That read failing shows Error
+        // Loading Data once the editor has closed (shownLoadError)
+        if (data.category === undefined && (saved.category !== storedCategory || !categories.some(({ name }) => name === saved.category))) {
+          await refreshCategories();
         }
       } else {
         const { category = DEFAULT_CATEGORY, ...text } = data;
@@ -876,11 +876,18 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [loadStatus, setLoadStatus] = useState('');
   // While busy, the screen shows the error it tries past, even once a read has failed with its own:
   // the new error, the button and the role=status change together
-  const shownLoadError = retryBusy ? retryError : loadError ?? retryError;
+  const latestLoadError = retryBusy ? retryError : loadError ?? retryError;
   // Error Loading Data back over a Section, which no press of Try again brings (a later read failed):
   // the role=status, which said how an earlier press went, says nothing, never "Your library is back"
   // over it (My-Prompt-Manager-7v5k). Set while rendering, so the screen never shows with that text
   const [loadErrorOnScreen, setLoadErrorOnScreen] = useState(false);
+  // A read that fails under the editor (the Undo of a deleted Category's, the save's own, a review the side
+  // panel takes) waits for it to close: Error Loading Data in its place lost what was typed, and Try again
+  // brought the editor back on the text from before, for its next Save to write over an edit already stored
+  // (My-Prompt-Manager-s4jk). Save and Delete prompt read storage themselves, so none of them needs that read,
+  // and one that works meanwhile ends the error. Not the error on screen before the editor opens, that of
+  // the Welcome's Start empty, whose editor waits behind it (My-Prompt-Manager-ou48)
+  const shownLoadError = editorOpen && !loadErrorOnScreen ? null : latestLoadError;
   if ((shownLoadError !== null) !== loadErrorOnScreen) {
     setLoadErrorOnScreen(shownLoadError !== null);
     if (shownLoadError !== null) {
@@ -971,6 +978,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [focusSectionTab, setFocusSectionTab] = useState(false);
   const handleSectionTabFocused = useCallback(() => {
     setFocusSectionTab(false);
+    // The one the editor asked of Analytics as it closed on Error Loading Data (My-Prompt-Manager-s4jk)
+    setFocusAnalytics(null);
     setUndoLanding(null);
     setEscapeLanding(false);
   }, []);

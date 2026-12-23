@@ -379,7 +379,7 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
     expect(keyboard.onDocument()).toEqual([]);
   });
 
-  it('Work renamed there, the Categories then failing to be read after the save: the editor has closed with "Prompt saved" over Error Loading Data, and Try again shows the Library as saved, not the editor on the text from before', async () => {
+  it('Work renamed there, the Categories then failing to be read after the save: the editor says Saved, then closes with "Prompt saved" over Error Loading Data, and Try again shows the Library as saved, not the editor on the text from before', async () => {
     const user = userEvent.setup();
     await openInWork(user);
     await act(async () => { await otherWindow().updateCategory(work.id, { name: 'Projects' }); });
@@ -387,6 +387,7 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
 
     await pressSave(user);
 
+    expect(await within(editorSheet()).findByRole('button', { name: 'Saved' })).toBeInTheDocument();
     expect(await screen.findByText('Error Loading Data')).toBeInTheDocument();
     expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
     await user.click(screen.getByRole('button', { name: 'Try again' }));
