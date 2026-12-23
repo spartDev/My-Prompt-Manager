@@ -3,6 +3,7 @@
  * Provides visual element selection functionality for custom positioning
  */
 
+import { repairablePlatformHostname } from '../../services/iconPlacementRepairs';
 import { keepsAttribute, keepsIdentifier } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
@@ -19,6 +20,25 @@ interface AuditDetails {
   timestamp?: string;
   [key: string]: unknown; // Allow additional properties while maintaining type safety
 }
+
+/** Whether the picker refuses an element, and what it tells the user */
+interface BlockCheck {
+  blocked: boolean;
+  reason?: string;
+  /** What to pick instead, for an element refused for another reason than what it may hold */
+  advice?: string;
+}
+
+/**
+ * On a Platform, the page itself: the icon goes before the element picked, and before the page it would
+ * leave the chat box for the page's corner, and push the page down. Its pick is refused in the service
+ * worker too (overrideFromPick)
+ */
+const WHOLE_PAGE: BlockCheck = {
+  blocked: true,
+  reason: 'It is the whole page',
+  advice: 'Click the chat box, or a button beside it'
+};
 
 // Constants for element picker configuration
 const MAX_DOM_DEPTH = 50; // Maximum depth to prevent infinite loops when traversing DOM
@@ -126,9 +146,13 @@ export class ElementPicker {
   }
 
   /**
-   * Check if an element is blocked for security reasons
+   * Check if an element is blocked for security reasons, or is the whole page of a Platform
    */
-  private isElementBlocked(element: Element): { blocked: boolean; reason?: string } {
+  private isElementBlocked(element: Element): BlockCheck {
+    if ((element === document.body || element === document.documentElement) && repairablePlatformHostname(window.location.href) !== null) {
+      return WHOLE_PAGE;
+    }
+
     // Check if element matches blocked selectors
     for (const selector of BLOCKED_SELECTORS) {
       try {
@@ -778,7 +802,7 @@ export class ElementPicker {
       if (blockCheck.blocked) {
         this.showWarning(
           `Cannot select this element: ${blockCheck.reason ?? 'Unknown reason'}. ` +
-          `For security reasons, sensitive fields cannot be selected.`,
+          `${blockCheck.advice ?? 'For security reasons, sensitive fields cannot be selected'}.`,
           this.currentElement
         );
         return;
@@ -905,7 +929,7 @@ export class ElementPicker {
   /**
    * Update info box with element details
    */
-  private updateInfoBox(element: Element, blockCheck?: { blocked: boolean; reason?: string }): void {
+  private updateInfoBox(element: Element, blockCheck?: BlockCheck): void {
     if (!this.infoBox) {return;}
     
     const selector = this.generateSelector(element);
@@ -941,7 +965,7 @@ export class ElementPicker {
 
       const warningTitle = document.createElement('span');
       warningTitle.style.fontWeight = '600';
-      warningTitle.textContent = '⚠️ Sensitive Field';
+      warningTitle.textContent = blockCheck.advice ? '⚠️ Cannot Be Picked' : '⚠️ Sensitive Field';
 
       const warningReason = document.createElement('span');
       warningReason.style.fontSize = '11px';
@@ -1018,7 +1042,7 @@ export class ElementPicker {
       marginTop: '8px'
     });
     footer.textContent = blockCheck?.blocked
-      ? 'Element blocked for security • ESC to cancel'
+      ? `${blockCheck.advice ?? 'Element blocked for security'} • ESC to cancel`
       : 'Click to select • ESC to cancel';
     this.infoBox.appendChild(footer);
   }

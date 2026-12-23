@@ -227,6 +227,50 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
     }
   }
 
+  // Its selector is `body` since #639: the icon went before <body>, at 0,0, and pushed the page down
+  test("a click on the page's bare body places nothing, says why, and leaves the picker open for the button", async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
+    await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] } });
+    const claude = await openClaude(context);
+    const icon = claude.locator(ICON_ROOT);
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
+    const before = await icon.boundingBox();
+    const settings = await context.newPage();
+    await settings.goto(`chrome-extension://${extensionId}/src/popup.html`);
+    await settings.getByTestId('tab-settings').click();
+    await claudeRow(settings).getByRole('button', { name: 'Place the icon' }).click();
+    await claude.bringToFront();
+    const overlay = claude.locator('#mpm-element-picker-overlay');
+    await expect(overlay).toHaveCount(1);
+
+    // Below the composer: html, then the body's own padding
+    for (const [tag, at] of [['html', { x: 900, y: 600 }], ['body', { x: 900, y: 10 }]] as const) {
+      await claude.mouse.move(at.x, at.y);
+      expect(await claude.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.localName, at)).toBe(tag);
+      await expect(claude.locator('#mpm-element-info')).toContainText('It is the whole page');
+      await claude.mouse.click(at.x, at.y);
+      const warning = claude.locator('#mpm-security-warning');
+      await expect(warning).toHaveText('Cannot select this element: It is the whole page. Click the chat box, or a button beside it.');
+      await claude.screenshot({ path: `${SCREENSHOT_DIR}/claude-whole-page-refused-${tag}.png` });
+      await expect(warning).toHaveCount(0, { timeout: 5000 });
+      await expect(overlay).toHaveCount(1);
+    }
+    expect((await repairsOf(storage))['claude.ai']).toEqual({ status: 'overlay' });
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
+    expect(await icon.boundingBox()).toEqual(before);
+
+    // The same picker still takes the send button
+    const send = await claude.locator(SEND).boundingBox();
+    expect(send).toBeTruthy();
+    if (!send) {
+      return;
+    }
+    await claude.mouse.move(send.x + send.width / 2, send.y + send.height / 2);
+    await claude.mouse.click(send.x + send.width / 2, send.y + send.height / 2);
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'override');
+    await expect(overlay).toHaveCount(0);
+  });
+
   test('a pick holds while another tab of the Platform shows the toolbar the chain knows', async ({ context, storage, extensionId }) => {
     await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
     await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] } });
