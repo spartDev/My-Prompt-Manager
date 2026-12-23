@@ -1032,7 +1032,7 @@ interface BackgroundMessage {
     tabId?: number;
     origins?: string[];
     promptId?: string;
-    /** START_ELEMENT_PICKER: the name the extension page gives its pick (pickIdOf); STOP_ELEMENT_PICKER: the one pick to end */
+    /** START_ELEMENT_PICKER, OPEN_PICKER_WINDOW: the name the extension page gives its pick (pickIdOf); STOP_ELEMENT_PICKER: the one pick to end */
     pickId?: unknown;
     /** PROMPT_USAGE_INCREMENT: what the Prompt selector's read said of `promptId` (handlePromptUsageIncrement) */
     asRead?: unknown;
@@ -1054,7 +1054,7 @@ chrome.runtime.onMessage.addListener(
         break;
 
       case "OPEN_PICKER_WINDOW":
-        void handleOpenPickerWindow(message.data?.tabId, sendResponse);
+        void handleOpenPickerWindow(message.data?.tabId, pickIdOf(message.data?.pickId), sendResponse);
         break;
 
       case "ELEMENT_SELECTED":
@@ -1531,12 +1531,21 @@ async function handleGetInterfaceMode(
 }
 
 /**
+ * The picker windows under way for an action popup, from its ask to the answer, by the name it gave its
+ * pick: its form given up meanwhile (handleEndPick), there is none to pick for (My-Prompt-Manager-nzbl)
+ */
+const pickerWindowOpenings = new Set<{ pickId: string | undefined; givenUp: boolean }>();
+
+/**
  * Open picker in a new window to prevent popup from closing
  */
 async function handleOpenPickerWindow(
   targetTabId: number | undefined,
+  pickId: string | undefined,
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
+  const opening = { pickId, givenUp: false };
+  pickerWindowOpenings.add(opening);
   try {
     // Store the original tab that we're picking from
     let originalTabId: number | null = null;
@@ -1583,6 +1592,11 @@ async function handleOpenPickerWindow(
       originalTabId: String(originalTabId || ""),
     });
 
+    if (opening.givenUp) {
+      sendResponse({ success: false, error: PICKER_STOPPED });
+      return;
+    }
+
     // Create a new window with the popup HTML and original tab info
     const window = await chrome.windows.create({
       url: chrome.runtime.getURL(`src/popup.html?${params.toString()}`),
@@ -1593,6 +1607,15 @@ async function handleOpenPickerWindow(
       top: 100,
     });
 
+    // Given up as Chrome opened it: closed before it is recorded, so its closing ends no other pick
+    if (opening.givenUp) {
+      if (window?.id !== undefined) {
+        await chrome.windows.remove(window.id);
+      }
+      sendResponse({ success: false, error: PICKER_STOPPED });
+      return;
+    }
+
     await pickerWindow.update({ windowId: window?.id ?? null, originalTabId });
     sendResponse({ success: true });
   } catch (error) {
@@ -1601,10 +1624,12 @@ async function handleOpenPickerWindow(
       targetTabId,
     });
     sendResponse({ success: false, error: getErrorMessage(error) });
+  } finally {
+    pickerWindowOpenings.delete(opening);
   }
 }
 
-/** The answer to a start a stop ended while it activated */
+/** The answer to a start a stop ended while it activated, or to a picker window given up as it opened */
 const PICKER_STOPPED = "The element picker was stopped";
 const PICKER_TAB_CLOSED = "The tab was closed";
 
@@ -2037,10 +2062,14 @@ async function handlePickerCancelled(
  * Ends the pick an extension page named `pickId`, given up by its form (cancelled, or gone with Settings;
  * STOP_ELEMENT_PICKER naming it, My-Prompt-Manager-nzbl), and that pick alone. Its start sends no activation if it has sent
  * none; past that it ends first, as the page may hold its picker and the pick it replaced is told then.
- * The page that asked is told nothing: it waits on that pick no more
+ * The page that asked is told nothing: it waits on that pick no more. The picker window under way for the
+ * action popup's pick opens no more, or closes again if Chrome was opening it
  */
 async function handleEndPick(pickId: unknown, sendResponse: (response?: { success: boolean; error?: string }) => void) {
   try {
+    for (const opening of pickerWindowOpenings) {
+      opening.givenUp ||= opening.pickId === pickId;
+    }
     const start = [...pickerStarts].find((candidate) => candidate.pickId === pickId);
     if (start?.activation === 0) {
       start.cancelledOnPage = true;
