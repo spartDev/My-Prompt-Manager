@@ -164,8 +164,11 @@ const unescapeCss = (value: string): string =>
  */
 const ATTRIBUTE_SELECTOR = /\[\s*((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]|\\[^\r\n\f]|[^\s~|^$*!=[\]\\])+)\s*(?:[~|^$*]?=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s[\]"'\\]+))\s*(?:[iIsS]\s*)?)?\]/g;
 
-/** An id selector, `#name`, its name with CSS escapes */
-const ID_SELECTOR = /#((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9a-fA-F]|[^\s>+~.#:[\](),*'"\\])+)/g;
+/**
+ * An id selector, `#name`, its name with CSS escapes; or an escape outside one, read whole so that the `#`
+ * it may hold opens no id (`.bg-\[\#fff\]`)
+ */
+const ID_SELECTOR = /\\[^\r\n\f]|#((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9a-fA-F]|[^\s>+~.#:[\](),*'"\\])+)/g;
 
 /** Whether a pick keeps this attribute's value, as the fingerprint keeps it */
 function keepsSelectorAttribute(name: string, value: string): boolean {
@@ -211,7 +214,8 @@ export function selectorKeepsOnlyKeptValues(selector: string): boolean {
     return false;
   }
   for (const match of withoutAttributes.matchAll(ID_SELECTOR)) {
-    if (!keepsIdentifier(unescapeCss(match[1]))) {
+    const id = match[1] as string | undefined;
+    if (id !== undefined && !keepsIdentifier(unescapeCss(id))) {
       return false;
     }
   }

@@ -207,6 +207,27 @@ describe('selectorKeepsOnlyKeptValues', () => {
     expect(selectorKeepsOnlyKeptValues('.w\\\\[*|data-draft="hello"]')).toBe(false);
   });
 
+  // Copilot on PR #639 (pickedValues.ts:217): an escaped `#` of a class was read as an id. Tailwind writes
+  // such classes
+  it.each([
+    '.bg-\\[\\#fff\\]',
+    'div.bg-\\[\\#1a73e8\\] > textarea.composer',
+    // An escaped backslash, then an escaped `#`: the class `box\#session-send`
+    '.box\\\\\\#session-send'
+  ])('keeps %s, whose # is a character of a class', (selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  it.each([
+    ['after a class with an escaped #', '.bg-\\[\\#fff\\] #session-send'],
+    ['on the element of that class', '.bg-\\[\\#fff\\]#session-send'],
+    ['after an escaped backslash', '.box\\\\#session-send'],
+    ['after a backslash escaped in hex', '.box\\5c#session-send'],
+    ['that holds an escaped #', '#composer\\#session-send']
+  ])('refuses the id %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
   it('reads a hex escape as CSS does', () => {
     expect(selectorKeepsOnlyKeptValues('#\\63 omposer')).toBe(true);
   });

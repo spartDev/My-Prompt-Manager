@@ -252,6 +252,21 @@ describe('ConfigurationEncoder', () => {
     expect(decoded.positioning?.fingerprint?.secondary.tagName).toBe('textarea');
   });
 
+  // Copilot on PR #639: the escaped `#` was read as an id. The configuration was then refused with no
+  // other way to its element, and lost its selector with one
+  it.each([
+    ['its selector alone', undefined],
+    ['its fingerprint too', sampleFingerprint]
+  ])('keeps the selector of a class with an escaped #, the configuration holding %s', async (_case, fingerprint) => {
+    const selector = '.bg-\\[\\#fff\\] textarea';
+    const encoded = await ConfigurationEncoder.encode({
+      ...baseCustomSite,
+      positioning: { mode: 'custom', selector, placement: 'inside-end', ...(fingerprint && { fingerprint }) }
+    });
+
+    expect((await ConfigurationEncoder.decode(encoded)).positioning?.selector).toBe(selector);
+  });
+
   it('reports validation issues for incomplete payloads', () => {
     const config: CustomSiteConfiguration = {
       hostname: '',
