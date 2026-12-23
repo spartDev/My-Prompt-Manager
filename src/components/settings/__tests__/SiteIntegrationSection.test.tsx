@@ -291,6 +291,47 @@ describe('SiteIntegrationSection - a Platform whose icon fell to the Anchored ov
   });
 });
 
+// My-Prompt-Manager-qsy6: a tab left open across an update while its Platform was off holds no script that works
+describe('SiteIntegrationSection - the open tabs of a Platform turned on', () => {
+  const siteConfigs = { 'copilot.microsoft.com': { name: 'Microsoft Copilot', icon: () => <span>C</span> } };
+  const injectionsAsked = () => (chrome.runtime.sendMessage as unknown as Mock).mock.calls
+    .map(([message]) => message as { type: string; data?: { tabId?: number } })
+    .filter((message) => message.type === 'REQUEST_INJECTION')
+    .map((message) => message.data?.tabId);
+
+  beforeEach(() => {
+    const tabs: Record<string, number> = { '*://copilot.microsoft.com/*': 20, '*://m365.cloud.microsoft/*': 21 };
+    (chrome.tabs.query as unknown as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+      Promise.resolve(typeof query.url === 'string' && query.url in tabs ? [{ id: tabs[query.url] }] : []));
+  });
+
+  it('are asked for the content script once it is saved, on every host its switch turns on', async () => {
+    const user = userEvent.setup();
+    let saved = (): void => undefined;
+    const onSiteToggle = vi.fn(() => new Promise<void>((resolve) => { saved = resolve; }));
+    render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} enabledPlatforms={[]} onSiteToggle={onSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Microsoft Copilot' }));
+    expect(onSiteToggle).toHaveBeenCalledWith('copilot.microsoft.com', true);
+    expect(injectionsAsked()).toEqual([]);
+
+    await act(async () => { saved(); await Promise.resolve(); });
+    await waitFor(() => { expect(injectionsAsked()).toEqual([20, 21]); });
+  });
+
+  it('are asked for nothing when it is turned off', async () => {
+    const user = userEvent.setup();
+    const onSiteToggle = vi.fn(() => Promise.resolve());
+    render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} enabledPlatforms={['copilot.microsoft.com']} onSiteToggle={onSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Microsoft Copilot' }));
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+
+    expect(onSiteToggle).toHaveBeenCalledWith('copilot.microsoft.com', false);
+    expect(injectionsAsked()).toEqual([]);
+  });
+});
+
 describe('SiteIntegrationSection - importing a configuration', () => {
   beforeEach(() => {
     (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);

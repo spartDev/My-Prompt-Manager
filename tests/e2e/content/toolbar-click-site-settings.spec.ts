@@ -5,7 +5,7 @@
  * - On the page of a Custom site turned off, which Chrome granted, the click opens the side panel and adds
  *   no content script. Its switch pressed in the side panel then, of this window or of another, the page gets
  *   its Prompts button with no reload and no second click, as it did when the click added the script, idle, to
- *   a site turned off. The same for a Platform.
+ *   a site turned off. The same for a Platform, a tab left open across an update while it was off included.
  * - On the http page of a Custom site that is on, granted over https alone, the click adds nothing, and the
  *   side panel it opens says how to give access; a click there with the side panel open says it again. On the
  *   page of a site not added, it says nothing. No Element picker is offered on that page, its site being added.
@@ -31,7 +31,9 @@ import { SITE_SETTINGS_KEY } from '../../../src/services/siteSettings';
 import type { CustomSite } from '../../../src/types';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
+import { copyDistWithManifest } from '../fixtures/dist-copy';
 import { expect, test } from '../fixtures/extension';
+import { updateExtensionInPlace } from '../fixtures/extension-update';
 import { PLATFORM_FIELD, promptsButton, routePlatform } from '../fixtures/platform-pages';
 import { animationsDone } from '../utils/animations';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
@@ -52,6 +54,8 @@ const PAGE = /* html */ `<!DOCTYPE html><html lang="en"><head><meta charset="utf
 interface Clicked {
   context: BrowserContext;
   worker: Worker;
+  /** Updates the extension in place, to the build of dist/ at a later version. Resolves with its new service worker */
+  update: () => Promise<Worker>;
   /** Opens the address in a tab of its own, brought to the front */
   open: (url: string) => Promise<Page>;
   /** A click on the toolbar icon, with this page in front */
@@ -73,6 +77,8 @@ const withExtension = async (
   watch: (context: BrowserContext) => void,
   run: (clicked: Clicked) => Promise<void>
 ): Promise<void> => {
+  const extensionPath = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-click-settings-build-'));
+  copyDistWithManifest(CUSTOM_SITE_EXTENSION_PATH, extensionPath, (manifest) => manifest);
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-click-settings-'));
   const context = await chromium.launchPersistentContext(userDataDir, {
     channel: 'chromium',
@@ -92,10 +98,10 @@ const withExtension = async (
       throw new Error('The persistent context has no browser to open a CDP session on');
     }
     const cdp: CDPSession = await browser.newBrowserCDPSession();
-    const { id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: CUSTOM_SITE_EXTENSION_PATH });
+    const { id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: extensionPath });
     const findWorker = () => context.serviceWorkers().find((candidate) => candidate.url().startsWith(`chrome-extension://${extensionId}/`));
     await expect.poll(() => findWorker() !== undefined, { timeout: 30_000 }).toBe(true);
-    const worker = findWorker() as Worker;
+    let worker = findWorker() as Worker;
     // The install's own records, before the seed goes over them
     await expect.poll(() => worker.evaluate(async (key) => key in (await chrome.storage.local.get(key)), WELCOME_KEY), { timeout: 30_000 }).toBe(true);
     await worker.evaluate(async ({ welcomeKey, siteKey, sites, chosenTheme }) => {
@@ -174,6 +180,10 @@ const withExtension = async (
     await run({
       context,
       worker,
+      update: async () => {
+        worker = await updateExtensionInPlace(context, extensionId, extensionPath, '99.0.0');
+        return worker;
+      },
       open: async (url) => {
         const page = await context.newPage();
         await page.goto(url);
@@ -208,6 +218,7 @@ const withExtension = async (
   } finally {
     await context.close();
     await fs.rm(userDataDir, { recursive: true, force: true });
+    await fs.rm(extensionPath, { recursive: true, force: true });
   }
 };
 
@@ -285,6 +296,31 @@ for (const where of ['the tab in front', 'a tab of another window'] as const) {
     });
   });
 }
+
+test('a Platform tab left open across an update while its Platform was off gets its Prompts button with no reload from the side panel\'s switch, not from the click', async ({ extensionErrors }) => {
+  test.slow();
+  await withExtension([], 'light', extensionErrors.watch, async ({ context, worker, open, update, clickIcon, inSidePanel, pressSwitch }) => {
+    const claudeUrl = await routePlatform(context, 'claude');
+    await worker.evaluate(({ key, value }) => chrome.storage.local.set({ [key]: value }), { key: SITE_SETTINGS_KEY, value: { platformChoices: { 'claude.ai': false }, customSites: [] } });
+    // The window keeps a tab of its own: the update closes the pages of the extension
+    await open(OTHER_URL);
+    const claude = await context.newPage();
+    await claude.goto(claudeUrl, { waitUntil: 'domcontentloaded' });
+    await expect(claude.locator(PLATFORM_FIELD.claude)).toBeVisible();
+    await claude.evaluate(() => { (globalThis as MarkedWindow).openedFirst = true; });
+
+    const updated = await update();
+    await clickIcon(claude);
+    await expect.poll(() => inSidePanel(`document.querySelector('[data-testid="tab-settings"]') !== null`), { timeout: 30_000 }).toBe(true);
+    await claude.waitForTimeout(1000);
+    expect(await hasScript(updated, claude.url()), 'neither the update nor the click added the new script').toBe(false);
+
+    await pressSwitch('Claude');
+
+    await expect(promptsButton(claude)).toHaveCount(1, { timeout: 10_000 });
+    expect(await claude.evaluate(() => (globalThis as MarkedWindow).openedFirst), 'never reloaded').toBe(true);
+  });
+});
 
 for (const theme of ['light', 'dark'] as const) {
   test(`on the http page of a Custom site granted over https alone, a toolbar click adds nothing, and the side panel says how to give access (${theme})`, async ({ extensionErrors }) => {

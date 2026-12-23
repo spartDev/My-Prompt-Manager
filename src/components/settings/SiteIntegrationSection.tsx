@@ -1,6 +1,6 @@
 import { type FC, type RefCallback, useCallback, useId, useLayoutEffect, useReducer, useRef } from 'react';
 
-import { getPlatformByHostname } from '../../config/platforms';
+import { getLinkedPlatformHostnames, getPlatformByHostname } from '../../config/platforms';
 import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../constants/ui';
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
@@ -292,6 +292,15 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     },
     [onCustomSiteToggle, requestOpenTabOrigins, injectIntoOpenTabs]
   );
+  // A Platform's tabs hold the manifest's script, on or off, but for one left open across an update while the
+  // Platform was off, which has none that works: turned on, it gets one, on every host the switch turns on
+  // (My-Prompt-Manager-qsy6)
+  const handlePlatformToggle = useCallback(async (hostname: string, enabled: boolean) => {
+    await onSiteToggle(hostname, enabled);
+    if (enabled) {
+      await Promise.all(getLinkedPlatformHostnames(hostname).map(injectIntoOpenTabs));
+    }
+  }, [onSiteToggle, injectIntoOpenTabs]);
   const requestUnderWay = usePermissionRequestUnderWay();
 
   const notify = useCallback(
@@ -731,7 +740,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         <SupportedSitesList
           siteConfigs={siteConfigs}
           enabledPlatforms={enabledPlatforms}
-          onSiteToggle={onSiteToggle}
+          onSiteToggle={handlePlatformToggle}
           savingSites={savingSites}
           placementRepairs={placementRepairs}
           onPlaceIcon={(hostname) => { void placeIcon(hostname); }}
