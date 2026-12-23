@@ -193,7 +193,8 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * this form (admit, My-Prompt-Manager-imoy), so what it returns is what the Library gives back. A restore
  * also compares a Backup's ids, which are not admitted, and its Category names with the stored ones in it:
  * compared as given, an id or a name that holds a lone surrogate never met its own stored copy, and each
- * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn). Text read from
+ * restore of the Backup added the Prompt or the Category again (My-Prompt-Manager-86zn). A configuration code
+ * gives a Custom site's name and description in this form too (sanitizeConfiguration). Text read from
  * storage holds no lone surrogate, so the upgrade pass has none to write.
  */
 export const asStored = (text: string): string => text.replace(LONE_SURROGATE, '\uFFFD');
@@ -357,8 +358,12 @@ export function readPrompt(raw: unknown): StoredPrompt | null {
 
 const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 
-/** A label (a Category name, a Prompt's category, the default Category) is cleaned and trimmed, as Admission does. */
-function cleanLabel(name: string): string {
+/**
+ * A label is cleaned and trimmed, as Admission does: a Category name, a Prompt's category and the default
+ * Category in the upgrade pass, and the name and the description of a Custom site as it is added or shared
+ * (My-Prompt-Manager-w52f). It refuses nothing: its callers say what becomes of a label it empties.
+ */
+export function cleanLabel(name: string): string {
   return removeHiddenCharacters(name).trim();
 }
 
