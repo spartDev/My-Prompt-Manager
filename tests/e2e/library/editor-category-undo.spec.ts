@@ -14,12 +14,26 @@
  * - AC2, a chip the user picked: Writing picked in the editor, then Undo from the editor's room; the
  *   restore and its read land and the chip stays on Writing, which Save writes.
  *
- * Light and dark, in the popup (400 x 500) and the side panel at 320 x 600 (the first case), the popup for
- * the others. Screenshots in EDITOR_CATEGORY_UNDO_SCREENSHOTS (test-results/editor-category-undo when
+ * A Save pressed after Undo, before the restore's read lands, came too soon for the chip to follow, and stored
+ * Draft email back in Uncategorized (My-Prompt-Manager-s4jk). With no chip picked, Save leaves the Category out:
+ *
+ * - AC1, in the two moments it can be pressed: the restore's write held, Save pressed, then the write let go; and
+ *   the write landed, the Undo's read of the Prompts held, then Save. As the editor says Saved, read and shot with
+ *   the page's timers stopped, Work's chip is chosen; storage holds Draft email in Work with its change, and its
+ *   card shows Work.
+ * - AC2, Writing picked, the write held: Save writes it.
+ * - Work renamed Projects from the side panel while the popup's editor is open on Draft email: Save keeps it in
+ *   Projects, whose chip is there and chosen as the editor says Saved, where it was refused on main ("Category
+ *   "Work" does not exist").
+ *
+ * Light and dark, in the popup (400 x 500) and the side panel at 320 x 600 (the first case and the Save before the
+ * read), the popup for the others. Screenshots in EDITOR_CATEGORY_UNDO_SCREENSHOTS (test-results/editor-category-undo when
  * unset): restore-held-<surface>-<theme>.png (the editor on Draft email in Uncategorized while the restore
  * is held), restore-landed-<surface>-<theme>.png (Work's chip chosen once it has landed),
- * undo-in-editor-<theme>.png (the same after Undo from the editor's room) and picked-<theme>.png (Writing
- * still chosen once the restore has landed).
+ * undo-in-editor-<theme>.png (the same after Undo from the editor's room), picked-<theme>.png (Writing
+ * still chosen once the restore has landed), saved-write-held-<surface>-<theme>.png and
+ * saved-read-held-<surface>-<theme>.png (Saved, Work's chip chosen, after a Save pressed at each moment) and
+ * saved-renamed-<theme>.png (Saved, Projects' chip chosen).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -28,7 +42,9 @@ import type { Locator, Page } from '@playwright/test';
 
 import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { animationsDone } from '../utils/animations';
+import { stopPageTimers } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.EDITOR_CATEGORY_UNDO_SCREENSHOTS ?? 'test-results/editor-category-undo';
@@ -51,16 +67,24 @@ const PROMPTS = [
   createPromptSeed({ id: 'summarize', title: 'Summarize', category: 'Writing' })
 ];
 
-/** What the patch of the page holds: armed or not, the write of the Categories it waits on, and the way to let it go */
+/**
+ * What the patch of the page holds: armed or not, the write of the Categories it waits on, and the way to let it go;
+ * then the read of the Prompts that follows it, held too when asked as the write is let go
+ */
 interface HeldWrite {
   armed: boolean;
   held: boolean;
   release?: () => void;
+  readArmed: boolean;
+  releaseRead?: () => void;
 }
 
-/** In the page, before its own scripts: once armed, the next write of the Categories waits until the test lets it go */
+/**
+ * In the page, before its own scripts: once armed, the next write of the Categories waits until the test lets it go,
+ * and so does, once armed, the next read of the Prompts, which has read them by then
+ */
 const holdTheNextCategoriesWrite = (): void => {
-  const state: HeldWrite = { armed: false, held: false };
+  const state: HeldWrite = { armed: false, held: false, readArmed: false };
   (window as Window & { __heldWrite?: HeldWrite }).__heldWrite = state;
   const local = chrome.storage.local;
   const set = local.set.bind(local) as (items: Record<string, unknown>) => Promise<void>;
@@ -78,6 +102,17 @@ const holdTheNextCategoriesWrite = (): void => {
       };
     });
   };
+  const get = local.get.bind(local) as (keys: unknown) => Promise<Record<string, unknown>>;
+  (local as unknown as { get: (keys: unknown) => Promise<Record<string, unknown>> }).get = async (keys) => {
+    const holds = state.readArmed && String(keys) === 'prompts';
+    if (holds) { state.readArmed = false; }
+    const read = await get(keys);
+    if (holds) {
+      await new Promise<void>((resolve) => { state.releaseRead = resolve; });
+      state.releaseRead = undefined;
+    }
+    return read;
+  };
 };
 
 const armTheHold = (page: Page): Promise<void> =>
@@ -91,6 +126,22 @@ const writeHeld = (page: Page): Promise<boolean> =>
 
 const releaseTheHeldWrite = (page: Page): Promise<void> =>
   page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.release?.(); });
+
+/** The write let go, the next read of the Prompts, the Undo's own, held in its turn */
+const releaseTheHeldWriteHoldingTheRead = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const state = (window as Window & { __heldWrite?: HeldWrite }).__heldWrite;
+    if (state) {
+      state.readArmed = true;
+      state.release?.();
+    }
+  });
+
+const readHeld = (page: Page): Promise<boolean> =>
+  page.evaluate(() => (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.releaseRead !== undefined);
+
+const releaseTheHeldRead = (page: Page): Promise<void> =>
+  page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.releaseRead?.(); });
 
 /** Opens the surface in the theme, its writes patched from the first script, and waits for the cards */
 const openSurface = async (page: Page, extensionId: string, surface: Surface, theme: Theme): Promise<void> => {
@@ -250,6 +301,115 @@ test.describe('The editor on a Prompt whose deleted Category the Undo brings bac
       await shoot(page, `picked-${theme}.png`);
       await save(page, storage);
       expect(await storedCategoryOfDraftEmail(storage)).toBe('Writing');
+    });
+  }
+});
+
+/** Saved, the page's timers stopped so it stays: the chip chosen is `category`'s, alone, and shot as it is */
+const expectSavedIn = async (page: Page, category: string, screenshot?: string): Promise<void> => {
+  await expect(editorSheet(page).getByRole('button', { name: 'Saved', exact: true })).toBeVisible();
+  await expect(editorSheet(page).getByRole('radiogroup', { name: 'Category' }).getByRole('radio', { checked: true })).toHaveAccessibleName(category);
+  if (screenshot !== undefined) {
+    await shoot(page, screenshot);
+  }
+};
+
+/** The editor closed on its own once the timers run on, Draft email stored in `category` with its change, as its card says */
+const expectClosedAndStoredIn = async (page: Page, storage: ExtensionStorage, category: string): Promise<void> => {
+  await page.clock.resume();
+  await expect(editorSheet(page)).toHaveCount(0);
+  await expect(page.getByTestId('toast')).toContainText('Prompt saved');
+  await expect(page.getByTestId('prompt-card').filter({ hasText: 'Draft email' })).toContainText(category);
+  expect(await storedDraftEmail(storage)).toMatchObject({ title: 'Draft email', content: 'Write a short email to the team. more', category });
+};
+
+test.describe('A Save pressed after Undo, before the restore\'s read lands (My-Prompt-Manager-s4jk)', () => {
+  /** The editor open on Draft email in Uncategorized, a change typed, `pick` made, then Undo from its room, the restore's write held */
+  const undoHeldUnderAChange = async (page: Page, storage: ExtensionStorage, extensionId: string, surface: Surface, theme: Theme, pick?: string): Promise<void> => {
+    await page.clock.install();
+    await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+    await openSurface(page, extensionId, surface, theme);
+    await deleteWorkThenBackToTheLibrary(page, storage);
+    await editDraftEmail(page);
+    if (pick !== undefined) {
+      await chip(page, pick).click();
+    }
+    await typeAChange(page);
+    await armTheHold(page);
+    await undoFromTheEditor(page);
+    await expect.poll(() => writeHeld(page)).toBe(true);
+  };
+
+  /** Save from the keyboard, the page's timers stopped first, so that "Saved" stays while it is read */
+  const pressSaveAndStop = async (page: Page): Promise<void> => {
+    await stopPageTimers(page);
+    await editorSheet(page).getByRole('button', { name: 'Save', exact: true }).press('Enter');
+  };
+
+  for (const surface of SURFACES) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`AC1, the restore's write held, Save, then the write let go (${surface.name}, ${theme}): Draft email stays in Work, whose chip is chosen as the editor says Saved`, async ({ page, storage, extensionId }) => {
+        await undoHeldUnderAChange(page, storage, extensionId, surface, theme);
+
+        await pressSaveAndStop(page);
+        await expect(editorSheet(page).getByRole('button', { name: 'Saving…', exact: true })).toBeVisible();
+        await expect(chip(page, DEFAULT_CATEGORY)).toHaveAttribute('aria-checked', 'true');
+        await releaseTheHeldWrite(page);
+
+        await expectSavedIn(page, 'Work', `saved-write-held-${surface.name}-${theme}.png`);
+        await expectClosedAndStoredIn(page, storage, 'Work');
+      });
+
+      test(`AC1, the restore's write landed, its read held, then Save (${surface.name}, ${theme}): Draft email stays in Work, whose chip is chosen as the editor says Saved`, async ({ page, storage, extensionId }) => {
+        await undoHeldUnderAChange(page, storage, extensionId, surface, theme);
+        await releaseTheHeldWriteHoldingTheRead(page);
+        await expect.poll(() => readHeld(page)).toBe(true);
+        expect(await storedCategoryOfDraftEmail(storage)).toBe('Work');
+        await expect(chip(page, DEFAULT_CATEGORY)).toHaveAttribute('aria-checked', 'true');
+
+        await pressSaveAndStop(page);
+
+        await expectSavedIn(page, 'Work', `saved-read-held-${surface.name}-${theme}.png`);
+        await releaseTheHeldRead(page);
+        await expectClosedAndStoredIn(page, storage, 'Work');
+      });
+    }
+  }
+
+  test('AC2, Writing picked, the restore\'s write held, Save, then the write let go (popup, light): Save writes Writing, its chip still chosen', async ({ page, storage, extensionId }) => {
+    await undoHeldUnderAChange(page, storage, extensionId, POPUP, 'light', 'Writing');
+
+    await pressSaveAndStop(page);
+    await expect(editorSheet(page).getByRole('button', { name: 'Saving…', exact: true })).toBeVisible();
+    await releaseTheHeldWrite(page);
+
+    await expectSavedIn(page, 'Writing');
+    await expectClosedAndStoredIn(page, storage, 'Writing');
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`Work renamed Projects from the side panel while the popup's editor is open on Draft email (${theme}): Save keeps it in Projects, whose chip is chosen as the editor says Saved`, async ({ page, storage, extensionId, context }) => {
+      await page.clock.install();
+      await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+      await openSurface(page, extensionId, POPUP, theme);
+      await page.getByRole('button', { name: 'Edit Draft email', exact: true }).press('Enter');
+      await expect(chip(page, 'Work')).toHaveAttribute('aria-checked', 'true');
+      await typeAChange(page);
+
+      const sidePanel = await context.newPage();
+      await openSurface(sidePanel, extensionId, SURFACES[1], theme);
+      const categories = new CategoryManagerPage(sidePanel);
+      await categories.openFromLibrary();
+      await categories.editCategory('Work', 'Projects');
+      await expect.poll(() => storedCategoryOfDraftEmail(storage)).toBe('Projects');
+      await sidePanel.close();
+      await expect(chip(page, 'Work')).toHaveAttribute('aria-checked', 'true');
+
+      await pressSaveAndStop(page);
+
+      await expectSavedIn(page, 'Projects', `saved-renamed-${theme}.png`);
+      await expect(chip(page, 'Work')).toHaveCount(0);
+      await expectClosedAndStoredIn(page, storage, 'Projects');
     });
   }
 });

@@ -26,6 +26,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
 import { leaveRoom, refuseGrowthOf } from '../../test/helpers/full-storage';
+import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_CATEGORY, type Prompt, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
 
 // As Chrome stored a restore of 'restored-' and a lone high half: U+FFFD in its place
@@ -759,6 +760,30 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       ]);
       expect(screen.getByRole('button', { name: 'Edit Weekly report' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Edit Standup' })).toBeInTheDocument();
+    });
+
+    // Save, no Category picked, leaves it out of the write: the restore's own, landing after the press, put both in
+    // Work, and the second's Save, which reaches Standup notes by its rank, keeps it there (My-Prompt-Manager-s4jk)
+    it('on the second card, Save pressed while the Undo\'s write is held: Standup notes alone takes the edit, in Work, Weekly report Verbatim', async () => {
+      const { user } = await deleteWorkThenEdit('Standup notes');
+      const editor = within(screen.getByTestId('editor-sheet'));
+      // A shorter title: a write that fits
+      await user.clear(editor.getByLabelText('Title'));
+      await user.type(editor.getByLabelText('Title'), 'Standup');
+      const write = pauseWrite('categories');
+      await user.click(within(screen.getByTestId('editor-notification')).getByRole('button', { name: 'Undo' }));
+      await act(async () => { await write.reached; });
+
+      await user.click(editor.getByRole('button', { name: 'Save' }));
+      await act(async () => { write.resume(); await Promise.resolve(); });
+
+      await editor.findByRole('button', { name: 'Saved' });
+      expect.soft(chosenChip(), 'the chip as the editor says Saved').toBe('Work');
+      expect((await storedPrompts()).map(({ id, title, content, category }) => ({ id, title, content, category }))).toEqual([
+        { id: SHARED, title: weekly.title, content: weekly.content, category: 'Work' },
+        { id: SHARED, title: 'Standup', content: standup.content, category: 'Work' },
+        { id: 'review', title: review.title, content: review.content, category: 'Work' }
+      ]);
     });
 
     // What Edit noted of the id is what Save and Delete pass on: a read that lands while the editor is open, here the

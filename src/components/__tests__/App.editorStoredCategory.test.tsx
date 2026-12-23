@@ -9,6 +9,11 @@
  *
  * A chip the user picked in the editor is theirs: the restore does not move it, and Save writes it.
  *
+ * A Save pressed after Undo, before the restore's read lands, came too soon for the chip to follow, and
+ * stored Draft email back in Uncategorized over the Work just restored. With no Category picked, Save leaves
+ * the Category out of its write, so the one storage holds is kept, whatever put it there: that Undo, or
+ * another window's rename, deletion or merge of the Category (My-Prompt-Manager-s4jk).
+ *
  * StorageManager is the real one over the test storage.
  */
 import { act, render, screen, waitFor, within } from '@testing-library/react';
@@ -16,8 +21,9 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../App';
-import type { StorageManager } from '../../services/storage';
+import { StorageManager } from '../../services/storage';
 import { getMockStorageManager } from '../../test/mocks';
+import { pauseRead, pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt } from '../../types';
 
 const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
@@ -106,11 +112,22 @@ const editDraftEmail = async (user: User): Promise<void> => {
   expect(chosenChip()).toBe(DEFAULT_CATEGORY);
 };
 
+/** " more" typed at the end of the editor's text */
+const typeAChange = (user: User): Promise<void> => user.type(within(editorSheet()).getByLabelText('Content'), ' more');
+
+const pressSave = (user: User): Promise<void> => user.click(within(editorSheet()).getByRole('button', { name: 'Save' }));
+
 /** A change typed into the text, then Save: resolves once the save is stored */
 const typeAndSave = async (user: User): Promise<void> => {
-  await user.type(within(editorSheet()).getByLabelText('Content'), ' more');
-  await user.click(within(editorSheet()).getByRole('button', { name: 'Save' }));
+  await typeAChange(user);
+  await pressSave(user);
   await waitFor(async () => { expect((await storedPrompt(DRAFT_EMAIL))?.content).toBe(`${DRAFT_EMAIL.content} more`); });
+};
+
+/** The chip chosen as the editor says "Saved", before it closes */
+const chipOnceSaved = async (): Promise<string | undefined> => {
+  await within(editorSheet()).findByRole('button', { name: 'Saved' });
+  return chosenChip();
 };
 
 /**
@@ -192,4 +209,174 @@ describe('App: the editor on a Prompt whose deleted Category the Undo brings bac
       });
     });
   }
+});
+
+/** Undo, in the room the editor makes for the Notification under its bar */
+const pressUndoInTheEditor = (user: User): Promise<void> =>
+  user.click(within(screen.getByTestId('editor-notification')).getByRole('button', { name: 'Undo' }));
+
+/**
+ * The two moments of a Save pressed after Undo, before the restore's read lands: each runs Undo from the editor's
+ * room, `save`, then lets the Undo go on
+ */
+const MOMENTS = [
+  {
+    name: 'the restore\'s write held, Save pressed, then the write let go',
+    run: async (user: User, save: () => Promise<void>): Promise<void> => {
+      const write = pauseWrite('categories');
+      await pressUndoInTheEditor(user);
+      await act(async () => { await write.reached; });
+      expect(await storedCategoryOf(DRAFT_EMAIL)).toBe(DEFAULT_CATEGORY);
+
+      await save();
+      await act(async () => { write.resume(); await Promise.resolve(); });
+    }
+  },
+  {
+    name: 'the restore\'s write landed, its read of the Prompts held, then Save',
+    run: async (user: User, save: () => Promise<void>, onSaved: () => Promise<void>): Promise<void> => {
+      const write = pauseWrite('categories');
+      await pressUndoInTheEditor(user);
+      await act(async () => { await write.reached; });
+      // The restore has read the Prompts it moves back: the next read of them is the Undo's own
+      const read = pauseRead('prompts');
+      await act(async () => { write.resume(); await read.reached; });
+      expect(await storedCategoryOf(DRAFT_EMAIL)).toBe('Work');
+
+      await save();
+      await onSaved();
+      await act(async () => { read.resume(); await Promise.resolve(); });
+    }
+  }
+] as const;
+
+describe('App: a Save pressed after Undo, before the restore\'s read lands (My-Prompt-Manager-s4jk)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  for (const moment of MOMENTS) {
+    describe(moment.name, () => {
+      it('AC1: with no Category picked, Draft email stays in the Work the Undo gave it back, its text saved as typed, and the chip says Work as the editor says Saved', async () => {
+        const user = userEvent.setup();
+        await renderApp();
+        await deleteWorkThenBackToTheLibrary(user);
+        await editDraftEmail(user);
+        await typeAChange(user);
+
+        let saved: string | undefined;
+        const readSaved = async (): Promise<void> => { saved ??= await chipOnceSaved(); };
+        await moment.run(user, async () => {
+          // Where the user pressed Save, the chip had not followed yet
+          expect(chosenChip()).toBe(DEFAULT_CATEGORY);
+          await pressSave(user);
+        }, readSaved);
+        await readSaved();
+
+        // Soft, so a chip left behind still shows where Save put the Prompt
+        expect.soft(saved, 'the chip chosen as the editor says Saved').toBe('Work');
+        expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ title: DRAFT_EMAIL.title, content: `${DRAFT_EMAIL.content} more`, category: 'Work' });
+        await waitForTheUndoToLand();
+      });
+
+      it.each([
+        { picked: 'Writing, picked,', picks: ['Writing'], written: 'Writing' },
+        { picked: 'Uncategorized, picked again after Writing,', picks: ['Writing', DEFAULT_CATEGORY], written: DEFAULT_CATEGORY }
+      ])('AC2: $picked is written, and the chip still says it as the editor says Saved', async ({ picks, written }) => {
+        const user = userEvent.setup();
+        await renderApp();
+        await deleteWorkThenBackToTheLibrary(user);
+        await editDraftEmail(user);
+        await typeAChange(user);
+        for (const name of picks) {
+          await user.click(chip(name));
+        }
+
+        let saved: string | undefined;
+        const readSaved = async (): Promise<void> => { saved ??= await chipOnceSaved(); };
+        await moment.run(user, () => pressSave(user), readSaved);
+        await readSaved();
+
+        expect(saved).toBe(written);
+        expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ content: `${DRAFT_EMAIL.content} more`, category: written });
+      });
+    });
+  }
+});
+
+describe('App: Save in an editor whose Prompt\'s Category another window changed (My-Prompt-Manager-s4jk)', () => {
+  beforeEach(() => {
+    window.location.search = '';
+  });
+
+  /** The other surface: a StorageManager of its own over the same storage, whose writes this App reads only at its next read */
+  const otherWindow = (): StorageManager => Reflect.construct(StorageManager, []) as StorageManager;
+
+  /** The editor open on Draft email, in Work, a change typed */
+  const openInWork = async (user: User): Promise<void> => {
+    await renderApp();
+    await user.click(screen.getByRole('button', { name: `Edit ${DRAFT_EMAIL.title}` }));
+    await screen.findByTestId('editor-sheet');
+    expect(chosenChip()).toBe('Work');
+    await typeAChange(user);
+  };
+
+  it.each([
+    {
+      change: 'renamed Projects',
+      write: async () => { await otherWindow().updateCategory(work.id, { name: 'Projects' }); },
+      kept: 'Projects'
+    },
+    {
+      change: 'deleted',
+      write: async () => { await otherWindow().deleteCategory(work.id); },
+      kept: DEFAULT_CATEGORY
+    },
+    {
+      // As the upgrade pass, or the Undo of a deletion, leaves two Categories it merges
+      change: 'merged into Writing',
+      write: () => chrome.storage.local.set({ categories: [uncategorized, writing], prompts: [{ ...DRAFT_EMAIL, category: 'Writing' }, SUMMARIZE] }),
+      kept: 'Writing'
+    }
+  ])('Work $change there, no Category picked here: the text is saved, Draft email stays in $kept, and the chip says so as the editor says Saved', async ({ write, kept }) => {
+    const user = userEvent.setup();
+    await openInWork(user);
+    await act(write);
+
+    await pressSave(user);
+
+    expect(await chipOnceSaved()).toBe(kept);
+    expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ content: `${DRAFT_EMAIL.content} more`, category: kept });
+    // Work, which the Library no longer has, is not offered either
+    expect(within(within(editorSheet()).getByRole('radiogroup', { name: 'Category' })).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
+  });
+
+  it('Work renamed there, the Categories then failing to be read after the save: the editor has closed with "Prompt saved" over Error Loading Data, and Try again shows the Library as saved, not the editor on the text from before', async () => {
+    const user = userEvent.setup();
+    await openInWork(user);
+    await act(async () => { await otherWindow().updateCategory(work.id, { name: 'Projects' }); });
+    vi.mocked(getMockStorageManager().getCategories).mockRejectedValueOnce(new Error('Storage unavailable'));
+
+    await pressSave(user);
+
+    expect(await screen.findByText('Error Loading Data')).toBeInTheDocument();
+    expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => { expect(screen.getByRole('button', { name: `Edit ${DRAFT_EMAIL.title}` }).closest('[data-testid="prompt-card"]')).toHaveTextContent('Projects'); });
+    await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+    expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ content: `${DRAFT_EMAIL.content} more`, category: 'Projects' });
+  });
+
+  it('Writing picked here, then deleted there: Save is refused, nothing is written, and the editor keeps what was typed', async () => {
+    const user = userEvent.setup();
+    await openInWork(user);
+    await user.click(chip('Writing'));
+    await act(async () => { await otherWindow().deleteCategory(writing.id); });
+
+    await pressSave(user);
+
+    expect(await within(editorSheet()).findByRole('alert')).toHaveTextContent('Category "Writing" does not exist');
+    expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ content: DRAFT_EMAIL.content, category: 'Work' });
+    expect(within(editorSheet()).getByLabelText('Content')).toHaveValue(`${DRAFT_EMAIL.content} more`);
+  });
 });
