@@ -4,7 +4,7 @@
  * Chrome grants a host permission per scheme, and the service worker injects the content script
  * only into a page whose own origin is granted. The form and the configuration import used to ask
  * for https://<host>/* alone, so an http page of the site never got its Prompts button: only the
- * click on the toolbar icon added it, through activeTab, which My-Prompt-Manager-79h7 drops.
+ * click on the toolbar icon added it, through activeTab, which My-Prompt-Manager-79h7 dropped.
  *
  * The page is served on port 3000, as a chat UI on localhost or a LAN host usually is: the grant of
  * http://<host>/*, every port, reaches it.
@@ -28,6 +28,9 @@
  * - The same with a site of its hostname added from the other surface while Chrome asks
  *   (My-Prompt-Manager-uml4): that one is kept, and the page gets its Prompts button if it is on, none if
  *   it is off. Replace & Import then replaces it, and the page gets the button.
+ * - Added by an address with no scheme, read as https, with its http page open: Chrome is asked for https
+ *   alone, and the page gets no Prompts button until the site's switch, turned off and on again, asks for
+ *   http (My-Prompt-Manager-79h7).
  * - A Custom site that is on, replaced from a configuration code while an alert() of its page is open,
  *   so the page runs no script: the import saves the site and closes its preview all the same, and the
  *   page gets its Prompts button once the alert is closed (My-Prompt-Manager-uyew, review round 1).
@@ -335,6 +338,38 @@ test.describe('A Custom site served over http', () => {
       });
     }
   }
+
+  // The form reads an address with no scheme as https, and no activeTab lets a page of another scheme in since
+  // My-Prompt-Manager-79h7
+  test('added by an address with no scheme with its http page open: Chrome is asked for https alone and the page gets no Prompts button, until its switch, turned off and on again, asks for http', async ({ context, storage, extensionId }) => {
+    test.slow();
+    await seedLibrary(storage);
+    await serveSite(context);
+    await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
+    const worker = (await waitForBackgroundTarget(context)) as Worker;
+
+    const target = await openHttpPage(context);
+    const { section } = await openSiteSettings(context, extensionId);
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await section.getByRole('button', { name: /Manual Configuration/ }).click();
+    await fillAddress(section.getByLabel('Website URL *'), `${CUSTOM_SITE_HOSTNAME}:3000`);
+    await section.getByLabel('Display Name').fill('Local chat');
+    await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+    const siteSwitch = section.getByRole('switch', { name: 'Local chat' });
+    await expect(siteSwitch).toBeChecked();
+    expect(await grantedOrigins(worker)).toEqual([HTTPS_ORIGIN]);
+    // Longer than a page whose origin is granted takes to get it
+    await target.waitForTimeout(2000);
+    await expect(target.locator(ICON)).toHaveCount(0);
+
+    await siteSwitch.click();
+    await expect(siteSwitch).not.toBeChecked();
+    await expect(siteSwitch).toBeEnabled();
+    await siteSwitch.click();
+    await expect(siteSwitch).toBeChecked();
+    await expect(target.locator(ICON)).toHaveCount(1);
+    expect(await grantedOrigins(worker)).toEqual([HTTP_ORIGIN, HTTPS_ORIGIN]);
+  });
 
   test('replaced from a configuration code while an alert of its page is open: the import ends, and the page gets the Prompts button once the alert is closed', async ({ context, storage, extensionId }) => {
     await seedLibrary(storage);

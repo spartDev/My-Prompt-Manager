@@ -719,9 +719,13 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Force inject content script (used by activeTab clicks). A failure comes back with `error`, the advice
-   * shown to the user who clicked, and `cause`, what failed, as thrown: the advice is written for a click
-   * (an orphaned tab's "refresh this tab"), the cause holds wherever the injection was asked from
+   * Injects the content script even into a tab tracked as injected, and whatever the Site settings say:
+   * on a click on the toolbar icon and for the Element picker. The other callers, an install or an
+   * update and the REQUEST_PERMISSION and REQUEST_INJECTION messages among them, go through
+   * `injectIfNeeded`. Only where the extension holds the host permission for the tab's page
+   * (`injectContentScript`). A failure comes back with `error`, the advice shown to the user who clicked,
+   * and `cause`, what failed, as thrown: the advice is written for a click (an orphaned tab's "refresh
+   * this tab"), the cause holds wherever the injection was asked from
    */
   async forceInjectContentScript(
     tabId: number,
@@ -908,16 +912,18 @@ function forgetPlacementTab(tabId: number, keepHostname: string | null): void {
   });
 }
 
-// Inject when extension icon is clicked (activeTab permission)
+// Inject when the extension icon is clicked (side panel mode; in popup mode Chrome opens the popup
+// instead). The click grants no access of its own: only a page the extension holds the host
+// permission for gets the script
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id !== undefined) {
     const tabId = tab.id; // Capture the value to ensure TypeScript knows it's defined
     void (async () => {
       try {
+        // Refused where the extension has no host permission for the tab's page: the result says so
         await injector.forceInjectContentScript(tabId);
-        // Content script injected via activeTab
       } catch (error) {
-        Logger.error("Failed to inject via activeTab", toError(error), {
+        Logger.error("Failed to inject on a toolbar click", toError(error), {
           component: "Background",
           tabId,
           url: tab.url,
@@ -1332,7 +1338,7 @@ const OPEN_TABS_LOG_WAIT_MS = 10_000;
  * Its logs are worded for both reasons (My-Prompt-Manager-2dqm): a first install has no orphaned tab
  * and re-injects nothing, and a tab that already has the content script is ready without an injection.
  * A tab it could not inject into is logged with its state as queried and what failed, not with the
- * advice an activeTab click shows: within 10s of the worker's start, which an install always is, a tab
+ * advice a click on the toolbar icon shows: within 10s of the worker's start, which an install always is, a tab
  * not loaded yet (discarded by Memory Saver, or still loading) is classed as orphaned by an update, and
  * that advice says the extension was reloaded.
  */
