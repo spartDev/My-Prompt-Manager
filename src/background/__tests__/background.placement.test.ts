@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../services/iconPlacementRepairs';
 import { withoutWritten } from '../../test/helpers/icon-placement-repairs';
@@ -1924,6 +1924,115 @@ describe('background: a pick ended by the page that asked for it (My-Prompt-Mana
     expect(deactivations()).toEqual([{ tabId: SITE_TAB.id, attempt: held[0]?.attempt }]);
     expect(await heldTabs()).toEqual([]);
     expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'picker-window-pick')]);
+  });
+});
+
+// The action popup whose Settings is left as its picker window opens: the window came for no form (PR #892)
+describe('background: a picker window whose form is given up as it opens (My-Prompt-Manager-nzbl)', () => {
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+  const open = (listener: MessageListener, pickId?: string) => send(listener, { type: 'OPEN_PICKER_WINDOW', data: { tabId: SITE_TAB.id, pickId } });
+  const giveUp = (listener: MessageListener, pickId: string) => send(listener, { type: 'STOP_ELEMENT_PICKER', data: { pickId } });
+  const STOPPED = { success: false, error: 'The element picker was stopped' };
+
+  beforeEach(() => {
+    Object.assign(getChromeMock().tabs, { get: vi.fn().mockResolvedValue(SITE_TAB) });
+    Object.assign(getChromeMock().windows, { create: vi.fn().mockResolvedValue({ id: 42 }), remove: vi.fn().mockResolvedValue(undefined) });
+  });
+
+  it('before Chrome is asked for the window: none opens', async () => {
+    const listener = await startServiceWorker();
+    let tabRead: () => void = () => undefined;
+    Object.assign(getChromeMock().tabs, { get: vi.fn(() => new Promise((resolve) => { tabRead = () => { resolve(SITE_TAB); }; })) });
+    const opening = open(listener, 'popup-pick');
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    tabRead();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.create).not.toHaveBeenCalled();
+  });
+
+  it('while Chrome opens the window: it closes again, and is not the picker window', async () => {
+    const listener = await startServiceWorker();
+    let created: () => void = () => undefined;
+    Object.assign(getChromeMock().windows, { create: vi.fn(() => new Promise((resolve) => { created = () => { resolve({ id: 42 }); }; })) });
+    const opening = open(listener, 'popup-pick');
+    await vi.waitFor(() => { expect(chrome.windows.create).toHaveBeenCalled(); });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    created();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({});
+  });
+
+  // Chrome's real order: the popup's stop reaches the service worker once Chrome has opened the window
+  it.each([
+    ['no other one open', undefined],
+    ['an earlier one open, which is the picker window again', { windowId: 41, originalTabId: 12 }]
+  ])('once Chrome has opened it, before it is recorded, %s: it closes again', async (_name, before) => {
+    const listener = await startServiceWorker();
+    if (before) {
+      await chrome.storage.session.set({ pickerWindow: before });
+    }
+    const session = chrome.storage.session;
+    const set = session.set as (items: Record<string, unknown>) => Promise<void>;
+    let record: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { record = resolve; });
+    const recording = vi.fn(async (items: Record<string, unknown>) => {
+      if ('pickerWindow' in items) {
+        await held;
+      }
+      await set.call(session, items);
+    });
+    Object.assign(session, { set: recording });
+    onTestFinished(() => { Object.assign(session, { set }); });
+    const recordAtItsClosing: unknown[] = [];
+    Object.assign(getChromeMock().windows, { remove: vi.fn(async () => { recordAtItsClosing.push(await chrome.storage.session.get('pickerWindow')); }) });
+    const opening = open(listener, 'popup-pick');
+    await vi.waitFor(() => { expect(recording).toHaveBeenCalled(); });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    record();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    // Out of the record before it closes: the picker window's closing stops every pick
+    expect(recordAtItsClosing).toEqual([before ? { pickerWindow: before } : {}]);
+  });
+
+  it('once the popup is answered: it closes again, an earlier one the picker window again', async () => {
+    const listener = await startServiceWorker();
+    await chrome.storage.session.set({ pickerWindow: { windowId: 41, originalTabId: 12 } });
+    expect(await open(listener, 'popup-pick')).toEqual({ success: true });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({ pickerWindow: { windowId: 41, originalTabId: 12 } });
+  });
+
+  it('a window opened since keeps its record', async () => {
+    const listener = await startServiceWorker();
+    await open(listener, 'popup-pick');
+    await chrome.storage.session.set({ pickerWindow: { windowId: 43, originalTabId: 12 } });
+
+    await giveUp(listener, 'popup-pick');
+
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({ pickerWindow: { windowId: 43, originalTabId: 12 } });
+  });
+
+  it('another page\'s pick given up closes no window', async () => {
+    const listener = await startServiceWorker();
+    const opening = open(listener, 'popup-pick');
+    await giveUp(listener, 'side-panel-pick');
+    expect(await opening).toEqual({ success: true });
+    await giveUp(listener, 'side-panel-pick');
+
+    expect(chrome.windows.remove).not.toHaveBeenCalled();
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({ pickerWindow: { windowId: 42, originalTabId: SITE_TAB.id } });
   });
 });
 

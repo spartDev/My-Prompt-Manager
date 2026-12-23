@@ -160,6 +160,69 @@ describe('ElementPicker: the page unloading', () => {
   });
 });
 
+// The extension updated, turned off or removed under an open page: Chrome leaves the picker's script running
+// there, chrome.runtime gone, or its messages throwing. The picker kept every click (PR #892)
+describe('ElementPicker: the service worker cannot be told', () => {
+  const press = (key: string) => () => { document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); };
+  const click = () => {
+    const button = document.querySelector('button');
+    button?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  };
+  const clickOnASensitiveSite = () => {
+    const address = vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, hostname: 'www.example.gov', href: 'https://www.example.gov/' } as Location);
+    onTestFinished(() => { address.mockRestore(); });
+    click();
+  };
+  // The refused send is a plain function: a mock handles the rejections it returns, so none is ever unhandled
+  const ways = [
+    ['the send throws', () => { vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => { throw new Error('Extension context invalidated.'); }) as never); }],
+    ['chrome.runtime is gone', () => { vi.stubGlobal('chrome', { ...chrome, runtime: undefined }); }],
+    ['the send is refused', () => { vi.stubGlobal('chrome', { ...chrome, runtime: { ...chrome.runtime, sendMessage: () => Promise.reject(new Error('Could not establish connection.')) } }); }]
+  ] as const;
+  const endings = [
+    ['Escape', press('Escape')],
+    ['the page left', () => { window.dispatchEvent(new Event('pagehide')); }],
+    ['an element clicked', click],
+    ['a click on a sensitive site', clickOnASensitiveSite]
+  ] as const;
+
+  it.each(ways.flatMap(([way, gone]) => endings.map(([ending, end]) => [way, ending, gone, end] as const)))('%s: %s still takes the picker off the page, with no error', async (_way, _ending, gone, end) => {
+    const button = document.body.appendChild(document.createElement('button'));
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    const onRejection = (reason: unknown) => { errors.push(reason); };
+    window.addEventListener('error', onError);
+    process.on('unhandledRejection', onRejection);
+    const picker = new ElementPicker();
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      picker.deactivate();
+      window.removeEventListener('error', onError);
+      process.off('unhandledRejection', onRejection);
+      elementFromPoint.mockRestore();
+      button.remove();
+      document.getElementById('mpm-security-warning')?.remove();
+    });
+    picker.activate('first');
+    gone();
+
+    end();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    expect(document.getElementById('mpm-element-picker-overlay')).toBeNull();
+    expect(document.body.style.cursor).toBe('');
+    const next = new MouseEvent('click', { bubbles: true, cancelable: true });
+    button.dispatchEvent(next);
+    expect(next.defaultPrevented, 'the next click taken').toBe(false);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe('ElementPicker: a deactivation that names a start', () => {
   const picker = new ElementPicker();
   const overlay = () => document.getElementById('mpm-element-picker-overlay');
