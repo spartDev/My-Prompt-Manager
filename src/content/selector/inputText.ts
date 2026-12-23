@@ -194,10 +194,14 @@ export function readInputText(field: HTMLElement): string {
 /**
  * The plain text between the start of the field and the caret, as the `//` is read: without the
  * zero-width marks of elements hidden from assistive technology (HIDDEN_MARKS). Null when there is
- * no caret in the field (nothing is focused there, or text is selected).
+ * no caret in the field (nothing is focused there, or text is selected), or when it takes no Prompt by
+ * its kind: a password is not read.
  */
 export function textBeforeCaret(field: HTMLElement): string | null {
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return null;
+    }
     const { selectionStart, selectionEnd } = field;
     return selectionStart === null || selectionStart !== selectionEnd ? null : field.value.slice(0, selectionStart);
   }
@@ -435,8 +439,9 @@ function removeByCommand(field: HTMLElement): boolean {
       field.setSelectionRange(start, start);
       field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
     }
-    // A page whose own handler put the // back, or changed the rest of the draft, did not take it
-    return field.value === expected;
+    // A page whose own handler put the // back, or changed the rest of the draft, did not take it. One
+    // that made a password of the field as it heard the change: it takes no Prompt any more, nor is it read
+    return takesPromptByKind(field) && field.value === expected;
   }
 
   const selection = document.getSelection();
@@ -540,9 +545,15 @@ export function editorSettled(field: HTMLElement): Promise<void> {
  */
 export type InsertionPoint = { start: number; end: number; direction?: 'forward' | 'backward' | 'none' } | Range | null;
 
-/** The caret or the selection of the input field now, to be put back with `selectInsertionPoint`. */
+/**
+ * The caret or the selection of the input field now, to be put back with `selectInsertionPoint`. Not
+ * read in a control that takes no Prompt by its kind, a password among them: null, as with no caret.
+ */
 export function insertionPointOf(field: HTMLElement): InsertionPoint {
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return null;
+    }
     try {
       const { selectionStart, selectionEnd, selectionDirection } = field;
       // The direction too: it says at which end of a selection the caret is
@@ -579,10 +590,14 @@ export function isSelectedAt(field: HTMLElement, around: { before: string; after
  *
  * A <textarea> or an <input> does not take the focus from it. A contenteditable does, in Chromium,
  * and a focus handler of the page that selects everything would leave the whole draft selected for
- * the Prompt to replace: the point is then selected once more, in a field that has the focus.
+ * the Prompt to replace: the point is then selected once more, in a field that has the focus. A control
+ * that takes no Prompt by its kind is left alone: putting a caret in a password reads its length.
  */
 export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint): void {
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return;
+    }
     const end = field.value.length;
     const { start, end: until, direction } = point && !(point instanceof Range) ? point : { start: end, end, direction: undefined };
     try {
@@ -614,10 +629,16 @@ export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint):
   }
 }
 
-/** Puts the focus in the input field, with the caret after its last character. */
+/**
+ * Puts the focus in the input field, with the caret after its last character. The focus alone in a
+ * control that takes no Prompt by its kind, such as a password the page has masked again.
+ */
 export function focusAtEnd(field: HTMLElement): void {
   field.focus({ preventScroll: true });
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return;
+    }
     try {
       field.setSelectionRange(field.value.length, field.value.length);
     } catch {

@@ -862,6 +862,17 @@ describe('PromptSelectorController', () => {
       expect(document.activeElement).toBe(button);
     });
 
+    // Its value would have to be read for an Undo, and a strategy only refuses it (My-Prompt-Manager-ljuc)
+    it('a password is given to no strategy: the Insertion is refused at once', async () => {
+      const password = input('password')();
+
+      await openFromButton(password);
+      await choose();
+
+      expect(pill()?.getAttribute('data-kind')).toBe('failed');
+      expect(callbacks.insert).not.toHaveBeenCalled();
+    });
+
     it.each(REFUSED_FIELDS)('after Escape over %s, the Prompts button that opened the selector takes the keyboard, not the field', async (_kind, make) => {
       const target = make();
 
@@ -1136,21 +1147,21 @@ describe('PromptSelectorController', () => {
     });
 
     it('leaves the field without the keyboard when neither the control nor the Prompts button is in the page', async () => {
-      const send = input('submit', 'Send')();
+      const locked = textarea({ readOnly: true })();
       callbacks.insert.mockImplementation(() => {
         button.remove();
         return Promise.resolve(false);
       });
 
-      await openFromButton(send);
+      await openFromButton(locked);
       await choose();
 
-      expect(document.activeElement).not.toBe(send);
+      expect(document.activeElement).not.toBe(locked);
       expect(document.activeElement).not.toBe(button);
     });
 
     it('leaves the keyboard where the user put it when they clicked elsewhere while the Platform refused the Prompt', async () => {
-      const send = input('submit', 'Send')();
+      const locked = textarea({ readOnly: true })();
       const elsewhere = input('text')();
       callbacks.insert.mockImplementation(async () => {
         const click = new Event('pointerdown', { bubbles: true, composed: true });
@@ -1161,7 +1172,7 @@ describe('PromptSelectorController', () => {
         return false;
       });
 
-      await openFromButton(send);
+      await openFromButton(locked);
       await choose();
 
       expect(pill()?.getAttribute('data-kind')).toBe('failed');

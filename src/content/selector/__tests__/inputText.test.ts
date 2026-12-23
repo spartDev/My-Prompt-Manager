@@ -1342,6 +1342,29 @@ describe('insertionPointOf and selectInsertionPoint', () => {
   });
 });
 
+// My-Prompt-Manager-ljuc: a page masks a field again at any time, between two of these calls too
+describe('a password', () => {
+  it('has neither its value nor its caret read, nor its caret moved', () => {
+    const field = document.createElement('input');
+    field.type = 'password';
+    document.body.append(field);
+    const touched: string[] = [];
+    for (const name of ['value', 'selectionStart', 'selectionEnd', 'selectionDirection']) {
+      Object.defineProperty(field, name, { get: () => { touched.push(name); return null; } });
+    }
+    field.setSelectionRange = () => { touched.push('setSelectionRange'); };
+
+    expect(textBeforeCaret(field)).toBeNull();
+    expect(insertionPointOf(field)).toBeNull();
+    selectInsertionPoint(field, { start: 1, end: 2 });
+    selectInsertionPoint(field, null);
+    focusAtEnd(field);
+
+    expect(document.activeElement).toBe(field);
+    expect(touched).toEqual([]);
+  });
+});
+
 // My-Prompt-Manager-ofp0: told apart by its uppercase tag name, a field of a page served as XHTML was
 // read as an editable element. It held no text (Undo emptied the draft), had no caret of its own and
 // never showed a //. Proved on such a page in tests/e2e/content/custom-site.spec.ts

@@ -1,6 +1,6 @@
 /**
- * The input field of a Custom site, where any page can be: `//` leaves alone a field that takes no
- * Prompt (My-Prompt-Manager-ljuc).
+ * The input field of a Custom site, where any page can be: a field that takes no Prompt keeps its `//`,
+ * and is not read when a Prompt is chosen for it (My-Prompt-Manager-ljuc).
  *
  * The real injector, Prompt selector controller, PlatformManager and DefaultStrategy, on the
  * storage fake of src/test/setup.ts, which holds a Custom site. The timers are fake.
@@ -8,6 +8,7 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { SELECTOR_HOST_ID } from '../../selector/controller';
 import { ThemeManager } from '../../utils/theme-manager';
 import { PromptLibraryInjector } from '../injector';
 
@@ -64,6 +65,21 @@ const startOn = async (page: string, picked?: string): Promise<void> => {
 
 const elementOf = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
+const inSelector = <T extends HTMLElement>(selector: string): T | null =>
+  document.getElementById(SELECTOR_HOST_ID)?.shadowRoot?.querySelector<T>(selector) ?? null;
+/** What the confirmation of an Insertion, or its refusal, says; undefined when none shows */
+const said = (): string | undefined => inSelector('[role="status"]')?.dataset.kind;
+
+/** Chooses the Prompt in the selector the Prompts button opens, and waits for its Insertion or its refusal */
+const chooseFromButton = async (): Promise<void> => {
+  document.querySelector<HTMLElement>('[data-prompt-library-icon]')?.click();
+  await comeToRest();
+  inSelector('[role="option"]')?.click();
+  await vi.advanceTimersByTimeAsync(300);
+};
+/** Several of the reads the confirmation makes of the field, one every 250 ms, before it goes by itself */
+const whileItShows = () => vi.advanceTimersByTimeAsync(1500);
+
 // The first opening of the selector loads its React: here, not within a wait of a test on a busy machine
 beforeAll(async () => { await import('../../selector/render'); }, 60_000);
 
@@ -80,6 +96,26 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+/** The text the field holds and its caret, as Chromium gives them; `reads` names each read of them */
+const watchReads = (field: HTMLInputElement): { reads: string[]; text: () => string } => {
+  const reads: string[] = [];
+  let text = field.value;
+  // Chromium has a caret in these types alone, null in any other
+  const caret = () => (['text', 'search', 'url', 'tel', 'password'].includes(field.type) ? text.length : null);
+  Object.defineProperties(field, {
+    value: { configurable: true, get: () => { reads.push('value'); return text; }, set: (next: string) => { text = next; } },
+    selectionStart: { configurable: true, get: () => { reads.push('selectionStart'); return caret(); } },
+    selectionEnd: { configurable: true, get: () => { reads.push('selectionEnd'); return caret(); } }
+  });
+  return { reads, text: () => text };
+};
+
+/** The types of <input> no Prompt goes in */
+const REFUSED_TYPES = [
+  'password', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'hidden',
+  'number', 'range', 'color', 'date', 'time', 'datetime-local', 'month', 'week'
+];
+
 describe('// in an input field that takes no Prompt (My-Prompt-Manager-ljuc)', () => {
   const HEARD = { bubbles: true, cancelable: true, composed: true };
   /** The `/` key, in a field it writes no character in */
@@ -95,24 +131,7 @@ describe('// in an input field that takes no Prompt (My-Prompt-Manager-ljuc)', (
     field.dispatchEvent(new InputEvent('input', slash));
   };
 
-  /** The text the field holds and its caret, as Chromium gives them; `reads` names each read of them */
-  const watchReads = (field: HTMLInputElement): { reads: string[]; text: () => string } => {
-    const reads: string[] = [];
-    let text = field.value;
-    // Chromium has a caret in these types alone, null in any other
-    const caret = () => (['text', 'search', 'url', 'tel', 'password'].includes(field.type) ? text.length : null);
-    Object.defineProperties(field, {
-      value: { configurable: true, get: () => { reads.push('value'); return text; }, set: (next: string) => { text = next; } },
-      selectionStart: { configurable: true, get: () => { reads.push('selectionStart'); return caret(); } },
-      selectionEnd: { configurable: true, get: () => { reads.push('selectionEnd'); return caret(); } }
-    });
-    return { reads, text: () => text };
-  };
-
-  it.each([
-    'password', 'checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'hidden',
-    'number', 'range', 'color', 'date', 'time', 'datetime-local', 'month', 'week'
-  ])('in an <input type="%s">, opens nothing, removes nothing and reads neither its value nor its caret', async (type) => {
+  it.each(REFUSED_TYPES)('in an <input type="%s">, opens nothing, removes nothing and reads neither its value nor its caret', async (type) => {
     await startOn(`<input id="field" type="${type}">`, '#field');
     const field = elementOf<HTMLInputElement>('field');
     expect(detected()).toBe(field);
@@ -226,6 +245,25 @@ describe('// in an input field that takes no Prompt (My-Prompt-Manager-ljuc)', (
     expect(editor.textContent).toBe('Draft //');
   });
 
+  it('leaves the selector closed, and reads nothing more, when the page masks the field as it hears the // go', async () => {
+    await startOn('<input id="field" type="text">');
+    const field = elementOf<HTMLInputElement>('field');
+    const { reads } = watchReads(field);
+    field.addEventListener('input', (event) => {
+      if ((event as InputEvent).inputType === 'deleteContentBackward') {
+        field.type = 'password';
+        reads.length = 0;
+      }
+    });
+
+    typeSlash(field, '//');
+    await comeToRest();
+
+    expect(field.type).toBe('password');
+    expect(reads).toEqual([]);
+    expect(selectorOpen()).toBe(false);
+  });
+
   it('ignores the // of a password while the injector knows no input field, and the page names one by its selector', async () => {
     await startOn('<input id="field" type="password">', '#field');
     // The Platform or the page has replaced the detected field, and the new one is not detected yet
@@ -239,5 +277,91 @@ describe('// in an input field that takes no Prompt (My-Prompt-Manager-ljuc)', (
 
     expect(selectorOpen()).toBe(false);
     expect(replacement.value).toBe('//');
+  });
+});
+
+describe('a Prompt chosen for an input field that takes none (My-Prompt-Manager-ljuc)', () => {
+  it.each(REFUSED_TYPES)('is refused in an <input type="%s">, and neither its value nor its caret is read, nor while the refusal shows', async (type) => {
+    await startOn(`<input id="field" type="${type}">`, '#field');
+    const { reads } = watchReads(elementOf<HTMLInputElement>('field'));
+
+    await chooseFromButton();
+    expect(said()).toBe('failed');
+    await whileItShows();
+
+    expect(said()).toBe('failed');
+    expect(reads).toEqual([]);
+  });
+
+  it('is refused in a picked toolbar, and its text is not read', async () => {
+    await startOn('<div id="field"><button>Attach</button></div>', '#field');
+    const toolbar = elementOf('field');
+    let reads = 0;
+    const children = toolbar.childNodes;
+    Object.defineProperty(toolbar, 'childNodes', { configurable: true, get: () => { reads++; return children; } });
+
+    await chooseFromButton();
+    expect(said()).toBe('failed');
+    await whileItShows();
+
+    expect(reads).toBe(0);
+  });
+
+  it('is refused in a field the page masks as it takes the focus, whose value is not read from then on', async () => {
+    await startOn('<input id="field" type="text">');
+    const field = elementOf<HTMLInputElement>('field');
+    const { reads } = watchReads(field);
+    field.addEventListener('focus', () => { field.type = 'password'; reads.length = 0; });
+
+    await chooseFromButton();
+    await whileItShows();
+
+    expect(field.type).toBe('password');
+    expect(said()).toBe('failed');
+    // React itself reads where the caret of the page's focused field is, as it renders the selector
+    expect(reads).not.toContain('value');
+  });
+
+  it('once in a field the page masks as it hears the Insertion, whose value is not read by the confirmation', async () => {
+    await startOn('<input id="field" type="text">');
+    const field = elementOf<HTMLInputElement>('field');
+    const { reads } = watchReads(field);
+    field.addEventListener('input', () => { field.type = 'password'; reads.length = 0; });
+
+    await chooseFromButton();
+    await whileItShows();
+
+    expect(field.type).toBe('password');
+    expect(said()).toBe('inserted');
+    expect(document.activeElement).toBe(field);
+    expect(reads).not.toContain('value');
+  });
+
+  it('once in a field the page then masks, that field is not read while the confirmation shows', async () => {
+    await startOn('<input id="field" type="text">');
+    const field = elementOf<HTMLInputElement>('field');
+
+    await chooseFromButton();
+    expect(field.value).toBe(prompt.content);
+    field.type = 'password';
+    const { reads } = watchReads(field);
+    await whileItShows();
+
+    expect(said()).toBe('inserted');
+    expect(reads).toEqual([]);
+  });
+
+  // The confirmation goes with the message, sent by a click on the page's Send button
+  it('once in an editor, its confirmation goes as the page empties the editor and locks it', async () => {
+    await startOn('<div id="field" contenteditable="true"></div>');
+    const editor = elementOf('field');
+
+    await chooseFromButton();
+    expect(said()).toBe('inserted');
+    editor.replaceChildren();
+    editor.setAttribute('contenteditable', 'false');
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(said()).toBeUndefined();
   });
 });
