@@ -1172,17 +1172,32 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(picks()).toEqual(['#stop']);
   });
 
-  it('is sized and placed in the overlay\'s own pixels, where the page zooms or scales its body', () => {
+  it.each([
+    ['zooms or scales its body', new DOMRect(10, -100, 125, 125), ['16px', '240px', '96px', '32px']],
+    ['scales its body sideways only', new DOMRect(10, -100, 125, 100), ['16px', '300px', '96px', '40px']],
+  ])("is sized and placed in the overlay's own pixels, where the page %s", (_page, inTheWindow, expected) => {
     const { element } = at(30, 200, 'send');
     elementFromPoint.mockReturnValue(element);
     const overlay = document.getElementById('mpm-element-picker-overlay');
     if (!overlay) { throw new Error('no overlay'); }
-    overlay.getBoundingClientRect = () => new DOMRect(10, -100, 1000, 500);
-    Object.defineProperty(overlay, 'offsetWidth', { value: 800 });
+    overlay.getBoundingClientRect = () => inTheWindow;
+    Object.defineProperties(overlay, { offsetWidth: { value: 100 }, offsetHeight: { value: 100 } });
 
     userMoves({ x: 40, y: 210 });
 
-    expect(box()).toEqual(['16px', '240px', '96px', '32px']);
+    expect(box()).toEqual(expected);
+  });
+
+  // Inline and !important, no rule of the page wins over them, and `all` leaves the page no property to set
+  it.each(['mpm-element-picker-overlay', 'mpm-element-highlight'])("takes no style from the page's CSS: %s", (id) => {
+    const { element } = at(30, 200, 'send');
+    elementFromPoint.mockReturnValue(element);
+    userMoves({ x: 40, y: 210 });
+
+    const declarations = document.getElementById(id)?.style.cssText.split(';').map((declaration) => declaration.trim()).filter(Boolean) ?? [];
+
+    expect(declarations[0]).toBe('all: initial !important');
+    expect(declarations.filter((declaration) => !declaration.endsWith('!important'))).toEqual([]);
   });
 
   it("a scroll event of the page's script changes no element", () => {
