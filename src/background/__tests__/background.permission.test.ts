@@ -82,6 +82,29 @@ const injectedTabs = (): (number | undefined)[] =>
     .filter(([injection]) => 'files' in injection)
     .map(([injection]) => injection.target.tabId);
 
+/** The service worker answers before the tabs get anything (My-Prompt-Manager-uyew): waits for its attempts to end */
+const attemptsEnded = () => new Promise((resolve) => { setTimeout(resolve, 20); });
+
+/** The answer, or 'none' when it does not come: a page that never answers must not hold it */
+const answerOf = (sent: Promise<unknown>): Promise<unknown> =>
+  Promise.race([sent, new Promise((resolve) => { setTimeout(() => { resolve('none'); }, 200); })]);
+
+/**
+ * The page of a tab runs no script, as while an alert() of it is open, until the test lets it. Every
+ * other tab answers
+ */
+const holdThePageOf = (tabId: number | undefined): (() => void) => {
+  let letItAnswer: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => { letItAnswer = resolve; });
+  vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number }; func?: () => unknown }) => {
+    if (injection.target.tabId === tabId) {
+      await held;
+    }
+    return [{ result: injection.func ? injection.func() : undefined }];
+  }) as never);
+  return letItAnswer;
+};
+
 /**
  * REQUEST_PERMISSION: a page of the extension says Chrome granted origins. The person may have answered
  * Chrome's prompt long after the click, when no call of the service worker has a user gesture any more
@@ -97,6 +120,7 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     const { send, Logger } = await startServiceWorker();
 
     await expect(send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*', 'http://chat.example.com/*'] })).resolves.toEqual({ success: true });
+    await attemptsEnded();
 
     expect(chrome.permissions.request).not.toHaveBeenCalled();
     expect(Logger.error).not.toHaveBeenCalled();
@@ -111,6 +135,7 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     const { send, Logger } = await startServiceWorker();
 
     await expect(send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] })).resolves.toEqual({ success: false });
+    await attemptsEnded();
 
     expect(chrome.permissions.request).not.toHaveBeenCalled();
     expect(touchedTabs()).toEqual([]);
@@ -122,6 +147,7 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     const { send, Logger } = await startServiceWorker();
 
     await send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] });
+    await attemptsEnded();
 
     expect(touchedTabs()).toEqual([HTTPS_TAB.id]);
     expect(injectedTabs()).toEqual([HTTPS_TAB.id]);
@@ -133,6 +159,7 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     const { send, Logger } = await startServiceWorker();
 
     await expect(send('REQUEST_PERMISSION', { origins: ['https://*.example.com/*'] })).resolves.toEqual({ success: true });
+    await attemptsEnded();
 
     expect(touchedTabs()).toEqual([HTTPS_TAB.id]);
     expect(Logger.error).not.toHaveBeenCalled();
@@ -147,6 +174,7 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     const { send, Logger } = await startServiceWorker();
 
     await expect(send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] })).resolves.toEqual({ success: true });
+    await attemptsEnded();
 
     expect(touchedTabs()).toEqual([]);
     expect(Logger.error).not.toHaveBeenCalled();
@@ -157,6 +185,7 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     const { send, Logger } = await startServiceWorker();
 
     await expect(send('REQUEST_PERMISSION', {})).resolves.toEqual({ success: false });
+    await attemptsEnded();
 
     expect(touchedTabs()).toEqual([]);
     expect(Logger.error).not.toHaveBeenCalled();
@@ -168,9 +197,76 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     vi.mocked(chrome.storage.local.set).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
 
     await send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] });
+    await attemptsEnded();
 
     expect(injectedTabs()).toEqual([HTTPS_TAB.id]);
     expect(Logger.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('background: a page that answers no script, as while a dialog of it is open (My-Prompt-Manager-uyew)', () => {
+  const ORIGINS = ['https://chat.example.com/*', 'http://chat.example.com/*'];
+
+  beforeEach(async () => {
+    await givenSites([CUSTOM_SITE]);
+    givenChrome(TABS, ORIGINS);
+  });
+
+  it.each([
+    ['REQUEST_PERMISSION', { origins: ORIGINS }],
+    ['REQUEST_INJECTION', { tabId: HTTPS_TAB.id }]
+  ])('%s is answered at once, and its tab gets the content script once it answers', async (type, data) => {
+    const letItAnswer = holdThePageOf(HTTPS_TAB.id);
+    const { send } = await startServiceWorker();
+
+    await expect(answerOf(send(type, data))).resolves.toEqual({ success: true });
+    expect(injectedTabs()).not.toContain(HTTPS_TAB.id);
+
+    letItAnswer();
+    await attemptsEnded();
+    expect(injectedTabs()).toContain(HTTPS_TAB.id);
+  });
+
+  it('the other tabs of the site do not wait for it', async () => {
+    holdThePageOf(HTTPS_TAB.id);
+    const { send } = await startServiceWorker();
+
+    void send('REQUEST_PERMISSION', { origins: ORIGINS });
+    await attemptsEnded();
+
+    expect(injectedTabs()).toEqual([HTTP_TAB.id]);
+  });
+
+  it('a site turned off meanwhile: its tab gets nothing', async () => {
+    const letItAnswer = holdThePageOf(HTTPS_TAB.id);
+    const { send, Logger } = await startServiceWorker();
+    void send('REQUEST_INJECTION', { tabId: HTTPS_TAB.id });
+    await attemptsEnded();
+    expect(touchedTabs()).toEqual([HTTPS_TAB.id]);
+
+    await givenSites([{ ...CUSTOM_SITE, enabled: false }]);
+    letItAnswer();
+    await attemptsEnded();
+
+    expect(injectedTabs()).toEqual([]);
+    expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  it('a tab moved meanwhile to a site Chrome granted that is off: it gets nothing', async () => {
+    const tab = { ...HTTPS_TAB };
+    await givenSites([CUSTOM_SITE, { ...CUSTOM_SITE, hostname: 'other.example.com', enabled: false }]);
+    givenChrome([tab], [...ORIGINS, 'https://other.example.com/*']);
+    const letItAnswer = holdThePageOf(tab.id);
+    const { send, Logger } = await startServiceWorker();
+    void send('REQUEST_INJECTION', { tabId: tab.id });
+    await attemptsEnded();
+
+    tab.url = 'https://other.example.com/';
+    letItAnswer();
+    await attemptsEnded();
+
+    expect(injectedTabs()).toEqual([]);
+    expect(Logger.error).not.toHaveBeenCalled();
   });
 });
 
@@ -184,6 +280,31 @@ describe('background: the open tab of a site just added (REQUEST_INJECTION)', ()
     const { send } = await startServiceWorker();
 
     await expect(send('REQUEST_INJECTION', { tabId: HTTPS_TAB.id })).resolves.toEqual({ success: true });
+    await attemptsEnded();
+
+    expect(injectedTabs()).toEqual([HTTPS_TAB.id]);
+  });
+
+  // The attempt REQUEST_PERMISSION started, before the save, may still be running, the Site settings read
+  // without the site: the tab got nothing when this message joined it
+  it('an attempt that read the site as not added yet still running: its tab gets the content script', async () => {
+    await givenSites([]);
+    const { send } = await startServiceWorker();
+    const read = vi.mocked(chrome.storage.local.get).getMockImplementation();
+    let endTheRead: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { endTheRead = resolve; });
+    vi.mocked(chrome.storage.local.get).mockImplementationOnce((async (keys: string[]) => {
+      const stored = await (read as unknown as (keys: string[]) => Promise<unknown>)(keys);
+      await held;
+      return stored;
+    }) as never);
+    void send('REQUEST_INJECTION', { tabId: HTTPS_TAB.id });
+    await attemptsEnded();
+
+    await givenSites([CUSTOM_SITE]);
+    void send('REQUEST_INJECTION', { tabId: HTTPS_TAB.id });
+    endTheRead();
+    await attemptsEnded();
 
     expect(injectedTabs()).toEqual([HTTPS_TAB.id]);
   });
@@ -196,6 +317,7 @@ describe('background: the open tab of a site just added (REQUEST_INJECTION)', ()
     const { send } = await startServiceWorker();
 
     await send('REQUEST_INJECTION', { tabId: HTTPS_TAB.id });
+    await attemptsEnded();
 
     expect(touchedTabs()).toEqual([]);
   });

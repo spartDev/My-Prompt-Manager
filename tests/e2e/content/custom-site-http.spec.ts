@@ -25,6 +25,9 @@
  * - Added by its address or from a configuration code with its http page open, Chrome answering 8 s
  *   after the click and the service worker stopped meanwhile: the page gets its Prompts button with
  *   no reload, and the service worker logs no error (the extensionErrors guard of every test).
+ * - A Custom site that is on, replaced from a configuration code while an alert() of its page is open,
+ *   so the page runs no script: the import saves the site and closes its preview all the same, and the
+ *   page gets its Prompts button once the alert is closed (My-Prompt-Manager-uyew, review round 1).
  *
  * Light and dark screenshots of the http page with its Prompts button: test-results/custom-site-http/.
  */
@@ -161,7 +164,10 @@ const openSiteSettings = async (context: BrowserContext, extensionId: string, an
 const seenRequests = (settings: Page): Promise<SeenRequest[]> =>
   settings.evaluate(() => (window as unknown as { __seenRequests: SeenRequest[] }).__seenRequests);
 
-/** Presses Add Site for the http address, or Import Configuration for the code: Chrome is asked for the site's permission */
+/**
+ * Presses Add Site for the http address, or Import Configuration for the code (Replace & Import for a site
+ * already added): Chrome is asked for the site's permission
+ */
 const ADDS = {
   'by its http address': async (_settings: Page, section: Locator) => {
     await section.getByRole('button', { name: /Manual Configuration/ }).click();
@@ -173,7 +179,7 @@ const ADDS = {
     await section.getByRole('button', { name: /Import Configuration/ }).click();
     await section.getByLabel('Encoded configuration string').fill(LOCAL_CHAT_CODE);
     await section.getByRole('button', { name: 'Preview Configuration' }).click();
-    await settings.getByRole('dialog').getByRole('button', { name: 'Import Configuration' }).click();
+    await settings.getByRole('dialog').getByRole('button', { name: /^(Import Configuration|Replace & Import)$/ }).click();
   },
 } as const;
 
@@ -270,6 +276,29 @@ test.describe('A Custom site served over http', () => {
       await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
     });
   }
+
+  test('replaced from a configuration code while an alert of its page is open: the import ends, and the page gets the Prompts button once the alert is closed', async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage);
+    const before: CustomSite = { hostname: CUSTOM_SITE_HOSTNAME, displayName: 'Before the import', enabled: true, dateAdded: 1_760_000_000_000 };
+    await storage.seed({ promptLibrarySettings: { platformChoices: {}, customSites: [before] } });
+    await serveSite(context);
+    await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
+
+    const target = await openHttpPage(context);
+    const opened = target.waitForEvent('dialog');
+    await target.evaluate(() => { setTimeout(() => { alert('Still there?'); }, 0); });
+    const openAlert = await opened;
+
+    const { settings, section } = await openSiteSettings(context, extensionId);
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await ADDS['from a configuration code'](settings, section);
+    await expect(settings.getByRole('dialog')).toHaveCount(0);
+    await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
+    await expect(section.getByRole('switch', { name: 'Before the import' })).toHaveCount(0);
+
+    await openAlert.dismiss();
+    await expect(target.locator(ICON)).toHaveCount(1);
+  });
 
   test.describe('granted https only before this fix', () => {
     // The build whose manifest grants https://custom-site.example/*, as an earlier add did

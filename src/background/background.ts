@@ -315,12 +315,15 @@ export class ContentScriptInjector {
   private orphanedTabs: Set<number> = new Set();
 
   /**
-   * Inject content script if needed for the given tab
+   * Inject content script if needed for the given tab. It ends only once the page has answered, which a
+   * page held by a dialog does not: nothing the user waits for may await it
    */
   async injectIfNeeded(tabId: number): Promise<void> {
-    // Avoid concurrent injections for the same tab
-    if (this.injectionPromises.has(tabId)) {
-      return this.injectionPromises.get(tabId);
+    // One attempt at a time in a tab. A call made while one runs makes its own once that one has ended,
+    // rather than take its result: it may have read the Site settings before the change, or the page
+    // before the one, this call is for (My-Prompt-Manager-uyew)
+    while (this.injectionPromises.has(tabId)) {
+      await this.injectionPromises.get(tabId);
     }
 
     const injectionPromise = this._injectIfNeededInternal(tabId);
@@ -375,32 +378,20 @@ export class ContentScriptInjector {
       }
     }
 
-    let hostname = "unknown";
     try {
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab.url) {
-        return;
-      }
-
-      const url = new URL(tab.url);
-      hostname = url.hostname;
-
-      // Don't inject on extension or browser pages
-      if (this.isRestrictedUrl(tab.url)) {
-        return;
-      }
-
-      // Check if site should have content script
-      const shouldInject = await this.shouldInjectForSite(hostname);
-      if (shouldInject) {
-        await this.injectContentScript(tabId);
-        this.injectedTabs.add(tabId);
-      } else {
-        // Injection skipped: site not enabled in settings or does not meet injection criteria
+      if (await this.shouldInjectIntoTab(tabId)) {
+        await this.injectContentScript(tabId, () => this.shouldInjectIntoTab(tabId));
       }
     } catch {
       // Silently skip injection failures - they're handled gracefully by the caller
     }
+  }
+
+  /** Whether the page the tab shows now is one the content script goes to: its site is on, and granted */
+  private async shouldInjectIntoTab(tabId: number): Promise<boolean> {
+    const { url } = await chrome.tabs.get(tabId);
+    // Don't inject on extension or browser pages
+    return url !== undefined && url !== "" && !this.isRestrictedUrl(url) && this.shouldInjectForSite(new URL(url).hostname);
   }
 
   /**
@@ -553,9 +544,11 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Inject the content script into the specified tab
+   * Inject the content script into the specified tab. `stillWanted` is asked last, once the page has
+   * answered, which can take long: false, the script is not added, as for a site turned off meanwhile or
+   * a tab moved to another site
    */
-  private async injectContentScript(tabId: number): Promise<void> {
+  private async injectContentScript(tabId: number, stillWanted?: () => Promise<boolean>): Promise<void> {
     try {
       // Get tab info for permission double-check
       const tab = await chrome.tabs.get(tabId);
@@ -588,10 +581,14 @@ export class ContentScriptInjector {
 
       // Then inject the main content script
       const contentScriptFile = await this.getContentScriptFilename();
+      if (stillWanted && !(await stillWanted())) {
+        return;
+      }
       await chrome.scripting.executeScript({
         target: { tabId },
         files: [contentScriptFile],
       });
+      this.injectedTabs.add(tabId);
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
 
@@ -725,7 +722,6 @@ export class ContentScriptInjector {
       this.injectedTabs.delete(tabId);
       this.orphanedTabs.delete(tabId);
       await this.injectContentScript(tabId);
-      this.injectedTabs.add(tabId);
       return { success: true };
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
@@ -1141,7 +1137,8 @@ async function handleIconPlacementReported(
 
 /**
  * Gives the content script to the tab of a Custom site a page of the extension just saved, if the Site
- * settings still have the site on: one turned off or removed since gets nothing in its tab
+ * settings still have the site on: one turned off or removed since gets nothing in its tab. Answered at
+ * once, as handleRequestPermission is
  */
 async function handleRequestInjection(
   tabId: number | undefined,
@@ -1165,7 +1162,7 @@ async function handleRequestInjection(
       return;
     }
 
-    await injector.injectIfNeeded(targetTabId);
+    void injector.injectIfNeeded(targetTabId);
     sendResponse({ success: true });
   } catch (error) {
     Logger.error("Manual injection failed", toError(error), {
@@ -1183,7 +1180,8 @@ async function handleRequestInjection(
  * a site granted (My-Prompt-Manager-uyew). What the message says is checked instead, and the Site
  * settings are read now, so a site turned off or removed while Chrome asked gets nothing in its tabs.
  * Chrome matches the tabs to the origins, scheme included and every port; one still loading gets the
- * script once loaded (chrome.tabs.onUpdated).
+ * script once loaded (chrome.tabs.onUpdated). The answer waits for no tab: the page of the extension
+ * waits for it before it saves the site, and a tab held by a dialog answers no script while it is open.
  */
 async function handleRequestPermission(
   origins: string[],
@@ -1194,8 +1192,11 @@ async function handleRequestPermission(
     const granted = origins.length > 0 && (await chrome.permissions.contains({ origins }));
 
     if (granted) {
-      const tabs = await chrome.tabs.query({ url: origins, status: "complete" });
-      await Promise.all(tabs.map((tab) => (tab.id === undefined ? undefined : injector.injectIfNeeded(tab.id))));
+      for (const tab of await chrome.tabs.query({ url: origins, status: "complete" })) {
+        if (tab.id !== undefined) {
+          void injector.injectIfNeeded(tab.id);
+        }
+      }
 
       // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
       const settings = await chrome.storage.local.get(["grantedPermissions"]);

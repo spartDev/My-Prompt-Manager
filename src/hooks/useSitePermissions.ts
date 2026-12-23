@@ -75,8 +75,8 @@ export function useSitePermissions(): UseSitePermissionsReturn {
     }
 
     // Granted: the service worker adds the content script to the open tabs of the origins whose site is
-    // on, however late Chrome's answer came (My-Prompt-Manager-uyew). A failure there does not take the
-    // grant back
+    // on, however late Chrome's answer came (My-Prompt-Manager-uyew). It answers at once, no tab holding
+    // the caller's save, and a failure there does not take the grant back
     try {
       await chrome.runtime.sendMessage({
         type: 'REQUEST_PERMISSION',
