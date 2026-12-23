@@ -391,7 +391,10 @@ export class ContentScriptInjector {
       await this.injectionPromises.get(tabId);
     }
 
-    const injectionPromise = this._injectIfNeededInternal(tabId);
+    const injectionPromise: Promise<InjectionOutcome> = this._injectIfNeededInternal(
+      tabId,
+      () => this.injectionPromises.get(tabId) === injectionPromise,
+    );
     this.injectionPromises.set(tabId, injectionPromise);
 
     try {
@@ -433,8 +436,10 @@ export class ContentScriptInjector {
   /**
    * Injects the content script into the tab when its site is enabled, permitted and not injected
    * yet. A tab left with elements of an earlier injection (the extension was updated) is cleaned first.
+   * `isCurrent`: false once `cleanup` has forgotten this attempt, which then adds nothing: the next one
+   * for the tab, a host revoked then granted again say, runs without waiting for it
    */
-  private async _injectIfNeededInternal(tabId: number): Promise<InjectionOutcome> {
+  private async _injectIfNeededInternal(tabId: number, isCurrent: () => boolean): Promise<InjectionOutcome> {
     // Check our memory first for performance, but don't trust it completely
     // We'll verify actual injection state in injectContentScript
     if (this.injectedTabs.has(tabId)) {
@@ -475,7 +480,7 @@ export class ContentScriptInjector {
 
     try {
       const ready = (await this.shouldInjectIntoTab(tabId))
-        && (await this.injectContentScript(tabId, () => this.shouldInjectIntoTab(tabId)));
+        && (await this.injectContentScript(tabId, async () => (await this.shouldInjectIntoTab(tabId)) && isCurrent()));
       return { result: ready ? "ready" : "left_out" };
     } catch (error) {
       // Never thrown: injectContentScript has logged a failure that is not an ordinary event

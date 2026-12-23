@@ -427,6 +427,34 @@ describe('background: the hosts the user grants', () => {
       await vi.waitFor(() => { expect(page.injections).toEqual([WORK_TAB.id, WORK_TAB.id]); });
     });
 
+    it('a check the revoke forgot leaves, as it ends, the attempt of the grant since under way: one content script', async () => {
+      const page = browser([COPILOT_COM_TAB], new Set(['copilot.com']));
+      const worker = await startServiceWorker();
+      const granted = new Set(['copilot.com']);
+      vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) =>
+        granted.has(new URL((origins?.[0] ?? '').replace('/*', '/')).hostname)) as never);
+      const firstDone = page.busy(COPILOT_COM_TAB.id as number);
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
+
+      granted.clear();
+      worker.revoked();
+      await settle();
+      const secondDone = page.busy(COPILOT_COM_TAB.id as number);
+      granted.add('copilot.com');
+      worker.granted();
+      await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalledTimes(2); });
+      // The first check ends with the grant's own attempt under way
+      firstDone();
+      await settle();
+      expect(page.injections).toEqual([]);
+      secondDone();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+      await settle();
+      expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
+    });
+
     it('answers the Element picker started in such a tab with an error, rather than never', async () => {
       const { granted, page, worker } = await withScriptAtWork();
       Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(WORK_TAB) });
