@@ -504,15 +504,16 @@ test.describe('Site integration Settings on the tokens', () => {
     });
 
     test(`Add a custom site is turned off, and says why, while the current site is already integrated (${theme})`, async ({ page, storage, extensionId }) => {
-      // The active tab is this popup page: a custom site on its hostname makes the current site integrated
+      // The active tab is at a custom site already added
+      await openTheSiteBeside(page);
       const section = await openSiteIntegration(page, storage, extensionId, theme, {
-        customSites: [{ hostname: extensionId, displayName: 'Popup', enabled: true, dateAdded: 1_760_000_000_000 }]
+        customSites: [{ hostname: 'chat.example.com', displayName: 'Chat', enabled: true, dateAdded: 1_760_000_000_000 }]
       });
 
       const addSite = section.getByRole('button', { name: /Add a custom site/ });
       await expect(addSite).toBeDisabled();
       await expect(addSite).toHaveCSS('color', colors.tertiary);
-      await expect(addSite.getByText(`Current site (${extensionId}) is already integrated`)).toBeVisible();
+      await expect(addSite.getByText('Current site (chat.example.com) is already integrated')).toBeVisible();
     });
 
     test(`adding a site goes through a dashed chooser to a form of cards with fields on bg-subtle and an error in danger (${theme})`, async ({ page, storage, extensionId }) => {

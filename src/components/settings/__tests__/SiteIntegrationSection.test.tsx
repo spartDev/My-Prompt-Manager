@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { type ReactElement, useState } from 'react';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
+import { followedTabs } from '../../../test/helpers/followed-tabs';
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import type { CustomSite } from '../../../types';
@@ -1249,6 +1250,14 @@ const removeWithKey = async (name: string, beforePress: () => void = () => undef
   return user;
 };
 
+/** A repeat of `key` as the browser sends one, on the control with the keyboard; then the key let go */
+const repeatThenLetGo = (key: 'Enter' | ' '): KeyboardEvent => {
+  const repeat = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true });
+  act(() => { document.activeElement?.dispatchEvent(repeat); });
+  act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true })); });
+  return repeat;
+};
+
 // My-Prompt-Manager-2pfa: Remove closed the menu and the keyboard Remove had fell to the document, before
 // the row went. The ⋯ button keeps it while the removal saves; once the row goes, the row that takes its
 // place has it, as the Categories list gives it to the next Category's row once one is deleted
@@ -1364,14 +1373,6 @@ describe('SiteIntegrationSection - the keyboard once a custom site is removed fr
     expect(onSiteToggle).not.toHaveBeenCalled();
     expect(claude).toHaveFocus();
   });
-
-  /** A repeat of `key` as the browser sends one, on the control with the keyboard; then the key let go */
-  const repeatThenLetGo = (key: 'Enter' | ' '): KeyboardEvent => {
-    const repeat = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true });
-    act(() => { document.activeElement?.dispatchEvent(repeat); });
-    act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true })); });
-    return repeat;
-  };
 
   // One user, one surface: Remove pressed and let go, a key pressed on the row's controls while the removal
   // saves, still held as the row goes. The key reached no item of the menu, so the menu's guard is not on
@@ -1989,5 +1990,122 @@ describe('SiteIntegrationSection - the form given up while its picker is on the 
     expect(picksSent('START_ELEMENT_PICKER')).toEqual([pick, expect.any(String)]);
     expect(picksSent('START_ELEMENT_PICKER')[1]).not.toBe(pick);
     expect(picksSent('STOP_ELEMENT_PICKER')).toEqual([pick]);
+  });
+});
+
+// My-Prompt-Manager-uhbg: the side panel stays open as the user goes from tab to tab, and Settings read
+// the current tab once per visit
+describe('SiteIntegrationSection - the side panel follows the active tab of its window', () => {
+  const ALPHA_TAB = { id: 1, url: `https://${ALPHA.hostname}/wiki`, title: 'Alpha' };
+  const NOTES_TAB = { id: 2, url: 'https://notes.example.com/', title: 'Notes' };
+  const CLAUDE_TAB = { id: 3, url: 'https://claude.ai/new', title: 'Claude' };
+
+  let tabs: ReturnType<typeof followedTabs>;
+  beforeEach(() => { tabs = followedTabs(ALPHA_TAB); });
+  afterEach(() => { tabs.restore(); });
+
+  const renderPanel = async (wrap: (tree: ReactElement) => ReactElement = (tree) => tree) => {
+    render(wrap(<SiteIntegrationSection {...defaultProps} context="sidepanel" interfaceMode="sidepanel" customSites={[ALPHA]} />));
+    await act(async () => { await Promise.resolve(); });
+  };
+  const openTheForm = async () => {
+    const user = userEvent.setup();
+    await user.click(getAddButton());
+    await user.click(screen.getByRole('button', { name: /Manual Configuration/ }));
+  };
+
+  it('another tab activated, or the active tab at another address, turns Add a custom site on or off, with the reason of that tab', async () => {
+    await renderPanel();
+    expect(getAddButton()).toBeDisabled();
+    expect(getAddButton()).toHaveTextContent(`Current site (${ALPHA.hostname}) is already integrated`);
+
+    await tabs.switchTo(NOTES_TAB);
+    expect(getAddButton()).toBeEnabled();
+    expect(getAddButton()).not.toHaveTextContent('already integrated');
+
+    await tabs.updateActive({ url: CLAUDE_TAB.url, title: 'Claude' });
+    expect(getAddButton()).toBeDisabled();
+    expect(getAddButton()).toHaveTextContent('Current site (claude.ai) is already integrated');
+  });
+
+  it('the form is filled from the tab the user is on as they open it, then stays that site\'s; opened again on another tab, it is that tab\'s', async () => {
+    await renderPanel();
+    await tabs.switchTo(NOTES_TAB);
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(NOTES_TAB.url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Notes');
+
+    await tabs.switchTo({ id: 4, url: 'https://other.example.com/', title: 'Other' });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(NOTES_TAB.url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Notes');
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Cancel' }));
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('https://other.example.com/');
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Other');
+  });
+
+  it.each([
+    ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x', 'Localhost'],
+    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret', 'Acme.example'],
+    ['https://acme.example.com/%D7%A9%D7%9C', '\u202aacme.example.com/\u05e9\u05dc\u202c', 'Acme.example']
+  ])('open on a new tab, the form is filled by the site the user goes to in it, %s: never named after the address Chrome titles the page with, but after the page once it has a title', async (url, address, site) => {
+    await renderPanel();
+    await tabs.switchTo({ id: 5, url: 'chrome://newtab/', title: 'New Tab' });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+
+    await tabs.updateActive({ status: 'loading', url, title: address });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue(site);
+
+    await tabs.updateActive({ title: 'Acme Chat' });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Acme Chat');
+  });
+
+  it.each([
+    ['https://duck.ai/', 'Duck.ai', 'Duck.ai'],
+    ['https://example.com/news/today', 'example.com', 'example.com'],
+    ['http://localhost:3000/app', 'localhost:3000', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example', 'b\u00fccher.example'],
+    ['https://www.acme.example.com/chat', 'www.acme.example.com', 'www.acme.example.com'],
+    // Chrome titles an untitled page the same: the site's name, not told apart
+    ['https://example.com/', 'example.com', 'Example'],
+    ['https://www.example.com/', 'example.com', 'Example']
+  ])('on %s, a page that titles itself "%s", the form is named "%s"', async (url, title, name) => {
+    await renderPanel();
+    await tabs.switchTo({ id: 6, url, title });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue(name);
+  });
+
+  it.each(['Enter', ' '] as const)('Add a custom site turned off with the keyboard on it: the last switch of the card takes it in that commit, never the document nor the row turned off, and "%s" held presses nothing there', async (key) => {
+    const keyboard = keyboardAtCommits();
+    await renderPanel(keyboard.wrap);
+    await tabs.switchTo(NOTES_TAB);
+    act(() => { getAddButton().focus(); });
+    keyboard.start();
+
+    await tabs.switchTo(CLAUDE_TAB);
+
+    expect(getAddButton()).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Alpha' })).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+    expect(keyboard.onDisabled()).toEqual([]);
+    expect(repeatThenLetGo(key).defaultPrevented).toBe(true);
+  });
+
+  it('turned off with the keyboard elsewhere, it moves nothing', async () => {
+    await renderPanel();
+    await tabs.switchTo(NOTES_TAB);
+    act(() => { screen.getByRole('switch', { name: 'Claude.ai' }).focus(); });
+
+    await tabs.switchTo(CLAUDE_TAB);
+
+    expect(getAddButton()).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Claude.ai' })).toHaveFocus();
   });
 });
