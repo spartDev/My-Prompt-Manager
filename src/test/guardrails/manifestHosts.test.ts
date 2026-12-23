@@ -36,10 +36,12 @@ const HOSTS_OF_1_9_0 = [
  * dropped on 2026-12-07 (ticket My-Prompt-Manager-79h7). Every injection, the toolbar click's
  * included, first checks the host permission of the tab's site, which the hosts above grant at
  * install: tests/e2e/content/toolbar-click-injection.spec.ts shows the click adding the Prompts button
- * without activeTab. Only an http Custom site granted https alone, all that v2.0.1 and earlier asked for
- * by its address, lost the click with it; such a site is now asked for by its own scheme (ticket
- * My-Prompt-Manager-v3hk). Dropping it costs nothing on update: a removal never disables the extension,
- * while an addition disables it when it shows a warning, as every host does.
+ * without activeTab. Only the click on the http page of a Custom site granted https alone is lost with
+ * it: a site added by an address or a configuration code with v2.0.1 or earlier, or one added since by an
+ * address typed with no scheme, which is read as https. Since ticket My-Prompt-Manager-v3hk, a site whose
+ * address starts with http://, or that comes from a configuration code, is asked for http. Dropping
+ * activeTab costs nothing on update: a removal never disables the extension, while an addition disables
+ * it when it shows a warning, as every host does.
  */
 const PERMISSIONS_WITHOUT_ACTIVE_TAB = ['storage', 'tabs', 'sidePanel', 'scripting'];
 
