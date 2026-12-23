@@ -14,6 +14,8 @@ interface AddCustomSiteFormProps {
   customSites: CustomSite[];
   /** Saves the site; rejects when it cannot be saved, with CustomSiteExistsError when storage holds one of its hostname by then */
   onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'>) => Promise<void> | void;
+  /** Called as the form shows why the site was not saved, for the caller to say it if the form has gone; `error` is onAddCustomSite's */
+  onNotSaved?: (hostname: string, error: unknown) => void;
   /** The site is saved: the form is done, and the keyboard it has goes to the site's row */
   onAdded: (hostname: string) => void;
   onCancel: () => void;
@@ -102,6 +104,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   siteConfigs,
   customSites,
   onAddCustomSite,
+  onNotSaved,
   onAdded,
   onCancel,
   addSite,
@@ -340,10 +343,14 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       } catch (error) {
         // The other surface added a site of this hostname while Chrome asked: that one is kept, its picked
         // place included, and the address is at fault, as for a site already added (My-Prompt-Manager-uml4)
-        if (error instanceof CustomSiteExistsError) {
-          return () => { refuse('address', CUSTOM_SITE_ADDED_MEANWHILE); };
-        }
-        return () => { refuse('save', "Couldn't save the site. Please try again."); };
+        return () => {
+          if (error instanceof CustomSiteExistsError) {
+            refuse('address', CUSTOM_SITE_ADDED_MEANWHILE);
+          } else {
+            refuse('save', "Couldn't save the site. Please try again.");
+          }
+          onNotSaved?.(hostname, error);
+        };
       }
 
       // Inject content script immediately if tabs are open with this hostname
@@ -380,6 +387,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     zIndex,
     positioningDescription,
     onAddCustomSite,
+    onNotSaved,
     onAdded,
     requestPermissionForOrigin,
     refuse,

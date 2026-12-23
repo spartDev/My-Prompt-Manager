@@ -1998,6 +1998,36 @@ test.describe('Site integration Settings on the tokens', () => {
     }
   }
 
+  // Copilot 5027372205 on PR #936: with the site's permission already granted, Chrome answers with no prompt and
+  // the save fails about 7 ms after the press, while the form shows its reason at 300 ms. Settings left in
+  // between, nothing said that the site was not saved
+  test('Add Site\'s site cannot be saved, and Settings is left before the form shows why: one Notification says so, on the Library', async ({ context, page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject');
+    await allowTheServiceWorkersRequest(context, extensionId);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    await (await openAddMethod(section, 'Manual Configuration')).click();
+    await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+
+    // The two presses in the page, the second as soon as the save has been refused: from the test, they are
+    // further apart than the hold on a loaded computer
+    const left = await page.evaluate(async () => {
+      const refused = new Promise<void>((resolve) => {
+        chrome.storage.local.set = () => { setTimeout(resolve, 50); return Promise.reject(new Error('QUOTA_BYTES quota exceeded')); };
+      });
+      const pressed = performance.now();
+      Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Add Site')?.click();
+      await refused;
+      const reasonShown = document.querySelector('[role="alert"]') !== null;
+      document.querySelector<HTMLElement>('[data-testid="tab-library"]')?.click();
+      return { reasonShown, after: performance.now() - pressed };
+    });
+    expect(left.reasonShown, `Settings left ${left.after.toFixed(0)} ms after the press`).toBe(false);
+
+    await expect(section).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveText("Couldn't save the setting");
+    expect(await storedCustomSites(storage)).toEqual([]);
+  });
+
   // My-Prompt-Manager-uml4, review round 1: a press that ended with no click was taken for the one a later
   // click made, so that click, on Replace & Import, did nothing. element.click(), as assistive technology
   // presses a button: Chrome hears no key and no pointer before it

@@ -4,7 +4,7 @@ import { type ReactElement, useState } from 'react';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../../constants/ui';
+import { CUSTOM_SITE_ADDED_MEANWHILE, RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
 import { CustomSiteExistsError } from '../../../services/siteSettings';
@@ -1382,6 +1382,36 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
     await waitFor(() => { expect(replace).not.toHaveAttribute('aria-disabled'); });
     expect(onShowToast.mock.calls).toEqual([[message, 'error', { sub }]]);
     expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // Copilot 5027372205 on PR #936: with the site's permission already granted, Chrome answers with no prompt,
+  // and the save can fail within a few ms of the press. The form then holds its reason until 300 ms: Settings
+  // left in that time, neither the form nor a Notification said anything
+  it.each([
+    ['storage refuses it', new Error('QUOTA_BYTES quota exceeded'), "Couldn't save the setting", undefined],
+    ['the other surface added one of its hostname', new CustomSiteExistsError('chat.example.com'), 'Site already added', 'chat.example.com']
+  ])('Add Site\'s site cannot be saved, %s, and Settings is left before the form shows why: a Notification says so, once', async (_case, reason, message, sub) => {
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const onShowToast = vi.fn();
+    const onAddCustomSite = vi.fn(() => Promise.reject(reason));
+    const { unmount } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} onShowToast={onShowToast} />);
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'chat.example.com' } });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+    expect(onAddCustomSite).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(onShowToast).not.toHaveBeenCalled();
+
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(onShowToast.mock.calls).toEqual([[message, 'error', { sub }]]);
   });
 });
 

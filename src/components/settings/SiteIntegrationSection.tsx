@@ -362,25 +362,21 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     return () => { viewMode.current = null; };
   }, [viewState.mode]);
 
-  // Saves the site of the form, or of the import's preview, which opens over the import drawer. A save that
-  // fails is said once, by the view that asked, beside its button; the Notification says it only when that
-  // view has gone while Chrome asked (My-Prompt-Manager-2vqm). A site added meanwhile is named there: the
-  // view's words, which name none, are cut on the one line of a Notification (My-Prompt-Manager-uml4)
-  const saveSiteFor = useCallback(async (view: ViewMode, siteData: Omit<CustomSite, 'dateAdded'>, replace: boolean) => {
-    try {
-      await onAddCustomSite?.(siteData, { replace });
-    } catch (error) {
-      if (viewMode.current !== view) {
-        if (error instanceof CustomSiteExistsError) {
-          notify('Site already added', 'error', siteData.hostname);
-        } else {
-          notify("Couldn't save the setting", 'error');
-        }
-      }
-      throw error;
+  // A save that fails is said once, by the view that asked, the form or the import's preview over the import
+  // drawer, beside its button; the Notification says it only when that view has gone (My-Prompt-Manager-2vqm).
+  // Asked as the failure shows, once its hold has passed (useBusyButton), not as the save is refused: Settings
+  // left in between, neither said it (Copilot 5027372205 on PR #936). A site added meanwhile is named there:
+  // the view's words, which name none, are cut on the one line of a Notification (My-Prompt-Manager-uml4)
+  const sayNotSavedIfGone = useCallback((view: ViewMode, hostname: string, error: unknown) => {
+    if (viewMode.current === view) {
+      return;
     }
-  }, [onAddCustomSite, notify]);
-  const saveSiteOfForm = useCallback((siteData: Omit<CustomSite, 'dateAdded'>) => saveSiteFor('manual-form', siteData, false), [saveSiteFor]);
+    if (error instanceof CustomSiteExistsError) {
+      notify('Site already added', 'error', hostname);
+    } else {
+      notify("Couldn't save the setting", 'error');
+    }
+  }, [notify]);
 
   const handleSiteAdded = useCallback((hostname: string) => {
     if (viewMode.current !== 'manual-form') {
@@ -621,7 +617,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       };
 
       importDispatch({ type: 'START_SAVE', payload: customSitesShown.current.find((site) => site.hostname === siteData.hostname) });
-      await saveSiteFor('import-drawer', siteData, warnedOfReplacing);
+      await onAddCustomSite?.(siteData, { replace: warnedOfReplacing });
 
       importDispatch({ type: 'CONFIRM_SUCCESS' });
       // The preview, a modal, has the keyboard, or no element has it after a press on its backdrop: the
@@ -634,13 +630,16 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       // Pressed as Import Configuration, and a site of this hostname added while Chrome asked: the user was
       // not warned that the import replaces it. The preview warns by now, and Replace & Import replaces it
       // (My-Prompt-Manager-uml4)
-      if (error instanceof CustomSiteExistsError) {
-        return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: CUSTOM_SITE_ADDED_MEANWHILE }); };
+      const exists = error instanceof CustomSiteExistsError;
+      if (!exists) {
+        Logger.error('Failed to import configuration', toError(error));
       }
-      Logger.error('Failed to import configuration', toError(error));
-      return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
+      return () => {
+        importDispatch({ type: 'CONFIRM_FAILURE', payload: exists ? CUSTOM_SITE_ADDED_MEANWHILE : 'Failed to import configuration. Please try again.' });
+        sayNotSavedIfGone('import-drawer', pendingImport.config.hostname, error);
+      };
     }
-  }, [importState, warnedOfReplacing, requestSitePermission, saveSiteFor, notify, closeAllForms]);
+  }, [importState, warnedOfReplacing, requestSitePermission, onAddCustomSite, sayNotSavedIfGone, notify, closeAllForms]);
 
   // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
   // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
@@ -709,7 +708,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                 <AddCustomSiteForm
                   siteConfigs={siteConfigs}
                   customSites={customSites}
-                  onAddCustomSite={saveSiteOfForm}
+                  onAddCustomSite={(siteData) => onAddCustomSite?.(siteData, { replace: false })}
+                  onNotSaved={(hostname, error) => { sayNotSavedIfGone('manual-form', hostname, error); }}
                   onAdded={handleSiteAdded}
                   onCancel={() => { closeTheWay(closeAllForms); }}
                   addSite={addSite}
