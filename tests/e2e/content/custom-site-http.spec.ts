@@ -30,7 +30,7 @@
  *   it is off. Replace & Import then replaces it, and the page gets the button.
  * - Added by an address with no scheme, read as https, with its http page open: Chrome is asked for https
  *   alone, and the page gets no Prompts button until the site's switch, turned off and on again, asks for
- *   http (My-Prompt-Manager-79h7).
+ *   http and Chrome grants it.
  * - A Custom site that is on, replaced from a configuration code while an alert() of its page is open,
  *   so the page runs no script: the import saves the site and closes its preview all the same, and the
  *   page gets its Prompts button once the alert is closed (My-Prompt-Manager-uyew, review round 1).
@@ -339,8 +339,9 @@ test.describe('A Custom site served over http', () => {
     }
   }
 
-  // The form reads an address with no scheme as https, and no activeTab lets a page of another scheme in since
-  // My-Prompt-Manager-79h7
+  // The form reads an address with no scheme as https, so Chrome grants nothing for the site's http page. Its
+  // switch turned on asks for the origins of its open tabs, which get the button once Chrome has granted them
+  // (My-Prompt-Manager-v3hk)
   test('added by an address with no scheme with its http page open: Chrome is asked for https alone and the page gets no Prompts button, until its switch, turned off and on again, asks for http', async ({ context, storage, extensionId }) => {
     test.slow();
     await seedLibrary(storage);
