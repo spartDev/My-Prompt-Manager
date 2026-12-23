@@ -94,7 +94,7 @@ Lets the extension see the address of your open tabs, to know which ones show an
 
 > Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add these two sentences before the last one of the paragraph above, since the side panel's Settings then follow the tab you are on (ticket My-Prompt-Manager-uhbg), and turning a site on reads its open tabs (ticket My-Prompt-Manager-v3hk):
 >
-> While Settings is open in the side panel, it reads the address and title again each time you go to another tab or page, or the page changes its title. When you turn on a site you added, it also reads the address of that site's open tabs, to ask Chrome for access to those it cannot reach yet, and to add the Prompts button to them once you allow it.
+> While Settings is open in the side panel, it reads the address and title again each time you go to another tab or page, or the page changes its title. When you turn a site on, it also reads the address of that site's open tabs, to add the Prompts button to them and, for a site you added, to ask Chrome first for access to those it cannot reach yet.
 
 #### sidePanel
 
@@ -104,9 +104,9 @@ The extension opens in Chrome's side panel when you click its icon, so your Libr
 
 Adds the extension's own script, the one that shows the Prompts button and opens your prompts on //, to a tab: to the tabs already open when you install or update the extension or add a site, to the tab where you start the Element picker, to each page you open on a site you added (which the manifest cannot list), and to the current tab when you click the extension's icon in Chrome's toolbar in side panel mode. It is added only to the AI chat sites the extension works on and the sites you gave it access to, and on a site you turned off, unless you start the Element picker there, it uses nothing of the page, apart from writing its errors, and in Debug mode its messages, to the browser's console with the page's address. The script is part of the extension package: no code is downloaded.
 
-> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add this sentence before the last one of the paragraph above, since turning a site on then adds the script to its open tabs (ticket My-Prompt-Manager-v3hk):
+> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add this sentence before the last one of the paragraph above, since turning a site on then adds the script to its open tabs (tickets My-Prompt-Manager-v3hk and My-Prompt-Manager-qsy6):
 >
-> It is also added to the open tabs of a site you added, when you turn the site on and allow the access Chrome then asks you for.
+> It is also added to a site's open tabs when you turn the site on.
 
 ### Host permission justification
 
