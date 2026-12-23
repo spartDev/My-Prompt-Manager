@@ -206,7 +206,7 @@ createYourPlatformIcon(): HTMLElement {
 }
 ```
 
-**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`. It predates the template's `takesPrompt()` and `focusForInsertion()` checks: it is handed no `<input>`, and does not ask them of its textarea, so one that is disabled or read-only, or that the page locks as it takes the focus, still takes the Prompt there (ticket My-Prompt-Manager-guts).
+**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`. It is handed no `<input>`, so it asks the template's `takesPrompt()` and `focusForInsertion()` checks of its textarea alone.
 
 ### Step 4: Register the Strategy
 
@@ -587,11 +587,8 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
     if (!(element instanceof HTMLTextAreaElement)) {
       return Promise.resolve({ success: false, error: 'Unsupported element type' });
     }
-    // Disabled or read-only, or locked by the page's own focus handler: it takes no Prompt.
-    // CopilotStrategy does not ask yet (ticket My-Prompt-Manager-guts)
-    if (!ReactPlatformStrategy.takesPrompt(element) || !ReactPlatformStrategy.focusForInsertion(element)) {
-      return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
-    }
+    // It asks takesPrompt() and focusForInsertion() itself: a textarea that is disabled or read-only,
+    // or that the page locks as it takes the focus, fails the Insertion
     return this.insertIntoReactTextarea(element, content, 'YourPlatform React', 'yourplatform-textarea');
   }
 }

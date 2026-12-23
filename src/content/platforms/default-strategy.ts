@@ -44,7 +44,7 @@ export class DefaultStrategy extends PlatformStrategy {
         // On a Custom site the input field can be the element the user picked, a Send button too.
         // A button, a checkbox or a hidden value holds no text the user typed, a password field
         // holds a masked credential, and a disabled or read-only field takes no typing
-        // (PROMPT_INPUT_TYPES and takesPrompt in base-strategy.ts)
+        // (PROMPT_INPUT_TYPES and takesPrompt in selector/inputText.ts)
         if (!PlatformStrategy.takesPrompt(element)) {
           this._warn('The input field takes no Prompt: not a text type, a password, disabled or read-only', {
             type: element.type,

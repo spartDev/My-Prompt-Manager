@@ -910,4 +910,58 @@ describe('DefaultStrategy: an <input> the user types text in', () => {
     expect(input.value).toBe('before after PROMPT');
     input.remove();
   });
+
+  // It has a caret once the page has made it a text field, at the start in Chromium, and never one
+  // the user put there
+  it('puts the Prompt after what an email <input> holds when the page makes it a text field on focus', async () => {
+    const input = inputOf('email');
+    input.value = 'before after';
+    input.addEventListener('focus', () => {
+      input.type = 'text';
+      input.setSelectionRange(0, 0);
+    });
+
+    const result = await new DefaultStrategy('example.com').insert(input, ' PROMPT');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before after PROMPT');
+    input.remove();
+  });
+});
+
+// My-Prompt-Manager-zhye round 1: a page served as application/xhtml+xml keeps its tag names
+// lowercase ('textarea'), and its fields are HTMLTextAreaElement and HTMLInputElement all the
+// same. Told apart by tag name, its <textarea> was refused and kept no Prompt
+describe('DefaultStrategy: the fields of a page served as XHTML', () => {
+  const PROMPT = 'Summarize the thread so far in five bullet points.';
+
+  /** `field` as an XHTML page has it: happy-dom gives an uppercase tag name, as an HTML document does */
+  const asXhtml = <T extends HTMLElement>(field: T): T => {
+    Object.defineProperty(field, 'tagName', { value: field.tagName.toLowerCase() });
+    document.body.appendChild(field);
+    return field;
+  };
+
+  it.each([
+    ['a <textarea>', () => document.createElement('textarea')],
+    ['an <input type="text">', () => Object.assign(document.createElement('input'), { type: 'text' })]
+  ])('takes the Prompt Verbatim in %s', async (_name, make) => {
+    const field = asXhtml(make());
+
+    const result = await new DefaultStrategy('example.com').insert(field, PROMPT);
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(field.value).toBe(PROMPT);
+    field.remove();
+  });
+
+  it('still refuses its Send button, an <input type="submit">', async () => {
+    const send = asXhtml(Object.assign(document.createElement('input'), { type: 'submit', value: 'Send' }));
+
+    const result = await new DefaultStrategy('example.com').insert(send, PROMPT);
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(send.value).toBe('Send');
+    send.remove();
+  });
 });

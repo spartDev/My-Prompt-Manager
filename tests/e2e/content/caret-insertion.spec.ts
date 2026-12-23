@@ -11,6 +11,8 @@
  * - selected text is replaced by the Prompt;
  * - Undo puts back the text the field held.
  * On four of them, a page that selects everything when its field takes the focus changes none of it.
+ * A textarea the user cannot type in takes no Prompt, on ChatGPT, Copilot and Mistral: the failure is
+ * said and no use is counted; as soon as the page unlocks it, the Prompt goes where the caret was.
  * The selector is opened by typing `//` and from the Prompts button: either way the focus leaves
  * the field while the user chooses, and the Prompt still goes where the caret was.
  */
@@ -141,6 +143,52 @@ test.describe('An Insertion puts the Prompt where the caret is', () => {
       await expectSelectorOpen(page);
       await promptRow(page, ROLE.id).click();
       await expect.poll(() => fieldText(field)).toBe(`Review ${ROLE.content}this diff`);
+    });
+  }
+
+  // My-Prompt-Manager-guts: such a textarea took the Prompt, and a use was counted
+  const LOCKS: { fixture: 'chatgpt' | 'copilot' | 'mistral'; state: string; set: (field: HTMLElement | SVGElement, locked: boolean) => void }[] = [
+    { fixture: 'chatgpt', state: 'disabled', set: (field, locked) => { (field as HTMLTextAreaElement).disabled = locked; } },
+    { fixture: 'copilot', state: 'read-only', set: (field, locked) => { (field as HTMLTextAreaElement).readOnly = locked; } },
+    { fixture: 'mistral', state: 'in a disabled <fieldset>', set: (field, locked) => { (field.closest('fieldset') as HTMLFieldSetElement).disabled = locked; } },
+  ];
+  for (const { fixture, state, set } of LOCKS) {
+    test(`${fixture}: a textarea ${state} takes no Prompt, and takes it at its caret once the page unlocks it`, async ({ context, storage }) => {
+      await seedLibrary(storage, { prompts: [createPromptSeed({ category: DEFAULT_CATEGORY, ...ROLE })] });
+      const page = await openPlatform(context, fixture);
+      if (fixture === 'mistral') {
+        // Its live composer is an editor; MistralStrategy takes a textarea too
+        await page.locator(PLATFORM_FIELD.mistral).evaluate((editor) => {
+          const fieldset = document.createElement('fieldset');
+          fieldset.innerHTML = '<textarea class="field" placeholder="Ask le chat"></textarea>';
+          editor.replaceWith(fieldset);
+        });
+      }
+      await expect(promptsButton(page)).toHaveCount(1);
+      const field = page.locator(`textarea${PLATFORM_FIELD[fixture]}`);
+      const pill = insertionPill(page);
+      const usageCount = async () => (await storage.getPrompts()).find(({ id }) => id === ROLE.id)?.usageCount ?? 0;
+      await field.click();
+      await page.keyboard.type('Review this diff');
+      for (let index = 0; index < 'this diff'.length; index++) {
+        await page.keyboard.press('ArrowLeft');
+      }
+
+      await field.evaluate(set, true);
+      await choosePrompt(page, ROLE.id);
+      await expect(pill).toHaveAttribute('data-kind', 'failed');
+      await expect(pill).toHaveText(`Couldn't insert “${ROLE.title}”`);
+      expect(await fieldText(field)).toBe('Review this diff');
+      // A failed Insertion counts no use: the report of one has landed well within this wait
+      await page.waitForTimeout(400);
+      expect(await usageCount()).toBe(0);
+
+      await field.evaluate(set, false);
+      await choosePrompt(page, ROLE.id);
+      await expect(pill).toHaveAttribute('data-kind', 'inserted');
+      expect(await fieldText(field)).toBe(`Review ${ROLE.content}this diff`);
+      await expect(field).toBeFocused();
+      await expect.poll(usageCount).toBe(1);
     });
   }
 });

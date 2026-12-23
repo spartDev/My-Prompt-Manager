@@ -13,9 +13,9 @@
  *                                                        capture a stand-in page instead of the live site
  *
  * The sanitizer keeps an allowlist: contenteditable, role and type with a value the web platform
- * defines, and the attributes and class names the Platform's selectors read, written with the
- * selector's value, never the page's; text, links and any other attribute (an ARIA label naming
- * the user's workspace) go.
+ * defines, disabled and readonly with no value, and the attributes and class names the Platform's
+ * selectors read, written with the selector's value, never the page's; text, links and any other
+ * attribute (an ARIA label naming the user's workspace) go.
  * Still review `git diff tests/fixtures/composers` before committing.
  */
 

@@ -5,30 +5,10 @@
  * Each platform must implement all abstract methods to ensure consistent behavior.
  */
 
-import { insertionPointOf, isSelectedAt, readInputText, selectInsertionPoint, textAround } from '../selector/inputText';
+import { takesPrompt as fieldTakesPrompt, insertionPointOf, isSelectedAt, readInputText, selectInsertionPoint, textAround } from '../selector/inputText';
 import type { InsertionResult, PlatformConfig, PlatformStrategyInterface } from '../types/index';
 import type { UIElementFactory } from '../ui/element-factory';
 import { debug, error as logError, warn  } from '../utils/logger';
-
-/**
- * The types of <input> an Insertion puts a Prompt in (takesPrompt): those the user types text in,
- * password excepted. Any other type holds a value the user does not type. A button's label
- * (submit, button, reset, image), a checkbox's or a radio's value and a hidden value read back as
- * they are set: a Prompt appended to a Send button made it 'SendPROMPT', and the Insertion reported
- * success and counted a use (My-Prompt-Manager-ikk3). The browser empties or resets a value it
- * cannot read as a number, a color or a date (number, range, color, the date and time types):
- * those lost the value they held. A file input takes no value at all.
- *
- * A missing or unknown type is text to the browser, and `type` reads 'text' for it.
- *
- * password is left out although the user types in it, for three reasons. Its value is masked, so
- * the user cannot see that the Prompt arrived Verbatim. The page and the browser take it as a
- * credential: the browser offers to save it in its password manager once the form is sent. And the
- * Element picker already refuses to pick a password field (docs/ELEMENT_PICKER_SECURITY.md), so a
- * Custom site reaches one only through a selector typed or imported by hand. The refusal is a
- * failed Insertion, which is announced and counts no use.
- */
-const PROMPT_INPUT_TYPES: ReadonlySet<string> = new Set(['text', 'search', 'url', 'tel', 'email']);
 
 export abstract class PlatformStrategy implements PlatformStrategyInterface {
   public readonly name: string;
@@ -139,19 +119,17 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
 
   /**
    * Whether an Insertion may put a Prompt in `field` through its value (insertIntoTextControl): a
-   * <textarea>, or an <input> of PROMPT_INPUT_TYPES, that the user can type in. A disabled field
-   * (a disabled <fieldset> around it included, which `:disabled` matches) or a read-only one takes
-   * no Prompt either: the Insertion set its value all the same and counted a use. A strategy asks
-   * before it changes anything, the focus included, and fails the Insertion when this is false.
+   * <textarea>, or an <input> of a type the user types text in (PROMPT_INPUT_TYPES), that is
+   * neither disabled nor read-only. A disabled or read-only field took its value all the same and
+   * counted a use. A strategy asks before it changes anything, the focus included, and fails the
+   * Insertion when this is false. The rule is takesPrompt() of src/content/selector/inputText.ts,
+   * which the Prompt selector follows too when it gives the keyboard back.
    * @param field - The <textarea> or <input>
    * @returns Whether the Insertion may go on
    * @protected
    */
   protected static takesPrompt(field: HTMLTextAreaElement | HTMLInputElement): boolean {
-    if (field.matches(':disabled') || field.readOnly) {
-      return false;
-    }
-    return field instanceof HTMLTextAreaElement || PROMPT_INPUT_TYPES.has(field.type);
+    return fieldTakesPrompt(field);
   }
 
   /**
@@ -173,7 +151,7 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
     if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
       field.focus();
       selectInsertionPoint(field, point);
-      return PlatformStrategy.takesPrompt(field);
+      return fieldTakesPrompt(field);
     }
     const around = point instanceof Range ? textAround(field, point) : null;
     field.focus();
@@ -185,7 +163,7 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
     } else if (!isSelectedAt(field, around)) {
       selectInsertionPoint(field, point);
     }
-    return field.isContentEditable || field.getAttribute('contenteditable') === 'true';
+    return fieldTakesPrompt(field);
   }
 
   /**
