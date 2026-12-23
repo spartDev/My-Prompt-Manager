@@ -1927,6 +1927,59 @@ describe('background: a pick ended by the page that asked for it (My-Prompt-Mana
   });
 });
 
+// The action popup whose Settings is left as its picker window opens: the window came for no form (PR #892)
+describe('background: a picker window whose form is given up as it opens (My-Prompt-Manager-nzbl)', () => {
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+  const open = (listener: MessageListener, pickId?: string) => send(listener, { type: 'OPEN_PICKER_WINDOW', data: { tabId: SITE_TAB.id, pickId } });
+  const giveUp = (listener: MessageListener, pickId: string) => send(listener, { type: 'STOP_ELEMENT_PICKER', data: { pickId } });
+  const STOPPED = { success: false, error: 'The element picker was stopped' };
+
+  beforeEach(() => {
+    Object.assign(getChromeMock().tabs, { get: vi.fn().mockResolvedValue(SITE_TAB) });
+    Object.assign(getChromeMock().windows, { create: vi.fn().mockResolvedValue({ id: 42 }), remove: vi.fn().mockResolvedValue(undefined) });
+  });
+
+  it('before Chrome is asked for the window: none opens', async () => {
+    const listener = await startServiceWorker();
+    let tabRead: () => void = () => undefined;
+    Object.assign(getChromeMock().tabs, { get: vi.fn(() => new Promise((resolve) => { tabRead = () => { resolve(SITE_TAB); }; })) });
+    const opening = open(listener, 'popup-pick');
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    tabRead();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.create).not.toHaveBeenCalled();
+  });
+
+  it('while Chrome opens the window: it closes again, and is not the picker window', async () => {
+    const listener = await startServiceWorker();
+    let created: () => void = () => undefined;
+    Object.assign(getChromeMock().windows, { create: vi.fn(() => new Promise((resolve) => { created = () => { resolve({ id: 42 }); }; })) });
+    const opening = open(listener, 'popup-pick');
+    await vi.waitFor(() => { expect(chrome.windows.create).toHaveBeenCalled(); });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    created();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({});
+  });
+
+  it('another page\'s pick given up, or this one\'s once the window is open, closes no window', async () => {
+    const listener = await startServiceWorker();
+    const opening = open(listener, 'popup-pick');
+    await giveUp(listener, 'side-panel-pick');
+    expect(await opening).toEqual({ success: true });
+    await giveUp(listener, 'popup-pick');
+
+    expect(await open(listener)).toEqual({ success: true });
+    expect(chrome.windows.create).toHaveBeenCalledTimes(2);
+    expect(chrome.windows.remove).not.toHaveBeenCalled();
+  });
+});
+
 describe('background: the element picked, sent to the extension pages', () => {
   /** A Custom site's page, where Add a custom site picks */
   const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
