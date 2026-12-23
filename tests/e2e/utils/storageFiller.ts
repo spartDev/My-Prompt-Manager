@@ -27,6 +27,16 @@ export const fillStorage = (worker: Worker): Promise<number> =>
     return (await chrome.storage.local.getBytesInUse()) / quota;
   }, FILLER_KEY);
 
+/** Fills Chrome storage to `room` bytes short of QUOTA_BYTES, where Chrome itself refuses a write that takes more; resolves to the room left */
+export const leaveRoom = (worker: Worker, room: number): Promise<number> =>
+  worker.evaluate(async ({ key, bytes }) => {
+    const local = chrome.storage.local;
+    await local.remove(key);
+    // The key and the quotes of its JSON count too
+    await local.set({ [key]: 'x'.repeat(local.QUOTA_BYTES - (await local.getBytesInUse(null)) - key.length - 2 - bytes) });
+    return local.QUOTA_BYTES - (await local.getBytesInUse(null));
+  }, { key: FILLER_KEY, bytes: room });
+
 /** Room again: the filler removed */
 export const emptyFiller = (worker: Worker): Promise<void> =>
   worker.evaluate((key) => chrome.storage.local.remove(key), FILLER_KEY);
