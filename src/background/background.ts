@@ -1140,7 +1140,8 @@ async function handleIconPlacementReported(
 }
 
 /**
- * Handle manual injection requests from popup/side panel
+ * Gives the content script to the tab of a Custom site a page of the extension just saved, if the Site
+ * settings still have the site on: one turned off or removed since gets nothing in its tab
  */
 async function handleRequestInjection(
   tabId: number | undefined,
@@ -1164,7 +1165,7 @@ async function handleRequestInjection(
       return;
     }
 
-    await injector.forceInjectContentScript(targetTabId);
+    await injector.injectIfNeeded(targetTabId);
     sendResponse({ success: true });
   } catch (error) {
     Logger.error("Manual injection failed", toError(error), {
@@ -1176,19 +1177,27 @@ async function handleRequestInjection(
 }
 
 /**
- * Handle dynamic permission requests for custom sites
+ * A page of the extension says Chrome granted it these origins: each open tab of them whose site is on
+ * gets the content script, with no reload. Chrome is not asked again: that needs the click's user
+ * activation, 5 s, often gone by the time a person answers Chrome's prompt, and it logged an error for
+ * a site granted (My-Prompt-Manager-uyew). What the message says is checked instead, and the Site
+ * settings are read now, so a site turned off or removed while Chrome asked gets nothing in its tabs.
+ * Chrome matches the tabs to the origins, scheme included and every port; one still loading gets the
+ * script once loaded (chrome.tabs.onUpdated).
  */
 async function handleRequestPermission(
   origins: string[],
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
   try {
-    const granted = await chrome.permissions.request({
-      origins: origins,
-    });
+    // Chrome holds "no origin" as granted, and a query for the tabs of none finds them all
+    const granted = origins.length > 0 && (await chrome.permissions.contains({ origins }));
 
     if (granted) {
-      // Store the permission grant for tracking
+      const tabs = await chrome.tabs.query({ url: origins, status: "complete" });
+      await Promise.all(tabs.map((tab) => (tab.id === undefined ? undefined : injector.injectIfNeeded(tab.id))));
+
+      // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
       const settings = await chrome.storage.local.get(["grantedPermissions"]);
       const grantedPermissions =
         (settings.grantedPermissions as string[] | undefined) || [];
@@ -1200,27 +1209,11 @@ async function handleRequestPermission(
       }
 
       await chrome.storage.local.set({ grantedPermissions });
-
-      // Immediately inject into any matching tabs
-      const tabs = await chrome.tabs.query({});
-      for (const tab of tabs) {
-        if (tab.id && tab.url) {
-          const url = new URL(tab.url);
-          const matchesOrigin = origins.some((origin) => {
-            const originUrl = new URL(origin);
-            return url.hostname === originUrl.hostname;
-          });
-
-          if (matchesOrigin) {
-            await injector.injectIfNeeded(tab.id);
-          }
-        }
-      }
     }
 
     sendResponse({ success: granted });
   } catch (error) {
-    Logger.error("Permission request failed", toError(error), {
+    Logger.error("Could not follow up a permission granted", toError(error), {
       component: "Background",
       origins,
     });

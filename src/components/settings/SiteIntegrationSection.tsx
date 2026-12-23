@@ -242,7 +242,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     siteConfigs,
     customSites,
   });
-  const { requestSitePermission, requestOpenTabOrigins } = useSitePermissions();
+  const { requestSitePermission, requestOpenTabOrigins, injectIntoOpenTabs } = useSitePermissions();
   const { repairs: placementRepairs, placeError, placeIcon } = useIconPlacementRepairs();
 
   // A Custom site turned on asks Chrome for the origin of each of its open tabs not granted yet:
@@ -581,12 +581,14 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       landOn.current = pendingImport.config.hostname;
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
+      // As Add Site does, but the import is over: nothing waits for the tabs (My-Prompt-Manager-uyew)
+      void injectIntoOpenTabs(pendingImport.config.hostname);
       return undefined;
     } catch (error) {
       Logger.error('Failed to import configuration', toError(error));
       return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
     }
-  }, [importState, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
+  }, [importState, requestSitePermission, injectIntoOpenTabs, onAddCustomSite, notify, closeAllForms]);
 
   // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
   // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never

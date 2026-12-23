@@ -144,7 +144,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     }
   }, [refusal]);
 
-  const { requestPermissionForOrigin } = useSitePermissions();
+  const { requestPermissionForOrigin, injectIntoOpenTabs } = useSitePermissions();
 
   const { isPickerWindow, originalUrl, originalHostname } = pickerWindowState;
   const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = currentTabState;
@@ -314,22 +314,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         return () => { refuse('save', "Couldn't save the site. Please try again."); };
       }
 
-      // Inject content script immediately if tabs are open with this hostname
-      try {
-        const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
-        await Promise.allSettled(
-          tabs
-            .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
-            .map((tab) =>
-              chrome.runtime.sendMessage({
-                type: 'REQUEST_INJECTION',
-                data: { tabId: tab.id },
-              })
-            )
-        );
-      } catch {
-        // Failed to inject content script into existing tabs - not critical
-      }
+      await injectIntoOpenTabs(hostname);
 
       onAdded(hostname);
       return undefined;
@@ -350,6 +335,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     onAddCustomSite,
     onAdded,
     requestPermissionForOrigin,
+    injectIntoOpenTabs,
     refuse,
     runAdd,
   ]);

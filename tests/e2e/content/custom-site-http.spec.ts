@@ -20,13 +20,16 @@
  * - A Custom site granted https only before this fix, its http page open: turning its switch on asks
  *   for that tab's origin while the click's user activation lasts, and the page gets its Prompts
  *   button with no reload, Chrome's answer coming at once or 8 s after the click. A person often
- *   takes more than the 5 s of user activation to answer, and the service worker's own re-request
- *   after REQUEST_PERMISSION needs that activation (review round 1).
+ *   takes more than the 5 s of user activation to answer, and the service worker, told of the grant,
+ *   has none: it checks it and asks Chrome for nothing (My-Prompt-Manager-uyew).
+ * - Added by its address or from a configuration code with its http page open, Chrome answering 8 s
+ *   after the click and the service worker stopped meanwhile: the page gets its Prompts button with
+ *   no reload, and the service worker logs no error (the extensionErrors guard of every test).
  *
  * Light and dark screenshots of the http page with its Prompts button: test-results/custom-site-http/.
  */
 
-import type { BrowserContext, Page, Worker } from '@playwright/test';
+import type { BrowserContext, Locator, Page, Worker } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
@@ -41,6 +44,9 @@ const ICON = '.prompt-library-icon-base';
 const HTTP_URL = `http://${CUSTOM_SITE_HOSTNAME}:3000/chat`;
 const HTTP_ORIGIN = `http://${CUSTOM_SITE_HOSTNAME}/*`;
 const HTTPS_ORIGIN = `https://${CUSTOM_SITE_HOSTNAME}/*`;
+
+/** Longer than the 5 s of user activation a click gives, as a person who reads Chrome's prompt often takes */
+const LATE_ANSWER_MS = 8000;
 
 /**
  * The configuration code of { hostname: 'custom-site.example', displayName: 'Local chat' }, as
@@ -155,6 +161,42 @@ const openSiteSettings = async (context: BrowserContext, extensionId: string, an
 const seenRequests = (settings: Page): Promise<SeenRequest[]> =>
   settings.evaluate(() => (window as unknown as { __seenRequests: SeenRequest[] }).__seenRequests);
 
+/** Presses Add Site for the http address, or Import Configuration for the code: Chrome is asked for the site's permission */
+const ADDS = {
+  'by its http address': async (_settings: Page, section: Locator) => {
+    await section.getByRole('button', { name: /Manual Configuration/ }).click();
+    await fillAddress(section.getByLabel('Website URL *'), HTTP_URL);
+    await section.getByLabel('Display Name').fill('Local chat');
+    await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+  },
+  'from a configuration code': async (settings: Page, section: Locator) => {
+    await section.getByRole('button', { name: /Import Configuration/ }).click();
+    await section.getByLabel('Encoded configuration string').fill(LOCAL_CHAT_CODE);
+    await section.getByRole('button', { name: 'Preview Configuration' }).click();
+    await settings.getByRole('dialog').getByRole('button', { name: 'Import Configuration' }).click();
+  },
+} as const;
+
+/**
+ * Stops the extension's service worker, as Chrome does after 30 s with no event for it, and waits until
+ * Chrome says it is stopped: the next message starts it again. Playwright keeps its Worker through both,
+ * and tells no 'close', so the state is read over the DevTools protocol
+ */
+const stopServiceWorker = async (context: BrowserContext, extensionPage: Page) => {
+  const cdp = await context.newCDPSession(extensionPage);
+  const stopped = new Promise<void>((resolve) => {
+    cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+      if (versions.some((version) => version.runningStatus === 'stopped')) {
+        resolve();
+      }
+    });
+  });
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await stopped;
+  await cdp.detach();
+};
+
 /** The site's origins the extension holds, read in the service worker so no evaluation touches the Settings page */
 const grantedOrigins = async (worker: Worker): Promise<string[]> =>
   (await worker.evaluate(() => chrome.permissions.getAll())).origins?.filter((origin) => origin.includes('custom-site.example')).sort() ?? [];
@@ -167,12 +209,9 @@ test.describe('A Custom site served over http', () => {
       await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
       const worker = (await waitForBackgroundTarget(context)) as Worker;
 
-      const { section } = await openSiteSettings(context, extensionId);
+      const { settings, section } = await openSiteSettings(context, extensionId);
       await section.getByRole('button', { name: /Add a custom site/ }).click();
-      await section.getByRole('button', { name: /Manual Configuration/ }).click();
-      await fillAddress(section.getByLabel('Website URL *'), HTTP_URL);
-      await section.getByLabel('Display Name').fill('Local chat');
-      await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+      await ADDS['by its http address'](settings, section);
       await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
 
       // The page, loaded after the add, with no click on the toolbar icon
@@ -196,12 +235,8 @@ test.describe('A Custom site served over http', () => {
 
     const { settings, section } = await openSiteSettings(context, extensionId);
     await section.getByRole('button', { name: /Add a custom site/ }).click();
-    await section.getByRole('button', { name: /Import Configuration/ }).click();
-    await section.getByLabel('Encoded configuration string').fill(LOCAL_CHAT_CODE);
-    await section.getByRole('button', { name: 'Preview Configuration' }).click();
-    const preview = settings.getByRole('dialog');
-    await preview.getByRole('button', { name: 'Import Configuration' }).click();
-    await expect(preview).toHaveCount(0);
+    await ADDS['from a configuration code'](settings, section);
+    await expect(settings.getByRole('dialog')).toHaveCount(0);
     await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
     await expect(section.getByText(CUSTOM_SITE_HOSTNAME)).toBeVisible();
 
@@ -211,6 +246,30 @@ test.describe('A Custom site served over http', () => {
     // A code names no scheme: Chrome was asked for both, in the one prompt
     expect(await grantedOrigins(worker)).toEqual([HTTP_ORIGIN, HTTPS_ORIGIN]);
   });
+
+  for (const [how, add] of Object.entries(ADDS)) {
+    test(`added ${how} with its http page open, the page gets the Prompts button with no reload, Chrome answering 8 s after the click and the service worker stopped meanwhile`, async ({ context, storage, extensionId }) => {
+      test.slow();
+      await seedLibrary(storage);
+      await serveSite(context);
+      await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
+
+      const target = await openHttpPage(context);
+      const { settings, section } = await openSiteSettings(context, extensionId, LATE_ANSWER_MS);
+      await section.getByRole('button', { name: /Add a custom site/ }).click();
+      await add(settings, section);
+      await expect.poll(async () => (await seenRequests(settings)).length).toBe(1);
+      await stopServiceWorker(context, settings);
+
+      // Read on the site's page: a look at Settings meanwhile would lend it the user activation it has lost
+      await expect(target.locator(ICON)).toHaveCount(1, { timeout: LATE_ANSWER_MS + 15_000 });
+      const [answered] = await seenRequests(settings);
+      expect(answered.answer).toBe(true);
+      expect((answered.answeredAt ?? 0) - answered.requestedAt).toBeGreaterThanOrEqual(LATE_ANSWER_MS - CLOCK_TOLERANCE_MS);
+      expect(answered.isActiveAtAnswer).toBe(false);
+      await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
+    });
+  }
 
   test.describe('granted https only before this fix', () => {
     // The build whose manifest grants https://custom-site.example/*, as an earlier add did
@@ -223,15 +282,9 @@ test.describe('A Custom site served over http', () => {
       dateAdded: 1_760_000_000_000,
     };
 
-    for (const answerDelayMs of [0, 8000]) {
-      test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId, extensionErrors }) => {
+    for (const answerDelayMs of [0, LATE_ANSWER_MS]) {
+      test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId }) => {
         test.slow();
-        if (answerDelayMs > 5000) {
-          extensionErrors.allow(
-            'Permission request failed',
-            "Chrome answers after the click's 5 s of user activation, so the service worker's own request for the origin is refused (asserted below)"
-          );
-        }
         await seedLibrary(storage);
         await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [site] } });
         await serveSite(context);
@@ -263,9 +316,9 @@ test.describe('A Custom site served over http', () => {
         const [answered] = await seenRequests(settings);
         expect(answered.answer).toBe(true);
         expect((answered.answeredAt ?? 0) - answered.requestedAt).toBeGreaterThanOrEqual(answerDelayMs - CLOCK_TOLERANCE_MS);
-        if (answerDelayMs > 5000) {
-          // The page had no user activation left when the answer came, so the service worker's own
-          // re-request after REQUEST_PERMISSION could not pass: the button came from REQUEST_INJECTION
+        if (answerDelayMs === LATE_ANSWER_MS) {
+          // The page had no user activation left when the answer came, so no request for the origin could
+          // pass then: the service worker checked the grant, and logged no error (the extensionErrors guard)
           expect(answered.isActiveAtAnswer).toBe(false);
         }
         expect(await grantedOrigins(worker)).toEqual([HTTP_ORIGIN, HTTPS_ORIGIN]);

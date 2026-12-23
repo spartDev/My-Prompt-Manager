@@ -35,7 +35,7 @@ test.describe('Element picker integration', () => {
       interfaceMode: 'sidepanel',
     });
     // Chrome's prompt for the site, which Playwright cannot answer, allowed ahead of time: the hook's
-    // request, then the service worker's after REQUEST_PERMISSION, resolve true as after a person's Allow
+    // request resolves true as after a person's Allow
     await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
 
     const background = await resolveBackgroundWorker(context);

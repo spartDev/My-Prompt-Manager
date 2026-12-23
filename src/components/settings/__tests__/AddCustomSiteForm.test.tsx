@@ -912,7 +912,7 @@ describe('AddCustomSiteForm', () => {
       fireEvent.click(addButton);
 
       await waitFor(() => {
-        expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://newsite.com/*' });
+        expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://newsite.com/*', status: 'complete' });
       });
 
       await waitFor(() => {
