@@ -128,6 +128,33 @@ describe('sanitizeComposer', () => {
     expect(serializeComposer(composer)).toBe(expected);
   });
 
+  // My-Prompt-Manager-guts: takesPrompt() refuses a disabled or a read-only field, so a capture says
+  // whether the live one was. Kept by name alone, as HTML reads them: the page's value is not
+  it('keeps disabled and readonly, with no value of the page', () => {
+    const composer = composerOf(`
+      <fieldset disabled="disabled">
+        <textarea ${EDITOR_MARKER} readonly="alice" disabled="alice@example.com" aria-disabled="true"></textarea>
+        <button type="submit" DISABLED="true">Send</button>
+      </fieldset>`);
+
+    sanitizeComposer(composer, sanitizeRulesOf([]));
+
+    expect(serializeComposer(composer)).toBe([
+      '<fieldset disabled>',
+      '  <textarea readonly disabled></textarea>',
+      '  <button type="submit" disabled></button>',
+      '</fieldset>'
+    ].join('\n'));
+  });
+
+  it('still writes the selector\'s value for a disabled a selector reads by its value', () => {
+    const composer = composerOf('<div><button disabled="true"></button></div>');
+
+    sanitizeComposer(composer, sanitizeRulesOf(['button[disabled="true"]']));
+
+    expect(serializeComposer(composer)).toBe('<div>\n  <button disabled="true"></button>\n</div>');
+  });
+
   it('joins a prefix first and a suffix last when no one value meets every condition', () => {
     const composer = composerOf('<div><button aria-label="Send the message"></button></div>');
 

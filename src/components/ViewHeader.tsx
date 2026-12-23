@@ -575,9 +575,10 @@ const ViewHeaderFC: FC<ViewHeaderProps> = ({
       </div>
 
       {/* The Notification's room, under the title, above the search: 12px on each side of the pill, 16px
-          from each side of the screen at its widest, as the search row (My-Prompt-Manager-dmoc) */}
+          from each side of the screen at its widest, as the search row (My-Prompt-Manager-dmoc). Opening,
+          it moves the list down: the control with the keyboard there stays in view (My-Prompt-Manager-og9g) */}
       {notification !== undefined && (
-        <NotificationSlot testId="section-notification" className="-mt-3 px-4 pb-3">{notification}</NotificationSlot>
+        <NotificationSlot testId="section-notification" className="-mt-3 px-4 pb-3" keyboardInView>{notification}</NotificationSlot>
       )}
 
       {/* Children slot for additional content */}

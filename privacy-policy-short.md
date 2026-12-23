@@ -26,10 +26,10 @@ What the extension shows or keeps inside a site's page, such as the titles and C
 ## Permissions
 
 - **`storage`:** keeps the data above on your device in Chrome's storage. The copy of your theme in the extension's own pages needs no permission.
-- **`activeTab`:** Chrome lets the extension act on the tab you are on when you click its toolbar icon. In side panel mode, that click adds the Prompts button to the tab, only on a site the extension already has access to; on any other site, it leaves the page untouched.
 - **`tabs`:** reads tab addresses, to find the tabs that show a Platform or a site you added, and the current tab's title, to offer it when you add a site. Never sent anywhere.
 - **`sidePanel`:** opens the extension in Chrome's side panel.
 - **`scripting`:** adds the extension's own packaged script to the tabs of the Platforms and of the sites you allowed.
+- **`activeTab`:** 2.0.0 and 2.0.1 also ask for it: when you click the extension's toolbar icon, Chrome lets the extension act on the tab you are on, and in side panel mode that click adds the Prompts button to the tab, only on a Platform or a site you allowed. From the version after 2.0.1, the extension no longer asks for it.
 - **Host permissions:** the addresses of the seven Platforms: `https://claude.ai/*`, `https://chatgpt.com/*`, `https://gemini.google.com/*`, `https://www.perplexity.ai/*`, `https://chat.mistral.ai/*`, `https://copilot.microsoft.com/*`, `https://m365.cloud.microsoft/*`. The extension works on the first five. Microsoft Copilot is not supported in this version: Microsoft now redirects `copilot.microsoft.com` to copilot.com, and a work account to copilot.cloud.microsoft, two addresses this version does not run on.
 - **Optional `https://*/*` and `http://*/*`:** never granted at install; Chrome asks you for one site at a time, when you add a site or use the Element picker on it, and, from the version after 2.0.1, when you turn on a site you added while one of its pages the extension has no access to yet is open.
 
