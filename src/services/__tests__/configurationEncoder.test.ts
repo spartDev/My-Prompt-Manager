@@ -518,6 +518,36 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.selector).toBe('#prompt-input');
     });
 
+    // My-Prompt-Manager-xecc: up to My-Prompt-Manager-79c8 Add Site took an element picked on another site's
+    // page, so the address in the fingerprint could be of a site neither named nor chosen to be shared
+    describe("picked on another site's page", () => {
+      const ELSEWHERE = 'https://chat.example.org/c/42?draft=1';
+      const pickedElsewhere: ElementFingerprint = {
+        ...storedFingerprint,
+        meta: { ...storedFingerprint.meta, url: ELSEWHERE }
+      };
+      const expectNothingOfElsewhere = (serialized: string) => {
+        for (const value of [ELSEWHERE, 'chat.example.org', '/c/42', 'draft=1']) {
+          expect(serialized, `holds "${value}"`).not.toContain(value);
+        }
+      };
+
+      it('exported: the code emits no address of the other site, and what else the pick keeps', async () => {
+        const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', pickedElsewhere));
+
+        expectNothingOfElsewhere(decompressFromEncodedURIComponent(encoded) ?? '');
+        expect((await ConfigurationEncoder.decode(encoded)).positioning?.fingerprint).toEqual(keptFingerprint);
+      });
+
+      it('imported from a code made before je37: the address of the other site is dropped, and the rest of the fingerprint kept', async () => {
+        const decoded = await ConfigurationEncoder.decode(await codeOf({ pl: 'before', s: '#prompt-input', fp: pickedElsewhere }));
+
+        expect(decoded.hostname).toBe('example.com');
+        expectNothingOfElsewhere(JSON.stringify(decoded));
+        expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
+      });
+    });
+
     // Releases up to 1.4.2 stored a selector and no fingerprint, and from 1.3.0 shared it so
     it('refuses to import a code holding only a selector that names a value a pick no longer keeps', async () => {
       const code = await codeOf({ pl: 'before', s: 'textarea[data-draft="hello"]' });
