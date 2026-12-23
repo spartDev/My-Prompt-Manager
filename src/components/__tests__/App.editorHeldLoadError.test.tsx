@@ -61,12 +61,12 @@ const failTheNextRead = (read: Read): void => {
   vi.mocked(getMockStorageManager()[read]).mockRejectedValueOnce(new Error(READ_FAILURE));
 };
 
-/** Every read of the Categories fails, the App's and Analytics' own, until the function returned is called */
-const failTheCategoriesReads = (): (() => void) => {
-  const read = vi.mocked(getMockStorageManager().getCategories);
-  const working = read.getMockImplementation();
-  read.mockImplementation(() => Promise.reject(new Error(READ_FAILURE)));
-  return () => { if (working) { read.mockImplementation(working); } };
+/** Every one of these reads fails, the App's and Analytics' own, until the function returned is called; a save's write is not one */
+const failTheReads = (read: Read): (() => void) => {
+  const reads = vi.mocked(getMockStorageManager()[read] as () => Promise<unknown>);
+  const working = reads.getMockImplementation();
+  reads.mockImplementation(() => Promise.reject(new Error(READ_FAILURE)));
+  return () => { if (working) { reads.mockImplementation(working); } };
 };
 
 const editorSheet = (): HTMLElement => screen.getByTestId('editor-sheet');
@@ -165,8 +165,8 @@ describe('App: a read that fails while the editor is open waits until it closes 
       await user.type(field('Content'), ' more');
       await undoWhoseReadFails(user, read);
       keyboard.start();
-      // The save kept Work, whose chip is not there or not chosen: it reads the Categories again, in vain
-      const readsWork = failTheCategoriesReads();
+      // The save kept Work, whose chip is not there or not chosen: it reads the Library again, one of its two reads in vain
+      const readsWork = failTheReads(read);
 
       editorButton('Save').focus();
       await user.keyboard('{Enter}');
@@ -203,7 +203,7 @@ describe('App: a read that fails while the editor is open waits until it closes 
       await act(async () => { restore.resume(); await save.reached; });
       await leaveRoom();
       expect(editorButton('Saving…')).toHaveFocus();
-      const readsWork = failTheCategoriesReads();
+      const readsWork = failTheReads(read);
       await act(async () => { save.resume(); await Promise.resolve(); });
 
       expect(await within(editorSheet()).findByRole('button', { name: 'Saved' })).toBeInTheDocument();
@@ -242,16 +242,22 @@ describe('App: a read that fails while the editor is open waits until it closes 
     });
   });
 
-  it('the Categories the save reads again, which work, end it: Work\'s chip is back and chosen as the editor says Saved, which closes on the Library', async () => {
+  it.each([
+    // The Prompts read, not the Categories: Draft email is in Work, which has no chip
+    { ...READS[0], chips: [`${DEFAULT_CATEGORY}: false`, 'Writing: false'] },
+    // The Categories read, not the Prompts: Draft email is still where the deletion had put it
+    { ...READS[1], chips: [`${DEFAULT_CATEGORY}: true`, 'Work: false', 'Writing: false'] }
+  ])('the Undo\'s read of $of: the Library the save reads again, which works, ends it: Work\'s chip is back and chosen as the editor says Saved, which closes on the Library, Edit with the keyboard', async ({ read, chips }) => {
     const user = userEvent.setup();
-    await renderWithWorkDeleted(user, keyboardAtCommits());
+    const keyboard = keyboardAtCommits();
+    await renderWithWorkDeleted(user, keyboard);
     await editDraftEmail(user);
     await user.type(field('Content'), ' more');
-    await undoWhoseReadFails(user, 'getCategories');
-
-    // The Prompts read, not the Categories: Draft email is in Work, which has no chip
-    expect(within(editorSheet()).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
-    expect(within(editorSheet()).queryByRole('radio', { checked: true })).not.toBeInTheDocument();
+    await undoWhoseReadFails(user, read);
+    const chipsShown = () => within(within(editorSheet()).getByRole('radiogroup', { name: 'Category' })).getAllByRole('radio')
+      .map(radio => `${radio.getAttribute('title') ?? ''}: ${radio.getAttribute('aria-checked') ?? ''}`);
+    expect([...chipsShown()].sort()).toEqual(chips);
+    keyboard.start();
 
     await user.click(editorButton('Save'));
 
@@ -260,6 +266,7 @@ describe('App: a read that fails while the editor is open waits until it closes 
     await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
     expect(screen.queryByRole('heading', ERROR)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Edit Draft email' })).toHaveFocus();
+    expect(keyboard.onDocument()).toEqual([]);
     expect(screen.getByTestId('toast')).toHaveTextContent('Prompt saved');
   });
 
@@ -301,10 +308,10 @@ describe('App: a read that fails while the editor is open waits until it closes 
     const user = userEvent.setup();
     const keyboard = keyboardAtCommits();
     await renderWithWorkDeleted(user, keyboard, 'Analytics');
-      const draftRow = () => screen.findByRole('button', { name: /^Draft email, / });
+    const draftRow = () => screen.findByRole('button', { name: /^Draft email, / });
     await user.click(await draftRow());
     await screen.findByTestId('editor-sheet');
-    const readsWork = failTheCategoriesReads();
+    const readsWork = failTheReads('getCategories');
     await undoWhoseReadFails(user, 'getCategories');
     keyboard.start();
     await user.click(editorButton('Cancel'));

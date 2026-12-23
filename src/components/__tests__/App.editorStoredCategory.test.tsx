@@ -25,7 +25,7 @@ import { StorageManager } from '../../services/storage';
 import { getMockStorageManager } from '../../test/mocks';
 import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { pauseRead, pauseWrite } from '../../test/utils/storageGates';
-import { type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt } from '../../types';
+import { type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt, USAGE_STORAGE_KEY, type UsageEvent } from '../../types';
 
 const uncategorized: Category = { id: 'default', name: DEFAULT_CATEGORY };
 const work: Category = { id: 'work', name: 'Work', color: '#DB2777' };
@@ -52,9 +52,12 @@ const storedPrompt = async ({ id }: Prompt): Promise<Prompt | undefined> =>
 
 const storedCategoryOf = async (edited: Prompt): Promise<string | undefined> => (await storedPrompt(edited))?.category;
 
-/** The App over the test storage, holding Draft email in Work and Summarize in Writing; `keyboard` watches it, when given */
-const renderApp = async (keyboard?: KeyboardAtCommits): Promise<void> => {
-  await chrome.storage.local.set({ prompts: [DRAFT_EMAIL, SUMMARIZE], categories: [uncategorized, work, writing] });
+/**
+ * The App over the test storage, holding Draft email in Work, Summarize in Writing and `others`; `keyboard` watches it,
+ * when given
+ */
+const renderApp = async (keyboard?: KeyboardAtCommits, others: readonly Prompt[] = []): Promise<void> => {
+  await chrome.storage.local.set({ prompts: [DRAFT_EMAIL, SUMMARIZE, ...others], categories: [uncategorized, work, writing] });
   render(keyboard ? keyboard.wrap(<App />) : <App />);
   await screen.findByRole('button', { name: `Edit ${SUMMARIZE.title}` });
 };
@@ -352,6 +355,95 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
     expect(within(within(editorSheet()).getByRole('radiogroup', { name: 'Category' })).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
   });
 
+  // The save read the Categories again and not the Prompts: the other Prompts of Work, still under the name it no
+  // longer has, left its Library filter and showed no Category (review round 2 of My-Prompt-Manager-s4jk)
+  describe('the other Prompts of that Category, the Library filter on it', () => {
+    const AGENDA = prompt('p3', 'Agenda', 'Work');
+    const MINUTES = prompt('p4', 'Minutes', 'Work');
+
+    const cardOf = (title: string): HTMLElement | null =>
+      screen.queryByRole('button', { name: `Edit ${title}` })?.closest<HTMLElement>('[data-testid="prompt-card"]') ?? null;
+    const libraryFilter = (name: string): HTMLElement =>
+      within(screen.getByRole('radiogroup', { name: 'Library filter' })).getByRole('radio', { name });
+
+    /** Draft email edited from the Library on Work, Work changed there by `write`, then saved with no Category picked: the editor closed */
+    const saveFromTheLibraryOnWork = async (user: User, keyboard: KeyboardAtCommits, write: () => Promise<void>): Promise<void> => {
+      await renderApp(keyboard, [AGENDA, MINUTES]);
+      await user.click(libraryFilter('Work'));
+      expect(screen.getAllByTestId('prompt-card')).toHaveLength(3);
+      await user.click(screen.getByRole('button', { name: `Edit ${DRAFT_EMAIL.title}` }));
+      await screen.findByTestId('editor-sheet');
+      await typeAChange(user);
+      await act(write);
+      keyboard.start();
+      await pressSave(user);
+      expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+    };
+
+    const promptsOfItsSheet = async (user: User, category: string): Promise<HTMLElement> => {
+      await user.click(screen.getByRole('tab', { name: 'Categories' }));
+      await user.click(await screen.findByRole('button', { name: `Edit category ${category}` }));
+      return screen.getByRole('dialog', { name: 'Edit category' });
+    };
+
+    it('Work renamed Projects there: the filter, on Projects, lists the three, and its sheet says 3 prompts', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+
+      await saveFromTheLibraryOnWork(user, keyboard, async () => { await otherWindow().updateCategory(work.id, { name: 'Projects' }); });
+
+      expect(libraryFilter('Projects')).toBeChecked();
+      for (const title of [DRAFT_EMAIL.title, AGENDA.title, MINUTES.title]) {
+        expect.soft(cardOf(title), title).toHaveTextContent('Projects');
+      }
+      expect.soft(screen.getAllByTestId('prompt-card')).toHaveLength(3);
+      expect.soft(screen.getByText('3 of 4 prompts')).toBeInTheDocument();
+      expect(keyboard.onDocument()).toEqual([]);
+      expect(await promptsOfItsSheet(user, 'Projects')).toHaveTextContent('Used by 3 prompts');
+    });
+
+    it('Work deleted there: the filter goes back to All, and the three show Uncategorized', async () => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+
+      await saveFromTheLibraryOnWork(user, keyboard, async () => { await otherWindow().deleteCategory(work.id); });
+
+      expect(libraryFilter('All')).toBeChecked();
+      for (const title of [DRAFT_EMAIL.title, AGENDA.title, MINUTES.title]) {
+        expect.soft(cardOf(title), title).toHaveTextContent(DEFAULT_CATEGORY);
+      }
+      expect(screen.getAllByTestId('prompt-card')).toHaveLength(4);
+      expect(libraryFilter(DEFAULT_CATEGORY)).toBeInTheDocument();
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    it.each([
+      { change: 'renamed Projects', write: () => otherWindow().updateCategory(work.id, { name: 'Projects' }) },
+      { change: 'deleted', write: () => otherWindow().deleteCategory(work.id) }
+    ])('Work $change there, the editor opened from Analytics\' Most used: its row has the keyboard once the editor has closed', async ({ write }) => {
+      const user = userEvent.setup();
+      const keyboard = keyboardAtCommits();
+      const use = (): UsageEvent => ({ promptId: DRAFT_EMAIL.id, timestamp: Date.now(), platform: 'claude', categoryId: null });
+      await chrome.storage.local.set({ [USAGE_STORAGE_KEY]: [use(), use()] });
+      await renderApp(keyboard, [AGENDA, MINUTES]);
+      await user.click(screen.getByRole('tab', { name: 'Analytics' }));
+      const row = (): Promise<HTMLElement> => screen.findByRole('button', { name: `${DRAFT_EMAIL.title}, 2 uses. Open` });
+      (await row()).focus();
+      await user.keyboard('{Enter}');
+      await screen.findByTestId('editor-sheet');
+      await typeAChange(user);
+      await act(async () => { await write(); });
+      keyboard.start();
+
+      await pressSave(user);
+
+      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      expect(await row()).toHaveFocus();
+      expect(keyboard.onDocument()).toEqual([]);
+    });
+  });
+
   it.each([
     {
       change: 'deleted there, its chip gone',
@@ -379,17 +471,24 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
     expect(keyboard.onDocument()).toEqual([]);
   });
 
-  it('Work renamed there, the Categories then failing to be read after the save: the editor says Saved, then closes with "Prompt saved" over Error Loading Data, and Try again shows the Library as saved, not the editor on the text from before', async () => {
+  it.each([
+    { reads: ['getCategories'], failing: 'the Categories alone' },
+    { reads: ['getPrompts'], failing: 'the Prompts alone' },
+    { reads: ['getCategories', 'getPrompts'], failing: 'both' }
+  ] as const)('Work renamed there, then the save\'s read of the Library failing for $failing: the editor says Saved, then closes with "Prompt saved" over Error Loading Data, and Try again shows the Library as saved, not the editor on the text from before', async ({ reads }) => {
     const user = userEvent.setup();
     await openInWork(user);
     await act(async () => { await otherWindow().updateCategory(work.id, { name: 'Projects' }); });
-    vi.mocked(getMockStorageManager().getCategories).mockRejectedValueOnce(new Error('Storage unavailable'));
+    for (const read of reads) {
+      vi.mocked(getMockStorageManager()[read]).mockRejectedValueOnce(new Error('Storage unavailable'));
+    }
 
     await pressSave(user);
 
     expect(await within(editorSheet()).findByRole('button', { name: 'Saved' })).toBeInTheDocument();
     expect(await screen.findByText('Error Loading Data')).toBeInTheDocument();
     expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => { expect(screen.getByRole('button', { name: `Edit ${DRAFT_EMAIL.title}` }).closest('[data-testid="prompt-card"]')).toHaveTextContent('Projects'); });
     await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });

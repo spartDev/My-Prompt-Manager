@@ -64,10 +64,12 @@
  * - The editor open as a read fails (My-Prompt-Manager-s4jk): Work deleted, then Undo from the editor's room,
  *   its read of the Prompts refused. The editor stays, with what was typed in it, over Draft email and over a
  *   new Prompt (on main Error Loading Data took its place, and Try again brought it back without what was
- *   typed). Save stores the text and keeps Draft email in the Work the Undo gave back; the editor closes on
- *   Error Loading Data with "Prompt saved", the keyboard on Try again, its ring drawn whole; Enter on it brings
- *   the Library, and Edit the text as saved. Discard, from the new Prompt, shows the same screen, nothing
- *   stored. The document never has the keyboard, from the press of Undo to the Library back.
+ *   typed). With Writing picked, Save stores the text there; the editor closes on Error Loading Data with
+ *   "Prompt saved", the keyboard on Try again, its ring drawn whole; Enter on it brings the Library, and Edit the
+ *   text as saved. With no Category picked, Save keeps Draft email in the Work the Undo gave back, its chip not
+ *   yet, and reads the Library again, which works: the editor closes on the Library, Edit with the keyboard.
+ *   Discard, from the new Prompt, shows the same screen, nothing stored. The document never has the keyboard,
+ *   from the press of Undo to the Library back.
  *
  * Light and dark, popup 400 x 500. Screenshots in LOAD_ERROR_FOCUS_SCREENSHOTS
  * (test-results/load-error-focus when unset): try-again-failed-again-<theme>.png (the keyboard on Try
@@ -87,7 +89,7 @@ import path from 'node:path';
 
 import type { Locator, Page } from '@playwright/test';
 
-import { DEFAULT_SETTINGS } from '../../../src/types';
+import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
 import { WELCOME_KEY } from '../../../src/welcome/storage';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
@@ -868,7 +870,7 @@ test.describe('Error Loading Data waits for the editor to close (My-Prompt-Manag
   };
 
   for (const theme of ['light', 'dark'] as const) {
-    test(`an Undo from the editor's room, its read of the Prompts refused (${theme}): the editor stays on what was typed; Save stores it in Work and closes on Error Loading Data, Try again with the keyboard; Enter on it brings the Library, and Edit the text as saved; never on the document`, async ({ page, storage, extensionId }) => {
+    test(`an Undo from the editor's room, its read of the Prompts refused (${theme}): the editor stays on what was typed; Save, Writing picked, stores it and closes on Error Loading Data, Try again with the keyboard; Enter on it brings the Library, and Edit the text as saved; never on the document`, async ({ page, storage, extensionId }) => {
       await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
       // The second write of the Categories is the Undo's, the first the deletion's
       await openPopup(page, extensionId, theme, { message: READ_FAILURE, count: 1, afterWriteOf: 'categories', afterWrites: 2 });
@@ -886,6 +888,7 @@ test.describe('Error Loading Data waits for the editor to close (My-Prompt-Manag
       await expect(error).toHaveCount(0);
       await expect(field(page, 'Content')).toHaveValue(TYPED);
 
+      await editorSheet(page).getByRole('radio', { name: 'Writing', exact: true }).press('Enter');
       await editorSheet(page).getByRole('button', { name: 'Save', exact: true }).focus();
       await page.keyboard.press('Enter');
 
@@ -893,19 +896,40 @@ test.describe('Error Loading Data waits for the editor to close (My-Prompt-Manag
       await expect(editorSheet(page)).toHaveCount(0);
       await expect(page.getByTestId('toast')).toContainText('Prompt saved');
       const stored = (await storage.getPrompts()).find(({ id }) => id === 'draft-email');
-      expect(stored).toMatchObject({ title: 'Draft email', content: TYPED, category: 'Work' });
+      expect(stored).toMatchObject({ title: 'Draft email', content: TYPED, category: 'Writing' });
       await expectTryAgainRingWhole(page, page.getByRole('button', { name: 'Try again' }), theme, 'after a save');
       await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `try-again-after-save-${theme}.png`) });
 
       await page.keyboard.press('Enter');
 
       await expect(page.getByRole('radio', { name: 'All' })).toBeFocused();
-      await expect(page.getByTestId('prompt-card').filter({ hasText: 'Draft email' })).toContainText('Work');
+      await expect(page.getByTestId('prompt-card').filter({ hasText: 'Draft email' })).toContainText('Writing');
       await expectNeverOnTheDocument(page, `Try again, then All, after a save whose Undo's read failed (${theme})`);
       await edit.press('Enter');
       await expect(field(page, 'Content')).toHaveValue(TYPED);
     });
   }
+
+  test('the same, no Category picked (light): Save keeps Draft email in Work and reads the Library again, which works: the editor closes on the Library, not on Error Loading Data, Edit with the keyboard; never on the document', async ({ page, storage, extensionId }) => {
+    await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme: 'light' } });
+    await openPopup(page, extensionId, 'light', { message: READ_FAILURE, count: 1, afterWriteOf: 'categories', afterWrites: 2 });
+    await deleteWorkThenBackToTheLibrary(page);
+    const edit = page.getByRole('button', { name: 'Edit Draft email', exact: true });
+    await edit.press('Enter');
+    await field(page, 'Content').fill(TYPED);
+    await undoWhoseReadIsRefused(page, storage);
+    await expect(editorSheet(page).getByRole('radio', { name: DEFAULT_CATEGORY, exact: true })).toBeChecked();
+
+    await editorSheet(page).getByRole('button', { name: 'Save', exact: true }).press('Enter');
+
+    await expect(page.getByTestId('toast')).toContainText('Prompt saved');
+    await expect(editorSheet(page)).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: ERROR_TITLE })).toHaveCount(0);
+    await expect(edit).toBeFocused();
+    await expect(page.getByTestId('prompt-card').filter({ hasText: 'Draft email' })).toContainText('Work');
+    expect((await storage.getPrompts()).find(({ id }) => id === 'draft-email')).toMatchObject({ content: TYPED, category: 'Work' });
+    await expectNeverOnTheDocument(page, 'Edit, after a save that read the Library again');
+  });
 
   test('the same under a new Prompt (light): what was typed stays; Discard closes on Error Loading Data, Try again with the keyboard, nothing stored; Enter on it brings the Library, no editor over it; never on the document', async ({ page, storage, extensionId }) => {
     await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme: 'light' } });

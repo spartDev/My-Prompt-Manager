@@ -28,6 +28,11 @@
  * - Work deleted from the side panel, the keyboard on its chip in the popup's editor, not picked, as Cmd+S saves:
  *   the save's read of the Categories takes that chip away, and Uncategorized's, chosen, has the keyboard as the
  *   editor says Saved, never the document until the editor closes and Edit, which opened it, takes it back.
+ * - Two panels, Draft email, Agenda and Minutes in Work: the popup's Library filter on Work and its editor on Draft
+ *   email, Work renamed Projects, or deleted, from the side panel, then Save with no chip picked. The save's read
+ *   of the Library is of its Prompts too: the filter, on Projects, lists the three ("3 of 4 prompts") and the
+ *   Category sheet says "Used by 3 prompts"; deleted, the filter goes back to All and the three show Uncategorized.
+ *   The filter's pill has the keyboard once the editor has closed, Draft email's card having left it meanwhile.
  *
  * Light and dark, in the popup (400 x 500) and the side panel at 320 x 600 (the first case and the Save before the
  * read), the popup for the others. Screenshots in EDITOR_CATEGORY_UNDO_SCREENSHOTS (test-results/editor-category-undo when
@@ -36,8 +41,9 @@
  * undo-in-editor-<theme>.png (the same after Undo from the editor's room), picked-<theme>.png (Writing
  * still chosen once the restore has landed), saved-write-held-<surface>-<theme>.png and
  * saved-read-held-<surface>-<theme>.png (Saved, Work's chip chosen, after a Save pressed at each moment),
- * saved-renamed-<theme>.png (Saved, Projects' chip chosen) and saved-deleted-<theme>.png (Saved, Uncategorized's
- * chip chosen, with the keyboard).
+ * saved-renamed-<theme>.png (Saved, Projects' chip chosen), saved-deleted-<theme>.png (Saved, Uncategorized's
+ * chip chosen, with the keyboard) and library-<renamed or deleted>-<theme>.png (the Library once the editor has closed,
+ * the three Prompts of that Category in it).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -148,8 +154,8 @@ const readHeld = (page: Page): Promise<boolean> =>
 const releaseTheHeldRead = (page: Page): Promise<void> =>
   page.evaluate(() => { (window as Window & { __heldWrite?: HeldWrite }).__heldWrite?.releaseRead?.(); });
 
-/** Opens the surface in the theme, its writes patched from the first script, and waits for the cards */
-const openSurface = async (page: Page, extensionId: string, surface: Surface, theme: Theme): Promise<void> => {
+/** Opens the surface in the theme, its writes patched from the first script, and waits for its `cards` cards */
+const openSurface = async (page: Page, extensionId: string, surface: Surface, theme: Theme, cards = PROMPTS.length): Promise<void> => {
   await page.addInitScript(holdTheNextCategoriesWrite);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: surface.width, height: surface.height });
@@ -159,7 +165,7 @@ const openSurface = async (page: Page, extensionId: string, surface: Surface, th
   } else {
     await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
   }
-  await expect(page.getByTestId('prompt-card')).toHaveCount(PROMPTS.length);
+  await expect(page.getByTestId('prompt-card')).toHaveCount(cards);
 };
 
 /** Work deleted from its Category sheet with the keyboard, then the Library from the tab bar's arrow keys, Draft email in Uncategorized */
@@ -450,5 +456,70 @@ test.describe('A Save pressed after Undo, before the restore\'s read lands (My-P
       await expect(edit).toBeFocused();
       await expectNeverOnTheDocument(page, 'Edit, which opened the editor');
     });
+  }
+
+  const THREE_IN_WORK = [
+    ...PROMPTS,
+    createPromptSeed({ id: 'agenda', title: 'Agenda', category: 'Work' }),
+    createPromptSeed({ id: 'minutes', title: 'Minutes', category: 'Work' })
+  ];
+  const CHANGES = [
+    {
+      name: 'renamed',
+      change: 'renamed Projects',
+      apply: (categories: CategoryManagerPage) => categories.editCategory('Work', 'Projects'),
+      category: 'Projects',
+      after: { filter: 'Projects', count: '3 of 4 prompts', cards: 3 }
+    },
+    {
+      name: 'deleted',
+      change: 'deleted',
+      apply: (categories: CategoryManagerPage) => categories.deleteCategory('Work'),
+      category: DEFAULT_CATEGORY,
+      after: { filter: 'All', count: '4 prompts', cards: 4 }
+    }
+  ] as const;
+  for (const { name, change, apply, category, after } of CHANGES) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`Work ${change} from the side panel, the popup's Library filter on Work and its editor on one of its three Prompts, then Save (${theme}): the three are in ${category}, the filter on ${after.filter}; never on the document`, async ({ page, storage, extensionId, context }) => {
+        await seedLibrary(storage, { categories: CATEGORIES, prompts: THREE_IN_WORK, settings: { ...DEFAULT_SETTINGS, theme } });
+        await openSurface(page, extensionId, POPUP, theme, THREE_IN_WORK.length);
+        const filter = page.getByRole('radiogroup', { name: 'Library filter' });
+        const cards = page.getByTestId('prompt-card');
+        await filter.getByRole('radio', { name: 'Work', exact: true }).click();
+        await expect(cards).toHaveCount(3);
+        await page.getByRole('button', { name: 'Edit Draft email', exact: true }).press('Enter');
+        await expect(chip(page, 'Work')).toHaveAttribute('aria-checked', 'true');
+        await typeAChange(page);
+        const sidePanel = await context.newPage();
+        await openSurface(sidePanel, extensionId, SURFACES[1], theme, THREE_IN_WORK.length);
+        const elsewhere = new CategoryManagerPage(sidePanel);
+        await elsewhere.openFromLibrary();
+        await apply(elsewhere);
+        await expect.poll(() => storedCategoryOfDraftEmail(storage)).toBe(category);
+        await sidePanel.close();
+        await page.bringToFront();
+        await watchTheKeyboard(page);
+
+        await save(page, storage);
+
+        await shoot(page, `library-${name}-${theme}.png`);
+        await expect(filter.getByRole('radio', { name: after.filter, exact: true })).toBeChecked();
+        // Draft email's card left the filter as the save landed, before the read that brings it back
+        await expect(filter.getByRole('radio', { name: after.filter, exact: true })).toBeFocused();
+        await expectNeverOnTheDocument(page, 'the Library once the editor has closed');
+        await expect(page.getByText(after.count, { exact: true })).toBeVisible();
+        await expect(cards).toHaveCount(after.cards);
+        for (const title of ['Draft email', 'Agenda', 'Minutes']) {
+          await expect(cards.filter({ hasText: title })).toContainText(category);
+        }
+        // Uncategorized has no sheet to say it
+        if (name === 'renamed') {
+          await page.getByTestId('tab-categories').press('Enter');
+          await page.getByRole('button', { name: 'Edit category Projects', exact: true }).press('Enter');
+          await expect(page.getByRole('dialog', { name: 'Edit category', exact: true })).toContainText('Used by 3 prompts');
+        }
+      });
+    }
   }
 });

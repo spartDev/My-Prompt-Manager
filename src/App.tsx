@@ -512,11 +512,16 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         });
         savedNoticeRef.current = { message: 'Prompt saved', sub: data.title };
         // Kept in a Category that is not the one read here, as an Undo or another window changed it since, or whose
-        // chip is not there, the Undo's read of the Categories having failed (My-Prompt-Manager-s4jk): the
-        // Categories are read again before "Saved", so its chip is there to choose. That read failing shows Error
-        // Loading Data once the editor has closed (shownLoadError)
+        // chip is not there, the Undo's read of the Categories having failed (My-Prompt-Manager-s4jk): the Library is
+        // read again before "Saved", its Categories, so its chip is there to choose, and its Prompts, or the others
+        // of that Category would stay under the name it no longer has. Either read failing shows Error Loading Data
+        // once the editor has closed (shownLoadError)
         if (data.category === undefined && (saved.category !== storedCategory || !categories.some(({ name }) => name === saved.category))) {
-          await refreshCategories();
+          // The editor keeps what the save stored: with the room a shorter text frees, that read can give a Prompt that
+          // shared its id one of its own, which the editor, opened on the shared one, does not follow (followedPrompt)
+          const { category, updatedAt } = saved;
+          setEditor(open => (open?.mode === 'edit' ? { ...open, prompt: { ...open.prompt, category, updatedAt } } : open));
+          await Promise.all([refreshPrompts(), refreshCategories()]);
         }
       } else {
         const { category = DEFAULT_CATEGORY, ...text } = data;
