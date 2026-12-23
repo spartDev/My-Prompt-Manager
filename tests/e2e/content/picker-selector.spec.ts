@@ -1,0 +1,59 @@
+/**
+ * E2E: the CSS selector of a pick parses in Chrome and finds the element picked (My-Prompt-Manager-y3v6),
+ * on the built extension, from Pick Element in a real picker window to the element its form receives.
+ *
+ * An id was escaped but for a first digit or a space, a `data-` attribute's name and a tag not at all:
+ * `#1abc` or `o:p > div` finds nothing, and the content script had no fallback for its fingerprint. The id
+ * that starts with a digit, the UUID and the text are left out of a pick since My-Prompt-Manager-je37.
+ */
+import { DEFAULT_SETTINGS } from '../../../src/types';
+import { expect, test } from '../fixtures/extension';
+import { openPickerWindow, pressPickElement } from '../fixtures/picker-window';
+import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { seedLibrary } from '../utils/storage';
+
+const SITE_URL = 'https://chat.example.com/';
+const UUID = ['9b1deb4d', '3b7d', '4bad', '9bdd', '2b0d7b3dcb6d'].join('-');
+
+/** Each picks the element of `picked`; `selector` is the one the form receives, whole */
+const ROWS = [
+  { name: 'an id that starts with a digit', html: '<textarea></textarea><textarea id="1abc"></textarea>', picked: '[id^="1"]', selector: 'textarea:nth-of-type(2)' },
+  { name: 'a UUID id', html: `<textarea></textarea><textarea id="${UUID}"></textarea>`, picked: '[id^="9"]', selector: 'textarea:nth-of-type(2)' },
+  { name: 'an id with spaces', html: '<textarea></textarea><textarea id="ask the bot"></textarea>', picked: '[id^="ask"]', selector: 'textarea:nth-of-type(2)' },
+  { name: 'a switch whose name holds a colon', html: '<textarea data-on:send="true"></textarea><textarea></textarea>', picked: 'textarea >> nth=0', selector: 'textarea[data-on\\:send="true"]' },
+  { name: 'an ancestor whose tag holds a colon', html: '<p><button>Attach</button></p><o:p><button>Send</button></o:p>', picked: 'text=Send', selector: 'o\\:p > button' },
+];
+
+test.describe('Element picker: the selector of a pick finds its element', () => {
+  test.beforeEach(async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
+    await allowSiteAccessWhenAsked(context, extensionId, [`${SITE_URL}*`]);
+  });
+
+  for (const { name, html, picked, selector } of ROWS) {
+    test(name, async ({ context, page, background, extensionId }) => {
+      await context.route(`${SITE_URL}**`, (route) => route.fulfill({ contentType: 'text/html', body: `<!DOCTYPE html><html><head><title>Chat</title></head><body>${html}</body></html>` }));
+      await page.goto(`chrome-extension://${extensionId}/src/analytics.html`);
+      const site = await context.newPage();
+      await site.goto(SITE_URL);
+      const form = await openPickerWindow(background, page, SITE_URL);
+      const received = form.evaluate(() => new Promise<string>((resolve) => {
+        chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
+          if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
+        });
+      }));
+      await pressPickElement(form);
+      await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1, { timeout: 15_000 });
+      const element = site.locator(picked);
+      await site.bringToFront();
+      await element.click();
+
+      const css = await received;
+      expect(await element.evaluate((clicked, query) => {
+        const found = document.querySelectorAll(query);
+        return found.length === 1 && found[0] === clicked;
+      }, css), css).toBe(true);
+      expect(css).toBe(selector);
+    });
+  }
+});

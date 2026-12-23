@@ -58,7 +58,8 @@ test.describe('Library size in Chrome storage', () => {
   for (const theme of ['light', 'dark'] as const) {
     // My-Prompt-Manager-ag4: the Prompts imported before the refusal stay, so the storage warning says
     // how many, like after a refused save (PR #465); no native alert, and the file is not blamed
-    test(`a Settings import stopped by the 8 MB cap on the Prompts opens the storage warning with the count imported (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`a Settings import stopped by the 8 MB cap on the Prompts opens the storage warning with the count imported (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Import failed', 'the test imports past the 8 MB cap on the Prompts, which refuses the import');
       const library = Array.from({ length: 410 }, (_, i) =>
         createPromptSeed({ id: `long-${String(i)}`, title: `Long prompt ${String(i + 1)}`, content: 'x'.repeat(19_000) })
       );
@@ -163,7 +164,10 @@ test.describe('Library size in Chrome storage', () => {
 
     // My-Prompt-Manager-qja: with Chrome storage itself full, the warning shows the quota check's reason,
     // and its sizes read like the sizes under the bar ("3.6 KB", "512 Bytes"), not "3.60 KB" or "512.00 B"
-    test(`a save refused by Chrome's quota gives its sizes in the warning's own format (${theme})`, async ({ page, storage, extensionId }) => {
+    test(`a save refused by Chrome's quota gives its sizes in the warning's own format (${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
+      // The editor logs the refusal of its save twice, as the save's and as its form's
+      extensionErrors.allow('Failed to save prompt', 'the test fills Chrome storage to 512 bytes of its quota, so the quota check refuses the save');
+      extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
       await seedLibrary(storage, { prompts: [createPromptSeed({ id: 'meeting', title: 'Résumé de réunion', content: 'Résume la transcription ci-dessous.' })], settings: { theme } });
       await page.setViewportSize({ width: 400, height: 600 });
       await page.goto(`chrome-extension://${extensionId}/src/popup.html`);

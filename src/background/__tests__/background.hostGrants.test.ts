@@ -542,7 +542,7 @@ describe('background: the hosts the user grants', () => {
 
     describe('the Element picker started there', () => {
       /** A page at copilot.cloud.microsoft with its content script, then busy */
-      const pickerOnBusyPage = async () => {
+      const pickerOnBusyPage = async (named: { pickId?: string } = {}) => {
         const page = browser([WORK_TAB], new Set(['copilot.cloud.microsoft']));
         const worker = await startServiceWorker();
         worker.loaded(WORK_TAB);
@@ -551,7 +551,7 @@ describe('background: the hosts the user grants', () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const done = page.busy(WORK_TAB.id as number);
         const answer: { response?: unknown } = {};
-        void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: WORK_TAB.id } }, {}).then((response) => { answer.response = response; });
+        void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: WORK_TAB.id, ...named } }, {}).then((response) => { answer.response = response; });
         return { page, worker, done, answer };
       };
 
@@ -565,6 +565,22 @@ describe('background: the hosts the user grants', () => {
         await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: WORK_TAB.id }); });
         // The content script it had: none injected again
         expect(page.injections).toEqual([WORK_TAB.id]);
+      });
+
+      // The form that asked given up, or Settings left (My-Prompt-Manager-nzbl): no error, and at once,
+      // not once the page answers nor after PICKER_PAGE_WAIT_MS
+      it('is answered within 100 ms when the page that asked gives its pick up, and never starts', async () => {
+        const { worker, done, answer } = await pickerOnBusyPage({ pickId: 'the-pick' });
+        await vi.advanceTimersByTimeAsync(300);
+        expect(answer.response).toBeUndefined();
+
+        void worker.ask({ type: 'STOP_ELEMENT_PICKER', data: { pickId: 'the-pick' } }, {});
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(answer.response).toEqual({ success: true, tabId: WORK_TAB.id });
+        done();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(vi.mocked(chrome.tabs.sendMessage).mock.calls.map(([, message]) => (message as { type?: string }).type)).not.toContain('ACTIVATE_ELEMENT_PICKER');
       });
 
       it('is answered as stopped when the user stops it while it waits', async () => {

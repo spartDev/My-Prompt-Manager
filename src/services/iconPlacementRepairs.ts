@@ -476,11 +476,19 @@ export function repairablePlatformHostname(url: string | undefined): string | nu
   }
 }
 
+/** The page itself, by its tag or by the selector the picker gives it */
+const WHOLE_PAGE = new Set(['body', 'html']);
+
 /**
  * The override stored for an element the user picked: the icon goes before it, as it goes before
- * the button a chain names. Null when the pick names no element.
+ * the button a chain names. Null when the pick names no element, or the page itself: before it, the icon
+ * would leave the chat box for the page's corner, and push the page down.
  */
 export function overrideFromPick(pick: { fingerprint?: ElementFingerprint; selector?: string } | undefined): CustomSitePositioning | null {
+  const { secondary }: Partial<ElementFingerprint> = pick?.fingerprint ?? {};
+  if (WHOLE_PAGE.has(secondary?.tagName ?? pick?.selector ?? '')) {
+    return null;
+  }
   return parseOverride({
     mode: 'custom',
     placement: 'before',

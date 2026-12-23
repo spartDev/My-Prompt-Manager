@@ -10,6 +10,28 @@ export interface Prompt {
   pinned?: boolean; // Pinned Prompts always appear first in the Library (absent = unpinned)
 }
 
+/**
+ * What the read of the Library a screen shows said of the id it gives a writer of one Prompt (updatePrompt,
+ * deletePrompt, togglePinned and incrementUsageCount of StorageManager), so the writer finds the Prompt by more
+ * than its id (My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm). Made by promptIdAsRead, read by findAsRead
+ * (src/utils/promptIdAsRead.ts)
+ */
+export interface PromptIdAsRead {
+  /**
+   * How many Prompts of that read bore the id: 1 for an id of its own, more while storage refused the read's new
+   * ids (My-Prompt-Manager-3dh7). Once storage holds another number of Prompts under an id several bore (a read gave
+   * the later ones ids of their own, a deletion took one), the writer refuses it
+   */
+  readonly bearers: number;
+  /** The Prompt's rank among them, in the stored order: 0 for the first, -1 for a Prompt not in that read */
+  readonly rank: number;
+  /**
+   * When the Prompt was created: the one of that rank in storage, or the first for an id of its own, was created
+   * then, or another took its place and the writer refuses it
+   */
+  readonly createdAt: number;
+}
+
 // Usage Analytics types
 // Known platform IDs with autocomplete support
 export type KnownPlatformType = 'claude' | 'chatgpt' | 'gemini' | 'perplexity' | 'copilot' | 'mistral' | 'm365copilot' | 'custom';
@@ -60,6 +82,26 @@ export declare class DeletedCategory {
   readonly index: number;
   /** The Prompts the deletion moved to the default Category, with their last edit before and after the move */
   readonly movedPrompts: ReadonlyArray<{ id: string; updatedAt: number; movedAt: number }>;
+  /**
+   * Every Prompt that bore the id of one it moved, when two or more bore it, as the deletion wrote them, in the
+   * stored order: two Prompts can share an id (My-Prompt-Manager-3dh7), and the deletion writes the one they share
+   * when storage refuses their new ids. Each comes with its text, its time of creation, which no edit changes, its
+   * last edit before the deletion, and, if the deletion moved it, the time of the move: from these, the Undo tells
+   * which of the Prompts under the id then are ones it moved, and leaves where it is one they cannot tell
+   * (matchMoves, restoreCategory, My-Prompt-Manager-37g7, My-Prompt-Manager-idcm). Only in memory, from the deletion
+   * to its Undo: never stored nor exported
+   */
+  readonly sharedBearers: ReadonlyArray<
+    Readonly<Pick<Prompt, 'id' | 'title' | 'content' | 'createdAt' | 'updatedAt'> & { movedAt: number | undefined }>
+  >;
+  /**
+   * The Prompts the deletion gave an id of their own, each with the id it shared with a Prompt before it: the
+   * new ids the read could not write, storage being too full, which the deletion wrote with its own change,
+   * as the room it freed could hold them. The Undo gives each back the id it shared when storage cannot hold
+   * the new one beside what it puts back (restoreCategory, My-Prompt-Manager-ejjq). Only in memory, from the
+   * deletion to its Undo: never stored nor exported
+   */
+  readonly renewedIds: ReadonlyArray<{ readonly id: string; readonly sharedId: string }>;
   /**
    * The other Categories that held its name, ignoring case, when it was deleted, the name the Undo gives
    * back, cleaned, each with its id and the very name it had then. One that holds the name at the Undo under
@@ -215,7 +257,8 @@ export interface ElementFingerprint {
     placeholder?: string;
   };
   
-  // Content-based identifiers (for uniqueness)
+  // Content-based identifiers: empty since ticket My-Prompt-Manager-je37, as the element's text can be
+  // the user's draft. A fingerprint stored before can hold them; a configuration code never does
   content: {
     textContent?: string; // Normalized, trimmed, max 50 chars
     textHash?: string; // Hash of text content for quick comparison
@@ -242,7 +285,12 @@ export interface ElementFingerprint {
   // Metadata about fingerprint generation
   meta: {
     generatedAt: number; // Timestamp when fingerprint was created
-    url: string; // URL where element was selected
+    /**
+     * The address of the page the element was picked on, which a pick no longer keeps (ticket
+     * My-Prompt-Manager-je37): nothing that finds the element reads it. A fingerprint stored before
+     * can hold it; a configuration code never does
+     */
+    url?: string;
     confidence: 'high' | 'medium' | 'low'; // Estimated uniqueness
   };
 }

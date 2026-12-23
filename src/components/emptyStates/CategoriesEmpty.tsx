@@ -1,7 +1,9 @@
 import { type FC, type Ref, useState } from 'react';
 
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
+import { CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
+import { ignoreHeldEnter } from '../../utils/keyboard';
 
 import EmptyState, { EMPTY_PRIMARY_BUTTON } from './EmptyState';
 
@@ -69,6 +71,9 @@ const CategoriesEmpty: FC<CategoriesEmptyProps> = ({ onCreate, onQuickCreate, cr
   const [pending, setPending] = useState<string | null>(null);
 
   const quickCreate = (category: { name: string; color: string }, starter: HTMLElement): void => {
+    // An Enter held creates once: its repeats would open the sheet from "Add category", which takes the
+    // keyboard once the Category shows, or ask again after a failure (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     void run(async (): Promise<BusyResult> => {
       setPending(category.name);
       try {
@@ -112,7 +117,7 @@ const CategoriesEmpty: FC<CategoriesEmptyProps> = ({ onCreate, onQuickCreate, cr
                     <span aria-hidden="true" className="size-3 -m-0.5 shrink-0 border-2 border-current/30 border-t-current rounded-full animate-spin" />
                   ) : (
                     // A Category color is user data, not a token
-                    <span aria-hidden="true" className="size-2 rounded-full" style={{ backgroundColor: category.color }} />
+                    <span aria-hidden="true" className={`size-2 rounded-full ${CATEGORY_COLOR_FORCED_COLORS}`} style={{ backgroundColor: category.color }} />
                   )}
                   {category.name}
                 </button>

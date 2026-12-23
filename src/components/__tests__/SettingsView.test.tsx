@@ -9,6 +9,7 @@ import { AdmissionRefusedError } from '../../services/promptAdmission';
 import { changeSiteSettings, enabledPlatforms, parseSiteSettings, SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import type { ImportPromptsReport } from '../../services/storage';
 import { getChromeMockFunctions, getMockStorageManager, triggerChromeStorageChange } from '../../test/mocks';
+import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_SETTINGS, type Prompt } from '../../types';
 import SettingsView from '../SettingsView';
@@ -26,7 +27,7 @@ const createJsonFile = (contents: string): File => {
 const renderSettingsView = (showToastMock = vi.fn(), onStorageRefusedMock = vi.fn(), onToastSettingsChange = vi.fn()) => {
   const mockToastSettings = { enabled: true };
 
-  render(
+  return render(
     <ThemeProvider>
       <SettingsView
         showToast={showToastMock}
@@ -40,7 +41,8 @@ const renderSettingsView = (showToastMock = vi.fn(), onStorageRefusedMock = vi.f
 
 const renderSettings = async (showToastMock = vi.fn(), onStorageRefusedMock = vi.fn()) => {
   renderSettingsView(showToastMock, onStorageRefusedMock);
-  await screen.findByRole('heading', { name: /settings/i });
+  // Read: Settings' header shows from its first render, its groups once the settings are read (My-Prompt-Manager-dmoc)
+  await screen.findByRole('radiogroup', { name: 'Open in' });
   return { showToastMock, onStorageRefusedMock };
 };
 
@@ -677,6 +679,206 @@ describe('SettingsView', () => {
       expect(claude).toHaveAttribute('aria-checked', 'true');
     });
 
+    // My-Prompt-Manager-6bvn: Settings disabled every switch of AI sites, Debug mode's, and locked "Open
+    // in", while any change of the Site settings saved. Chrome takes the keyboard from a disabled button,
+    // so Space on a switch left it on the document. A switch now waits for its own change alone, busy
+    // and aria-disabled, never disabled, keeping the keyboard; the others stay free, as
+    // changeSiteSettings applies each change under the Site settings lock to what storage holds then
+    describe('a switch while its own change saves (My-Prompt-Manager-6bvn)', () => {
+      /**
+       * Storage as the fake of setup.ts keeps it, which the beforeEach replaced with fixed answers: each
+       * change then reads what the one before it wrote
+       */
+      const restoreTheStorageFake = async () => {
+        vi.mocked(chrome.storage.local.get).mockReset();
+        vi.mocked(chrome.storage.local.set).mockReset();
+        await chrome.storage.local.set({
+          [SITE_SETTINGS_KEY]: { enabledSites: ['chatgpt.com'], customSites: [] },
+          interfaceMode: 'popup',
+          settings: DEFAULT_SETTINGS
+        });
+      };
+
+      const storedPlatforms = async () =>
+        enabledPlatforms(parseSiteSettings((await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY]));
+
+      // Settings, with where the keyboard is at the end of each commit
+      const renderWatched = async (showToastMock = vi.fn()) => {
+        const keyboard = keyboardAtCommits();
+        render(keyboard.wrap(
+          <ThemeProvider>
+            <SettingsView showToast={showToastMock} toastSettings={{ enabled: true }} onToastSettingsChange={vi.fn()} onStorageRefused={vi.fn()} />
+          </ThemeProvider>
+        ));
+        await screen.findByRole('radiogroup', { name: 'Open in' });
+        return keyboard;
+      };
+
+      // Busy as the Loading State says: aria-disabled, never disabled, the spinner in its knob
+      const expectBusy = (control: HTMLElement) => {
+        expect(control).toBeEnabled();
+        expect(control).toHaveAttribute('aria-disabled', 'true');
+        expect(within(control).getByTestId('switch-spinner')).toBeInTheDocument();
+      };
+      const expectFree = (control: HTMLElement) => {
+        expect(control).toBeEnabled();
+        expect(control).not.toHaveAttribute('aria-disabled');
+        expect(within(control).queryByTestId('switch-spinner')).not.toBeInTheDocument();
+      };
+
+      it.each([
+        { name: 'Claude', from: 'false', to: 'true' },
+        { name: 'Debug mode', from: 'false', to: 'true' }
+      ])('Space on $name: the keyboard stays on it through the save, never on the document, the switch busy until it is saved', async ({ name, from, to }) => {
+        await restoreTheStorageFake();
+        const keyboard = await renderWatched();
+        const user = userEvent.setup();
+        const toggle = await screen.findByRole('switch', { name });
+        expect(toggle).toHaveAttribute('aria-checked', from);
+        act(() => { toggle.focus(); });
+
+        // The write held, released whatever happens: it would keep the Site settings lock from every later test
+        const held = pauseWrite(SITE_SETTINGS_KEY);
+        try {
+          keyboard.start();
+          await user.keyboard(' ');
+          await held.reached;
+
+          // Where the keyboard is at each commit of the press: on the switch, never on the document, nor
+          // on a disabled switch, which Chrome takes it off at its next rendering update
+          expect(keyboard.commits()).toBeGreaterThan(0);
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(keyboard.onDocument()).toEqual([]);
+          expect(toggle).toHaveFocus();
+          expectBusy(toggle);
+          expect(toggle).toHaveAttribute('aria-checked', from);
+          // Space again while it saves: refused, the keyboard kept
+          await user.keyboard(' ');
+          expect(toggle).toHaveFocus();
+          expectBusy(toggle);
+
+          held.resume();
+          await waitFor(() => { expect(toggle).toHaveAttribute('aria-checked', to); });
+          await waitFor(() => { expectFree(toggle); });
+          expect(toggle).toHaveFocus();
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(keyboard.onDocument()).toEqual([]);
+        } finally {
+          held.resume();
+        }
+      });
+
+      it('the other switches and "Open in" stay free while one saves, and keep a keyboard they hold: a change made meanwhile waits its turn, and neither is lost', async () => {
+        await restoreTheStorageFake();
+        const keyboard = await renderWatched();
+        const user = userEvent.setup();
+        const claude = await screen.findByRole('switch', { name: 'Claude' });
+        const chatGpt = screen.getByRole('switch', { name: 'ChatGPT' });
+        const debugMode = screen.getByRole('switch', { name: 'Debug mode' });
+        const modes = screen.getByRole('radiogroup', { name: 'Open in' });
+
+        const held = pauseWrite(SITE_SETTINGS_KEY);
+        try {
+          await user.click(claude);
+          await held.reached;
+          expectBusy(claude);
+          expectFree(chatGpt);
+          expectFree(debugMode);
+          expect(modes).not.toHaveAttribute('aria-disabled');
+          for (const radio of within(modes).getAllByRole('radio')) {
+            expect(radio).not.toHaveAttribute('aria-disabled');
+          }
+
+          // ChatGPT, with the keyboard, turned off: its change waits for Claude's, which holds the lock,
+          // and its switch waits with it, keeping the keyboard
+          act(() => { chatGpt.focus(); });
+          keyboard.start();
+          await user.keyboard(' ');
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(chatGpt).toHaveFocus();
+          expectBusy(chatGpt);
+          expect(chatGpt).toHaveAttribute('aria-checked', 'true');
+
+          held.resume();
+          await waitFor(() => {
+            expect(claude).toHaveAttribute('aria-checked', 'true');
+            expect(chatGpt).toHaveAttribute('aria-checked', 'false');
+          });
+          await waitFor(() => {
+            expectFree(claude);
+            expectFree(chatGpt);
+          });
+          expect(chatGpt).toHaveFocus();
+          // Each change applied to what the other stored
+          expect(await storedPlatforms()).toEqual(['claude.ai']);
+          expect(keyboard.onDisabled()).toEqual([]);
+          expect(keyboard.onDocument()).toEqual([]);
+        } finally {
+          held.resume();
+        }
+      });
+
+      // Never disabled, the switch keeps the keyboard: the repeats of an Enter held down, each let through
+      // once the save before it has ended, would toggle it back and forth. Space acts on its keyup
+      it.each([
+        { held: 'an Enter', keys: '{Enter>6/}' },
+        { held: 'a Space', keys: '[Space>6/]' }
+      ])('$held held down on a switch whose save ends at once changes it once, the keyboard kept on it', async ({ keys }) => {
+        await restoreTheStorageFake();
+        const keyboard = await renderWatched();
+        const user = userEvent.setup();
+        const claude = await screen.findByRole('switch', { name: 'Claude' });
+        act(() => { claude.focus(); });
+        const set = vi.mocked(chrome.storage.local.set);
+        set.mockClear();
+
+        keyboard.start();
+        await user.keyboard(keys);
+        await waitFor(() => { expectFree(claude); });
+
+        const siteSettingsWrites = set.mock.calls.filter(([items]) => SITE_SETTINGS_KEY in items);
+        expect(siteSettingsWrites).toHaveLength(1);
+        expect(claude).toHaveAttribute('aria-checked', 'true');
+        expect((await storedPlatforms()).sort()).toEqual(['chatgpt.com', 'claude.ai']);
+        expect(claude).toHaveFocus();
+        expect(keyboard.onDisabled()).toEqual([]);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it(`a change that fails holds its switch busy, with the keyboard, ${String(RETRY_FAILURE_HOLD_MS)} ms from the press, then says so with the idle switch where storage has it`, async () => {
+        const showToastMock = vi.fn();
+        (getChromeMockFunctions().storage.local.set as Mock).mockRejectedValue(new Error('quota'));
+        const keyboard = await renderWatched(showToastMock);
+        const user = userEvent.setup();
+        const claude = await screen.findByRole('switch', { name: 'Claude' });
+        // What shows as the Notification is shown: the switch still busy, its hold passed
+        const atNotification: { after: number; busy: string | null }[] = [];
+        let pressedAt = 0;
+        showToastMock.mockImplementation(() => {
+          atNotification.push({ after: performance.now() - pressedAt, busy: claude.getAttribute('aria-disabled') });
+        });
+        act(() => { claude.focus(); });
+        keyboard.start();
+
+        pressedAt = performance.now();
+        await user.keyboard(' ');
+        expectBusy(claude);
+
+        await waitFor(() => {
+          expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        });
+        // Within a timer's 1 ms rounding of the hold, in the task that ends the busy state
+        expect(atNotification).toHaveLength(1);
+        expect(atNotification[0].after).toBeGreaterThanOrEqual(RETRY_FAILURE_HOLD_MS - 1);
+        expect(atNotification[0].busy).toBe('true');
+        expectFree(claude);
+        expect(claude).toHaveAttribute('aria-checked', 'false');
+        expect(claude).toHaveFocus();
+        expect(keyboard.onDisabled()).toEqual([]);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+    });
+
     // My-Prompt-Manager-0qbx and My-Prompt-Manager-hwzy: Add a custom site's form waits for the save
     // (handleAddCustomSiteCallback). It closed at once, and a save that failed lost the address; saved,
     // the site's row is there as the form closes, for the keyboard to land on its switch
@@ -709,12 +911,53 @@ describe('SettingsView', () => {
         const { url, addSite } = await addTheSite();
 
         expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
-        expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error');
+        // Said once, beside Add Site: no Notification with it (My-Prompt-Manager-2vqm)
+        expect(showToastMock).not.toHaveBeenCalled();
         expect(url).toHaveValue('chat.example.com');
         expect(url).not.toHaveAttribute('aria-invalid');
         expect(addSite).toHaveAccessibleName('Add Site');
         expect(addSite).toHaveFocus();
         expect(screen.queryByRole('switch', { name: 'Chat Example' })).not.toBeInTheDocument();
+      });
+
+      // My-Prompt-Manager-uml4: the grant replaced the site the other surface had added while Chrome asked, its
+      // picked place included, and said nothing
+      it('a site of its hostname stored while Chrome asks, not shown here yet: kept as it is, the reason beside Add Site, and it is shown', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let grant: (granted: boolean) => void = () => undefined;
+        (chromeMock.permissions.request as Mock).mockReturnValue(new Promise<boolean>((resolve) => { grant = resolve; }));
+        const { showToastMock } = await renderSettings();
+        const { addSite } = await addTheSite();
+        await screen.findByRole('button', { name: 'Adding Site...' });
+
+        const theirs = { hostname: 'chat.example.com', displayName: 'Added meanwhile', enabled: true, dateAdded: 1, positioning: { mode: 'custom', selector: '#picked', placement: 'after' } };
+        (chromeMock.storage.local.get as Mock).mockResolvedValue({ ...STORED, promptLibrarySettings: { ...STORED.promptLibrarySettings, customSites: [theirs] } });
+        grant(true);
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('A custom site for this hostname was added meanwhile. Nothing was saved.');
+        expect(siteSettingsWrites()).toEqual([]);
+        expect(showToastMock).not.toHaveBeenCalled();
+        expect(addSite).toHaveFocus();
+        expect(screen.getByRole('switch', { name: 'Added meanwhile' })).toHaveAttribute('aria-checked', 'true');
+      });
+
+      // My-Prompt-Manager-2vqm: with no form left to say why, the Notification says it
+      it('cannot be saved once Settings is left while Chrome asked: a Notification says so, once', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let grant: (granted: boolean) => void = () => undefined;
+        (chromeMock.permissions.request as Mock).mockReturnValue(new Promise<boolean>((resolve) => { grant = resolve; }));
+        (chromeMock.storage.local.set as Mock).mockRejectedValue(new Error('QUOTA_BYTES quota exceeded'));
+        const showToastMock = vi.fn();
+        const { unmount } = renderSettingsView(showToastMock);
+        await screen.findByRole('radiogroup', { name: 'Open in' });
+        await addTheSite();
+        await screen.findByRole('button', { name: 'Adding Site...' });
+
+        unmount();
+        grant(true);
+
+        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error', { sub: undefined }); });
+        expect(showToastMock).toHaveBeenCalledTimes(1);
       });
 
       it('saved: the form closes, and the keyboard is on the switch of the site added', async () => {
@@ -781,16 +1024,14 @@ describe('SettingsView', () => {
 
         await replaceWithTheRenamedWiki();
 
-        // The save has failed, and Settings says so in its own Notification
-        await waitFor(() => { expect(showToastMock).toHaveBeenCalledWith("Couldn't save the setting", 'error'); });
-        expect(await storedCustomSites()).toEqual([WIKI]);
-        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
-        // The import's reason is in the preview, not in a Notification of its own (My-Prompt-Manager-xcyv)
+        // The reason is said once, in the preview (My-Prompt-Manager-xcyv): no Notification of the import's, nor
+        // of Settings' for the save, a second alert for a screen reader (My-Prompt-Manager-2vqm)
         const preview = screen.getByRole('dialog', { name: 'Review Configuration' });
         expect(await within(preview).findByRole('alert')).toHaveTextContent('Failed to import configuration. Please try again.');
         expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toHaveAccessibleDescription('Failed to import configuration. Please try again.');
-        expect(showToastMock).not.toHaveBeenCalledWith("Couldn't import configuration", expect.anything(), expect.anything());
-        expect(showToastMock).not.toHaveBeenCalledWith('Configuration imported', 'success', expect.anything());
+        expect(showToastMock).not.toHaveBeenCalled();
+        expect(await storedCustomSites()).toEqual([WIKI]);
+        expect(screen.getByRole('switch', { name: 'Wiki' })).toBeInTheDocument();
       });
 
       it('saved: one site for the hostname, the one imported, in one write', async () => {
@@ -807,6 +1048,32 @@ describe('SettingsView', () => {
         expect(siteSettingsWrites()).toHaveLength(1);
         expect(showToastMock).toHaveBeenCalledWith('Configuration imported', 'success', { sub: 'wiki.example.com' });
       });
+    });
+
+    // My-Prompt-Manager-qsy6: the service worker injects only for a site it reads as on
+    it('a Platform turned on asks for the content script in its open tabs only once the change is saved', async () => {
+      const chromeMock = getChromeMockFunctions();
+      (chromeMock.tabs.query as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+        Promise.resolve(query.url === '*://claude.ai/*' ? [{ id: 12, url: 'https://claude.ai/new' }] : []));
+      (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { platformChoices: { 'claude.ai': false }, customSites: [] } });
+      let finishTheWrite: () => void = () => undefined;
+      const heldWrite = vi.fn(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+      (chromeMock.storage.local.set as Mock).mockImplementation(heldWrite);
+      const injection = { type: 'REQUEST_INJECTION', data: { tabId: 12 } };
+
+      // The write held would keep the Site settings lock from every later test: released whatever happens
+      try {
+        await renderSettings();
+        await userEvent.click(await screen.findByRole('switch', { name: 'Claude' }));
+        await waitFor(() => { expect(heldWrite).toHaveBeenCalledTimes(1); });
+        await waitPastTheDebounce();
+        expect(chromeMock.runtime.sendMessage).not.toHaveBeenCalledWith(injection);
+      } finally {
+        finishTheWrite();
+      }
+
+      await waitFor(() => { expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith(injection); });
     });
 
     // My-Prompt-Manager-v3hk: a Custom site turned on asks Chrome for the origin of its open tabs not
@@ -853,6 +1120,37 @@ describe('SettingsView', () => {
         }
       });
 
+      // My-Prompt-Manager-6bvn: the switch shows what storage holds until its change is saved, so a
+      // second press meanwhile would send the same change again, and ask Chrome a second time
+      it('changes nothing for a second press while its switch waits, and asks Chrome once', async () => {
+        const chromeMock = getChromeMockFunctions();
+        let finishTheWrite: () => void = () => undefined;
+        (chromeMock.storage.local.set as Mock).mockImplementation(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+
+        // The write held would keep the Site settings lock from every later test: released whatever happens
+        try {
+          await renderSettings();
+          const myAi = await screen.findByRole('switch', { name: 'My AI' });
+          await userEvent.click(myAi);
+          await waitFor(() => {
+            expect(siteSettingsWrites()).toHaveLength(1);
+          });
+          expect(myAi).toHaveAttribute('aria-disabled', 'true');
+          await userEvent.click(myAi);
+
+          await act(async () => { finishTheWrite(); });
+          await waitFor(() => {
+            expect(chromeMock.permissions.request).toHaveBeenCalledTimes(1);
+          });
+          await waitPastTheDebounce();
+          expect(chromeMock.permissions.request).toHaveBeenCalledTimes(1);
+          expect(siteSettingsWrites()).toHaveLength(1);
+          expect(myAi).not.toHaveAttribute('aria-disabled');
+        } finally {
+          finishTheWrite();
+        }
+      });
+
       it('asks Chrome for nothing when the save fails', async () => {
         const chromeMock = getChromeMockFunctions();
         const showToastMock = vi.fn();
@@ -894,13 +1192,15 @@ describe('SettingsView', () => {
         const removed = changeSiteSettings({ type: 'removeCustomSite', hostname: MY_AI.hostname });
         await theOtherWrite.reached;
         await userEvent.click(myAi);
-        // The switches wait for this change, which waits for the lock
-        expect(chatGpt).toBeDisabled();
+        // My AI's switch waits for this change, which waits for the lock; the others stay free
+        // (My-Prompt-Manager-6bvn)
+        expect(myAi).toHaveAttribute('aria-disabled', 'true');
+        expect(chatGpt).not.toHaveAttribute('aria-disabled');
         theOtherWrite.resume();
         await act(async () => { await removed; });
 
         await waitFor(() => {
-          expect(chatGpt).toBeEnabled();
+          expect(myAi).not.toBeInTheDocument();
         });
         await waitPastTheDebounce();
         expect(screen.queryByRole('switch', { name: 'My AI' })).not.toBeInTheDocument();
@@ -1127,6 +1427,38 @@ describe('SettingsView', () => {
     expect(screen.getByText(/loading settings/i)).toBeInTheDocument();
   });
 
+  // My-Prompt-Manager-dmoc: the loading state had no Section header, and a room of its own for the
+  // Notification at the top, another element than the one under the header
+  it('keeps the Section header while the settings are read: in the side panel its close button, and the Notification\'s room under it', async () => {
+    const chromeMock = getChromeMockFunctions();
+    (chromeMock.storage.local.get as Mock).mockReturnValue(new Promise(() => undefined));
+    const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+
+    render(
+      <ThemeProvider>
+        <SettingsView
+          context="sidepanel"
+          showToast={vi.fn()}
+          toastSettings={{ enabled: true }}
+          onToastSettingsChange={vi.fn()}
+          onStorageRefused={vi.fn()}
+          notification={<p>Prompt copied</p>}
+        />
+      </ThemeProvider>
+    );
+
+    expect(screen.getByText(/loading settings/i)).toBeInTheDocument();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
+    await userEvent.click(within(header).getByRole('button', { name: 'Close side panel' }));
+    expect(close).toHaveBeenCalledOnce();
+    const rooms = screen.getAllByTestId('section-notification');
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0]).toHaveTextContent('Prompt copied');
+    expect(rooms[0].previousElementSibling).toBe(header);
+    close.mockRestore();
+  });
+
   it('falls back to default settings when loadSettings throws', async () => {
     const chromeMock = getChromeMockFunctions();
     (chromeMock.storage.local.get as Mock).mockRejectedValue(new Error('Storage access denied'));
@@ -1144,8 +1476,8 @@ describe('SettingsView', () => {
       );
     });
 
-    // After error, loading completes and the settings heading is shown with defaults
-    await screen.findByRole('heading', { name: /settings/i });
+    // After error, loading completes and the settings groups are shown with defaults
+    await screen.findByRole('radiogroup', { name: 'Open in' });
     // The component should have rendered (no crash)
     expect(screen.getByText(/^My Prompt Manager \d/)).toBeInTheDocument();
   });
@@ -1502,7 +1834,7 @@ describe('SettingsView', () => {
     const onToastSettingsChange = vi.fn();
 
     renderSettingsView(showToastMock, vi.fn(), onToastSettingsChange);
-    await screen.findByRole('heading', { name: /settings/i });
+    await screen.findByRole('radiogroup', { name: 'Open in' });
     await waitFor(() => {
       expect(storageMock.getPrompts).toHaveBeenCalled();
     });
@@ -1527,7 +1859,7 @@ describe('SettingsView', () => {
         />
       </ThemeProvider>
     );
-    await screen.findByRole('heading', { name: /settings/i });
+    await screen.findByRole('radiogroup', { name: 'Open in' });
 
     await userEvent.click(screen.getByRole('switch', { name: 'Show notifications' }));
     expect(onToastSettingsChange).toHaveBeenLastCalledWith({ enabled: true });

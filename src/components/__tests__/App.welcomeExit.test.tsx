@@ -4,7 +4,8 @@
  * (scenario 2); or no Pack, the Library, then the editor on a new Prompt (scenario 3); a refused
  * add keeping the Welcome at its last step, its failure Notification staying with Try again
  * (My-Prompt-Manager-ojz.20) until a Pack is toggled, and its Try again refused again keeping the
- * keyboard (My-Prompt-Manager-5lf); never What's new right after the Welcome out of Debug
+ * keyboard (My-Prompt-Manager-5lf), which the primary button holds while the add runs, as after Escape
+ * on Try again (My-Prompt-Manager-o9ro); never What's new right after the Welcome out of Debug
  * mode. StorageManager is the real one over the test storage, so the Prompts listed are the ones
  * stored.
  */
@@ -114,7 +115,9 @@ const PASSIVE_EFFECTS_FIRST =
  * development build, which the tests run; @types/react does not declare that prop). `press(run)`
  * calls `run` as soon as an element matching `selector` comes into the document: in the microtask
  * after the commit that put it there, once that commit's layout effects have run (happy-dom delivers
- * a MutationObserver's records with `queueMicrotask`).
+ * a MutationObserver's records with `queueMicrotask`). Each element is read apart: one that has gone
+ * since React ran the passive effects of a commit that showed it does not count against the next, so
+ * a test can press as a second Notification shows, a first one gone (My-Prompt-Manager-qu0d).
  *
  * That press comes before the commit's passive effects only when React 19.3.1 made the commit in a
  * task of its Scheduler: off the Sync lane (an update from a promise, such as the add settling, not
@@ -146,15 +149,14 @@ const PASSIVE_EFFECTS_FIRST =
  * IS_REACT_ACT_ENVIRONMENT off again, and React's act warnings stay off for the rest of that test.
  */
 const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => ReactElement; press: (run: () => void) => PromiseLike<void> } => {
-  let passiveEffectsRan = false;
+  // The elements matching `selector` that were in the document once React had run a commit's passive effects
+  const settled = new WeakSet<Element>();
   // A variable, not a literal in the call: ProfilerProps has no onPostCommit
   const profiler = {
     id: 'passive-effects',
     onRender: (): void => undefined,
     onPostCommit: (): void => {
-      if (document.querySelector(selector) !== null) {
-        passiveEffectsRan = true;
-      }
+      document.querySelectorAll(selector).forEach((element) => { settled.add(element); });
     }
   };
   const wrap = (app: ReactElement): ReactElement => createElement(Profiler, profiler, app);
@@ -162,11 +164,12 @@ const beforePassiveEffects = (selector: string): { wrap: (app: ReactElement) => 
   const pressWhenShown = (run: () => void, ending: (end: () => void) => void): Promise<void> =>
     new Promise((resolve, reject) => {
       const observer = new MutationObserver(() => {
-        if (document.querySelector(selector) === null) {
+        const element = document.querySelector(selector);
+        if (element === null) {
           return;
         }
         stop();
-        if (passiveEffectsRan) {
+        if (settled.has(element)) {
           reject(new Error(PASSIVE_EFFECTS_FIRST));
           return;
         }
@@ -434,6 +437,44 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByTestId('welcome')).not.toBeInTheDocument();
       expect(getMockStorageManager().addPacks).not.toHaveBeenCalled();
     });
+
+    // The other order (My-Prompt-Manager-s4jk): the editor is on screen as the opening's read fails, so
+    // Error Loading Data waits for it to close, and nothing typed is lost
+    it('the read failing once the editor is open: the draft stays; Discard then shows Error Loading Data, Try again with the keyboard; Try again: the empty Library, no editor', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2, packs: [] } });
+      let failTheRead: () => void = () => undefined;
+      getMockStorageManager().getCategories.mockImplementationOnce(() => new Promise((_, reject) => {
+        failTheRead = () => { reject(new Error('Storage could not be read')); };
+      }));
+      const keyboard = keyboardAtCommits();
+      await openWelcome(2, keyboard.wrap);
+      const user = userEvent.setup();
+      primary().focus();
+      await user.keyboard('{Enter}');
+      const editor = await screen.findByTestId('editor-sheet');
+      const title = within(editor).getByLabelText(/title/i);
+      await user.type(title, 'Weekly report');
+      keyboard.start();
+
+      act(() => { failTheRead(); });
+      await settle();
+
+      expect(screen.queryByRole('heading', { name: 'Error Loading Data' })).not.toBeInTheDocument();
+      expect(title).toHaveValue('Weekly report');
+      expect(title).toHaveFocus();
+
+      await user.click(within(editor).getByRole('button', { name: 'Cancel' }));
+      await user.click(await screen.findByRole('button', { name: 'Discard' }));
+
+      expect(await screen.findByRole('heading', { name: 'Error Loading Data' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText('Your library is empty')).toBeInTheDocument();
+      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      expect(screen.getByRole('button', { name: 'Write your first prompt' })).toHaveFocus();
+      expect(keyboard.onDocument()).toEqual([]);
+      expect(await stored('prompts')).toEqual([]);
+    });
   });
 
   describe('AC3: the add refused, the Welcome stays at its last step, nothing recorded finished, and the user tries again or starts empty', () => {
@@ -566,6 +607,57 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
     });
 
+    // My-Prompt-Manager-f39l: the step change hid the Notification of the render on screen, which had
+    // none yet, and React then rendered the failure Notification over the step the Welcome moved to. The
+    // step stays locked until that render (My-Prompt-Manager-0sip)
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }]
+    ])('%s after the add is refused, before React renders the failure Notification, does nothing: it shows on the last step, and the same press then moves back a step and hides it', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      refuseOnce();
+      // A press queued as the exit logs the refusal, as the second press of My-Prompt-Manager-5frc
+      // below is: it lands in the microtask after the refusal is handled, before React renders the
+      // failure Notification, which it does in a later task of its Scheduler (the Default lane, outside act)
+      let pressed = false;
+      let alertAtPress: boolean | null = null;
+      const errors = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+        if (pressed || args[1] !== 'Could not add the Packs at the end of the Welcome') {
+          return;
+        }
+        pressed = true;
+        queueMicrotask(() => {
+          alertAtPress = document.querySelector(ALERT) !== null;
+          press();
+        });
+      });
+      onTestFinished(() => { errors.mockRestore(); });
+
+      fireEvent.click(primary());
+
+      await waitFor(() => { expect(alertAtPress, 'the press queued as the exit logs the refusal').not.toBeNull(); });
+      expect(alertAtPress, 'the press landed after React rendered the failure Notification: this test no longer presses in the window it guards').toBe(false);
+      // Every render and effect the refusal and the press brought has run
+      await settle();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+
+      press();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '1');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByText("Couldn't add the prompts")).not.toBeInTheDocument();
+
+      // Next: the last step again, with no Notification, and its primary button adds the Packs
+      fireEvent.click(primary());
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      fireEvent.click(primary());
+      await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+    });
+
     // My-Prompt-Manager-5lf: its Try again would add the refused selection, no longer the one on screen
     it('a Pack toggled hides the failure Notification, the keyboard stays on that Pack, and the primary button adds exactly the Packs on screen', async () => {
       const packToggle = (id: string): HTMLElement => {
@@ -633,6 +725,47 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    // My-Prompt-Manager-0sip: the step changed during the add, and its refusal then showed the failure
+    // Notification over the step the Welcome had moved to
+    it.each([
+      ['Back', () => { fireEvent.click(screen.getByRole('button', { name: 'Back' })); }],
+      ['ArrowLeft', () => { fireEvent.keyDown(document.body, { key: 'ArrowLeft' }); }],
+      ['the first dot', () => { fireEvent.click(screen.getByRole('button', { name: 'Step 1 of 3' })); }]
+    ])('%s pressed while the Packs are being added does nothing: the refusal shows on the last step with its Try again; once refused, it changes the step and hides it', async (_how, press) => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      let refuse = (): void => undefined;
+      vi.mocked(getMockStorageManager().addPacks).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+        refuse = () => { reject(Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' })); };
+      }));
+      const waiting = [screen.getByRole('button', { name: 'Back' }), ...within(screen.getByRole('group', { name: 'Steps' })).getAllByRole('button')];
+      expect(waiting).toHaveLength(4);
+
+      fireEvent.click(primary());
+      press();
+
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).toBeInTheDocument();
+        expect(control).toHaveAttribute('aria-disabled', 'true');
+        expect(control).not.toBeDisabled();
+      }
+      act(() => { refuse(); });
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent("Couldn't add the prompts");
+      expect(within(alert).getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+      expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      for (const control of waiting) {
+        expect(control).not.toHaveAttribute('aria-disabled');
+      }
+      await settle();
+      expect(await stored(WELCOME_KEY)).toEqual({ status: 'pending', step: 2 });
+
+      press();
+      expect(screen.getByTestId('welcome')).not.toHaveAttribute('data-welcome-step', '2');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
     // My-Prompt-Manager-5lf: the pressed Try again leaves with its Notification, which would drop the keyboard to the body
     it('Try again from the keyboard, refused again: the keyboard is on the Try again of the failure Notification now on screen', async () => {
       await openingOver({ welcome: { status: 'pending', step: 2 } });
@@ -653,6 +786,225 @@ describe('App: leaving the Welcome for a ready Library', () => {
       await waitFor(() => { expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus(); });
       expect(document.activeElement).not.toBe(document.body);
       expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+    });
+
+    // My-Prompt-Manager-o9ro: Try again leaves with its Notification, pressed or closed by Escape. The
+    // primary button, the same add with the same Packs, takes the keyboard before it leaves, so it is
+    // never on the document; a Try again refused again then takes it back from there (5lf)
+    describe('the keyboard as Try again leaves, pressed or closed by Escape (My-Prompt-Manager-o9ro)', () => {
+      const quotaError = (): Error => Object.assign(new Error('Storage quota exceeded'), { type: 'STORAGE_QUOTA_EXCEEDED' });
+
+      /**
+       * The first add refused from the primary button: the failure Notification, its Try again with the
+       * keyboard. The Notification hears Escape from the commit that shows it, so a key pressed as soon as
+       * it is found reaches it (My-Prompt-Manager-qu0d)
+       */
+      const tryAgainWithTheKeyboard = async (): Promise<HTMLElement> => {
+        refuseOnce();
+        fireEvent.click(primary());
+        const tryAgain = within(await screen.findByRole('alert')).getByRole('button', { name: 'Try again' });
+        act(() => { tryAgain.focus(); });
+        return tryAgain;
+      };
+
+      /** The next add waits until the test settles it: refused, or done as the real one does */
+      const holdTheNextAdd = (): { refuse: () => void; release: () => void } => {
+        const addPacks = vi.mocked(getMockStorageManager().addPacks);
+        const add = addPacks.getMockImplementation() as typeof addPacks;
+        let settle: (refused: boolean) => void = () => undefined;
+        const decided = new Promise<boolean>((resolve) => { settle = resolve; });
+        addPacks.mockImplementationOnce(async (packs) => {
+          if (await decided) {
+            throw quotaError();
+          }
+          return add(packs);
+        });
+        return { refuse: () => { settle(true); }, release: () => { settle(false); } };
+      };
+
+      it('Enter on Try again, refused again: the primary button has the keyboard while the add runs, then the new Try again, never the document at a commit', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, keyboard.wrap);
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+
+        await user.keyboard('{Enter}');
+
+        // The Notification gone, the add running
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(primary()).toHaveFocus();
+        act(() => { next.refuse(); });
+        const again = await screen.findByRole('alert');
+        await waitFor(() => { expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus(); });
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('Enter on Try again, the add done: the primary button has the keyboard while the add runs, then the first card\'s Copy as the cards show, never the document at a commit', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, keyboard.wrap);
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+
+        await user.keyboard('{Enter}');
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(primary()).toHaveFocus();
+        act(() => { next.release(); });
+        const cards = await screen.findAllByTestId('prompt-card');
+        const title = within(cards[0]).getByRole('heading').textContent ?? '';
+        await waitFor(() => { expect(within(cards[0]).getByRole('button', { name: `Copy content of ${title} to clipboard` })).toHaveFocus(); });
+        expect(screen.queryByTestId('welcome')).not.toBeInTheDocument();
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('Escape on Try again: the Notification closes and the primary button has the keyboard, never the document at a commit; Enter there adds the Packs', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, keyboard.wrap);
+        await tryAgainWithTheKeyboard();
+        const user = userEvent.setup();
+        keyboard.start();
+
+        await user.keyboard('{Escape}');
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(keyboard.commits()).toBeGreaterThan(0);
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(primary()).toHaveFocus();
+        expect(primary()).toHaveTextContent(`Add ${String(DEFAULT_PROMPTS.length)} prompts`);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(1);
+
+        await user.keyboard('{Enter}');
+
+        await waitFor(() => { expect(screen.queryByTestId('welcome')).not.toBeInTheDocument(); });
+        expect(cardTitles()).toHaveLength(DEFAULT_PROMPTS.length);
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('Escape with the keyboard off Try again closes the Notification and leaves the keyboard where it is', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2);
+        await tryAgainWithTheKeyboard();
+        const back = screen.getByRole('button', { name: 'Back' });
+        act(() => { back.focus(); });
+
+        fireEvent.keyDown(back, { key: 'Escape' });
+
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(back).toHaveFocus();
+      });
+
+      // My-Prompt-Manager-qu0d: the Notification heard Escape from a passive effect, which React runs in a
+      // later task than the commit that shows it: an Escape in between closed nothing
+      it("Escape as soon as the failure Notification is in the document, before React runs that commit's passive effects, closes it and leaves the keyboard where it is", async () => {
+        const early = beforePassiveEffects(ALERT);
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2, early.wrap);
+        refuseOnce();
+        act(() => { primary().focus(); });
+        const pressed = early.press(() => { fireEvent.keyDown(primary(), { key: 'Escape' }); });
+
+        fireEvent.click(primary());
+
+        await pressed;
+        // Every render and effect the key brought has run
+        await settle();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
+
+      // My-Prompt-Manager-qu0d: a Try again refused again takes the keyboard in the commit that shows its
+      // Notification, so an Escape before that commit's passive effects closes it from Try again, as any
+      // Escape on it does. Moved by a passive effect, the keyboard went to Try again only after that Escape
+      // had closed the Notification, and left with it onto the document
+      it("Escape as soon as Try again refused again shows its Notification, before React runs that commit's passive effects: the Notification closes and the primary button has the keyboard, never the document at a commit", async () => {
+        const early = beforePassiveEffects(ALERT);
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        const keyboard = keyboardAtCommits();
+        await openWelcome(2, (app) => early.wrap(keyboard.wrap(app)));
+        await tryAgainWithTheKeyboard();
+        const next = holdTheNextAdd();
+        const user = userEvent.setup();
+        keyboard.start();
+        await user.keyboard('{Enter}');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        const pressed = early.press(() => { fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); });
+
+        next.refuse();
+
+        await pressed;
+        // Every render and effect the key brought has run
+        await settle();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(primary()).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
+
+      // Each repeat would press the control the keyboard went to: the primary button while the add
+      // runs, the new Try again once it is refused again, and add the Packs again and again
+      it('an Enter held on Try again presses it once: its repeats press neither the primary button nor the next Try again', async () => {
+        await openingOver({ welcome: { status: 'pending', step: 2 } });
+        await openWelcome(2);
+        await tryAgainWithTheKeyboard();
+        // Refused every time: a repeat that presses anything adds again
+        refuseOnce();
+        refuseOnce();
+        refuseOnce();
+        refuseOnce();
+        // Room between the repeats for the add to be refused and its Notification to show
+        const user = userEvent.setup({ delay: 30 });
+
+        await user.keyboard('{Enter>4/}');
+
+        await settle(60);
+        expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
+        const again = screen.getByRole('alert');
+        expect(within(again).getByRole('button', { name: 'Try again' })).toHaveFocus();
+        expect(screen.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
+      });
+    });
+
+    // My-Prompt-Manager-0sip: the primary button keeps the keyboard through a refusal, so each repeat of the
+    // key still down pressed it again, hid the failure Notification and added the Packs once more
+    it('an Enter held on the primary button adds the Packs once: refused, its repeats leave the failure Notification on screen; let go, a fresh Enter adds again', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2 } });
+      await openWelcome(2);
+      // Refused every time: a repeat that presses the button adds again
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      refuseOnce();
+      // Room between the repeats for the add to be refused and its Notification to show
+      const user = userEvent.setup({ delay: 30 });
+      act(() => { primary().focus(); });
+
+      await user.keyboard('{Enter>4/}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent("Couldn't add the prompts");
+      expect(primary()).toHaveFocus();
+
+      await user.keyboard('{Enter}');
+
+      await settle(60);
+      expect(getMockStorageManager().addPacks).toHaveBeenCalledTimes(2);
     });
 
     it('Start empty stays on the step: the Packs unselected, the primary button, now Start empty, leaves for the Library, then the editor, the failure Notification gone with the Welcome', async () => {
@@ -1142,6 +1494,24 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(document.activeElement).toBe(title);
     });
 
+    // My-Prompt-Manager-2vqm: a repeat in the title field submitted the form, "Content is required" on a new Prompt
+    it('S3 with Enter held on Start empty: its repeats submit nothing in the editor it opens; a fresh Enter does', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2, packs: [] } });
+      await openWelcome(2);
+      act(() => { primary().focus(); });
+      // 20 keydowns, one every 50 ms: the title has the keyboard 250 ms after the first
+      const user = userEvent.setup({ delay: 50 });
+
+      await user.keyboard('{Enter>20/}');
+      const title = within(await screen.findByTestId('editor-sheet')).getByLabelText(/title/i);
+      expect(title).toHaveFocus();
+      await settle(60);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      await user.keyboard('{Enter}');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Content is required');
+    });
+
     it('Debug mode: What\'s new over the Library keeps the keyboard, and gives it back to the first Prompt\'s Copy as it closes', async () => {
       await openingOver({ welcome: { status: 'done' }, installedVersion: '1.9.0', lastSeenVersion: '1.9.0', debugMode: true });
       await openWelcome(0);
@@ -1188,9 +1558,10 @@ describe('App: leaving the Welcome for a ready Library', () => {
     });
   });
 
-  // My-Prompt-Manager-h1dh, round 1 (Codex on PR #636): in the side panel the exit Notification stands
-  // left of center, off the close button, and so over the editor's Cancel. It leaves as the editor
-  // opens there; any other Notification, and the popup's, stay
+  // My-Prompt-Manager-h1dh, round 1 (Codex on PR #636): in the side panel the exit Notification is about
+  // the Library the user has moved on from, and its 6 s would keep it in the editor long after. It leaves
+  // as the editor opens there; any other Notification, and the popup's, stay, in the room the editor
+  // makes under its bar, off Cancel, the heading and Save (My-Prompt-Manager-apyz)
   describe('the exit Notification as the editor opens', () => {
     /** From the Welcome's last step on `context`, the Packs added: the Library under "9 prompts added" */
     const exitTo = async (context: 'popup' | 'sidepanel'): Promise<void> => {
@@ -1225,15 +1596,15 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(screen.queryByTestId('toast')).not.toBeInTheDocument();
     });
 
-    it('in the popup, which has no close button to keep clear of, the exit Notification stays over the editor', async () => {
+    it('in the popup, the exit Notification stays, in the editor\'s room under its bar', async () => {
       await exitTo('popup');
 
       await openNewPrompt();
 
-      expect(screen.getByTestId('toast')).toHaveTextContent(ADDED);
+      expect(within(screen.getByTestId('editor-notification')).getByTestId('toast')).toHaveTextContent(ADDED);
     });
 
-    it('in the side panel, any other Notification stays as the editor opens', async () => {
+    it('in the side panel, any other Notification stays as the editor opens, in its room under the bar', async () => {
       await exitTo('sidepanel');
       const card = screen.getAllByTestId('prompt-card')[0];
       const title = within(card).getByRole('heading').textContent ?? '';
@@ -1242,7 +1613,7 @@ describe('App: leaving the Welcome for a ready Library', () => {
 
       await openNewPrompt();
 
-      expect(screen.getByTestId('toast')).toHaveTextContent('Prompt copied');
+      expect(within(screen.getByTestId('editor-notification')).getByTestId('toast')).toHaveTextContent('Prompt copied');
     });
   });
 });
@@ -1253,6 +1624,7 @@ const ShowsAlert = (): ReactElement => {
   return (
     <>
       <button type="button" onClick={() => { setShown(true); }}>Show</button>
+      <button type="button" onClick={() => { setShown(false); }}>Hide</button>
       {shown && <div role="alert">Shown</div>}
     </>
   );
@@ -1268,6 +1640,21 @@ describe("beforePassiveEffects, which the tests of the window before a commit's 
   it('presses nothing and rejects, naming the cause, when React ran the passive effects of the commit first: a commit from a click, inside act', async () => {
     const early = beforePassiveEffects(ALERT);
     render(early.wrap(<ShowsAlert />));
+    const run = vi.fn();
+    const pressed = early.press(run);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+
+    await expect(pressed).rejects.toThrow(PASSIVE_EFFECTS_FIRST);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-qu0d: each element is read apart, so the guard holds for one that follows another
+  it('presses nothing and rejects when React ran the passive effects of the commit that put a second element in the document, the first one gone', async () => {
+    const early = beforePassiveEffects(ALERT);
+    render(early.wrap(<ShowsAlert />));
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
     const run = vi.fn();
     const pressed = early.press(run);
 

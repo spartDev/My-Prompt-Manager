@@ -3,8 +3,16 @@ import { useCallback, useRef } from 'react';
 /** How a read ended: what it read, or why it failed */
 export type ReadOutcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown };
 
-/** Starts a read: calls `read` at once, and `settle` with its outcome only if no newer read has started by then */
-export type NewestRead = <T>(read: () => Promise<T>, settle: (outcome: ReadOutcome<T>) => void) => Promise<boolean>;
+/**
+ * Starts a read: calls `read` at once, and `settle` with its outcome only if no newer read has started by then.
+ * When `readAgain` says so of that outcome, just before `settle` would take it, `read` is called again instead, as
+ * part of the same read: whoever awaits it, or a read it overtook, learns the outcome of the last
+ */
+export type NewestRead = <T>(
+  read: () => Promise<T>,
+  settle: (outcome: ReadOutcome<T>) => void,
+  readAgain?: (outcome: ReadOutcome<T>) => boolean
+) => Promise<boolean>;
 
 /**
  * Reads of which only the newest counts, the one started last, whatever order they end in
@@ -26,21 +34,29 @@ export const useNewestRead = (): NewestRead => {
   const started = useRef(0);
   const newest = useRef<Promise<boolean> | null>(null);
 
-  return useCallback(<T>(read: () => Promise<T>, settle: (outcome: ReadOutcome<T>) => void): Promise<boolean> => {
+  return useCallback(<T>(
+    read: () => Promise<T>,
+    settle: (outcome: ReadOutcome<T>) => void,
+    readAgain?: (outcome: ReadOutcome<T>) => boolean
+  ): Promise<boolean> => {
     started.current += 1;
     const self = started.current;
     const run = async (): Promise<boolean> => {
-      let outcome: ReadOutcome<T>;
-      try {
-        outcome = { ok: true, value: await read() };
-      } catch (error) {
-        outcome = { ok: false, error };
+      for (;;) {
+        let outcome: ReadOutcome<T>;
+        try {
+          outcome = { ok: true, value: await read() };
+        } catch (error) {
+          outcome = { ok: false, error };
+        }
+        if (self !== started.current && newest.current !== null) {
+          return newest.current;
+        }
+        if (readAgain?.(outcome) !== true) {
+          settle(outcome);
+          return outcome.ok;
+        }
       }
-      if (self !== started.current && newest.current !== null) {
-        return newest.current;
-      }
-      settle(outcome);
-      return outcome.ok;
     };
     const outcome = run();
     newest.current = outcome;

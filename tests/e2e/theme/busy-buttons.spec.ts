@@ -3,10 +3,11 @@
  * Settings while a Backup is restored, a starter Category of the empty Categories while it is created,
  * the radios of Settings' "Open in" while the mode chosen is saved (My-Prompt-Manager-njhs), and the
  * Category sheet's Create, Save and Delete while the Category is created, saved or deleted
- * (My-Prompt-Manager-f4r4). chrome.storage.local is patched from the page's first script: once the
+ * (My-Prompt-Manager-f4r4), and a switch of Settings' AI sites while its change saves
+ * (My-Prompt-Manager-6bvn). chrome.storage.local is patched from the page's first script: once the
  * test names a key, the next write of it (`prompts` for Import, `categories` for a starter and the
- * sheet, `interfaceMode` for "Open in") waits until the test lets it go, so the busy state lasts as
- * long as the test reads it.
+ * sheet, `interfaceMode` for "Open in", `promptLibrarySettings` for a switch) waits until the test lets
+ * it go, so the busy state lasts as long as the test reads it.
  *
  * While it waits, the control follows the Loading State of docs/DESIGN_GUIDELINES.md: the spinner and
  * its busy name, aria-disabled and never disabled, the keyboard on it, the busy cursor and no hover
@@ -38,6 +39,22 @@
  * the Category created takes the keyboard, never on the document. A save started while that create
  * runs (My-Prompt-Manager-i5wa) waits for it, then saves the Prompt in the Category created.
  *
+ * Space on Claude's switch in Settings' AI sites, its write held (My-Prompt-Manager-6bvn): the switch
+ * shows the spinner in its knob, aria-disabled and never disabled, keeps the keyboard at full strength,
+ * its ring whole and 3:1 or more, never on the document; the other switches and "Open in" stay free;
+ * Space or a press does nothing; let go, Claude is on and the keyboard still on it. Its screenshot is
+ * switch-busy-<surface>-<theme>.png. An Enter held on it (popup, light) turns it on once: its repeats,
+ * once the save has ended, change nothing, and a fresh Enter turns it off.
+ *
+ * Enter on Clear History in Analytics' Clear history dialog, its write of the usage history held
+ * (My-Prompt-Manager-bvm1): "Clearing..." with the spinner keeps the keyboard at full strength, its ring
+ * whole and 3:1 or more, never on the document; Cancel waits with it the same way, the backdrop's cursor
+ * busy; both keep their widths, "Clearing..." fitting its button at 320 px too; a press, Enter, Escape or
+ * a click of the backdrop leaves the dialog open; in forced colors both
+ * draw their label in GrayText; let go, the history is cleared, and the Analytics content takes the keyboard
+ * (My-Prompt-Manager-dwg7). Its screenshots are
+ * clear-history-busy-<surface>-<theme>.png and clear-history-busy-forced-colors-<surface>-<theme>.png.
+ *
  * Light and dark, in the popup (400 x 500) and a side panel 320 x 600. Screenshots in
  * BUSY_BUTTONS_SCREENSHOTS (test-results/busy-buttons when unset): import-busy-<surface>-<theme>.png,
  * starter-busy-<surface>-<theme>.png, open-in-busy-<surface>-<theme>.png,
@@ -56,13 +73,15 @@ import type { Locator, Page } from '@playwright/test';
 
 import type { Category } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
+import { AnalyticsPage } from '../pages/AnalyticsPage';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { LibraryPage } from '../pages/LibraryPage';
 import { PromptFormPage } from '../pages/PromptFormPage';
 import { animationsDone, type DrawnFocus, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
+import { emulateForcedColors, systemColors } from '../utils/forcedColors';
 import { readWhileHovering } from '../utils/hover';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
-import { createPromptSeed, seedLibrary } from '../utils/storage';
+import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.BUSY_BUTTONS_SCREENSHOTS ?? 'test-results/busy-buttons';
 
@@ -95,6 +114,14 @@ const COLORS = {
 
 /** The sheet's Delete has no fill of its own, under the pointer or not */
 const NO_FILL = 'rgba(0, 0, 0, 0)';
+
+/** The fill of Clear History in Analytics' Clear history dialog (bg-danger), the same in both themes, which a hover must not change while busy */
+const DANGER = 'rgb(220, 38, 38)';
+
+/** Three uses of PROMPTS in the last days: Analytics shows them, and Clear history under them */
+const USES = [1, 2, 3].map((daysAgo, index) =>
+  createUsageEventSeed({ promptId: index === 0 ? 'summarize' : 'standup', timestamp: Date.now() - daysAgo * 24 * 60 * 60 * 1000, platform: 'claude' })
+);
 
 /** Two Categories of the user: one is created beside them, saved or deleted in the sheet */
 const CATEGORIES: Category[] = [
@@ -153,7 +180,7 @@ const holdTheNextWrite = (): void => {
   };
 };
 
-const holdNextWriteOf = (page: Page, key: 'prompts' | 'categories' | 'interfaceMode'): Promise<void> =>
+const holdNextWriteOf = (page: Page, key: 'prompts' | 'categories' | 'interfaceMode' | 'promptLibrarySettings' | 'usageHistory'): Promise<void> =>
   page.evaluate((name) => {
     const state = (window as Window & { __heldWrite?: HeldWrite }).__heldWrite;
     if (state) {
@@ -290,15 +317,21 @@ const editorHeaderOverlaps = (sheet: Locator): Promise<Record<string, number>> =
     };
   });
 
-/** The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed */
-const opacityDown = (locator: Locator): Promise<number> =>
-  locator.evaluate((element) => {
+/**
+ * The opacity of `locator`'s element times every ancestor's: under 1, it is drawn dimmed. Read once the
+ * page's finite animations have ended, as `focusedAsDrawn` reads it: an entrance still running (the new
+ * Category row pops in from opacity 0 in 400 ms) is not a dimmed control (My-Prompt-Manager-ppxx)
+ */
+const opacityDown = async (locator: Locator): Promise<number> => {
+  await animationsDone(locator.page());
+  return locator.evaluate((element) => {
     let product = 1;
     for (let node: Element | null = element; node !== null; node = node.parentElement) {
       product *= Number(getComputedStyle(node).opacity);
     }
     return product;
   });
+};
 
 test.describe('Busy buttons that keep the keyboard', () => {
   test.beforeAll(async () => {
@@ -459,7 +492,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         expect((await heldWrites(page))?.writes).toBe(1);
       });
 
-      test(`"Open in" when the mode chosen is not saved (${surface.name}, ${theme}): the control free again, the keyboard still in it, the Notification whole, the choice storage holds; then the next choice saved`, async ({ page, storage, extensionId }) => {
+      test(`"Open in" when the mode chosen is not saved (${surface.name}, ${theme}): the control free again, the keyboard still in it, the Notification whole, the choice storage holds; then the next choice saved`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to save interface mode', 'the test refuses the held write of the mode, as Chrome refuses a write');
         await seedLibrary(storage, { settings: { theme } });
         await open(page, extensionId, surface, theme);
         await page.getByTestId('tab-settings').click();
@@ -513,6 +547,71 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(sidePanel).toHaveAttribute('aria-checked', 'true');
         await expect.poll(async () => (await storage.get<{ interfaceMode?: string }>('interfaceMode')).interfaceMode).toBe('sidepanel');
         expect((await heldWrites(page))?.writes).toBe(2);
+      });
+
+      // My-Prompt-Manager-6bvn: every switch of AI sites was disabled while any change saved, and Space on
+      // one left the keyboard on the document
+      test(`a switch of AI sites while its change saves (${surface.name}, ${theme}): the spinner in its knob, aria-disabled and never disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, never on the document; Space or a press does nothing; the other switches and "Open in" free; then saved`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { settings: { theme } });
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [] } });
+        await open(page, extensionId, surface, theme);
+        await page.getByTestId('tab-settings').click();
+        await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+
+        const claude = page.getByRole('switch', { name: 'Claude', exact: true });
+        const chatGpt = page.getByRole('switch', { name: 'ChatGPT', exact: true });
+        const debugMode = page.getByRole('switch', { name: 'Debug mode', exact: true });
+        const modes = page.getByRole('radiogroup', { name: 'Open in' });
+        const spinner = claude.getByTestId('switch-spinner');
+        await expect(claude).toHaveAttribute('aria-checked', 'false');
+
+        // A keyboard user on Claude's switch, off: Space turns it on, its write held
+        await claude.focus();
+        await holdNextWriteOf(page, 'promptLibrarySettings');
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Space');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        // Measured first, as the focused element: a build that takes the keyboard off it fails here
+        const label = `Claude's switch busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        await expect(claude).toBeFocused();
+        await expect(claude).toHaveAttribute('aria-disabled', 'true');
+        expect(await claude.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(spinner).toBeVisible();
+        // Still as storage has it, until its change is saved
+        await expect(claude).toHaveAttribute('aria-checked', 'false');
+        expectFullStrength(measured, label);
+        // The others free: no other switch waits, nor "Open in"
+        for (const [name, free] of [['ChatGPT', chatGpt], ['Debug mode', debugMode]] as const) {
+          await expect(free, name).not.toHaveAttribute('aria-disabled');
+          await expect(free, name).toBeEnabled();
+          expect.soft(await opacityDown(free), `${name} (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+        }
+        await expect(modes).not.toHaveAttribute('aria-disabled');
+        await claude.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `switch-busy-${surface.name}-${theme}.png`) });
+
+        // Space again, or a press: the switch stays busy, the keyboard on it
+        await page.keyboard.press('Space');
+        await pressWithThePointer(claude);
+        await expect(claude).toBeFocused();
+        await expect(claude).toHaveAttribute('aria-disabled', 'true');
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        await releaseTheHeldWrite(page);
+
+        // Saved: on, free again, the spinner gone, the keyboard still on it
+        await expect(claude).toHaveAttribute('aria-checked', 'true');
+        await expect(claude).not.toHaveAttribute('aria-disabled');
+        await expect(spinner).toBeHidden();
+        await expect(claude).toHaveCSS('cursor', 'pointer');
+        await expect(claude).toBeFocused();
+        await expectNeverOnTheDocument(page, "Claude's switch");
+        await expect.poll(async () => {
+          const stored = await storage.get<{ promptLibrarySettings?: { enabledSites?: string[] } }>('promptLibrarySettings');
+          return stored.promptLibrarySettings?.enabledSites?.includes('claude.ai');
+        }).toBe(true);
       });
 
       test(`Create in the Category sheet while the Category is created (${surface.name}, ${theme}): the spinner and "Creating...", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change; a press does nothing; then the Category`, async ({ page, storage, extensionId }) => {
@@ -724,15 +823,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
 
         // In forced colors, Cancel and Close draw their label and border in GrayText, as a disabled button
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         for (const [name, dismissal] of [['Cancel', cancel], ['Close', close]] as const) {
           await expect.soft(dismissal, `${name} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
           await expect.soft(dismissal, `${name}'s border in forced colors (${surface.name}, ${theme})`).toHaveCSS('border-top-color', grayText);
@@ -759,6 +851,123 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(view.getEditButton('Writing')).toBeFocused();
         expect((await storage.getCategories()).map((category) => category.name).sort()).toEqual(['Research', 'Uncategorized', 'Writing']);
         expect((await heldWrites(page))?.writes).toBe(1);
+      });
+
+      test(`Clear History in Analytics' Clear history dialog while the usage history is cleared (${surface.name}, ${theme}): the spinner and "Clearing...", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, never on the document, no hover change; Cancel waiting with it the same way, in GrayText in forced colors, the backdrop's cursor busy; a press, Enter, Escape or a click of the backdrop does nothing; then the history cleared`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: PROMPTS, settings: { theme } });
+        await seedUsageHistory(storage, USES);
+        await open(page, extensionId, surface, theme);
+        const analytics = new AnalyticsPage(page);
+        await analytics.navigateToAnalyticsTab();
+
+        // A keyboard user on Clear history, Enter, then Tab from Cancel to Clear History and Enter
+        const opener = analytics.getClearHistoryButton();
+        await opener.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+        await opener.focus();
+        await page.keyboard.press('Enter');
+        const dialog = analytics.getClearHistoryModal();
+        const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+        const backdrop = page.getByTestId('modal-backdrop');
+        await expect(cancel).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(dialog.getByRole('button', { name: 'Clear History', exact: true })).toBeFocused();
+        /** The width of each of the dialog's buttons, to a tenth of a CSS pixel */
+        const widths = (): Promise<number[]> =>
+          dialog.evaluate((panel) => Array.from(panel.querySelectorAll('button')).map((button) => Math.round(button.getBoundingClientRect().width * 10) / 10));
+        const idleWidths = await widths();
+        await holdNextWriteOf(page, 'usageHistory');
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+
+        // Measured first, as the focused element: a dimmed build reports its ratio here
+        const label = `Clear History busy (${surface.name}, ${theme})`;
+        const measured = await measureFocused(page, label);
+        const busy = dialog.getByRole('button', { name: 'Clearing...', exact: true });
+        await expect(busy).toBeFocused();
+        await expect(busy).toHaveAttribute('aria-disabled', 'true');
+        expect(await busy.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        await expect(busy.locator('.animate-spin')).toBeVisible();
+        expectFullStrength(measured, label, SHEET_RING);
+        // Cancel waits with it, at full strength, with no spinner; the backdrop's cursor busy too
+        await expect(cancel).toHaveAttribute('aria-disabled', 'true');
+        expect(await cancel.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        expect.soft(await opacityDown(cancel), `Cancel waiting (${surface.name}, ${theme}): its opacity times its ancestors'`).toBe(1);
+        await expect.soft(cancel).toHaveCSS('cursor', 'wait');
+        await expect(cancel.locator('.animate-spin')).toHaveCount(0);
+        await expect(backdrop).toHaveCSS('cursor', 'wait');
+        // "Clearing..." and its spinner fit their button, both buttons keep their widths and stay in the
+        // panel's content box, at 320 px too
+        expect(await widths(), `${label}: the widths of Cancel and Clearing..., as before the press`).toEqual(idleWidths);
+        const fit = await dialog.evaluate((panel) => {
+          const style = getComputedStyle(panel);
+          const box = panel.getBoundingClientRect();
+          const [left, right] = [box.left + parseFloat(style.paddingLeft), box.right - parseFloat(style.paddingRight)];
+          return Array.from(panel.querySelectorAll('button')).map((button) => {
+            const edge = button.getBoundingClientRect();
+            return {
+              name: button.textContent,
+              width: Math.round(edge.width * 10) / 10,
+              overflow: button.scrollWidth - button.clientWidth,
+              past: Math.round(Math.max(0, left - edge.left, edge.right - right) * 10) / 10
+            };
+          });
+        });
+        test.info().annotations.push({ type: 'clear-history-fit', description: JSON.stringify({ label, idleWidths, fit }) });
+        expect(fit.map(({ name, overflow, past }) => ({ name, overflow, past })), `${label}: overflow within each button, px past the panel's content box`)
+          .toEqual([{ name: 'Cancel', overflow: 0, past: 0 }, { name: 'Clearing...', overflow: 0, past: 0 }]);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `clear-history-busy-${surface.name}-${theme}.png`) });
+
+        // No hover change, and a press or Enter does nothing: no second write, the keyboard kept
+        await readWhileHovering(busy, underThePointer(busy, 'background-color')).toEqual({ hovered: true, color: DANGER });
+        await pressWithThePointer(busy);
+        await page.keyboard.press('Enter');
+        await expect(busy).toBeFocused();
+
+        // Shift+Tab to Cancel, which keeps the keyboard at full strength; a press, Enter or Escape leaves the dialog open
+        await page.keyboard.press('Shift+Tab');
+        const cancelLabel = `Cancel waiting (${surface.name}, ${theme})`;
+        const cancelMeasured = await measureFocused(page, cancelLabel);
+        await expect(cancel).toBeFocused();
+        expectFullStrength(cancelMeasured, cancelLabel);
+        await readWhileHovering(cancel, underThePointer(cancel, 'background-color')).toEqual({ hovered: true, color: COLORS[theme].card });
+        await pressWithThePointer(cancel);
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Escape');
+        await expect(cancel).toBeFocused();
+        await expect(dialog).toBeVisible();
+        // From Enter on Clear History to here, the keyboard was never on the document
+        await expectNeverOnTheDocument(page, 'Clearing... and Cancel while the history is cleared');
+
+        // A click of the backdrop, near its top-left corner, clear of the panel, leaves the dialog open
+        const backdropBox = await backdrop.boundingBox();
+        if (!backdropBox) {
+          throw new Error('The backdrop is not on the screen');
+        }
+        await page.mouse.click(backdropBox.x + 8, backdropBox.y + 8);
+        await expect(dialog).toBeVisible();
+        expect(await heldWrites(page)).toEqual({ writes: 1, held: true });
+
+        // In forced colors, Clearing... and Cancel draw their label in GrayText, and Cancel its border, as a disabled button
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
+        await expect.soft(busy, `Clearing... in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
+        await expect.soft(cancel, `Cancel in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
+        await expect.soft(cancel, `Cancel's border in forced colors (${surface.name}, ${theme})`).toHaveCSS('border-top-color', grayText);
+        await animationsDone(page);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `clear-history-busy-forced-colors-${surface.name}-${theme}.png`) });
+        await page.emulateMedia({ forcedColors: 'none' });
+
+        await releaseTheHeldWrite(page);
+
+        // Cleared: the dialog closes on the empty Analytics, the history empty in storage
+        await expect(dialog).toBeHidden();
+        await expect(page.getByTestId('stats-empty')).toBeVisible();
+        expect(await storage.get<{ usageHistory: unknown[] }>('usageHistory')).toEqual({ usageHistory: [] });
+        expect((await heldWrites(page))?.writes).toBe(1);
+        // Clear history gone with the history, the Analytics content takes the keyboard, from the body where the
+        // backdrop's click left it (My-Prompt-Manager-dwg7; analytics-clear-history.spec.ts holds it from the dialog)
+        await expect(page.getByRole('main', { name: 'Analytics' })).toBeFocused();
       });
 
       test(`Save in the Prompt editor while the Prompt is saved (${surface.name}, ${theme}): the spinner and "Saving…", aria-disabled, the keyboard on it at full strength, its ring whole and 3:1 or more, no hover or press change; Cancel, the fields and the Category chips wait with it, keeping the keyboard, none dimmed; a press, Enter, Cmd+S or Escape does nothing; then the Prompt saved`, async ({ page, storage, extensionId }) => {
@@ -856,15 +1065,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         // Category chip its label and its border, the chosen one included, whose border is its Category's
         // color outside forced colors; the keyboard back on Save
         await busy.focus();
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         // The color transitions still run there: read and shot once they have ended (Save's lasts 300 ms)
         await animationsDone(page);
         for (const [name, control] of [['Saving…', busy], ['Cancel', cancel]] as const) {
@@ -997,15 +1199,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(page.getByRole('dialog', { name: 'Discard changes?' })).toHaveCount(0);
 
         // In forced colors, the row's buttons draw their label and border in GrayText, as a disabled button
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         await animationsDone(page);
         for (const { title, button } of rowButtons) {
           await expect.soft(button, `${title} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
@@ -1102,15 +1297,8 @@ test.describe('Busy buttons that keep the keyboard', () => {
         await expect(changeColor).toHaveAttribute('aria-label', colorLabel ?? '');
 
         // In forced colors, Add, Cancel and Change color draw their label in GrayText, as a disabled button
-        await page.emulateMedia({ forcedColors: 'active', colorScheme: theme });
-        const grayText = await page.evaluate(() => {
-          const probe = document.createElement('span');
-          probe.style.color = 'GrayText';
-          document.body.append(probe);
-          const color = getComputedStyle(probe).color;
-          probe.remove();
-          return color;
-        });
+        await emulateForcedColors(page, theme);
+        const { grayText } = await systemColors(page);
         await animationsDone(page);
         for (const [title, button] of [['Adding…', busy], ['Cancel new category', cancelNew], ['Change color', changeColor]] as const) {
           await expect.soft(button, `${title} in forced colors (${surface.name}, ${theme})`).toHaveCSS('color', grayText);
@@ -1191,4 +1379,51 @@ test.describe('Busy buttons that keep the keyboard', () => {
       });
     }
   }
+
+  // My-Prompt-Manager-6bvn: a busy switch is never disabled, so it keeps the keyboard, and the repeats of
+  // the Enter that toggled it would toggle it again each time its save ends. One surface is enough: the
+  // guard is the switch's own keydown
+  test('an Enter held on a switch of AI sites toggles it once: its repeats, after the save, change nothing; a fresh Enter toggles again (popup, light)', async ({ page, storage, extensionId }) => {
+    await seedLibrary(storage, { settings: { theme: 'light' } });
+    await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [] } });
+    await open(page, extensionId, SURFACES[0], 'light');
+    await page.getByTestId('tab-settings').click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+
+    const claude = page.getByRole('switch', { name: 'Claude', exact: true });
+    const chatGpt = page.getByRole('switch', { name: 'ChatGPT', exact: true });
+    await expect(claude).toHaveAttribute('aria-checked', 'false');
+
+    // Enter down on Claude's switch, off: it turns on, its write held, then let go: saved, the switch free
+    // with the key still down
+    await claude.focus();
+    await holdNextWriteOf(page, 'promptLibrarySettings');
+    await page.keyboard.down('Enter');
+    await expect.poll(async () => (await heldWrites(page))?.held).toBe(true);
+    await releaseTheHeldWrite(page);
+    await expect(claude).toHaveAttribute('aria-checked', 'true');
+    await expect(claude).not.toHaveAttribute('aria-disabled');
+
+    // The key's repeats, Claude free, as an Enter held past its save sends them (repeat: true)
+    for (let repeat = 0; repeat < 4; repeat++) {
+      await page.keyboard.down('Enter');
+    }
+    await page.keyboard.up('Enter');
+
+    // A change after them, ChatGPT's, saved under the Site settings lock after any change a repeat made:
+    // once it is saved, every write the repeats made is counted
+    await chatGpt.click();
+    await expect(chatGpt).toHaveAttribute('aria-checked', 'false');
+    await expect(chatGpt).not.toHaveAttribute('aria-disabled');
+    expect(await heldWrites(page)).toEqual({ writes: 2, held: true });
+    await expect(claude).toHaveAttribute('aria-checked', 'true');
+
+    // A fresh Enter, the key let go, toggles it again
+    await claude.focus();
+    await page.keyboard.press('Enter');
+    await expect(claude).toHaveAttribute('aria-checked', 'false');
+    await expect(claude).not.toHaveAttribute('aria-disabled');
+    await expect(claude).toBeFocused();
+    expect((await heldWrites(page))?.writes).toBe(3);
+  });
 });

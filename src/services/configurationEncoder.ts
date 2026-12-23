@@ -67,6 +67,11 @@ const CHECKSUM_LENGTH = 16;
 const LEGACY_CHECKSUM_LENGTH = 8;
 const MAX_FINGERPRINT_SIZE = 10000; // 10KB limit to prevent DOS attacks
 
+/**
+ * The fingerprint as the checksum reads it. A code made since ticket My-Prompt-Manager-je37 holds no
+ * `meta.url` and no `content`; one made before can, and its checksum covers them, so they stay here
+ * for that code to verify. `decode` then leaves them out (sanitizeFingerprint).
+ */
 const canonicalizeFingerprint = (fingerprint: ElementFingerprint): ElementFingerprint => {
   const canonical: ElementFingerprint = {
     primary: {},
@@ -505,8 +510,9 @@ const decode = async (encodedString: string): Promise<CustomSiteConfiguration> =
     if (error instanceof ConfigurationEncoderError) {
       throw error;
     }
-    // A field of the wrong type (a fingerprint that is not an object, a name that is not text) breaks the
-    // reading: the code is corrupted, refused as such rather than with the error that broke it
+    // A field of the wrong type (a fingerprint that is not an object) breaks the reading: the code is
+    // corrupted, refused as such rather than with the error that broke it. A text field that is not text
+    // is none (configurationSecurity's sanitizeText), refused when the field is required
     Logger.error('Failed to read configuration payload', toError(error));
     throw new ConfigurationEncoderError(CORRUPTED_PAYLOAD, 'INVALID_FORMAT');
   }

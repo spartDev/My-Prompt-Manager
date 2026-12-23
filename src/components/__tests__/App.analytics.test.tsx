@@ -199,8 +199,10 @@ describe('App analytics integration', () => {
 
       await user.keyboard('{Enter}');
 
-      // The Library, its read under way
-      expect(screen.getByText('Loading your prompts...')).toBeInTheDocument();
+      // The Library, its read under way: the Prompts read before, under the review filter, not the
+      // loading state (My-Prompt-Manager-21d9)
+      expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit Never inserted' })).toBeInTheDocument();
       const pill = screen.getByRole('radio', { name: 'Never used' });
       expect(pill).toBeChecked();
       expect(pill).toBeEnabled();
@@ -250,7 +252,7 @@ describe('App analytics integration', () => {
     it.each([
       { read: 'works', lands: 'the review filter\'s pill' },
       { read: 'is refused', lands: 'Try again, on Error Loading Data' }
-    ] as const)('a review the side panel takes while a card\'s Copy has the keyboard, its read $read: the cards leave and the pill takes the keyboard while the read runs, then $lands has it; never on the document at any commit', async ({ read }) => {
+    ] as const)('a review the side panel takes while a card\'s Copy has the keyboard, its read $read: the cards the review filter lists stay and the pill takes the keyboard while the read runs, then $lands has it; never on the document at any commit', async ({ read }) => {
       getMockStorageManager().getPrompts.mockResolvedValue([used, idle]);
       const keyboard = keyboardAtCommits();
       render(keyboard.wrap(<App context="sidepanel" />));
@@ -263,8 +265,10 @@ describe('App analytics integration', () => {
 
       await act(async () => { requested?.(); });
 
-      // The read under way: the cards, and the Copy with them, have left
-      expect(screen.queryAllByTestId('prompt-card')).toHaveLength(0);
+      // The read under way: the cards the review filter lists, from the Prompts read before, stay; not
+      // the loading state (My-Prompt-Manager-21d9). The pill has the keyboard, the review's landing
+      expect(screen.queryByText('Loading your prompts...')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Edit Never inserted' })).toBeInTheDocument();
       expect(screen.getByRole('radio', { name: 'Never used' })).toHaveFocus();
 
       if (read === 'works') {
@@ -343,7 +347,7 @@ describe('App analytics integration', () => {
   });
 
   describe('Analytics view with sidepanel context', () => {
-    it('shows View Full Dashboard button in sidepanel context', async () => {
+    it('shows the Full Dashboard button in sidepanel context', async () => {
       const user = userEvent.setup();
       render(<App context="sidepanel" />);
       await screen.findByRole('heading', { name: /my prompt manager/i });
@@ -355,11 +359,11 @@ describe('App analytics integration', () => {
         expect(screen.getByRole('heading', { name: /analytics/i })).toBeInTheDocument();
       });
 
-      // Should show the View Full Dashboard button in sidepanel context
-      expect(screen.getByRole('button', { name: /view full.*dashboard/i })).toBeInTheDocument();
+      // Should show the Full Dashboard button in sidepanel context
+      expect(screen.getByRole('button', { name: 'Full Dashboard' })).toBeInTheDocument();
     });
 
-    it('calls chrome.tabs.create when View Full Dashboard is clicked', async () => {
+    it('calls chrome.tabs.create when Full Dashboard is clicked', async () => {
       const user = userEvent.setup();
       const chromeMock = getChromeMock();
       vi.mocked(chromeMock.tabs.create).mockClear();
@@ -374,8 +378,8 @@ describe('App analytics integration', () => {
         expect(screen.getByRole('heading', { name: /analytics/i })).toBeInTheDocument();
       });
 
-      // Click View Full Dashboard
-      const expandButton = screen.getByRole('button', { name: /view full.*dashboard/i });
+      // Click Full Dashboard
+      const expandButton = screen.getByRole('button', { name: 'Full Dashboard' });
       await user.click(expandButton);
 
       // Should call chrome.tabs.create with analytics.html URL

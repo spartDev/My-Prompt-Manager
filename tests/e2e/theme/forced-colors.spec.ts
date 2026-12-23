@@ -1,8 +1,9 @@
 /**
  * E2E: a focused field's ring and a filled button's edge in forced colors (My-Prompt-Manager-uqdb), a
  * switch's state and the active Section tab (My-Prompt-Manager-8r1d), a keyboard ring drawn as a
- * ring-2 outside them (My-Prompt-Manager-cyom), the active Library filter pill (My-Prompt-Manager-cyuo)
- * and a Dropdown menu's item with the keyboard (My-Prompt-Manager-rkko), on the built extension, in
+ * ring-2 outside them (My-Prompt-Manager-cyom), the active Library filter pill (My-Prompt-Manager-cyuo),
+ * a Dropdown menu's item with the keyboard (My-Prompt-Manager-rkko) and a row that is itself the
+ * control (My-Prompt-Manager-znxp), on the built extension, in
  * Chrome's light and dark palettes (with the app's theme of the same name), in the popup (400 x 500) and
  * a side panel 320 x 600.
  *
@@ -42,8 +43,10 @@
  *   colors force their fills to Canvas: Settings' Claude, off, its edge and knob in ButtonText and the
  *   end of its track Canvas; ChatGPT, on, the start of its track Highlight and its knob HighlightText;
  *   the active tab, Settings, a mark in Highlight, the three others none; ChatGPT's switch with the
- *   keyboard, the 2px ring of focus-interactive in Highlight. And the same two switches while a change
- *   saves, disabled: in GrayText, as Chrome draws a disabled button, but for the knob on, in Canvas.
+ *   keyboard, the 2px ring of focus-interactive in Highlight. And the same two switches while their own
+ *   changes save, behind Google Gemini's held write, busy (aria-disabled, My-Prompt-Manager-6bvn): in
+ *   GrayText, as Chrome draws a disabled button, but for the knob on, in Canvas; ChatGPT's, busy with the
+ *   keyboard, the same ring of focus-interactive in Highlight.
  * - A keyboard focus drawn as a ring-2 outside forced colors, which they drop, draws a 2px outline in
  *   Highlight where the ring is (My-Prompt-Manager-cyom): the Library filter's All, the first card's
  *   title (its ring on its ::after, round the card), the Library tab and the editor's chosen Category
@@ -55,9 +58,14 @@
  *   Canvas, draws a 2px ring in Highlight 2px inside its box (My-Prompt-Manager-rkko): a custom site's
  *   menu of actions in Settings, opened with Enter, Export configuration then Remove by ArrowDown; the
  *   other item none, and each drawn otherwise with the keyboard than without, read from the pixels.
+ * - A row that is itself the control, whose card clips what lies past its edges, draws the 2px ring of
+ *   ROW_CONTROL_RING_CLASSES in Highlight 3px inside it, whole on its four sides (My-Prompt-Manager-znxp):
+ *   Settings' Help links and "Add a custom site", and the three rows of Your Categories that open the
+ *   Category sheet, each reached with Tab.
  *
- * Each screen is shot outside forced colors and in them, but the third group's and ChatGPT's switch with
- * the keyboard (switch-keyboard), shot in them only.
+ * Each screen is shot outside forced colors and in them, but the third group's, ChatGPT's switch with
+ * the keyboard (switch-keyboard, and switch-keyboard-saving while its change saves) and the rows that are
+ * the control (row-*), shot in them only.
  * Screenshots in FORCED_COLORS_SCREENSHOTS (test-results/forced-colors when unset):
  * <screen>-<surface>-<theme>.png outside forced colors, <screen>-forced-colors-<surface>-<theme>.png
  * in them.
@@ -78,7 +86,8 @@ import { SettingsPage } from '../pages/SettingsPage';
 import type { FocusRing, Pixels, RingReading } from '../utils/focusRing';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringContrast, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
-import { distance, drawnOver, edgeAsDrawn, systemColors } from '../utils/forcedColors';
+import { distance, drawnOver, edgeAsDrawn, emulateForcedColors, holdForcedColors, longestHighlightRun, systemColors } from '../utils/forcedColors';
+import { stopPageTimers } from '../utils/pageClock';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 import { backgroundWorker, fillStorage } from '../utils/storageFiller';
 
@@ -119,12 +128,16 @@ const open = async (page: Page, extensionId: string, surface: Surface): Promise<
 };
 
 /**
- * Forced colors on or off, in the palette of `theme`, once the page's colors have settled: a color
- * transition runs there too. Emulated once the extension's page is open: emulated before the
- * navigation, the media query matches there but Chrome forces none of its colors (TESTING.md)
+ * Forced colors on, held (emulateForcedColors), or off, in the palette of `theme`, once the page's colors
+ * have settled: a color transition runs there too. Emulated once the extension's page is open: emulated
+ * before the navigation, the media query matches there but Chrome forces none of its colors (docs/testing/e2e-focus-rings.md)
  */
 const forcedColors = async (page: Page, theme: Theme, active: boolean): Promise<void> => {
-  await page.emulateMedia({ forcedColors: active ? 'active' : 'none', colorScheme: theme });
+  if (active) {
+    await emulateForcedColors(page, theme);
+  } else {
+    await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+  }
   await page.mouse.move(1, 1);
   await animationsDone(page);
 };
@@ -141,6 +154,7 @@ const shoot = async (page: Page, screen: string, surface: Surface, theme: Theme,
 const expectFieldRing = async (page: Page, box: Locator, palette: SystemColors, label: string): Promise<void> => {
   // On screen whole, as each field read is where its screen opens: no scroll, which would move the page between two shots
   await expect(box).toBeInViewport({ ratio: 1 });
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const computed = await box.evaluate((element) => {
@@ -207,6 +221,7 @@ const markFilledButtons = (page: Page): Promise<string[]> =>
  * says, and its four sides whole in Highlight over Canvas
  */
 const expectHighlightRing = async (page: Page, control: Locator, expected: { width: number; reach: number }, palette: SystemColors, label: string, reading: RingReading = {}): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const ring = await focusRingOf(control);
@@ -225,6 +240,7 @@ const expectHighlightRing = async (page: Page, control: Locator, expected: { wid
  * past it on a dark Canvas. Read as two 1px rings, each whole on its four sides
  */
 const expectOwnRing = async (page: Page, button: Locator, palette: SystemColors, label: string): Promise<void> => {
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const own = await button.evaluate((element) => {
@@ -414,31 +430,6 @@ const expectEdgesOn = async (page: Page, screen: string, surface: Surface, theme
   await shoot(page, screen, surface, theme, true);
 };
 
-/**
- * Stops the page's timers, on the clock installed before it opened, so that a state a timer ends stays
- * while it is read: Saved, 620 ms before the editor closes, and a Notification, 6 s for the Undo of a
- * deleted Category. pauseAt jumps to a time to come, and fires what falls due before it: 50 ms past
- * the page's now, which runs on meanwhile, so the jump takes little of a Notification's time. On a
- * machine so slow that this time is past when pauseAt runs, it throws: again from the page's new now,
- * with a longer lead
- */
-const stopTimers = async (page: Page): Promise<void> => {
-  let past: unknown;
-  for (const lead of [50, 200, 800]) {
-    const now = await page.evaluate(() => Date.now());
-    try {
-      await page.clock.pauseAt(now + lead);
-      return;
-    } catch (error) {
-      if (!String(error).includes('Cannot fast-forward to the past')) {
-        throw error;
-      }
-      past = error;
-    }
-  }
-  throw past;
-};
-
 test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-uqdb)', () => {
   test.beforeAll(async () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
@@ -507,7 +498,7 @@ test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-u
         // on Saved, which keeps it (My-Prompt-Manager-9lfg) and draws its focus ring in place of its edge
         const editor = new PromptFormPage(page);
         await editor.getTitleInput().fill('Draft an email');
-        await stopTimers(page);
+        await stopPageTimers(page);
         await page.keyboard.press('ControlOrMeta+s');
         await expect(editor.getTitleInput()).toBeFocused();
         await expect(page.getByRole('button', { name: 'Saved', exact: true })).toBeVisible();
@@ -522,7 +513,7 @@ test.describe('Forced colors: a filled button shows an edge (My-Prompt-Manager-u
         await categories.getSheetDeleteButton().click();
         await categories.expectSheetClosed();
         await expect(categories.getNotification().getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
-        await stopTimers(page);
+        await stopPageTimers(page);
         await expectEdgesOn(page, 'undo', surface, theme, ['Undo']);
         await page.clock.resume();
         // Gone before the next screen is read, so that it does not go while it is
@@ -587,7 +578,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await categories.expectSheetClosed();
         const undo = categories.getNotification().getByRole('button', { name: 'Undo', exact: true });
         await expect(undo).toBeVisible();
-        await stopTimers(page);
+        await stopPageTimers(page);
         await keyTo(page, undo, 'Shift+Tab');
         // The Notification is centered by translateX(-50%), a layer moved by a fraction of a pixel, which
         // headless Chrome draws as headed Chrome does: read as headed (ringSides)
@@ -612,6 +603,7 @@ test.describe('Forced colors: a filled button with the keyboard draws its ring, 
         await shoot(page, 'preview-keyboard', surface, theme, true);
 
         await preview.blur();
+        await holdForcedColors(page);
         await animationsDone(page);
         const rest = await preview.evaluate((element) => ({ color: getComputedStyle(element).color }));
         const edge = await edgeAsDrawn(page, preview, { color: rest.color, surface: palette.canvas });
@@ -663,7 +655,8 @@ test.describe("Forced colors: a Notification's action with the keyboard, without
 
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of SURFACES) {
-      test(`the Welcome's Try again, clicked with the store full and refused again: the next Notification's Try again, which the app gives the keyboard (${surface.name}, ${theme} palette)`, async ({ context, page, storage, extensionId }) => {
+      test(`the Welcome's Try again, clicked with the store full and refused again: the next Notification's Try again, which the app gives the keyboard (${surface.name}, ${theme} palette)`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs, twice');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await open(page, extensionId, surface);
         await expect(page.getByTestId('welcome')).toHaveAttribute('data-welcome-step', '2');
@@ -675,8 +668,9 @@ test.describe("Forced colors: a Notification's action with the keyboard, without
         // Marked, so that the Notification of the second refusal is known to be another one
         await page.getByTestId('toast').evaluate((pill) => { pill.setAttribute('data-e2e-first', 'true'); });
 
-        // Try again clicked: its Notification leaves with it, the keyboard on the document while the add
-        // runs; refused again, the next Notification's Try again takes it (focusAction), after a click
+        // Try again clicked: its Notification leaves with it, the keyboard going to the primary button while
+        // the add runs (My-Prompt-Manager-o9ro); refused again, the next Notification's Try again takes it
+        // back (focusAction), after a click
         const tryAgain = failure.getByRole('button', { name: 'Try again', exact: true });
         await tryAgain.click();
         await expect(page.locator('[data-testid="toast"][data-e2e-first]')).toHaveCount(0);
@@ -698,7 +692,7 @@ test.describe("Forced colors: a Notification's action with the keyboard, without
         const undo = pill.getByRole('button', { name: 'Undo', exact: true });
         await expect(undo).toBeVisible();
         // The Notification's time stopped, and its entrance over, so that Undo is where it rests
-        await stopTimers(page);
+        await stopPageTimers(page);
         await animationsDone(page);
 
         // Pressed, which focuses it, and let go on the Notification's mark: the click goes to the pill,
@@ -748,16 +742,17 @@ type SwitchColor = 'ButtonText' | 'GrayText' | 'Highlight' | 'HighlightText' | '
 
 /**
  * A switch in forced colors (My-Prompt-Manager-8r1d), its computed colors and its pixels. Off: a 1px edge
- * round its track and its knob, in ButtonText; on: its track Highlight, its knob HighlightText. Disabled,
- * as Settings leaves every switch of AI sites while any change of the Site settings or of "Open in"
- * saves, GrayText, as Chrome draws a disabled button: its edge, its knob off, its track on, the knob on
- * then Canvas; the whole under the switch's opacity-50. Each read where its box puts it: a 4 x 4 block
+ * round its track and its knob, in ButtonText; on: its track Highlight, its knob HighlightText. Busy
+ * (aria-disabled), as Settings leaves a switch while its own change saves (My-Prompt-Manager-6bvn),
+ * GrayText, as Chrome draws a disabled button: its edge, its knob off, its track on, the knob on then
+ * Canvas, at full strength. Each read where its box puts it: a 4 x 4 block
  * at the knob's middle, and one at the track's other end, where the knob is not (the track's fill on,
  * Canvas off), each drawn under the switch's opacity over Canvas; the edge by edgeAsDrawn, off only, as
  * the fill inside an on switch's edge reads as ink. Returns the colors at the middle of the two blocks
  */
 const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemColors, label: string): Promise<{ knob: string | null; free: string | null }> => {
   await expect(control).toBeInViewport({ ratio: 1 });
+  await holdForcedColors(page);
   await page.mouse.move(1, 1);
   await animationsDone(page);
   const geometry = await control.evaluate((element) => {
@@ -776,7 +771,7 @@ const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemCo
     const middleY = knob.top + knob.height / 2;
     return {
       checked: element.getAttribute('aria-checked') === 'true',
-      disabled: (element as HTMLButtonElement).disabled,
+      busy: element.getAttribute('aria-disabled') === 'true',
       opacity,
       computed: { edge: style.outlineColor, track: style.backgroundColor, knob: getComputedStyle(knobElement).backgroundColor },
       track: { x: track.left, y: track.top, width: track.width, height: track.height },
@@ -791,7 +786,7 @@ const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemCo
     HighlightText: palette.highlightText,
     Canvas: palette.canvas
   };
-  const names: { edge: SwitchColor; knob: SwitchColor; track: SwitchColor | null } = geometry.disabled
+  const names: { edge: SwitchColor; knob: SwitchColor; track: SwitchColor | null } = geometry.busy
     ? { edge: 'GrayText', knob: geometry.checked ? 'Canvas' : 'GrayText', track: geometry.checked ? 'GrayText' : null }
     : { edge: 'ButtonText', knob: geometry.checked ? 'HighlightText' : 'ButtonText', track: geometry.checked ? 'Highlight' : null };
   // As drawn: under the switch's opacity, over the Canvas of the card behind it
@@ -818,9 +813,9 @@ const expectSwitchDrawn = async (page: Page, control: Locator, palette: SystemCo
 
 /**
  * Holds the next write of the Site settings (`promptLibrarySettings`) until `releaseSiteSettingsWrite`,
- * so a change made in Settings stays saving while it is read: every switch of AI sites is disabled
- * meanwhile (SettingsView's `saving`). Patched on the page once it is up, so the writes of its start go
- * through
+ * so a change made in Settings stays saving while it is read, with the Site settings lock: its switch is
+ * busy meanwhile, and a change of another switch waits its turn, busy too (My-Prompt-Manager-6bvn).
+ * Patched on the page once it is up, so the writes of its start go through
  */
 const holdNextSiteSettingsWrite = (page: Page): Promise<void> =>
   page.evaluate(() => {
@@ -840,26 +835,6 @@ const holdNextSiteSettingsWrite = (page: Page): Promise<void> =>
 
 const releaseSiteSettingsWrite = (page: Page): Promise<void> =>
   page.evaluate(() => { (window as Window & { __releaseSiteSettings?: () => void }).__releaseSiteSettings?.(); });
-
-/** The longest run of pixels in Highlight over Canvas along any row of `locator`'s box, and that row, from the box's top */
-const longestHighlightRun = async (page: Page, locator: Locator, palette: SystemColors): Promise<{ run: number; row: number }> => {
-  const box = await locator.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-  });
-  const pixels = await pixelsOf(page, box);
-  let longest = { run: 0, row: 0 };
-  for (let y = Math.floor(box.y) + 0.5; y < box.y + box.height; y++) {
-    let run = 0;
-    for (let x = Math.floor(box.x) + 0.5; x < box.x + box.width; x++) {
-      run = pixels.distance(x, y, palette.highlightOnCanvas) <= RING_TOLERANCE ? run + 1 : 0;
-      if (run > longest.run) {
-        longest = { run, row: y - box.y };
-      }
-    }
-  }
-  return longest;
-};
 
 /**
  * What tells the active Section tab apart in forced colors (My-Prompt-Manager-8r1d), where its fill is
@@ -929,24 +904,37 @@ test.describe('Forced colors: a switch shows its state, and the active Section t
         await shoot(page, 'switch-keyboard', surface, theme, true);
       });
 
-      test(`Settings' AI sites while a change saves: Claude off and ChatGPT on, disabled, in GrayText (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+      test(`Settings' AI sites while their changes save: Claude off and ChatGPT on, busy, in GrayText, and ChatGPT's with the keyboard (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
         await seedLibrary(storage, { settings: { theme } });
         await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [] } });
         await open(page, extensionId, surface);
         await new SettingsPage(page).openFromLibrary();
         const off = page.getByRole('switch', { name: 'Claude', exact: true });
         const on = page.getByRole('switch', { name: 'ChatGPT', exact: true });
+        const gemini = page.getByRole('switch', { name: 'Google Gemini', exact: true });
         await expect(off).toHaveAttribute('aria-checked', 'false');
         await expect(on).toHaveAttribute('aria-checked', 'true');
         await page.getByRole('region', { name: 'AI sites' }).evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
 
-        // Google Gemini turned on, its write held: every switch of AI sites waits, disabled, while it saves
+        // Google Gemini turned on, its write held with the Site settings lock: only its switch waits
+        // (My-Prompt-Manager-6bvn). Claude and ChatGPT, still free, are switched too: their changes wait
+        // their turn behind it, each switch busy, aria-disabled and never disabled, still as storage has it
         await holdNextSiteSettingsWrite(page);
-        await page.getByRole('switch', { name: 'Google Gemini', exact: true }).click();
-        await expect(off).toBeDisabled();
-        await expect(on).toBeDisabled();
-        // The two rows back where the screen had them: the click scrolls Gemini into view, again with
-        // another alignment each time a try of it fails, as on a loaded machine
+        await gemini.click();
+        await expect(gemini).toHaveAttribute('aria-disabled', 'true');
+        for (const toggle of [off, on]) {
+          await expect(toggle).not.toHaveAttribute('aria-disabled');
+          await toggle.click();
+          await expect(toggle).toHaveAttribute('aria-disabled', 'true');
+          // Never disabled (Playwright's toBeEnabled takes aria-disabled for disabled)
+          expect(await toggle.evaluate((element) => (element as HTMLButtonElement).disabled)).toBe(false);
+        }
+        await expect(off).toHaveAttribute('aria-checked', 'false');
+        await expect(on).toHaveAttribute('aria-checked', 'true');
+        // No switch with the keyboard, so none draws its ring; the two rows back where the screen had them:
+        // the clicks scroll each switch into view, again with another alignment each time a try fails, as
+        // on a loaded machine
+        await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
         await page.getByRole('region', { name: 'AI sites' }).evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
         await forcedColors(page, theme, false);
         await shoot(page, 'switches-saving', surface, theme, false);
@@ -954,17 +942,36 @@ test.describe('Forced colors: a switch shows its state, and the active Section t
         const palette = await systemColors(page);
         test.info().annotations.push({ type: 'palette', description: JSON.stringify(palette) });
 
-        const label = `while a change saves (${surface.name}, ${theme} palette)`;
+        const label = `while their changes save (${surface.name}, ${theme} palette)`;
         const drawnOff = await expectSwitchDrawn(page, off, palette, `Claude's switch, off ${label}`);
         const drawnOn = await expectSwitchDrawn(page, on, palette, `ChatGPT's switch, on ${label}`);
         expect.soft(drawnOn.knob, `${label}: the knob, on and off`).not.toBe(drawnOff.knob);
         expect.soft(drawnOn.free, `${label}: the track where the knob is not, on and off`).not.toBe(drawnOff.free);
         await shoot(page, 'switches-saving', surface, theme, true);
 
-        // Let go, the save ends and the switches are live again, Gemini on
+        // With the keyboard, ChatGPT's busy switch draws the ring of focus-interactive in place of its
+        // GrayText edge: 2px, 1px off its track, in Highlight. Reached by Shift+Tab from Gemini, after the
+        // pointer's last click
+        await on.focus();
+        await page.keyboard.press('Tab');
+        await page.keyboard.press('Shift+Tab');
+        await expect(on).toBeFocused();
+        expect(await on.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
+        await expect(on).toHaveAttribute('aria-disabled', 'true');
+        await page.getByRole('region', { name: 'AI sites' }).evaluate((element) => { element.scrollIntoView({ block: 'start' }); });
+        await expectHighlightRing(page, on, { width: 2, reach: 3 }, palette, `ChatGPT's busy switch with the keyboard ${label}`);
+        await shoot(page, 'switch-keyboard-saving', surface, theme, true);
+
+        // Let go: the three changes saved in turn, each applied to what the one before stored, and every
+        // switch free again
         await releaseSiteSettingsWrite(page);
-        await expect(on).toBeEnabled();
-        await expect(page.getByRole('switch', { name: 'Google Gemini', exact: true })).toHaveAttribute('aria-checked', 'true');
+        await expect(gemini).toHaveAttribute('aria-checked', 'true');
+        await expect(off).toHaveAttribute('aria-checked', 'true');
+        await expect(on).toHaveAttribute('aria-checked', 'false');
+        for (const toggle of [gemini, off, on]) {
+          await expect(toggle).not.toHaveAttribute('aria-disabled');
+        }
+        await expect(on).toBeFocused();
       });
     }
   }
@@ -1273,6 +1280,78 @@ test.describe("Forced colors: a Dropdown menu's item with the keyboard draws a r
           const changed = changedPixels(readings[index][index], readings[1 - index][index]);
           test.info().annotations.push({ type: 'menu-item-focus', description: JSON.stringify({ surface: surface.name, theme, item: name, changed, width }) });
           expect.soft(changed, `${name} (${surface.name}, ${theme} palette): the pixels it draws otherwise with the keyboard than without, in forced colors`).toBeGreaterThanOrEqual(width);
+        }
+      });
+    }
+  }
+});
+
+/**
+ * The ring of a row that is itself the control in forced colors (ROW_CONTROL_RING_CLASSES,
+ * My-Prompt-Manager-y2ml, My-Prompt-Manager-znxp): a 2px outline in Highlight 3px inside the row, as
+ * its card clips what lies past its edges
+ */
+const ROW_RING = { width: 2, reach: -3 };
+
+/** Three Categories under the Default one: the first row under it, one between, and the card's last row */
+const ROW_CATEGORIES: Category[] = [
+  { id: 'writing', name: 'Writing', color: '#2563EB' },
+  { id: 'code', name: 'Code', color: '#0F766E' },
+  { id: 'research', name: 'Research', color: '#D97706' }
+];
+
+/** Reaches `target` with a Tab from `before`, the row first scrolled to the middle of its Section */
+const tabFrom = async (page: Page, before: Locator, target: Locator, label: string): Promise<void> => {
+  await target.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+  await before.evaluate((element: HTMLElement) => { element.focus({ preventScroll: true }); });
+  await page.keyboard.press('Tab');
+  await expect(target, `${label} has the keyboard`).toBeFocused();
+  expect(await target.evaluate((element) => element.matches(':focus-visible')), `${label}: focused by the keyboard`).toBe(true);
+};
+
+test.describe('Forced colors: a row that is itself the control draws its ring inside it in Highlight (My-Prompt-Manager-znxp)', () => {
+  test.beforeAll(async () => {
+    await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    for (const surface of SURFACES) {
+      test(`Help's links, Add a custom site and the Category rows, reached with the keyboard (${surface.name}, ${theme} palette)`, async ({ page, storage, extensionId }) => {
+        await seedLibrary(storage, { categories: ROW_CATEGORIES, settings: { theme } });
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [] } });
+        await open(page, extensionId, surface);
+        await forcedColors(page, theme, true);
+        const palette = await systemColors(page);
+        test.info().annotations.push({ type: 'palette', description: JSON.stringify(palette) });
+
+        // Settings: Help's three links, then "Add a custom site", the last row of AI sites, with no custom site
+        await page.getByTestId('tab-settings').click();
+        await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+        const help = page.getByRole('region', { name: 'Help' });
+        const aiSites = page.getByRole('region', { name: 'AI sites' });
+        const settingsRows: Array<{ screen: string; label: string; target: Locator; before: Locator }> = [
+          { screen: 'row-help-github', label: 'GitHub Repository', target: help.getByRole('link', { name: 'GitHub Repository' }), before: page.getByRole('region', { name: 'Notifications' }).getByRole('switch', { name: 'Show notifications' }) },
+          { screen: 'row-help-report-issue', label: 'Report an Issue', target: help.getByRole('link', { name: 'Report an Issue' }), before: help.getByRole('link', { name: 'GitHub Repository' }) },
+          { screen: 'row-help-documentation', label: 'Documentation', target: help.getByRole('link', { name: 'Documentation' }), before: help.getByRole('link', { name: 'Report an Issue' }) },
+          { screen: 'row-add-custom-site', label: 'Add a custom site', target: aiSites.getByRole('button', { name: /Add a custom site/ }), before: aiSites.getByRole('switch').last() }
+        ];
+        for (const { screen, label, target, before } of settingsRows) {
+          const named = `${label} with the keyboard (${surface.name}, ${theme} palette)`;
+          await tabFrom(page, before, target, named);
+          await expectHighlightRing(page, target, ROW_RING, palette, named);
+          await shoot(page, screen, surface, theme, true);
+        }
+
+        // Categories: each row that opens the Category sheet, the first by a Tab from the list
+        await page.getByTestId('tab-categories').click();
+        await expect(page.getByTestId('category-row')).toHaveCount(ROW_CATEGORIES.length + 1);
+        const rowOf = (name: string): Locator => page.getByRole('button', { name: `Edit category ${name}` });
+        for (const [index, category] of ROW_CATEGORIES.entries()) {
+          const named = `The Category row ${category.name} with the keyboard (${surface.name}, ${theme} palette)`;
+          const before = index === 0 ? page.getByRole('region', { name: 'Your Categories' }) : rowOf(ROW_CATEGORIES[index - 1].name);
+          await tabFrom(page, before, rowOf(category.name), named);
+          await expectHighlightRing(page, rowOf(category.name), ROW_RING, palette, named);
+          await shoot(page, `row-category-${category.id}`, surface, theme, true);
         }
       });
     }

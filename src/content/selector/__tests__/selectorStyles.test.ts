@@ -122,6 +122,65 @@ describe('Prompt selector stylesheet: motion', () => {
   });
 });
 
+describe('Prompt selector stylesheet: forced colors (My-Prompt-Manager-qofy, My-Prompt-Manager-9jrv)', () => {
+  const FORCED = '@media (forced-colors: active)';
+  const uncommented = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  /** The forced-colors block, up to the reduced-motion one after it, its comments left out */
+  const forced = uncommented.slice(uncommented.indexOf(FORCED), uncommented.indexOf('@media (prefers-reduced-motion: reduce)'));
+  const SYSTEM_COLORS = /\b(?:Canvas|CanvasText|Highlight|HighlightText|ButtonFace|ButtonText|GrayText|LinkText)\b/g;
+
+  it('writes a system color only in its forced-colors block', () => {
+    expect(uncommented.indexOf(FORCED), 'the forced-colors block').toBeGreaterThan(0);
+    const outside = uncommented.replace(forced, '');
+
+    expect(outside.match(SYSTEM_COLORS) ?? []).toEqual([]);
+  });
+
+  it('draws every dot with a 1px CanvasText edge, and keeps the fill of a dot in its Category\'s own color alone', () => {
+    expect(blockOf(forced, '.mpm-dot')).toContain('border: 1px solid CanvasText');
+    expect(blockOf(forced, '.mpm-dot[data-category-color="true"]')).toContain('forced-color-adjust: none');
+    // A dot in a token's color is forced as every token is: nothing else in the block keeps a color
+    expect(forced.match(/forced-color-adjust: none/g)).toHaveLength(1);
+  });
+
+  it('marks the active tab with a 3px Highlight bar 2px above its bottom, from its padding on each side', () => {
+    const [top, right, bottom, left] = /padding: ([^;]+);/.exec(blockOf(css, '.mpm-tab'))?.[1].split(' ') ?? [];
+    const bar = blockOf(forced, '.mpm-tab[aria-selected="true"]::after');
+
+    expect([top, bottom]).toEqual(['0', '0']);
+    expect(blockOf(forced, '.mpm-tab[aria-selected="true"]')).toContain('position: relative');
+    expect(bar).toContain("content: ''");
+    expect(bar).toContain('position: absolute');
+    expect(bar).toContain(`right: ${right}`);
+    expect(bar).toContain(`left: ${left}`);
+    expect(bar).toContain('bottom: 2px');
+    expect(bar).toContain('height: 3px');
+    expect(bar).toContain('background: Highlight');
+  });
+
+  it('rings the selected row with 2px of Highlight 2px inside its box, clear of its border', () => {
+    const ring = blockOf(forced, '.mpm-row[aria-selected="true"]');
+    const border = Number.parseFloat(/border: ([\d.]+)px/.exec(blockOf(css, '.mpm-row'))?.[1] ?? 'NaN');
+
+    expect(ring).toContain('outline: 2px solid Highlight');
+    expect(ring).toContain('outline-offset: -4px');
+    expect(border).toBeLessThanOrEqual(2);
+  });
+
+  it('edges each filled button with 1px of ButtonText inside its box, and the confirmation of an Insertion with CanvasText around its own', () => {
+    const buttons = /\.mpm-close,\s*\.mpm-insert,\s*\.mpm-inserted-undo \{([^}]*)\}/.exec(forced)?.[1] ?? '';
+    const pill = blockOf(forced, '.mpm-inserted');
+    const pixelsOf = (selector: string, property: string) => Number.parseFloat(new RegExp(`[^-]${property}: ([\\d.]+)px`).exec(blockOf(css, selector))?.[1] ?? 'NaN');
+
+    expect(buttons).toContain('outline: 1px solid ButtonText');
+    expect(buttons).toContain('outline-offset: -1px');
+    expect(pill).toContain('outline: 1px solid CanvasText');
+    // Around its box: Undo's focus ring, 2px wide 2px off it, takes the 4px between the two boxes
+    expect(pill).not.toContain('outline-offset');
+    expect((pixelsOf('.mpm-inserted', 'height') - pixelsOf('.mpm-inserted-undo', 'height')) / 2).toBe(4);
+  });
+});
+
 describe('Prompt selector stylesheet: shape', () => {
   it('has balanced braces and no stray value', () => {
     expect((css.match(/{/g) ?? []).length).toBe((css.match(/}/g) ?? []).length);

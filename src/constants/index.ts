@@ -7,8 +7,8 @@
 
 import type { Settings, SortDirection, SortOrder } from '../types';
 
-export * from './brandColors';
-// Re-export from organized constant files
+// Re-export from organized constant files. Not ./brandColors, Settings' alone, which imports the popup's
+// forced-colors classes: from here, they landed in a chunk the content script loads on every site
 export * from './colors';
 export * from './ui';
 export * from './validation';

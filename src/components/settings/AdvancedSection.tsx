@@ -11,13 +11,14 @@ import Switch from './Switch';
 interface AdvancedSectionProps {
   debugMode: boolean;
   onDebugModeChange: (enabled: boolean) => void;
-  saving: boolean;
+  /** Debug mode's change is saving: its switch is busy, keeping the keyboard (My-Prompt-Manager-6bvn) */
+  debugModeSaving: boolean;
   /** Restores every setting to its default, keeping the Prompts and Categories */
   onReset: () => Promise<void>;
 }
 
 /** The Advanced group: Debug mode (debug logging, the Welcome then What's new at every opening), and resetting the settings */
-const AdvancedSection: FC<AdvancedSectionProps> = ({ debugMode, onDebugModeChange, saving, onReset }) => {
+const AdvancedSection: FC<AdvancedSectionProps> = ({ debugMode, onDebugModeChange, debugModeSaving, onReset }) => {
   const debugLabelId = useId();
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -44,7 +45,7 @@ const AdvancedSection: FC<AdvancedSectionProps> = ({ debugMode, onDebugModeChang
       <SettingsRow
         label="Debug mode"
         labelId={debugLabelId}
-        control={<Switch checked={debugMode} onChange={onDebugModeChange} disabled={saving} labelledBy={debugLabelId} />}
+        control={<Switch checked={debugMode} onChange={onDebugModeChange} busy={debugModeSaving} labelledBy={debugLabelId} />}
       >
         {debugMode && (
           <div className="mt-2 p-2 bg-accent-subtle border border-accent rounded-lg flex items-center gap-2 text-xs text-accent-strong">

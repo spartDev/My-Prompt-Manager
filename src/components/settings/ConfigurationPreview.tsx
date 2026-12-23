@@ -1,14 +1,19 @@
 import type { FC } from 'react';
-import { useId, useRef } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useModalFocus } from '../../hooks/useModalFocus';
 import type { CustomSiteConfiguration, SecurityWarning } from '../../types';
+import { ignoreKeysHeldThroughWait } from '../../utils/keyboard';
 
 interface ConfigurationPreviewProps {
   isOpen: boolean;
   config: CustomSiteConfiguration | null;
   warnings: SecurityWarning[];
+  /**
+   * A custom site has this hostname now: the import replaces it, and the preview says so. It can turn true
+   * while the preview is open (My-Prompt-Manager-uml4)
+   */
   duplicate: boolean;
   existingDisplayName?: string;
   onClose: () => void;
@@ -20,7 +25,8 @@ interface ConfigurationPreviewProps {
   isProcessing?: boolean;
   /**
    * Another request to Chrome is open, Add Site's: Replace & Import waits for it without a spinner, so
-   * Chrome is not asked a second time (My-Prompt-Manager-d24h)
+   * Chrome is not asked a second time (My-Prompt-Manager-d24h), and a status beside it says why
+   * (My-Prompt-Manager-2vqm)
    */
   waiting?: boolean;
   /**
@@ -32,6 +38,53 @@ interface ConfigurationPreviewProps {
   /** Counts the failures, so that each one puts a new alert in the page, which a screen reader announces */
   errorKey?: number;
 }
+
+interface ExistingConfigurationWarningProps {
+  /** The name of the custom site the import would replace; null when there is none */
+  existingName: string | null;
+  /** Counts the failures: one shown takes room from the content, so a late warning is brought back into view */
+  failures: number;
+}
+
+/**
+ * Says that the import replaces a custom site. That site can be added while the preview is open, by the
+ * other surface or by Add Site's grant: the warning is then an alert, read out as it enters, and is
+ * scrolled into view, as the content can hold it out of sight (My-Prompt-Manager-uml4)
+ */
+const ExistingConfigurationWarning: FC<ExistingConfigurationWarningProps> = ({ existingName, failures }) => {
+  const exists = existingName !== null;
+  // Whether the site was there as the preview opened, and has stayed: the warning is then no news
+  const [thereAtOpening, setThereAtOpening] = useState(exists);
+  if (thereAtOpening && !exists) {
+    setThereAtOpening(false);
+  }
+  const late = exists && !thereAtOpening;
+
+  const boxRef = useRef<HTMLDivElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a failure shown shrinks the content, which can push the warning out of view again
+  useLayoutEffect(() => {
+    if (late) {
+      boxRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [late, failures]);
+
+  if (!exists) {
+    return null;
+  }
+  return (
+    <div ref={boxRef} role={late ? 'alert' : undefined} className="scroll-my-5 rounded-lg border border-danger bg-danger-subtle p-3">
+      <div className="flex items-center gap-2 mb-2">
+        <svg className="w-4 h-4 text-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
+        </svg>
+        <p className="text-xs font-semibold text-danger uppercase tracking-wide">Existing Configuration</p>
+      </div>
+      <p className="text-xs text-danger leading-relaxed">
+        A custom site named <strong className="font-semibold">{existingName}</strong> already exists for this hostname. Importing will replace the current configuration.
+      </p>
+    </div>
+  );
+};
 
 const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   isOpen,
@@ -49,6 +102,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   const modalRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const errorId = useId();
+  const waitingId = useId();
 
   // While the import is busy, the Loading State of docs/DESIGN_GUIDELINES.md: Close, Cancel, the
   // backdrop and Escape wait with Replace & Import, which keeps the keyboard; none is disabled, since
@@ -60,6 +114,20 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
     }
   };
   const confirmWaits = isProcessing || waiting;
+  const waitsForAnother = waiting && !isProcessing;
+
+  // The press begun while the button said Import Configuration, the pointer or Space down on it. The site can
+  // be added before it comes up: the click then lands on Replace & Import, a replacement the user was not
+  // warned of, and does nothing. The next one does (My-Prompt-Manager-uml4). An Enter clicks as it goes down.
+  // A press that ends with no click leaves nothing that a later click could take for its own: a pointer's
+  // click always comes after its own pointer down, Space's record goes with the keyboard (blur) or the
+  // preview, and a Space pressed while the button waits, which makes no click, is not noted
+  const unwarnedPress = useRef<'pointer' | 'Space' | null>(null);
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      unwarnedPress.current = null;
+    }
+  }, [isOpen]);
 
   // Close, the safe choice, takes the focus first; Tab and Shift+Tab wrap inside, Escape closes,
   // and the focus goes back to Preview Configuration when the dialog closes
@@ -78,11 +146,13 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
     >
       <div className={`absolute inset-0 bg-backdrop backdrop-blur-sm ${isProcessing ? 'cursor-wait' : ''}`} aria-hidden="true" onClick={close}></div>
       {/* A column no taller than the view: the content scrolls, so the footer and the reason beside its
-          button stay in view */}
+          button stay in view. Where the content can shrink no further, the header and the footer taller
+          than the view (a side panel 320 px wide and 300 px high, a reason shown), the panel scrolls
+          itself, so Cancel can still be reached (My-Prompt-Manager-wy8f) */}
       <div
         ref={modalRef}
         tabIndex={-1}
-        className="relative flex flex-col max-h-full max-w-lg w-full bg-raised rounded-2xl shadow-2xl border border-default overflow-hidden focus:outline-none"
+        className="relative flex flex-col max-h-full max-w-lg w-full bg-raised rounded-2xl shadow-2xl border border-default overflow-x-hidden overflow-y-auto focus:outline-none"
       >
         {/* Header */}
         <div className="shrink-0 bg-card border-b border-default px-6 py-4">
@@ -118,8 +188,17 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
           </div>
         </div>
 
-        {/* Content */}
-        <div className="min-h-0 px-6 py-5 space-y-4 overflow-y-auto">
+        {/* Content. It takes the keyboard itself, as What's new's body does, so the arrow keys scroll it to
+            what lies out of view, the Existing Configuration warning in the popup with a reason shown: it
+            holds nothing else to focus (My-Prompt-Manager-wy8f). Its own name, not the dialog's, so that
+            one is not read twice. No focus:outline-none: it would turn the ring off for focus-visible too */}
+        <div
+          role="region"
+          aria-label="Configuration details"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region must take the keyboard to scroll when nothing inside it can (WCAG 2.1.1)
+          tabIndex={0}
+          className="min-h-0 px-6 py-5 space-y-4 overflow-y-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+        >
 
           {/* Site Information Card */}
           <div className="bg-card border border-default rounded-lg p-4">
@@ -192,19 +271,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
           )}
 
           {/* Duplicate Warning */}
-          {duplicate && (
-            <div className="rounded-lg border border-danger bg-danger-subtle p-3">
-              <div className="flex items-center gap-2 mb-2">
-                <svg className="w-4 h-4 text-danger" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-                </svg>
-                <p className="text-xs font-semibold text-danger uppercase tracking-wide">Existing Configuration</p>
-              </div>
-              <p className="text-xs text-danger leading-relaxed">
-                A custom site named <strong className="font-semibold">{existingDisplayName ?? config.displayName}</strong> already exists for this hostname. Importing will replace the current configuration.
-              </p>
-            </div>
-          )}
+          <ExistingConfigurationWarning existingName={duplicate ? existingDisplayName ?? config.displayName : null} failures={errorKey} />
         </div>
 
         {/* Footer */}
@@ -214,6 +281,13 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
             <div key={errorKey} id={errorId} role="alert" className="mb-3 p-3 bg-danger-subtle border border-danger rounded-lg">
               <p className="text-sm text-danger">{error}</p>
             </div>
+          )}
+          {/* Why the button does nothing: the control that asks Chrome, a busy Add Site, is under this modal
+              or gone. One plain line, as the footer never shrinks (My-Prompt-Manager-wy8f) */}
+          {waitsForAnother && (
+            <p id={waitingId} role="status" className="mb-3 text-xs text-secondary">
+              Chrome is asking for another permission. Answer it first.
+            </p>
           )}
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
             <button
@@ -227,16 +301,34 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
               Cancel
             </button>
             {/* Busy, or waiting for Add Site's request, it keeps the keyboard at full strength, with no
-                hover change, and a press does nothing */}
+                hover change, and a press does nothing; an Enter or a Space held through the wait imports
+                nothing once it ends (ignoreKeysHeldThroughWait): a fresh press does */}
             <button
               type="button"
-              onClick={() => {
-                if (!confirmWaits) {
+              onPointerDown={() => { unwarnedPress.current = duplicate ? null : 'pointer'; }}
+              onKeyDown={(event) => {
+                // A Space held goes on with the press it began
+                if (event.key === ' ' && !event.repeat) {
+                  unwarnedPress.current = duplicate || confirmWaits ? null : 'Space';
+                }
+                ignoreKeysHeldThroughWait(event, confirmWaits);
+              }}
+              onBlur={() => {
+                if (unwarnedPress.current === 'Space') {
+                  unwarnedPress.current = null;
+                }
+              }}
+              onClick={(event) => {
+                // `detail` counts the pointer's clicks: 0 for a key's click, and for assistive technology's
+                const press = event.detail > 0 ? 'pointer' : 'Space';
+                const unwarned = duplicate && unwarnedPress.current === press;
+                unwarnedPress.current = null;
+                if (!confirmWaits && !unwarned) {
                   onConfirm();
                 }
               }}
               aria-disabled={confirmWaits ? true : undefined}
-              aria-describedby={error ? errorId : undefined}
+              aria-describedby={[error && errorId, waitsForAnother && waitingId].filter(Boolean).join(' ') || undefined}
               className={`flex items-center justify-center gap-2 px-5 py-2 text-sm font-semibold rounded-lg bg-accent text-on-accent transition-colors focus-primary ${
                 confirmWaits ? 'cursor-wait' : 'hover:bg-accent-hover'
               }`}

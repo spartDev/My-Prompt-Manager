@@ -12,43 +12,23 @@ import {
   pastedCategoryName,
   pastedPromptText,
   refusalOf,
+  removedPassByPass,
   runs,
   SPACES
 } from '../../test/arbitraries';
+import { asChromeStoresIt, valueAsChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import { DEFAULT_CATEGORY } from '../../types';
 import { admit, PROMPT_LIMITS, type PromptField, readmitCategoryName, scrubStored } from '../promptAdmission';
 
 /**
  * Admission (CONTEXT.md, ADR-001) as properties, for any text: it removes the Hidden characters and
- * nothing else, trims the title and the Category name but never the content, refuses (never shortens)
- * text that is empty or too long, and admitting admitted text changes nothing. Every Prompt in the
- * Library went through it, so the other properties (Share codes, Backups) rest on these.
+ * nothing else, writes each lone surrogate as U+FFFD, as Chrome stores it, trims the title and the Category
+ * name but never the content, refuses (never shortens) text that is empty or too long, and admitting
+ * admitted text changes nothing. Every Prompt in the Library went through it, so the other properties
+ * (Share codes, Backups) rest on these.
  */
 
 const FIELDS: readonly PromptField[] = ['title', 'content', 'category'];
-
-/** One pass over the text: the tag characters outside the three flags, as Admission removed them before My-Prompt-Manager-jqca */
-const TAG_PASS =
-  /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}|[\u{E0000}-\u{E007F}]/gu;
-
-/**
- * The model of how Admission removes Hidden characters (My-Prompt-Manager-jqca): those below U+FFFF, then
- * one pass over the tag characters repeated until the text stops changing, since removing one can join
- * two lone halves into another. promptAdmission.ts must give the same text without the passes
- */
-const removedPassByPass = (raw: string): { text: string; passes: number } => {
-  // A Hidden character below U+FFFF is one code unit, never half of a pair
-  let text = Array.from(raw)
-    .filter((character) => character.length === 2 || hiddenCharactersIn(character).length === 0)
-    .join('');
-  for (let passes = 1; ; passes++) {
-    const next = text.replace(TAG_PASS, (match) => (FLAGS.includes(match) ? match : ''));
-    if (next === text) {
-      return { text, passes };
-    }
-    text = next;
-  }
-};
 
 /**
  * A character that lone halves make after `depth` passes: at depth 0 the character itself, then its high
@@ -91,7 +71,7 @@ const tagText: fc.Arbitrary<string> = fc
   .map((pieces) => pieces.join(''));
 
 describe('Admission, for any text', () => {
-  it('removes the Hidden characters and nothing else: the content is Verbatim, the title and the Category name trimmed', () => {
+  it('removes the Hidden characters and nothing else, each lone surrogate as Chrome stores it: the content is Verbatim, the title and the Category name trimmed', () => {
     fc.assert(
       fc.property(pastedPromptText, (pasted) => {
         const admission = admit({ title: pasted.title.raw, content: pasted.content.raw, category: pasted.category.raw });
@@ -118,7 +98,7 @@ describe('Admission, for any text', () => {
     );
   });
 
-  it('leaves no Hidden character in any field it admits, whatever the text holds', () => {
+  it('leaves no Hidden character in any field it admits, and gives what Chrome stores for it, whatever the text holds', () => {
     fc.assert(
       fc.property(anyText(40), anyText(200), anyText(40), (title, content, category) => {
         const admission = admit({ title, content, category });
@@ -126,6 +106,8 @@ describe('Admission, for any text', () => {
           expect(hiddenCharactersIn(admission.text.title)).toEqual([]);
           expect(hiddenCharactersIn(admission.text.content)).toEqual([]);
           expect(hiddenCharactersIn(admission.text.category)).toEqual([]);
+          // No lone surrogate left: Chrome stores each field as it is
+          expect(valueAsChromeStoresIt(admission.text)).toEqual(admission.text);
         }
       }),
       runs(1000)
@@ -144,7 +126,8 @@ describe('Admission, for any text', () => {
 
         expect(scrubbed.content).toBe(expected.text);
         if (admission.ok) {
-          expect(admission.text.content).toBe(expected.text);
+          // The lone halves left are written as Chrome stores them once no removal can join them
+          expect(admission.text.content).toBe(asChromeStoresIt(expected.text));
         }
         deepRuns += expected.passes > 3 ? 1 : 0;
         flagsMadeOfHalves += FLAGS.some((flag) => expected.text.includes(flag) && !text.includes(flag)) ? 1 : 0;

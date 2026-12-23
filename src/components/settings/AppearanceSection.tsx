@@ -1,6 +1,6 @@
 import { type FC, useId } from 'react';
 
-import { useThemeContext } from '../../contexts/ThemeContext';
+import { type Theme, useThemeContext } from '../../contexts/ThemeContext';
 
 import SegmentedControl from './SegmentedControl';
 import SettingsGroup from './SettingsGroup';
@@ -18,9 +18,13 @@ const INTERFACE_MODE_OPTIONS = [
 ] as const;
 
 interface AppearanceSectionProps {
+  /**
+   * The stored theme, once read: Settings shows its groups only then, so the control never shows a
+   * theme the user did not choose (My-Prompt-Manager-67dy)
+   */
+  theme: Theme;
   interfaceMode: 'popup' | 'sidepanel';
   onInterfaceModeChange: (mode: 'popup' | 'sidepanel') => void;
-  saving?: boolean;
   /**
    * The mode chosen is being saved: from the press until the save ends, or its failure's hold has
    * passed, and 3 s more after a save that worked (SettingsView)
@@ -30,12 +34,12 @@ interface AppearanceSectionProps {
 
 /** The Appearance group: the theme, and how the toolbar icon opens the extension */
 const AppearanceSection: FC<AppearanceSectionProps> = ({
+  theme,
   interfaceMode,
   onInterfaceModeChange,
-  saving = false,
   interfaceModeChanging = false
 }) => {
-  const { theme, setTheme } = useThemeContext();
+  const { setTheme } = useThemeContext();
   const themeLabelId = useId();
   const modeLabelId = useId();
 
@@ -54,7 +58,8 @@ const AppearanceSection: FC<AppearanceSectionProps> = ({
           />
         }
       />
-      {/* Locked while Settings saves, and while the mode chosen is saved; a save that fails frees it with a Notification */}
+      {/* Locked while the mode chosen is saved, and no other save: it is stored under a key of its own, which
+          no change of the Site settings writes (My-Prompt-Manager-6bvn); a save that fails frees it with a Notification */}
       <SettingsRow
         label="Open in"
         labelId={modeLabelId}
@@ -72,7 +77,7 @@ const AppearanceSection: FC<AppearanceSectionProps> = ({
               value={interfaceMode}
               onChange={onInterfaceModeChange}
               labelledBy={modeLabelId}
-              locked={saving || interfaceModeChanging}
+              locked={interfaceModeChanging}
             />
           </div>
         }

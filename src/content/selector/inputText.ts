@@ -4,7 +4,8 @@
  * Plain TypeScript, loaded with the content script (ADR-002): it reads what the field holds
  * (so an Insertion can be undone), tells whether the user just typed `//` where it opens the
  * selector, removes those two characters, remembers where the caret is (so an Insertion goes
- * there once the selector has closed), and puts the caret at the end of the field.
+ * there once the selector has closed), puts the caret at the end of the field, and tells whether
+ * the field takes a Prompt at all.
  *
  * An input field is a <textarea>, an <input>, or a contenteditable element. The text of a
  * contenteditable is read block by block: one line per paragraph, so rich content comes back as
@@ -57,11 +58,66 @@ const BLOCK_TAGS = new Set([
   'TABLE', 'TR', 'UL'
 ]);
 
+/**
+ * Whether the input field is a <textarea> or an <input>, whose text is its value. By instance, as
+ * the strategies tell one, not by tag name: a page served as application/xhtml+xml keeps its tag
+ * names lowercase ('textarea'). Read as an editable element there, the field held no text of its
+ * own: Undo emptied the draft, and the caret was put in the page's text, not in the field
+ * (My-Prompt-Manager-ofp0).
+ */
 const isTextControl = (element: Element): element is HTMLTextAreaElement | HTMLInputElement =>
-  element.tagName === 'TEXTAREA' || element.tagName === 'INPUT';
+  element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement;
+
+/**
+ * The types of <input> an Insertion puts a Prompt in (takesPrompt): those the user types text in,
+ * password excepted. Any other type holds a value the user does not type. A button's label
+ * (submit, button, reset, image), a checkbox's or a radio's value and a hidden value read back as
+ * they are set: a Prompt appended to a Send button made it 'SendPROMPT', and the Insertion reported
+ * success and counted a use (My-Prompt-Manager-ikk3). The browser empties or resets a value it
+ * cannot read as a number, a color or a date (number, range, color, the date and time types):
+ * those lost the value they held. A file input takes no value at all.
+ *
+ * A missing or unknown type is text to the browser, and `type` reads 'text' for it.
+ *
+ * password is left out although the user types in it, for three reasons. Its value is masked, so
+ * the user cannot see that the Prompt arrived Verbatim. The page and the browser take it as a
+ * credential: the browser offers to save it in its password manager once the form is sent. And the
+ * Element picker already refuses to pick a password field (docs/ELEMENT_PICKER_SECURITY.md), so a
+ * Custom site reaches one only through a selector typed or imported by hand. The refusal is a
+ * failed Insertion, which is announced and counts no use.
+ */
+const PROMPT_INPUT_TYPES: ReadonlySet<string> = new Set(['text', 'search', 'url', 'tel', 'email']);
+
+/**
+ * Whether `field` is of a kind that takes a Prompt: a <textarea>, an <input> of PROMPT_INPUT_TYPES,
+ * or an editable element. The type is read at each call: a "Show password" button changes it.
+ */
+export function takesPromptByKind(field: Element): boolean {
+  if (isTextControl(field)) {
+    return field instanceof HTMLTextAreaElement || PROMPT_INPUT_TYPES.has(field.type);
+  }
+  // An editable element as DefaultStrategy and the base restore() tell one, plaintext-only included
+  return field instanceof HTMLElement && (field.isContentEditable || field.getAttribute('contenteditable') === 'true');
+}
+
+/**
+ * Whether the user can type a Prompt in `field`: one of a kind that takes a Prompt
+ * (takesPromptByKind), and not locked for now: neither disabled (a disabled <fieldset> around it
+ * included, which `:disabled` matches) nor read-only. Any other element takes no Prompt, such as a
+ * Send button a Custom site's selector names. The strategies fail the Insertion there before they
+ * change anything (PlatformStrategy.takesPrompt), the Prompt selector, as it starts to close, gives
+ * the keyboard to another control, since the next Enter or Space would press that Send button, and
+ * a `//` typed there is left alone (listenForSelectorTrigger in core/injector.ts).
+ */
+export function takesPrompt(field: Element): boolean {
+  return takesPromptByKind(field) && !(isTextControl(field) && (field.matches(':disabled') || field.readOnly));
+}
+
+/** The element's tag name as an HTML page gives it: a page served as XHTML keeps it lowercase ('br') */
+const tagOf = (element: Element): string => element.tagName.toUpperCase();
 
 const isBlock = (node: Node | null): boolean =>
-  node !== null && node.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has((node as Element).tagName);
+  node !== null && node.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has(tagOf(node as Element));
 
 /** The node after `node` in its parent, skipping what holds no content (comments, empty text). */
 const nextContent = (node: Node): Node | null => {
@@ -104,12 +160,13 @@ export function plainTextOf(root: Node): string {
         }
       } else if (child.nodeType === Node.ELEMENT_NODE) {
         const element = child as Element;
-        if (element.tagName === 'BR') {
+        const tag = tagOf(element);
+        if (tag === 'BR') {
           if (nextContent(element) !== null) {
             startContent();
             lines.push('');
           }
-        } else if (BLOCK_TAGS.has(element.tagName)) {
+        } else if (BLOCK_TAGS.has(tag)) {
           if (blockEnded) {
             lines.push('');
             blockEnded = false;
@@ -137,10 +194,14 @@ export function readInputText(field: HTMLElement): string {
 /**
  * The plain text between the start of the field and the caret, as the `//` is read: without the
  * zero-width marks of elements hidden from assistive technology (HIDDEN_MARKS). Null when there is
- * no caret in the field (nothing is focused there, or text is selected).
+ * no caret in the field (nothing is focused there, or text is selected), or when it takes no Prompt by
+ * its kind: a password is not read.
  */
 export function textBeforeCaret(field: HTMLElement): string | null {
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return null;
+    }
     const { selectionStart, selectionEnd } = field;
     return selectionStart === null || selectionStart !== selectionEnd ? null : field.value.slice(0, selectionStart);
   }
@@ -342,14 +403,15 @@ function nextFrame(): Promise<void> {
  * marks a Platform's menu leaves after the slashes in hidden elements (HIDDEN_MARKS) go with them
  * only by the editing command. Resolves to whether they are gone: the selector does not open over
  * a `//` it could not remove. The editor may still have to tidy up after it: `editorSettled` says
- * when it is done.
+ * when it is done. `wanted` is read once the editor was asked: when it no longer holds (the site was
+ * turned off meanwhile), a `//` the editor left stays.
  */
-export async function removeTypedTrigger(field: HTMLElement): Promise<boolean> {
+export async function removeTypedTrigger(field: HTMLElement, wanted: () => boolean = () => true): Promise<boolean> {
   const byEditor = await deleteTypedTriggerByEditor(field);
   if (byEditor !== null && byEditor !== 'unchanged') {
     return byEditor === 'removed';
   }
-  return removeByCommand(field);
+  return wanted() && removeByCommand(field);
 }
 
 /** removeTypedTrigger without asking the editor: the editing command, or the text node. */
@@ -377,8 +439,9 @@ function removeByCommand(field: HTMLElement): boolean {
       field.setSelectionRange(start, start);
       field.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
     }
-    // A page whose own handler put the // back, or changed the rest of the draft, did not take it
-    return field.value === expected;
+    // A page whose own handler put the // back, or changed the rest of the draft, did not take it. One
+    // that made a password of the field as it heard the change: it takes no Prompt any more, nor is it read
+    return takesPromptByKind(field) && field.value === expected;
   }
 
   const selection = document.getSelection();
@@ -482,9 +545,15 @@ export function editorSettled(field: HTMLElement): Promise<void> {
  */
 export type InsertionPoint = { start: number; end: number; direction?: 'forward' | 'backward' | 'none' } | Range | null;
 
-/** The caret or the selection of the input field now, to be put back with `selectInsertionPoint`. */
+/**
+ * The caret or the selection of the input field now, to be put back with `selectInsertionPoint`. Not
+ * read in a control that takes no Prompt by its kind, a password among them: null, as with no caret.
+ */
 export function insertionPointOf(field: HTMLElement): InsertionPoint {
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return null;
+    }
     try {
       const { selectionStart, selectionEnd, selectionDirection } = field;
       // The direction too: it says at which end of a selection the caret is
@@ -506,12 +575,29 @@ export function insertionPointOf(field: HTMLElement): InsertionPoint {
 }
 
 /**
- * Makes `point` the caret or the selection of the input field again, without moving the focus.
- * With no point, or one the Platform has since removed from the field, the caret goes after the
- * last character of the field.
+ * Whether the caret or the selection is in the contenteditable `field` with the text of `around`
+ * on each side of it: the same place, even in an editor that has built its content again since.
+ */
+export function isSelectedAt(field: HTMLElement, around: { before: string; after: string } | null): boolean {
+  const point = insertionPointOf(field);
+  const now = point instanceof Range ? textAround(field, point) : null;
+  return around !== null && now?.before === around.before && now.after === around.after;
+}
+
+/**
+ * Makes `point` the caret or the selection of the input field again. With no point, or one the
+ * Platform has since removed from the field, the caret goes after the last character of the field.
+ *
+ * A <textarea> or an <input> does not take the focus from it. A contenteditable does, in Chromium,
+ * and a focus handler of the page that selects everything would leave the whole draft selected for
+ * the Prompt to replace: the point is then selected once more, in a field that has the focus. A control
+ * that takes no Prompt by its kind is left alone: putting a caret in a password reads its length.
  */
 export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint): void {
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return;
+    }
     const end = field.value.length;
     const { start, end: until, direction } = point && !(point instanceof Range) ? point : { start: end, end, direction: undefined };
     try {
@@ -533,14 +619,26 @@ export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint):
     range.selectNodeContents(field);
     range.collapse(false);
   }
+  const around = textAround(field, range);
   selection.removeAllRanges();
-  selection.addRange(range);
+  // A copy: the page can change the range that is selected, and this one is needed again
+  selection.addRange(range.cloneRange());
+  if (!isSelectedAt(field, around)) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
 }
 
-/** Puts the focus in the input field, with the caret after its last character. */
+/**
+ * Puts the focus in the input field, with the caret after its last character. The focus alone in a
+ * control that takes no Prompt by its kind, such as a password the page has masked again.
+ */
 export function focusAtEnd(field: HTMLElement): void {
   field.focus({ preventScroll: true });
   if (isTextControl(field)) {
+    if (!takesPromptByKind(field)) {
+      return;
+    }
     try {
       field.setSelectionRange(field.value.length, field.value.length);
     } catch {

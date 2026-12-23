@@ -487,6 +487,16 @@ describe('overrideFromPick', () => {
     expect(overrideFromPick({ fingerprint, selector: '#send' })).toEqual({ mode: 'custom', placement: 'before', fingerprint, selector: '#send' });
   });
 
+  // The icon would go before <body>, at 0,0 above the page, which it pushes down, and leave the chat box
+  it.each([
+    ['its tag, whatever its selector', { fingerprint: { secondary: { tagName: 'body' }, meta: { confidence: 'low' } } as unknown as ElementFingerprint, selector: '#__next' }],
+    ['the tag of the document', { fingerprint: { secondary: { tagName: 'html' }, meta: { confidence: 'low' } } as unknown as ElementFingerprint, selector: 'html' }],
+    ['the selector `body` alone', { selector: 'body' }],
+    ['the selector `html` alone', { selector: 'html' }]
+  ])('is null for a pick of the whole page: %s', (_case, pick) => {
+    expect(overrideFromPick(pick)).toBeNull();
+  });
+
   it('is null for a pick that names no element', () => {
     expect(overrideFromPick({})).toBeNull();
     expect(overrideFromPick(undefined)).toBeNull();

@@ -11,7 +11,7 @@ import { isHostnameEnabled, onSiteSettingsChanged, type SiteSettings } from '../
 import type { CustomSite } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
-import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, textBeforeCaret } from '../selector/inputText';
+import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
 import type { SelectorLibrary } from '../selector/selectorData';
 import type { InsertionResult, Prompt } from '../types/index';
 import { BAR_SEARCH_DEPTH, fitPromptsPill, syncPromptsPillTheme, UIElementFactory } from '../ui/element-factory';
@@ -19,6 +19,7 @@ import { EventManager } from '../ui/event-manager';
 import { DOMUtils } from '../utils/dom';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, error, info, isDebugMode, refreshDebugMode, warn } from '../utils/logger';
+import { isOrphaned } from '../utils/orphan';
 import { getCategories, getPrompts, getSettings, isSiteEnabled } from '../utils/storage';
 import { injectCSS } from '../utils/styles';
 import { ThemeManager } from '../utils/theme-manager';
@@ -146,9 +147,11 @@ export class PromptLibraryInjector {
       positioning: null
     };
 
-    // SPA navigation detection
+    // SPA navigation detection. The address is read when its watch starts (setupSPAMonitoring), on a
+    // site that is on: on a site turned off the script does not follow the page's address
+    // (My-Prompt-Manager-9rq3)
     this.spaState = {
-      lastUrl: window.location.href,
+      lastUrl: '',
       navigationDetected: false,
       routeChangeTimeout: null
     };
@@ -189,13 +192,17 @@ export class PromptLibraryInjector {
 
   /** Reads the Site settings and starts on the site when it is on, and its host granted */
   private async start(): Promise<void> {
+    const teardowns = this.teardowns;
     try {
       debug('Initializing my prompt manager for site', { hostname: this.state.hostname });
 
       // Load settings and check if site is enabled
-      this.state.settings = await getSettings();
+      const settings = await getSettings();
       const siteOn = await isSiteEnabled(this.state.hostname);
-      // The grant as heard once the read is done: a revoke heard during it is not undone
+      // Cleaned up during the reads: the page was left, or a newer start reads them for itself
+      if (teardowns !== this.teardowns) {return;}
+      this.state.settings = settings;
+      // The grant as heard once the reads are done: a revoke heard during them is not undone
       this.state.isSiteEnabled = siteOn && this.hostGrant.granted;
 
       debug('Site enablement check completed', {
@@ -210,13 +217,16 @@ export class PromptLibraryInjector {
       // A site that is off waits for a change of the Site settings that turns it on, or for the grant of its host
       if (!this.state.isSiteEnabled) {
         debug('Site is disabled, minimal initialization only (following the Site settings)', { hostname: this.state.hostname });
+        // A turn-off read here, as an in-page navigation starts over, reaches no change of the Site
+        // settings: it forgets the page's focus as a turn-off does
+        this.selector.forgetFocus();
         this.state.isInitialized = true; // Mark as initialized to prevent re-initialization
         return;
       }
 
       // Full initialization for enabled sites
       try {
-        await this.initializeForEnabledSite();
+        if (!(await this.initializeForEnabledSite())) {return;}
         debug('Full initialization completed, setting isInitialized = true');
         // Set initialization flag after full setup is complete
         this.state.isInitialized = true;
@@ -237,11 +247,18 @@ export class PromptLibraryInjector {
   }
 
   /**
-   * Performs full initialization for enabled sites
+   * Performs full initialization for enabled sites. Resolves to false, with nothing more set up,
+   * when a cleanup came while it read storage: the page was left, or a newer start replaced this one.
    */
-  private async initializeForEnabledSite(): Promise<void> {
+  private async initializeForEnabledSite(): Promise<boolean> {
+    const teardowns = this.teardowns;
     try {
       debug('Performing full initialization for enabled site', { hostname: this.state.hostname });
+
+      // Only now does the page get a listener of its focus: none while the site is off
+      this.selector.followFocus();
+      // Until the address is watched: nothing answers the reads below once the extension is gone
+      this.lookEachSecond(() => { this.standDownIfOrphaned(); });
 
       // Inject CSS styles
       injectCSS();
@@ -252,9 +269,11 @@ export class PromptLibraryInjector {
       // Initialize platform strategies for enabled sites only
       debug('Initializing platform strategies for enabled site');
       await this.platformManager.initializeStrategies();
+      if (teardowns !== this.teardowns) {return false;}
       // A built-in Platform may have an element the user picked for the icon while its toolbar is not found
       if (this.platformManager.getIconPlacement()) {
         await this.repair.load();
+        if (teardowns !== this.teardowns) {return false;}
       }
 
       // Setup SPA monitoring for dynamic navigation detection
@@ -262,12 +281,13 @@ export class PromptLibraryInjector {
 
       // Wait for page to be ready
       if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => { this.startDetection(); });
+        this.eventManager.addTrackedEventListener(document, 'DOMContentLoaded', () => { this.startDetection(); });
       } else {
         this.startDetection();
       }
 
       debug('Full initialization completed for enabled site', { hostname: this.state.hostname });
+      return true;
 
     } catch (err) {
       error('Error during full initialization', err as Error);
@@ -283,16 +303,14 @@ export class PromptLibraryInjector {
     this.detectAndInjectIcon();
 
     // For dynamic content loading, retry detection periodically
-    let retryCount = 0;
-    const maxRetries = 20;
-    const retryInterval = setInterval(() => {
-      if (retryCount >= maxRetries || this.state.currentTextarea) {
-        clearInterval(retryInterval);
-        return;
-      }
-      this.detectAndInjectIcon();
-      retryCount++;
-    }, 500);
+    const retry = (left: number): void => {
+      this.later(() => {
+        if (this.state.currentTextarea) {return;}
+        this.detectAndInjectIcon();
+        if (left > 1) {retry(left - 1);}
+      }, 500);
+    };
+    retry(20);
 
     // Create mutation observer for dynamic content
     this.state.mutationObserver = new MutationObserver((mutations) => {
@@ -304,9 +322,7 @@ export class PromptLibraryInjector {
         }
       }
       if (shouldRedetect) {
-        setTimeout(() => {
-          this.detectAndInjectIcon();
-        }, 100);
+        this.detectSoon();
       }
     });
 
@@ -320,14 +336,62 @@ export class PromptLibraryInjector {
     const focusHandler = (e: Event) => {
       const target = e.target as HTMLElement;
       if (target.matches('textarea, div[contenteditable="true"]')) {
-        setTimeout(() => {
-          this.detectAndInjectIcon();
-        }, 100);
+        this.detectSoon();
       }
     };
     this.eventManager.addTrackedEventListener(document, 'focusin', focusHandler);
 
     this.listenForSelectorTrigger();
+  }
+
+  /** The page changed, or a field took the focus, since the detection that waits was asked for */
+  private detectAgain = false;
+
+  /**
+   * Detects 100 ms after a change of the page or a focus. Those that come while that detection
+   * waits set none of their own: it reads the page as they left it, and one more detection, 100 ms
+   * after it, sees what the page had not laid out yet.
+   */
+  private detectSoon(): void {
+    if (this.state.detectionTimeout !== null) {
+      this.detectAgain = true;
+      return;
+    }
+    this.detectAgain = false;
+    this.state.detectionTimeout = window.setTimeout(() => {
+      this.state.detectionTimeout = null;
+      this.detectAndInjectIcon();
+      if (this.detectAgain) {
+        this.detectSoon();
+      }
+    }, 100);
+  }
+
+  /**
+   * What a cleanup stops, beside the listeners the event manager tracks: the timers set with
+   * later(), and the listeners of a `//` whose Prompt selector is still opening
+   */
+  private readonly pending = new Set<() => void>();
+
+  /** setTimeout for a callback that is for the page as it is until the next cleanup, which clears it */
+  private later(callback: () => void, delay: number): void {
+    const timer = window.setTimeout(() => {
+      this.pending.delete(clear);
+      callback();
+    }, delay);
+    const clear = (): void => { window.clearTimeout(timer); };
+    this.pending.add(clear);
+  }
+
+  /** The `//` being taken out of the field, or whose Prompt selector is still opening */
+  private typedOpenings = 0;
+
+  /** Stops what is pending: part of every cleanup */
+  private stopPending(): void {
+    for (const stop of this.pending) {
+      stop();
+    }
+    this.pending.clear();
   }
 
   /**
@@ -343,6 +407,7 @@ export class PromptLibraryInjector {
   private openFromTyping(field: HTMLElement, removed: () => void): void {
     let dropped = false;
     const teardowns = this.teardowns;
+    this.typedOpenings++;
     // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
     // field takes the focus): the user's own actions only, which are trusted events
     const onUserAction = (event: Event): void => {
@@ -360,13 +425,19 @@ export class PromptLibraryInjector {
       for (const type of actions) {
         document.removeEventListener(type, onUserAction, true);
       }
+      // Called by a cleanup and at the end of the opening: counted once
+      if (this.pending.delete(stop)) {
+        this.typedOpenings--;
+      }
     };
     for (const type of actions) {
       document.addEventListener(type, onUserAction, true);
     }
+    // A cleanup takes these listeners away at once, whatever the opening still waits for
+    this.pending.add(stop);
     const open = async (): Promise<void> => {
       try {
-        if (!(await removeTypedTrigger(field))) {
+        if (!(await removeTypedTrigger(field, () => teardowns === this.teardowns))) {
           debug('Could not remove the typed //, the prompt selector stays closed');
           return;
         }
@@ -420,14 +491,15 @@ export class PromptLibraryInjector {
   /**
    * Opens the Prompt selector when the user types `//` in the input field, at its start or after
    * a space or a line break (so the `//` of a URL opens nothing). The two characters are removed
-   * first, as Backspace would, and the rest of the field is left as it is.
+   * first, as Backspace would, and the rest of the field is left as it is. A field that takes no
+   * Prompt keeps its `//`: nothing in it is read.
    */
   private listenForSelectorTrigger(): void {
     // While the // is taken out, and until the reads the slash's other events set have run, those
     // reads do nothing: the // they see is the one being removed, or one that could not be
     let removing = false;
     const onSlash = (event: Event): void => {
-      if (this.selector.isOpen) {
+      if (this.standDownIfOrphaned() || this.selector.isOpen) {
         return;
       }
       const field = this.triggerField(event);
@@ -440,7 +512,10 @@ export class PromptLibraryInjector {
       const typedSlash = event instanceof KeyboardEvent
         ? event.key === '/' && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey
         : event instanceof InputEvent && event.data === '/' && !event.isComposing;
-      if (!typedSlash) {
+      // A password, a checkbox or a Send button, which a Custom site's selector can name, takes no
+      // Prompt: the // stays there, and the field is not read. Nor is a text field locked for now,
+      // in which the key writes nothing: it is asked again at the next slash (My-Prompt-Manager-ljuc)
+      if (!typedSlash || !takesPrompt(field)) {
         return;
       }
       // Once the Platform has handled the character itself: its editor is then up to date. Each
@@ -448,8 +523,10 @@ export class PromptLibraryInjector {
       // before its character is written, and an editor that cancels beforeinput sends no input
       // event after it: only the read set by its beforeinput sees the //. A read that comes
       // after the // was taken out, or after the selector opened, does nothing
-      window.setTimeout(() => {
-        const before = field.isConnected ? textBeforeCaret(field) : null;
+      this.later(() => {
+        // By its kind alone, which the page may have changed meanwhile (a password masked again): a
+        // field it locks as it hears the character has the // all the same
+        const before = field.isConnected && takesPromptByKind(field) ? textBeforeCaret(field) : null;
         if (before === null || !endsWithSelectorTrigger(before) || this.selector.isOpen || removing) {
           return;
         }
@@ -458,7 +535,7 @@ export class PromptLibraryInjector {
         // takes long to read does not hold the next //. The reads the slash's other events set come
         // first: a // that stayed is not tried again
         this.openFromTyping(field, () => {
-          window.setTimeout(() => { removing = false; }, 0);
+          this.later(() => { removing = false; }, 0);
         });
       }, 0);
     };
@@ -511,13 +588,16 @@ export class PromptLibraryInjector {
    */
   private followSiteSettings(): void {
     if (this.stopFollowingSiteSettings) {return;}
-    this.stopFollowingSiteSettings = onSiteSettingsChanged((settings) => {
+    const stopFollowing = onSiteSettingsChanged((settings) => {
       this.siteChanges = this.siteChanges
-        .then(() => this.handleSiteSettingsChange(settings))
+        // A change queued before a full cleanup is not for this page any more, nor for the start that
+        // follows that cleanup, which reads the Site settings itself
+        .then(() => (this.stopFollowingSiteSettings === stopFollowing ? this.handleSiteSettingsChange(settings) : undefined))
         .catch((err: unknown) => {
           error('Failed to handle a change of the Site settings', err as Error);
         });
     });
+    this.stopFollowingSiteSettings = stopFollowing;
   }
 
   /**
@@ -529,8 +609,11 @@ export class PromptLibraryInjector {
    */
   private followHostGrant(): void {
     this.hostGrant.follow(() => {
+      // Followed from initialize() until a full cleanup, as the Site settings are
+      const following = this.stopFollowingSiteSettings;
       this.siteChanges = this.siteChanges
-        .then(() => this.handleHostGrantChange())
+        // As a change of the Site settings: not one queued before a full cleanup
+        .then(() => (this.stopFollowingSiteSettings === following ? this.handleHostGrantChange() : undefined))
         .catch((err: unknown) => {
           error('Failed to handle a change of the grant of this host', err as Error);
         });
@@ -544,8 +627,6 @@ export class PromptLibraryInjector {
    * revoked stays off.
    */
   private async handleSiteSettingsChange(newSettings: SiteSettings): Promise<void> {
-    // A change queued before a full cleanup is not for this page any more
-    if (!this.stopFollowingSiteSettings) {return;}
     debug('Site settings changed', { hostname: this.state.hostname });
 
     // Refresh debug mode cache when settings are updated
@@ -559,6 +640,8 @@ export class PromptLibraryInjector {
     if (wasSiteEnabled && !this.state.isSiteEnabled) {
       debug('Site disabled, performing partial cleanup', { hostname: this.state.hostname });
       this.partialCleanup();
+      // Turned off, it keeps nothing of the page's focus; a start over on the site keeps it
+      this.selector.forgetFocus();
     } else if (!wasSiteEnabled && this.state.isSiteEnabled) {
       debug('Site enabled, performing full initialization', { hostname: this.state.hostname });
       await this.startOnEnabledSite();
@@ -578,18 +661,22 @@ export class PromptLibraryInjector {
    * grant comes back and the Site settings, read again, have it on.
    */
   private async handleHostGrantChange(): Promise<void> {
-    // A change queued before a full cleanup is not for this page any more
-    if (!this.stopFollowingSiteSettings) {return;}
+    const teardowns = this.teardowns;
     const granted = this.hostGrant.granted;
     debug('Grant of this host changed', { hostname: this.state.hostname, granted });
 
-    const wasSiteEnabled = this.state.isSiteEnabled;
     // Read again: a store that cannot be read gives no, as at the start
-    this.state.isSiteEnabled = granted && await isSiteEnabled(this.state.hostname) && this.hostGrant.granted;
+    const siteOn = granted && await isSiteEnabled(this.state.hostname);
+    // Cleaned up during the read: the page was left, or a newer start reads it for itself
+    if (teardowns !== this.teardowns) {return;}
+    const wasSiteEnabled = this.state.isSiteEnabled;
+    this.state.isSiteEnabled = siteOn && this.hostGrant.granted;
 
     if (wasSiteEnabled && !this.state.isSiteEnabled) {
       debug('Host grant revoked, performing partial cleanup', { hostname: this.state.hostname });
       this.partialCleanup();
+      // As on a site turned off: nothing of the page's focus is kept
+      this.selector.forgetFocus();
     } else if (!wasSiteEnabled && this.state.isSiteEnabled) {
       debug('Host granted, performing full initialization', { hostname: this.state.hostname });
       await this.startOnEnabledSite();
@@ -608,15 +695,15 @@ export class PromptLibraryInjector {
     this.selectorCache.clear();
     this.lastCacheTime = 0;
 
-    await this.initializeForEnabledSite();
+    if (!(await this.initializeForEnabledSite())) {return;}
 
     // Force immediate detection after a short delay to ensure DOM is ready
-    setTimeout(() => {
+    this.later(() => {
       this.detectAndInjectIcon();
     }, 100);
 
     // Also try after a longer delay as fallback
-    setTimeout(() => {
+    this.later(() => {
       if (!this.state.icon) {
         this.detectAndInjectIcon();
       }
@@ -733,32 +820,56 @@ export class PromptLibraryInjector {
     }
   }
 
+  /** Calls `look` each second, in place of the look before it. Every clean-up stops it */
+  private lookEachSecond(look: () => void): void {
+    if (this.state.spaMonitoringInterval) {
+      clearInterval(this.state.spaMonitoringInterval as unknown as NodeJS.Timeout);
+    }
+    this.state.spaMonitoringInterval = setInterval(look, 1000);
+  }
+
   /**
    * Sets up SPA monitoring for navigation detection
    */
   private setupSPAMonitoring(): void {
+    // The page's address as the site starts; a cleanup forgets it
+    this.spaState.lastUrl = window.location.href;
     // Monitor URL changes for SPA navigation
     const checkUrlChange = () => {
+      if (this.standDownIfOrphaned()) {return;}
       const currentUrl = window.location.href;
       if (currentUrl !== this.spaState.lastUrl) {
         this.spaState.lastUrl = currentUrl;
         this.spaState.navigationDetected = true;
         
-        // Re-initialize after navigation
-        setTimeout(() => {
-          this.cleanup();
-          this.initialize().catch((err: unknown) => {
-            error('Failed to re-initialize after navigation', err as Error);
-          });
-        }, 1000);
+        // Re-initialize after navigation, unless a cleanup comes first: a start after it reads the
+        // page's address itself, and a page that was left starts nothing
+        this.later(() => { this.startOver(); }, 1000);
       }
     };
 
     // Check for URL changes periodically
-    this.state.spaMonitoringInterval = setInterval(checkUrlChange, 1000);
+    this.lookEachSecond(checkUrlChange);
 
     // Also listen for popstate events
     this.eventManager.addTrackedEventListener(window, 'popstate', checkUrlChange);
+  }
+
+  /**
+   * Cleans up and starts again after an in-page navigation, once the user is done in the Prompt
+   * selector: the clean-up takes it away, with the `//` already out of the field and the Undo of an
+   * Insertion (My-Prompt-Manager-0t9z). Until then the injector runs on as it is: it places the
+   * Prompts button in a composer the page put in meanwhile.
+   */
+  private startOver(): void {
+    if (this.typedOpenings > 0 || this.selector.isInUse) {
+      this.later(() => { this.startOver(); }, 250);
+      return;
+    }
+    this.cleanup();
+    this.initialize().catch((err: unknown) => {
+      error('Failed to re-initialize after navigation', err as Error);
+    });
   }
 
   /**
@@ -1047,6 +1158,7 @@ export class PromptLibraryInjector {
    * Injects the icon near the textarea
    */
   private async injectIcon(textarea: HTMLElement): Promise<void> {
+    if (this.standDownIfOrphaned()) {return;}
     try {
       debug('Starting icon injection', { textareaTag: textarea.tagName });
 
@@ -1153,7 +1265,7 @@ export class PromptLibraryInjector {
               const fpData = positioning.fingerprint;
               const fingerprintGenerator = getElementFingerprintGenerator();
                
-              referenceElement = fingerprintGenerator.findElement(fpData);
+              referenceElement = fingerprintGenerator.findElement(fpData, positioning.selector);
 
               if (referenceElement) {
                 debug('Found element using fingerprint matching', {
@@ -1886,6 +1998,7 @@ export class PromptLibraryInjector {
     debug('Starting partial cleanup (still following the Site settings)', { instanceId: this.state.instanceId });
 
     // Clear timeouts and intervals
+    this.stopPending();
     if (this.state.detectionTimeout) {
       clearTimeout(this.state.detectionTimeout);
       this.state.detectionTimeout = null;
@@ -1895,6 +2008,8 @@ export class PromptLibraryInjector {
       clearInterval(this.state.spaMonitoringInterval as unknown as NodeJS.Timeout);
       this.state.spaMonitoringInterval = null;
     }
+    // The address is no longer followed: its last reading goes
+    this.spaState.lastUrl = '';
 
     if (this.customSelectorRetry.timeoutId) {
       clearTimeout(this.customSelectorRetry.timeoutId as unknown as NodeJS.Timeout);
@@ -1926,7 +2041,9 @@ export class PromptLibraryInjector {
 
     // Clean up managers (the storage subscription, the grant's listener and the message listener stay)
     this.eventManager.cleanup();
-    this.platformManager.cleanup();
+    // A site turned off: an Insertion that waits for the Platform's editor writes nothing. A start over
+    // on the site lets it end, as the user asked for it
+    this.platformManager.cleanup({ stopWriting: !this.state.isSiteEnabled });
 
     // Clear caches
     this.selectorCache.clear();
@@ -1938,6 +2055,21 @@ export class PromptLibraryInjector {
   }
 
   /**
+   * Cleans up when the extension is gone from under this script (`isOrphaned`), and tells whether it
+   * did. The script would not hear its site turned off any more, and would answer `//` and place a
+   * Prompts button beside the script of the extension's next version. Asked where the injector acts on
+   * the page anyway: at each look at the address, each key heard and each placement of the button. So
+   * the listeners go within a second, and no timer runs for it (My-Prompt-Manager-j2vd). A start that
+   * reads storage does not look at the address yet: it looks for this alone, each second.
+   */
+  private standDownIfOrphaned(): boolean {
+    if (!isOrphaned()) {return false;}
+    debug('The extension is gone from this page, standing down', { instanceId: this.state.instanceId });
+    this.cleanup();
+    return true;
+  }
+
+  /**
    * Cleans up all resources
    */
   cleanup(): void {
@@ -1945,6 +2077,7 @@ export class PromptLibraryInjector {
     debug('Starting full cleanup', { instanceId: this.state.instanceId });
 
     // Clear timeouts and intervals
+    this.stopPending();
     if (this.state.detectionTimeout) {
       clearTimeout(this.state.detectionTimeout);
       this.state.detectionTimeout = null;
@@ -1954,6 +2087,8 @@ export class PromptLibraryInjector {
       clearInterval(this.state.spaMonitoringInterval as unknown as NodeJS.Timeout);
       this.state.spaMonitoringInterval = null;
     }
+    // The address is no longer followed: its last reading goes
+    this.spaState.lastUrl = '';
 
     if (this.customSelectorRetry.timeoutId) {
       clearTimeout(this.customSelectorRetry.timeoutId as unknown as NodeJS.Timeout);
@@ -1971,9 +2106,12 @@ export class PromptLibraryInjector {
       this.state.mutationObserver = null;
     }
 
-    // Clean up UI elements (including all Floating UI icons with cleanup functions)
+    // Clean up UI elements (including all Floating UI icons with cleanup functions). An orphaned script
+    // takes its own button only, below: another one is of the script that replaced it
     this.placement.reset();
-    this.removeAllExistingIcons();
+    if (!isOrphaned()) {
+      this.removeAllExistingIcons();
+    }
 
     this.runIconCleanups();
     ThemeManager.getInstance().removeObserver(this.onThemeChange);
@@ -1987,17 +2125,21 @@ export class PromptLibraryInjector {
 
     // Clean up managers
     this.eventManager.cleanup();
-    this.platformManager.cleanup();
+    // The page is left: shown again from the back/forward cache, it gets no Prompt that waited to be
+    // written. An in-page navigation waits for that Prompt before it cleans up (startOver)
+    this.platformManager.cleanup({ stopWriting: true });
 
     // Clear caches
     this.selectorCache.clear();
 
-    // The next start sets it up again: a page the injector left answers no selector test
-    this.stopListeningForSelectorTests?.();
-    this.stopListeningForSelectorTests = null;
-
     this.repair.dispose();
-    this.stopFollowingSiteSettings?.();
+    // The next start sets both up again: a page the injector left answers no selector test. In an
+    // orphaned script they went with the extension, and `chrome.runtime` and `chrome.storage` with them
+    if (!isOrphaned()) {
+      this.stopListeningForSelectorTests?.();
+      this.stopFollowingSiteSettings?.();
+    }
+    this.stopListeningForSelectorTests = null;
     this.stopFollowingSiteSettings = null;
     this.hostGrant.stop();
 

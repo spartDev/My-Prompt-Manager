@@ -11,6 +11,8 @@ interface PickerListProps {
   index: number;
   /** Changes with the tab or the search, so the rows of a new list animate in. */
   listKey: string;
+  /** The text searched for, empty outside a search. */
+  query: string;
   /** Color of each Category by name; a Category without one takes the default dot. */
   categoryColors: ReadonlyMap<string, string>;
   /** Shown in place of the rows when there is none. */
@@ -31,18 +33,26 @@ const variablesLabel = (count: number): string => `${String(count)} variable${co
  * the search field, which holds the focus. Each row shows the Prompt's title, its Category and how many
  * Variables it has. Text is rendered as text, never as markup (Verbatim).
  */
-export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, categoryColors, emptyMessage, listRef, onSelect, onChoose }) => {
+export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, query, categoryColors, emptyMessage, listRef, onSelect, onChoose }) => {
   const selectedRef = useRef<HTMLDivElement | null>(null);
   const selected = prompts.at(index);
-  // Names the selected row of this list: it changes when the selection moves and when the list does
-  const selectedKey = selected ? `${listKey}:${selected.id}` : null;
+  const selectedId = selected?.id;
 
-  // The selected row stays visible when the keyboard moves it
+  // The selected row stays visible when the keyboard moves it, and a new list or search starts at its top. The first
+  // row is reached by the list's own scroll: while it rises (mpm-up), scrollIntoView would bring it into view
+  // where it is drawn, 12px under its place, and leave it 12px above the list once risen (My-Prompt-Manager-z77h)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new list or search scrolls the list, even with the same row selected
   useEffect(() => {
-    if (selectedKey !== null) {
-      selectedRef.current?.scrollIntoView({ block: 'nearest' });
+    const row = selectedRef.current;
+    if (selectedId === undefined || !row) {
+      return;
     }
-  }, [selectedKey]);
+    if (index === 0) {
+      row.parentElement?.scrollTo({ top: 0 });
+    } else {
+      row.scrollIntoView({ block: 'nearest' });
+    }
+  }, [listKey, query, selectedId, index]);
 
   return (
     <div
@@ -75,7 +85,12 @@ export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, c
           >
             <span className="mpm-row-title">{prompt.title}</span>
             <span className="mpm-row-meta">
-              <span className="mpm-dot" style={color === undefined ? undefined : { background: color }} aria-hidden="true" />
+              <span
+                className="mpm-dot"
+                data-category-color={color !== undefined}
+                style={color === undefined ? undefined : { background: color }}
+                aria-hidden="true"
+              />
               <span className="mpm-row-category">{prompt.category}</span>
               {variables > 0 && <span className="mpm-row-variables">{variablesLabel(variables)}</span>}
             </span>

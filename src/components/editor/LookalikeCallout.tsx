@@ -11,13 +11,15 @@ export interface LookalikeCalloutProps {
   onKeepBoth: () => void;
   /** The callout's own element, for the editor to tell whether Keep both has the keyboard */
   ref?: Ref<HTMLElement>;
+  /** The id of that element, for the editor to tell it while rendering, before a commit removes the callout */
+  id?: string;
 }
 
 /**
  * "This looks familiar" (Atelier 1C): the Prompt of the Library the text being written looks like,
  * with how alike they are and the first lines of both. Keep both dismisses it; it never blocks Save.
  */
-const LookalikeCallout: FC<LookalikeCalloutProps> = ({ lookalike, yours, onKeepBoth, ref }) => {
+const LookalikeCallout: FC<LookalikeCalloutProps> = ({ lookalike, yours, onKeepBoth, ref, id }) => {
   const titleId = useId();
   const sides = [
     { label: 'Yours', text: yours },
@@ -27,6 +29,7 @@ const LookalikeCallout: FC<LookalikeCalloutProps> = ({ lookalike, yours, onKeepB
   return (
     <section
       ref={ref}
+      id={id}
       aria-labelledby={titleId}
       className="flex flex-col gap-2.5 p-3.5 rounded-group bg-callout border-[1.5px] border-warning animate-pop"
     >

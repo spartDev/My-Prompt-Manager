@@ -39,7 +39,8 @@ test.describe('Import: the same file chosen twice in a row', () => {
 
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of SURFACES) {
-      test(`an invalid file chosen twice in a row (${surface.name}, ${theme}): "Import failed" both times, the keyboard on the idle Import, the Library unchanged`, async ({ page, storage, extensionId }) => {
+      test(`an invalid file chosen twice in a row (${surface.name}, ${theme}): "Import failed" both times, the keyboard on the idle Import, the Library unchanged`, async ({ page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Import failed', 'the test imports a file that is not a backup, twice');
         await seedLibrary(storage, { prompts: PROMPTS, settings: { theme } });
         await page.setViewportSize({ width: surface.width, height: surface.height });
         await page.goto(`chrome-extension://${extensionId}/src/${surface.file}.html`);

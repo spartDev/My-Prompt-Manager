@@ -67,7 +67,16 @@ export abstract class LexicalStrategy extends PlatformStrategy {
    */
   private async _insertText(element: HTMLElement, text: string, via: string): Promise<InsertionResult> {
     if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
-      // A page whose own handler rewrote the value did not take the text
+      // A button, a checkbox, a password field, a disabled or read-only field takes no Prompt
+      if (!PlatformStrategy.takesPrompt(element)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
+      // The page's own focus handler can still lock the field
+      if (!PlatformStrategy.focusForInsertion(element)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
+      // An <input> takes no Prompt it would not keep as it is (a line break in it), and a page
+      // whose own handler rewrote the value did not take the text
       return this.insertIntoTextControl(element, text)
         ? { success: true, method: `${via}-value` }
         : { success: false, error: 'The input field did not keep the text' };
@@ -82,6 +91,11 @@ export abstract class LexicalStrategy extends PlatformStrategy {
       return this.insertEditableText(element, text, via);
     }
 
+    // Before the paste, which goes where the selection is: a focus handler of the page can move it
+    if (!PlatformStrategy.focusForInsertion(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
+    }
+
     // What the field must hold once the paste is laid out, or null when the text around the
     // caret could not be read
     const expected: { text: string | null } = { text: null };
@@ -90,6 +104,9 @@ export abstract class LexicalStrategy extends PlatformStrategy {
       expected.text = around ? around.before + text + around.after : null;
     }, () => expected.text);
     if (!taken) {
+      if (this.writingStopped) {
+        return { success: false, error: 'The site was turned off or the page was left' };
+      }
       // Nothing on the page took the paste: this is no rich text editor
       return this.insertEditableText(element, text, via);
     }
@@ -135,10 +152,17 @@ export abstract class LexicalStrategy extends PlatformStrategy {
     const emptying = text === '';
     const pasted = emptying ? ERASED_CHARACTER : text;
     if (!(await this._paste(element, pasted, (selection) => { LexicalStrategy._selectAll(element, selection); }, () => pasted))) {
+      if (this.writingStopped) {
+        return { success: false, error: 'The site was turned off or the page was left' };
+      }
       // Nothing on the page took the paste: this is no rich text editor
       return this.replaceEditableText(element, text, via);
     }
     if (emptying) {
+      // Stopped while the editor laid the paste out: a Backspace could take away what was typed since
+      if (this.writingStopped) {
+        return { success: false, error: 'The site was turned off or the page was left' };
+      }
       element.dispatchEvent(new KeyboardEvent('keydown', {
         key: 'Backspace', code: 'Backspace', keyCode: 8, which: 8, bubbles: true, cancelable: true
       }));
@@ -175,6 +199,7 @@ export abstract class LexicalStrategy extends PlatformStrategy {
    * The editor learns of a selection from the `selectionchange` event, which comes after the
    * selection is set: a paste sent before it lands at the editor's old caret. `expected` is the
    * text the editor must hold once it has laid the paste out, or null when it cannot be told.
+   * Stopped before the paste is sent, it pastes nothing (writingStopped).
    */
   private async _paste(
     element: HTMLElement,
@@ -199,6 +224,9 @@ export abstract class LexicalStrategy extends PlatformStrategy {
     });
     select(selection);
     await selectionHeard;
+    if (this.writingStopped) {
+      return false;
+    }
 
     const clipboardData = new DataTransfer();
     clipboardData.setData('text/plain', text);

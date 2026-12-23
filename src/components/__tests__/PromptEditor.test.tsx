@@ -1,14 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type React from 'react';
-import { useEffect, useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { formatCharacterCount } from '../../constants/validation';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import * as promptEncoder from '../../services/promptEncoder';
+import { alertsReadOut } from '../../test/utils/alertsReadOut';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { MOTION } from '../../theme/motion';
 import type { Category, Prompt } from '../../types';
@@ -120,8 +121,6 @@ const heldCreates = new Set<() => void>();
 afterEach(() => {
   heldCreates.forEach((refuse) => { refuse(); });
   heldCreates.clear();
-  // Ends the guard of an Escape a failed test left held (ignoreHeldEscape)
-  letGo('Escape');
 });
 
 /** The editor over Categories that grow: once mounted, `library.add` adds a Category to those it renders */
@@ -129,6 +128,14 @@ const GrowingCategories = ({ editor, library }: { editor: Props; library: { add:
   const [list, setList] = useState<Category[]>(editor.categories);
   useEffect(() => { library.add = (category) => { setList(previous => [...previous, category]); }; }, [library]);
   return <PromptEditor {...editor} categories={list} />;
+};
+
+/** Escape in the editor's title in the commit that shows `moved`, once its layout effects have run, before any passive effect */
+const EscapeInTheCommit = ({ moved, children }: { moved: boolean; children: React.ReactNode }) => {
+  useLayoutEffect(() => {
+    if (moved) { title().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); }
+  }, [moved]);
+  return children;
 };
 
 /** A create held by the test: `settle` adds the Category to the Categories, then resolves to it as stored (as useCategories does), `refuse` rejects with the reason */
@@ -283,6 +290,190 @@ describe('PromptEditor - Category', () => {
     expect(screen.queryByLabelText('New category name')).not.toBeInTheDocument();
     expect(props.onClose).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+// My-Prompt-Manager-nvfi: a read moves the Prompt edited to another Category while the editor is open (the
+// Undo of its deleted Category landing). App gives the editor the Prompt in the Category it is stored in now.
+// Save writes a Category the user picked, and leaves it out otherwise, so storage keeps its own, which that read
+// may not have shown yet (My-Prompt-Manager-s4jk)
+describe('PromptEditor - the Prompt edited moved to another Category by a read', () => {
+  // A save still held when its test ends would hold the next tests' transitions (PromptEditor while its save runs)
+  const unsettled = new Set<() => void>();
+  afterEach(() => {
+    unsettled.forEach((settle) => { settle(); });
+    unsettled.clear();
+  });
+
+  /** The Prompt edited, as App gives it once a read has moved it to Personal */
+  const movedToPersonal: Prompt = { ...prompt, category: 'Personal' };
+
+  it('moves the chip with it: Save writes no Category, so the Prompt stays in the one it moved to', async () => {
+    const { rerender, props } = renderEdit();
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+
+    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'false');
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+    await waitFor(() => {
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more' });
+    });
+  });
+
+  it('writes no Category when the user picked none, and no read moved it', async () => {
+    const { props } = renderEdit();
+
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+
+    await waitFor(() => { expect(props.onSubmit).toHaveBeenCalledTimes(1); });
+    expect(vi.mocked(props.onSubmit).mock.calls[0]).toStrictEqual([{ title: 'Meeting Notes', content: 'Body more' }]);
+  });
+
+  it.each([
+    { pick: 'the chosen chip pressed again', chips: ['Work'] },
+    { pick: 'another chip, then the first one again', chips: ['Personal', 'Work'] }
+  ])('writes the Category the user picked, the one the Prompt was in included: $pick', async ({ chips }) => {
+    const { props } = renderEdit();
+    for (const name of chips) {
+      await userEvent.click(chip(name));
+    }
+
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+
+    await waitFor(() => {
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more', category: 'Work' });
+    });
+  });
+
+  it('counts the move as no change of the user\'s: Cancel leaves without asking, and Save says there is nothing to save', async () => {
+    const { rerender, props } = renderEdit();
+
+    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+    await userEvent.click(save());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No changes to save');
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a chip the user picked: Save writes their pick', async () => {
+    const { rerender, props } = renderEdit();
+    await userEvent.click(chip('Uncategorized'));
+
+    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(save());
+    await waitFor(() => {
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body', category: 'Uncategorized' });
+    });
+  });
+
+  it('leaves the chosen chip pressed again: a pick, though it changed nothing', async () => {
+    const { rerender, props } = renderEdit();
+    await userEvent.click(chip('Work'));
+
+    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+    // A second read: React replays the press's own setCategory('Work') after the first move, so only this
+    // one tells a pick from a press that changed nothing
+    rerender(<PromptEditor {...props} prompt={{ ...prompt, category: 'Uncategorized' }} />);
+    expect(chip('Work')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  // No chip pressed before the arrow: the arrow alone makes the pick
+  it('leaves a chip picked with an arrow key alone, and Save writes it', async () => {
+    const { rerender, props } = renderEdit();
+    act(() => { chip('Work').focus(); });
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+
+    rerender(<PromptEditor {...props} prompt={movedToPersonal} />);
+
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(save());
+    await waitFor(() => {
+      expect(props.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body', category: 'Uncategorized' });
+    });
+  });
+
+  it('leaves a Category the user created in the editor, which it chose', async () => {
+    const created: Category = { id: 'r', name: 'Research', color: PRESET_COLORS[1].value };
+    const { rerender, props } = renderEdit({ onCreateCategory: vi.fn().mockResolvedValue(created) });
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'Research');
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }));
+    rerender(<PromptEditor {...props} categories={[...categories, created]} />);
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+
+    rerender(<PromptEditor {...props} categories={[...categories, created]} prompt={movedToPersonal} />);
+
+    expect(chip('Research')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  /** A change typed and Save pressed, its write held; `settle` ends it, refused with the reason given */
+  const saveHeld = async (before: () => Promise<void> = () => Promise.resolve()) => {
+    let end: (refusal?: Error) => void = () => undefined;
+    const onSubmit = vi.fn(() => new Promise<void>((resolve, reject) => {
+      end = (refusal) => { if (refusal === undefined) { resolve(); } else { reject(refusal); } };
+      unsettled.add(resolve);
+    }));
+    const { rerender, props } = renderEdit({ onSubmit });
+    await before();
+    await userEvent.type(content(), ' more');
+    await userEvent.click(save());
+    await screen.findByRole('button', { name: 'Saving…' });
+    return {
+      onSubmit,
+      read: (moved: Prompt) => { rerender(<PromptEditor {...props} prompt={moved} />); },
+      settle: (refusal?: Error) => act(async () => { end(refusal); await Promise.resolve(); })
+    };
+  };
+
+  it('moves the chip while the save runs too, when the user picked none: the save leaves the Prompt there, as Saved says', async () => {
+    const saving = await saveHeld();
+    expect(saving.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more' });
+
+    saving.read(movedToPersonal);
+
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+    await saving.settle();
+    await screen.findByRole('button', { name: 'Saved' });
+    expect(chip('Personal')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('keeps a picked chip, the Category being written, while the save runs, and once the save is refused', async () => {
+    const saving = await saveHeld(() => userEvent.click(chip('Uncategorized')));
+
+    saving.read(movedToPersonal);
+
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    await saving.settle(new Error('Storage is full'));
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Storage is full');
+    expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+    expect(saving.onSubmit).toHaveBeenCalledWith({ title: 'Meeting Notes', content: 'Body more', category: 'Uncategorized' });
+  });
+
+  // CodeRabbit on PR #848: the Escape listener took the handler of a commit in a passive effect, so a key between
+  // the two still met the one before, which knew of no change
+  it('asks on an Escape that comes with the commit of a read that makes the user\'s pick a change', async () => {
+    const onClose = vi.fn();
+    const all: Props = { categories: [...categories], onSubmit: vi.fn(), onClose, prompt };
+    const { rerender } = render(<EscapeInTheCommit moved={false}><PromptEditor {...all} /></EscapeInTheCommit>);
+    // Work, where the Prompt is: a pick, and no change yet
+    await userEvent.click(chip('Work'));
+
+    rerender(<EscapeInTheCommit moved><PromptEditor {...all} prompt={movedToPersonal} /></EscapeInTheCommit>);
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
   });
 });
 
@@ -555,6 +746,101 @@ describe('PromptEditor - a new Category being created', () => {
       expect(button).not.toHaveClass('cursor-wait');
     }
     expect(chip('Uncategorized')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  // My-Prompt-Manager-tsvu: as each refused save (My-Prompt-Manager-705w), each refused name puts a new alert there
+  it.each([
+    { refusal: 'at once, the name blank', typed: '', reason: 'Category name is required' },
+    { refusal: 'by the create', typed: 'work', reason: 'Category with name "Work" already exists' }
+  ])('puts a new alert in the page at each refusal of the same name, the name described by it once, the keyboard still on Add: refused $refusal', async ({ typed, reason }) => {
+    renderEditor({ onCreateCategory: vi.fn().mockRejectedValue(new Error(reason)) });
+    await userEvent.click(newCategory());
+    if (typed !== '') {
+      await userEvent.type(newCategoryName(), typed);
+    }
+    await userEvent.tab();
+    const add = screen.getByRole('button', { name: 'Add' });
+    expect(add).toHaveFocus();
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(reason);
+        expect(seen).not.toContain(alert);
+      }, { timeout: 3000 });
+      seen.push(screen.getByRole('alert'));
+      expect(newCategoryName()).toHaveAccessibleDescription(reason);
+      expect(add).toHaveAccessibleName('Add');
+      expect(add).toHaveFocus();
+    }
+  });
+
+  // My-Prompt-Manager-2vqm: the refusal comes 300 ms after the press, the row then live again under the key
+  it('New category with Enter held: the row opens with no refusal; a fresh Enter submits its blank name', async () => {
+    renderEditor();
+    act(() => { newCategory().focus(); });
+    const readOut = alertsReadOut();
+
+    // The first keydown opens the row, whose name takes the keyboard; the repeats go to the name
+    await userEvent.keyboard('{Enter>6/}');
+    expect(newCategoryName()).toHaveFocus();
+    expect(readOut()).toEqual([]);
+
+    await userEvent.keyboard('{Enter}');
+    expect(readOut()).toEqual(['Category name is required']);
+  });
+
+  it.each(['the name', 'Add'] as const)('asks once for a name that is taken while Enter is held on %s; let go and pressed again, it asks again', async (from) => {
+    const reason = 'Category with name "Work" already exists';
+    const onCreateCategory = vi.fn().mockRejectedValue(new Error(reason));
+    renderEditor({ onCreateCategory });
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'work');
+    if (from === 'Add') {
+      await userEvent.tab();
+    }
+    const readOut = alertsReadOut();
+
+    // The key down well past the refusal: 8 keydowns, one every 100 ms
+    await userEvent.setup({ delay: 100 }).keyboard('{Enter>8/}');
+    expect(readOut()).toEqual([reason]);
+    expect(onCreateCategory).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard('{Enter}');
+    await waitFor(() => { expect(readOut()).toEqual([reason, reason]); });
+    expect(onCreateCategory).toHaveBeenCalledTimes(2);
+  });
+
+  it('an Enter held in the Content as a name is refused adds a line break at each repeat', async () => {
+    const reason = 'Category with name "Work" already exists';
+    renderEditor({ onCreateCategory: vi.fn().mockRejectedValue(new Error(reason)) });
+    await userEvent.click(newCategory());
+    await userEvent.type(newCategoryName(), 'work{Enter}');
+    act(() => { content().focus(); });
+
+    // Held from before the refusal until after it
+    await userEvent.setup({ delay: 100 }).keyboard('{Enter>6/}');
+
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(content()).toHaveValue('\n'.repeat(6));
+  });
+
+  it.each(['the name', 'Add'] as const)('refuses a blank name once while Enter is held on %s; let go and pressed again, it is a new refusal, a new alert', async (from) => {
+    renderEditor();
+    await userEvent.click(newCategory());
+    if (from === 'Add') {
+      await userEvent.tab();
+    }
+    const readOut = alertsReadOut();
+
+    await userEvent.keyboard('{Enter>4/}');
+    expect(readOut()).toEqual(['Category name is required']);
+
+    await userEvent.keyboard('{Enter}');
+    expect(readOut()).toEqual(['Category name is required', 'Category name is required']);
+    expect(from === 'Add' ? screen.getByRole('button', { name: 'Add' }) : newCategoryName()).toHaveFocus();
   });
 });
 
@@ -858,6 +1144,33 @@ describe('PromptEditor - save', () => {
     expect(props.onSubmit).not.toHaveBeenCalled();
   });
 
+  // My-Prompt-Manager-705w: a screen reader reads an alert out as it enters the page, not the same one left in
+  // place, so each refusal puts a new one there (Text Input with Error, docs/DESIGN_GUIDELINES.md)
+  it.each([
+    { refusal: 'before any write, nothing changed', reason: 'No changes to save', open: () => renderEdit() },
+    { refusal: 'by a write that fails', reason: 'Storage is full', open: () => renderEdit({ prompt: { ...prompt, content: 'Body, ' }, onSubmit: vi.fn().mockRejectedValue(new Error('Storage is full')) }) }
+  ])('puts a new alert in the page at each refusal, of the same text too, the keyboard still on Save: refused $refusal', async ({ reason, open }) => {
+    open();
+    if (reason === 'Storage is full') {
+      await userEvent.type(content(), 'more');
+    }
+    const button = save();
+    act(() => { button.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(reason);
+        expect(seen).not.toContain(alert);
+      }, { timeout: 3000 });
+      seen.push(screen.getByRole('alert'));
+      expect(button).toHaveAccessibleName('Save');
+      expect(button).toHaveFocus();
+    }
+  });
+
   // An edit has no title to generate (create does): a blank one is refused here
   it('refuses a cleared title in an edit', async () => {
     const { props } = renderEdit();
@@ -867,6 +1180,106 @@ describe('PromptEditor - save', () => {
 
     expect(await screen.findByText(/Title is required/, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-tsvu: the reasons under the Title and the Content are read out as the one above the fields is
+  it('puts a new alert under the Title and one under the Content at each refusal, each field described by its own once, the keyboard still on Save', async () => {
+    renderEdit();
+    await userEvent.clear(title());
+    await userEvent.clear(content());
+    const button = save();
+    act(() => { button.focus(); });
+
+    const seen: HTMLElement[] = [];
+    for (let press = 0; press < 3; press += 1) {
+      await userEvent.keyboard('{Enter}');
+      await waitFor(() => {
+        const alerts = screen.getAllByRole('alert');
+        expect(alerts.map(alert => alert.textContent)).toEqual(['Title is required', 'Content is required']);
+        expect(alerts.filter(alert => seen.includes(alert))).toEqual([]);
+      }, { timeout: 3000 });
+      seen.push(...screen.getAllByRole('alert'));
+      expect(title()).toHaveAccessibleDescription('Title is required');
+      expect(content()).toHaveAccessibleDescription('Content is required');
+      expect(button).toHaveFocus();
+    }
+  });
+
+  // My-Prompt-Manager-tsvu: a key held is one refusal, not one per repeat (ignoreHeldEnter; a repeated Cmd/Ctrl+S)
+  const clearBoth = async () => {
+    await userEvent.clear(title());
+    await userEvent.clear(content());
+  };
+  const required = ['Title is required', 'Content is required'];
+  const nothing = () => Promise.resolve();
+  it.each([
+    { held: 'Enter', from: 'Save', control: save, press: '{Enter}', hold: '{Enter>4/}', refused: 'the Title and the Content cleared', clear: clearBoth, reasons: required },
+    { held: 'Enter', from: 'the Title', control: title, press: '{Enter}', hold: '{Enter>4/}', refused: 'the Title and the Content cleared', clear: clearBoth, reasons: required },
+    { held: 'Enter', from: 'Save', control: save, press: '{Enter}', hold: '{Enter>4/}', refused: 'nothing changed', clear: nothing, reasons: ['No changes to save'] },
+    { held: 'Enter', from: 'the Title', control: title, press: '{Enter}', hold: '{Enter>4/}', refused: 'nothing changed', clear: nothing, reasons: ['No changes to save'] },
+    { held: 'Cmd+S', from: 'the Content', control: content, press: '{Meta>}s{/Meta}', hold: '{Meta>}{s>4/}{/Meta}', refused: 'the Title and the Content cleared', clear: clearBoth, reasons: required },
+    { held: 'Ctrl+S', from: 'the Content', control: content, press: '{Control>}s{/Control}', hold: '{Control>}{s>4/}{/Control}', refused: 'nothing changed', clear: nothing, reasons: ['No changes to save'] }
+  ])('refuses the save once while $held is held on $from, $refused; let go and pressed again, it is a new refusal, a new alert', async ({ control, press, hold, clear, reasons }) => {
+    renderEdit();
+    await clear();
+    act(() => { control().focus(); });
+    const readOut = alertsReadOut();
+
+    await userEvent.keyboard(hold);
+    expect(readOut()).toEqual(reasons);
+
+    await userEvent.keyboard(press);
+    await waitFor(() => { expect(readOut()).toEqual([...reasons, ...reasons]); });
+    expect(control()).toHaveFocus();
+  });
+
+  it.each([
+    ['Cmd+S', '{Meta>}{s>4/}{/Meta}'],
+    ['Ctrl+S', '{Control>}{s>4/}{/Control}']
+  ])("keeps every repeat of a held %s from Chrome's own Save dialog", async (_shortcut, hold) => {
+    renderEdit();
+    const prevented: boolean[] = [];
+    const listener = (event: KeyboardEvent) => { if (event.key === 's') { prevented.push(event.defaultPrevented); } };
+    window.addEventListener('keydown', listener);
+    onTestFinished(() => { window.removeEventListener('keydown', listener); });
+    act(() => { content().focus(); });
+
+    await userEvent.keyboard(hold);
+
+    expect(prevented).toEqual([true, true, true, true]);
+    expect(content()).toHaveValue('Body');
+  });
+
+  it.each([
+    ['Enter on Save', async () => { act(() => { save().focus(); }); await userEvent.keyboard('{Enter}'); }],
+    ['Cmd+S in the Content', async () => { act(() => { content().focus(); }); await userEvent.keyboard('{Meta>}s{/Meta}'); }],
+    ['a press on Save with the pointer', async () => { await userEvent.click(save()); }]
+  ])('an Enter held in the Content still adds a line break at each repeat, after a save refused by %s', async (_how, refuse) => {
+    renderEditor();
+    await refuse();
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
+    act(() => { content().focus(); });
+
+    await userEvent.keyboard('{Enter>4/}');
+
+    expect(content()).toHaveValue('\n\n\n\n');
+  });
+
+  it('shows the reason under the Content again, but no alert, as Write a new prompt instead brings the fields back: it was read out at the refusal; the next refusal is an alert', async () => {
+    renderEditor();
+    await userEvent.click(save());
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Paste a Share code' }));
+    expect(screen.queryByText('Content is required')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Write a new prompt instead' }));
+
+    expect(screen.getByText('Content is required')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(content()).toHaveAccessibleDescription('Content is required');
+
+    await userEvent.click(save());
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent('Content is required');
   });
 });
 
@@ -1641,6 +2054,127 @@ describe('PromptEditor - Cancel', () => {
 
     expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
   });
+
+  // My-Prompt-Manager-yvip: the editor's own Escape holds its repeats back until it is let go, as the new
+  // Category row's does. From Keep editing they closed "Discard changes?" through the dialog's Escape, the
+  // keyboard back in the field, and the next one asked again
+  it.each([['the title', title], ['the Content', content]] as const)('asks "Discard changes?" once when Escape is held in %s, a change typed: the repeats leave it open, Keep editing with the keyboard, until the key is let go; the next Escape closes it alone', async (_field, field) => {
+    const { props } = renderEdit();
+    await userEvent.type(content(), ' more');
+    act(() => { field().focus(); });
+
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    const confirmation = screen.getByRole('dialog', { name: 'Discard changes?' });
+    const keepEditing = within(confirmation).getByRole('button', { name: 'Keep editing' });
+    expect(keepEditing).toHaveFocus();
+    autoRepeat('Escape', () => {
+      // The same dialog: never closed, nor asked again
+      expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBe(confirmation);
+      expect(keepEditing).toHaveFocus();
+    });
+    letGo('Escape');
+
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBe(confirmation);
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // Let go, the next Escape is the dialog's: it closes it alone, the keyboard back in the field
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(field()).toHaveFocus();
+    expect(content()).toHaveValue('Body more');
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-yvip: with nothing changed, Escape closes the editor, and the Library gives the keyboard
+  // to the card's Edit; the repeats went from there to the window, where the Notification closes on Escape
+  it('closes once when Escape is held in the title with nothing changed: the repeats, from where the keyboard lands, reach neither the editor nor the window until the key is let go', () => {
+    const landing = document.createElement('button');
+    document.body.append(landing);
+    const heardByTheWindow = vi.fn();
+    const { props } = renderEdit({ onClose: vi.fn(() => { landing.focus(); }) });
+    act(() => { title().focus(); });
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      fireEvent.keyDown(title(), { key: 'Escape' });
+      expect(props.onClose).toHaveBeenCalledTimes(1);
+      expect(landing).toHaveFocus();
+      autoRepeat('Escape', () => {
+        expect(props.onClose).toHaveBeenCalledTimes(1);
+        expect(landing).toHaveFocus();
+      });
+      letGo('Escape');
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+      landing.remove();
+    }
+
+    expect(heardByTheWindow).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+});
+
+// My-Prompt-Manager-apyz: a floating Notification lay over Cancel, the heading and Save at 320px
+describe('PromptEditor - the room of a Notification under its bar', () => {
+  const pill = (
+    <div data-testid="toast" role="status">
+      Category created <button type="button">Undo</button>
+    </div>
+  );
+
+  it('given a Notification, holds it between the bar and the form, the scroll line under both', () => {
+    renderEditor({ notification: pill });
+
+    const room = screen.getByTestId('editor-notification');
+    const bar = screen.getByRole('banner');
+    expect(room).toContainElement(screen.getByTestId('toast'));
+    expect(bar).not.toContainElement(room);
+    expect(within(bar).getAllByRole('button').map((button) => button.textContent)).toEqual(['Cancel', 'Save']);
+    expect(bar.compareDocumentPosition(room) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(room.compareDocumentPosition(title()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 16px from each side at its widest, 12px under it; the line that shows once the editor scrolls is
+    // under the room, where the form scrolls away
+    expect(room).toHaveClass('flex-none', 'px-4', 'pb-3');
+    expect(room.parentElement).toBe(bar.parentElement);
+    expect(room.parentElement).toHaveClass('shrink-0', 'border-b', 'border-transparent', 'scroll-edge-top');
+    expect(bar).not.toHaveClass('scroll-edge-top');
+  });
+
+  it('with no Notification on screen, takes no room; left out, has none', () => {
+    const { rerender, props } = renderEditor({ notification: null });
+
+    expect(screen.getByTestId('editor-notification')).toBeEmptyDOMElement();
+    expect(screen.getByTestId('editor-notification')).toHaveClass('empty:hidden');
+
+    rerender(<PromptEditor {...props} notification={undefined} />);
+    expect(screen.queryByTestId('editor-notification')).not.toBeInTheDocument();
+  });
+
+  it('leaves an Escape from the Notification to it: the editor neither asks nor closes', async () => {
+    const { props } = renderEditor({ notification: pill });
+    await userEvent.type(content(), 'A change');
+    const undo = within(screen.getByTestId('editor-notification')).getByRole('button', { name: 'Undo' });
+    const heardByTheWindow = vi.fn();
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      act(() => { undo.focus(); });
+      await userEvent.keyboard('{Escape}');
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+    }
+
+    // The window, where ToastContainer listens, hears it, unprevented
+    expect(heardByTheWindow).toHaveBeenCalledTimes(1);
+    expect((heardByTheWindow.mock.calls[0][0] as KeyboardEvent).defaultPrevented).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).not.toBeInTheDocument();
+    expect(props.onClose).not.toHaveBeenCalled();
+
+    // From the editor's own controls, Escape is Cancel still
+    await userEvent.click(content());
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Discard changes?' })).toBeInTheDocument();
+  });
 });
 
 describe('PromptEditor - counter', () => {
@@ -1943,6 +2477,151 @@ describe('PromptEditor - a Prompt that looks familiar', () => {
     renderEditor({ library: [summarize] });
     await typeContent(SIXTY_PERCENT_LIKE);
     expect(await screen.findByRole('region', { name: 'This looks familiar' })).toBeInTheDocument();
+  });
+
+  // My-Prompt-Manager-3keq: Keep both leaves with "This looks familiar", which it hides. The keyboard it
+  // had goes to the Content, the field the callout is about, in the commit that removes the callout
+  it.each([
+    ['Enter', async () => { await userEvent.keyboard('{Enter}'); }],
+    ['Space', async () => { await userEvent.keyboard(' '); }],
+    ['a press of the pointer', async () => { await userEvent.click(screen.getByRole('button', { name: 'Keep both' })); }]
+  ])('%s on Keep both hands its keyboard to the Content as the callout leaves: no commit leaves it on the document or a removed element, and the text is unchanged', async (_how, press) => {
+    const keyboard = keyboardAtCommits();
+    render(keyboard.wrap(
+      <PromptEditor categories={[...categories]} library={[summarize]} onSubmit={vi.fn()} onClose={vi.fn()} />
+    ));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    keyboard.start();
+
+    await press();
+
+    expect(callout()).not.toBeInTheDocument();
+    expect(content()).toHaveFocus();
+    expect(content()).toHaveValue(SIXTY_PERCENT_LIKE);
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('an Enter held on Keep both adds no line break to the Content it hands the keyboard to; let go, the next Enter does', async () => {
+    renderEditor({ library: [summarize] });
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+
+    // Enter down on Keep both, then two repeats on the Content, then let go
+    await userEvent.keyboard('{Enter>3/}');
+
+    expect(callout()).not.toBeInTheDocument();
+    expect(content()).toHaveFocus();
+    expect(content()).toHaveValue(SIXTY_PERCENT_LIKE);
+
+    await userEvent.keyboard('{Enter}');
+    expect(content()).toHaveValue(`${SIXTY_PERCENT_LIKE}\n`);
+  });
+
+  // The callout leaves with no press too: a read of the Library takes its Lookalike away, as an Undo's
+  // does when it finds the Prompt pointed out deleted, or edited below 60% alike, in another window
+  it.each([
+    ['deleted', [] as Prompt[]],
+    ['edited below 60% alike', [{ ...summarize, content: 'Draft a polite reply to this customer email.' }]]
+  ])('hands the keyboard Keep both has to the Content when a read finds the Prompt it pointed out %s: in the commit that removes the callout, never on the document', async (_how, library) => {
+    const keyboard = keyboardAtCommits();
+    const editor = (prompts: Prompt[]) => keyboard.wrap(
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} />
+    );
+    const { rerender } = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    keyboard.start();
+
+    rerender(editor(library));
+    await waitFor(() => { expect(callout()).not.toBeInTheDocument(); });
+
+    expect(content()).toHaveFocus();
+    expect(content()).toHaveValue(SIXTY_PERCENT_LIKE);
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+  });
+
+  it('leaves the keyboard where it is when a read takes the callout away while another control has it', async () => {
+    const editor = (prompts: Prompt[]) => (
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} />
+    );
+    const { rerender } = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { title().focus(); });
+
+    rerender(editor([]));
+    await waitFor(() => { expect(callout()).not.toBeInTheDocument(); });
+
+    expect(title()).toHaveFocus();
+  });
+
+  it('leaves the keyboard on no element when a read takes the callout away with the keyboard on none', async () => {
+    const editor = (prompts: Prompt[]) => (
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} />
+    );
+    const { rerender } = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+    expect(document.body).toHaveFocus();
+
+    rerender(editor([]));
+    await waitFor(() => { expect(callout()).not.toBeInTheDocument(); });
+
+    expect(document.body).toHaveFocus();
+  });
+
+  // The Content takes the keyboard only in the commit that removes the callout: while the callout stays,
+  // a commit with the keyboard on Keep both leaves it there
+  const withKeepBothFocused = async () => {
+    const editor = (prompts: Prompt[], notification?: React.ReactNode) => (
+      <PromptEditor categories={categories} library={prompts} onSubmit={vi.fn()} onClose={vi.fn()} notification={notification} />
+    );
+    const view = render(editor([summarize]));
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { keepBoth.focus(); });
+    return { rerender: view.rerender, editor, keepBoth };
+  };
+
+  it('leaves the keyboard on Keep both when a read points out another Prompt: the callout stays, with the same Keep both', async () => {
+    const { rerender, editor, keepBoth } = await withKeepBothFocused();
+    const closer: Prompt = { ...summarize, id: 'closer', title: 'Closer one', content: SIXTY_PERCENT_LIKE };
+
+    rerender(editor([summarize, closer]));
+    await waitFor(() => { expect(callout()).toHaveTextContent('100% like “Closer one”'); });
+
+    expect(within(callout() as HTMLElement).getByRole('button', { name: 'Keep both' })).toBe(keepBoth);
+    expect(keepBoth).toHaveFocus();
+  });
+
+  it('leaves the keyboard on Keep both when a Notification shows in the editor\'s room: the callout stays', async () => {
+    const { rerender, editor, keepBoth } = await withKeepBothFocused();
+
+    rerender(editor([summarize], <p>Category deleted</p>));
+    await screen.findByText('Category deleted');
+
+    expect(callout()).toBeInTheDocument();
+    expect(keepBoth).toHaveFocus();
+  });
+
+  it('leaves the keyboard where it is when Keep both is pressed while another control has it', async () => {
+    renderEditor({ library: [summarize] });
+    await typeContent(SIXTY_PERCENT_LIKE);
+    const keepBoth = await screen.findByRole('button', { name: 'Keep both' });
+    act(() => { title().focus(); });
+
+    // A press that does not take the keyboard (a screen reader's, or a click the browser does not focus)
+    fireEvent.click(keepBoth);
+
+    expect(callout()).not.toBeInTheDocument();
+    expect(title()).toHaveFocus();
   });
 
   it('never points out the Prompt being edited', async () => {

@@ -4,8 +4,9 @@
  *
  * Color tokens: the popup's semantic tokens (src/theme/tokens.css) under the same names, light on
  * :host and dark on :host([data-theme="dark"]), set from the extension's theme. Every rule reads
- * them through var(): no color is written anywhere else in this file. A Category's own color is
- * user data, set inline on its dot.
+ * them through var(): no color is written anywhere else in this file, but the system colors of the
+ * user's palette in forced colors (CanvasText, ButtonText, Highlight), in their @media block alone. A
+ * Category's own color is user data, set inline on its dot.
  */
 
 import { SELECTOR_FONT_FAMILY } from './font';
@@ -563,6 +564,73 @@ export function getSelectorCSS(): string {
 
     .mpm-inserted-undo:focus-visible {
       outline-color: var(--text-color-on-inverse-strong);
+    }
+
+    /*
+     * Forced colors (Forced Colors in docs/DESIGN_GUIDELINES.md), which force every color here but a
+     * system color to the user's palette: a fill to Canvas.
+     *
+     * A dot, drawn by its fill alone, drew nothing there (My-Prompt-Manager-qofy). Each keeps its shape,
+     * a 1px edge in CanvasText inside its box, which takes no room. A dot in its Category's own color,
+     * user data, also keeps that color (forced-color-adjust: none, as CATEGORY_COLOR_FORCED_COLORS of
+     * src/theme/forcedColors.ts in the popup), so a color close to Canvas is still seen within its edge.
+     * A dot in a token's color (All, Pinned, Recent, a Category with none) is forced as every token is:
+     * its fill Canvas, its edge alone drawn.
+     *
+     * The active tab, told apart by its fill alone, forced to Canvas as the others', shows the popup's
+     * mark of the chosen item (CHOSEN_FORCED_COLORS_MARK): a 3px bar in Highlight 2px above its bottom,
+     * from its padding on each side, so it runs under its dot and its label.
+     *
+     * The selected row, the one Enter inserts, which the keyboard moves (aria-activedescendant), told
+     * apart by its fill and its border's color, both forced as the others', draws a 2px ring in
+     * Highlight 2px inside its box, as a Dropdown menu's item with the keyboard does in the popup
+     * (My-Prompt-Manager-rkko): inside, clear of its border, and of the list's edges, which clip.
+     *
+     * A filled button (the close button, Insert, the confirmation's Undo) and the confirmation of an
+     * Insertion, each drawn by its fill alone, were bare labels (My-Prompt-Manager-9jrv). Each draws the 1px
+     * edge of its counterpart in the popup, an outline, which takes no room: a button's in ButtonText inside
+     * its box, which gives way to its focus ring (button:focus-visible); the confirmation's in CanvasText,
+     * around its box: inside it, it would cover half of Undo's focus ring, which reaches the box's edge
+     */
+    @media (forced-colors: active) {
+      .mpm-dot {
+        border: 1px solid CanvasText;
+      }
+
+      .mpm-dot[data-category-color="true"] {
+        forced-color-adjust: none;
+      }
+
+      .mpm-tab[aria-selected="true"] {
+        position: relative;
+      }
+
+      .mpm-tab[aria-selected="true"]::after {
+        content: '';
+        position: absolute;
+        right: 12px;
+        bottom: 2px;
+        left: 10px;
+        height: 3px;
+        border-radius: 999px;
+        background: Highlight;
+      }
+
+      .mpm-row[aria-selected="true"] {
+        outline: 2px solid Highlight;
+        outline-offset: -4px;
+      }
+
+      .mpm-close,
+      .mpm-insert,
+      .mpm-inserted-undo {
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+      }
+
+      .mpm-inserted {
+        outline: 1px solid CanvasText;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {

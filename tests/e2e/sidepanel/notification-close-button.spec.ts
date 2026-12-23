@@ -14,16 +14,19 @@
  * From the frame the pill is put in to the frame it leaves, its entrance included, every pixel of the
  * close button's box is hit tested with elementFromPoint, which reads the page as drawn (the pill's
  * transform, its stacking, the rounded corners): none reaches the pill, and as the pill rests each
- * pixel reaches the button as with no Notification. At rest the pill fills its room, from 16px of
- * the left edge to 8px short of the Library's close button (the screen less 68px): 8px or more from
- * the button. At 360 and 400px it is one line high, its sub cut; at 320px it is laid out whole, its
- * sub on lines of its own under the message, never cut (My-Prompt-Manager-2dqm, read as drawn in
- * tests/e2e/sidepanel/notification-narrow.spec.ts). Settings and Analytics put the button where Categories
- * does. With "Category deleted" resting, the side panel then goes to the Library, Categories, Analytics
- * and Categories again: a Section arriving from a tab further left slides in from 26px left of where it
- * rests, and its close button came under the pill for the first frames of the slide (Codex on PR #669);
- * in every frame of the four slides, none of its pixels reaches the pill, and from the left it holds
- * still where it rests. The Welcome's exit Notification, two lines high, is hit tested the same way in
+ * pixel reaches the button as with no Notification. At rest the pill fills its room. At 360 and
+ * 400px it floats, one line high, its sub cut, from 16px of the left edge to 8px short of the
+ * Library's close button (the screen less 68px): 8px or more from the button. At 320px it is laid out
+ * whole, its sub on lines of its own under the message, never cut (My-Prompt-Manager-2dqm, read as
+ * drawn in tests/e2e/sidepanel/notification-narrow.spec.ts), in the room the Section makes for it under
+ * its header (My-Prompt-Manager-dmoc): 16px from each edge, below the close button. Settings and
+ * Analytics put the button where Categories does. With "Category deleted" resting, the side panel then
+ * goes to the Library, Categories, Analytics and Categories again: a Section arriving from a tab further
+ * left slides in from 26px left of where it rests, and its close button came under the pill for the
+ * first frames of the slide (Codex on PR #669); in every frame of the four slides, none of its pixels
+ * reaches the pill, and from the left it holds still where it rests. The pill is followed from place to
+ * place: a Section that makes room for it (each one at 320px, Analytics at every width) shows it in its
+ * own room as it arrives, the floating one gone. The Welcome's exit Notification, two lines high, is hit tested the same way in
  * tests/e2e/welcome/welcome-exit.spec.ts.
  * In the popup, which has no close button, the same Notification stays centered, 16px from each edge.
  *
@@ -129,7 +132,9 @@ type CloseWatchWindow = typeof globalThis & {
 
 /**
  * Starts watching the close button under the Notification `message`, before the action that shows
- * it: from the frame the pill is put in until it leaves, every frame
+ * it: from the frame the pill is put in until it leaves, every frame. The pill is found again where it
+ * goes: a Section that makes room for it under its header shows it there as it arrives, and the
+ * floating one, or the one of the Section before, leaves in the same commit (My-Prompt-Manager-dmoc)
  */
 const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
   page.evaluate(({ watched, selector }) => {
@@ -139,6 +144,8 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
       return { left, top, right, bottom, width, height };
     };
     let pill: HTMLElement | null = null;
+    const current = (): HTMLElement | null =>
+      [...document.querySelectorAll<HTMLElement>('[data-testid="toast"]')].find((found) => (found.textContent ?? '').includes(watched)) ?? null;
     const hits = (): CloseHits | null => {
       const button = document.querySelector(selector);
       if (!button) {
@@ -169,6 +176,9 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
 
     const sample = (): void => {
       if (!pill?.isConnected) {
+        pill = current();
+      }
+      if (!pill) {
         return;
       }
       watch.frames++;
@@ -200,11 +210,16 @@ const watchTheCloseButton = (page: Page, message: string): Promise<void> =>
     };
 
     new MutationObserver(() => {
-      if (pill?.isConnected === false && watch.goneAt === undefined) {
-        watch.goneAt = performance.now();
+      if (pill?.isConnected === false) {
+        // Moved to the room of the Section that arrives, or gone
+        pill = current();
+        if (pill === null && watch.goneAt === undefined) {
+          watch.goneAt = performance.now();
+        }
+        return;
       }
-      const found = document.querySelector<HTMLElement>('[data-testid="toast"]');
-      if (pill === null && found && (found.textContent ?? '').includes(watched)) {
+      const found = current();
+      if (pill === null && watch.shownAt === undefined && found) {
         watch.shownAt = performance.now();
         pill = found;
         // The frame it is put in, then every frame until it leaves
@@ -300,9 +315,10 @@ const expectFreeThroughout = (watch: CloseWatch, rest: CloseHits | null): void =
 };
 
 /**
- * As wide as its room: from 16px of the left edge to 8px short of the Library's close button. One line
- * high, its sub cut, from 360px; under 360px laid out whole, its sub on lines of its own, never cut
- * (My-Prompt-Manager-2dqm)
+ * As wide as its room. From 360px it floats, one line high, its sub cut, from 16px of the left edge to
+ * 8px short of the Library's close button. Under 360px it is laid out whole, its sub on lines of its
+ * own, never cut (My-Prompt-Manager-2dqm), in the Section's room under its header, 16px from each edge,
+ * below the close button (My-Prompt-Manager-dmoc)
  */
 const expectAsWideAsItsRoom = (atRest: PillAtRest, width: number, close: Box): void => {
   const { pill, sub } = atRest;
@@ -320,9 +336,17 @@ const expectAsWideAsItsRoom = (atRest: PillAtRest, width: number, close: Box): v
     expect(sub.scrollWidth, 'the sub, cut: the pill is as wide as its room').toBeGreaterThan(sub.clientWidth);
   }
   expect(pill.left, 'the pill, 16px from the left edge').toBeCloseTo(NOTIFICATION_EDGE, 0);
-  expect(pill.right, 'the pill, 8px short of the Library\'s close button').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
-  expect(close.left - pill.right, 'room between the pill and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+  if (width < 360) {
+    expect(pill.right, 'the pill, 16px from the right edge, in the Section\'s room').toBeCloseTo(width - NOTIFICATION_EDGE, 0);
+    expect(pill.top, 'the pill, below the close button').toBeGreaterThanOrEqual(close.bottom);
+  } else {
+    expect(pill.right, 'the pill, 8px short of the Library\'s close button').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
+    expect(close.left - pill.right, 'room between the pill and the close button').toBeGreaterThanOrEqual(CLOSE_CLEARANCE - 0.5);
+  }
 };
+
+/** Where the right edge of a pill as wide as its room rests: in the Section's room under 360px, floating clear of the close button from there */
+const roomRight = (width: number): number => (width < 360 ? width - NOTIFICATION_EDGE : width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE);
 
 /** How the sub of a pill as wide as its room shows at that width */
 const subAt = (width: number): string => (width < 360 ? 'its sub whole on lines of its own' : 'its sub cut');
@@ -475,7 +499,7 @@ test.describe('The side panel\'s close button under a Notification as wide as it
         await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
         await fs.writeFile(path.join(SCREENSHOT_DIR, `crossings-sidepanel-${String(width)}-${theme}.json`), `${JSON.stringify(report, null, 2)}\n`);
 
-        expect(resting.pill.right, 'the pill as wide as its room, resting before the first slide').toBeCloseTo(width - LIBRARY_CLOSE_INSET - CLOSE_CLEARANCE, 0);
+        expect(resting.pill.right, 'the pill as wide as its room, resting before the first slide').toBeCloseTo(roomRight(width), 0);
         for (const crossing of crossings) {
           expect(crossing.slidingFrames, `frames of the slide into ${crossing.tab} (${crossing.arrives}) sampled with the Notification`).toBeGreaterThan(0);
         }

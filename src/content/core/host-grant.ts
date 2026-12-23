@@ -22,6 +22,7 @@
 import { isHostToGrant } from '../../config/platforms';
 import type { HostGrantAnswer, HostGrantChangedMessage, HostGrantQuestion } from '../../services/hostGrants';
 import { debug, warn } from '../utils/logger';
+import { isOrphaned } from '../utils/orphan';
 
 /** Whether a runtime message is the service worker's HostGrantChangedMessage */
 function isHostGrantChanged(message: unknown): message is HostGrantChangedMessage {
@@ -80,12 +81,15 @@ export class HostGrant {
     this.ask(onChange);
   }
 
-  /** Stops following: no message and no answer reach `onChange` after it. The grant heard last stays */
+  /**
+   * Stops following: no message and no answer reach `onChange` after it. The grant heard last stays. In an
+   * orphaned script the listener went with the extension, and `chrome.runtime` with it
+   */
   stop(): void {
-    if (this.listener) {
+    if (this.listener && !isOrphaned()) {
       chrome.runtime.onMessage.removeListener(this.listener);
-      this.listener = null;
     }
+    this.listener = null;
   }
 
   private ask(onChange: () => void): void {

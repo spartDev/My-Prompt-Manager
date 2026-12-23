@@ -28,9 +28,16 @@ export const PRESET_COLORS: ColorOption[] = [
   { name: 'Slate', value: '#475569', textColor: '#FFFFFF' }, // slate-600: 7.58:1
 ];
 
-// Default color for new categories (WCAG AA compliant), and the chip rule: both live in a module with no
-// logger, so the content script shares them (src/theme/categoryChip.ts)
-export { DEFAULT_CATEGORY_COLOR, getSoftBadgeColors } from '../theme/categoryChip';
+// The chip rule and the grey of a Category with no color live in a module with no logger, so the content
+// script can share them (src/theme/categoryChip.ts)
+export {
+  categoryColorOf,
+  DEFAULT_CATEGORY_COLOR,
+  getCategoryChipColors,
+  getSoftBadgeColors,
+  NO_CATEGORY_COLOR,
+  NO_CATEGORY_COLOR_TEXT
+} from '../theme/categoryChip';
 
 const sameColor = (a: string | undefined, b: string): boolean => a?.toLowerCase() === b.toLowerCase();
 

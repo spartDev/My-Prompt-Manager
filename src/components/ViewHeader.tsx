@@ -5,6 +5,7 @@ import { useExtensionContext } from '../hooks/useExtensionContext';
 import { cn, Logger } from '../utils';
 
 import { AddIcon, AnalyticsIcon, EditIcon, LogoIcon, SettingsIcon } from './icons/HeaderIcons';
+import NotificationSlot from './NotificationSlot';
 
 /**
  * Predefined icon types for the ViewHeader component.
@@ -146,6 +147,13 @@ export interface ViewHeaderProps {
    * context="sidepanel"
    */
   context?: 'popup' | 'sidepanel';
+
+  /**
+   * The Notification in the room the Library makes for it under its title, above the search, or null while
+   * it has none: App gives it under 360px, where the pill, laid out whole, grew onto the search field
+   * (My-Prompt-Manager-dmoc). Left out, the Library makes none, and a Notification floats over its title
+   */
+  notification?: ReactNode;
 
   /**
    * Additional CSS classes to apply to the header element.
@@ -426,6 +434,7 @@ const ViewHeaderFC: FC<ViewHeaderProps> = ({
   actions,
   context: contextProp,
   className = '',
+  notification,
   children
 }) => {
   // Auto-detect context if not provided
@@ -564,6 +573,13 @@ const ViewHeaderFC: FC<ViewHeaderProps> = ({
           {renderActions()}
         </div>
       </div>
+
+      {/* The Notification's room, under the title, above the search: 12px on each side of the pill, 16px
+          from each side of the screen at its widest, as the search row (My-Prompt-Manager-dmoc). Opening,
+          it moves the list down: the control with the keyboard there stays in view (My-Prompt-Manager-og9g) */}
+      {notification !== undefined && (
+        <NotificationSlot testId="section-notification" className="-mt-3 px-4 pb-3" keyboardInView>{notification}</NotificationSlot>
+      )}
 
       {/* Children slot for additional content */}
       {otherChildren && (

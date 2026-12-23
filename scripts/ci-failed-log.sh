@@ -25,7 +25,9 @@
 # it says so, since the failure may come from the old base. A cancelled job gets one line,
 # "(cancelled)". A check that is not a GitHub Actions job (CodeRabbit, a code scanning result) is
 # named with its link. A run that ended without success while none of its jobs failed (a
-# startup_failure or an action_required run has no job at all) is named with its conclusion.
+# startup_failure or an action_required run has no job at all) is named with its conclusion. A
+# control character in the name of a check or a workflow, which a fork's PR may put there, prints
+# as a space.
 #
 # A skipped job has not passed: it is counted apart, and a draft PR says it is one, since Pull
 # Request Checks skips every job of a draft. While a run goes on, a job that waits on others (its
@@ -59,12 +61,16 @@ usage() {
 TMP=${TMPDIR:-/tmp}
 LOG_DIR=${CI_FAILED_LOG_DIR:-${TMP%/}/ci-failed-log}
 
-# jq's functions. tsv: an array as one line of tab-separated fields, a tab or a line break in a field
-# turned into a space; jq's @tsv would write a backslash, which a job's name may hold, as two.
-# run_line: a line per run, each field "-" when GitHub gives none (bash's read would merge two
-# tabs): "run", run id, workflow id, status, conclusion, workflow name, link. It reads an object
-# with gh's field names.
-JQ_DEFS='def tsv: map(. // "" | tostring | gsub("[\t\n\r]"; " ")) | join("\t");
+# jq's functions. ctl: each control character of a string (C0, DEL, C1) turned into a space. A fork's
+# PR runs its own workflow file, whose job and workflow names GitHub keeps as they are: an ESC or a
+# BEL in a name must not reach the terminal, and a space is what workflow_jobs reads a control
+# character of a name as, so a check still stands for its job. tsv: an array as one line of
+# tab-separated fields, each through ctl, which turns a tab or a line break in a field into a space
+# too; jq's @tsv would write a backslash, which a job's name may hold, as two. run_line: a line per
+# run, each field "-" when GitHub gives none (bash's read would merge two tabs): "run", run id,
+# workflow id, status, conclusion, workflow name, link. It reads an object with gh's field names.
+JQ_DEFS='def ctl: gsub("\\p{Cc}"; " ");
+  def tsv: map(. // "" | tostring | ctl) | join("\t");
   def v: if . == null or . == "" then "-" else tostring end;
   def run_line: ["run", (.databaseId | v), (.workflowDatabaseId | v), (.status | v), (.conclusion | v),
     (.workflowName | v), (.url | v)] | tsv;'
@@ -106,7 +112,7 @@ pr_checks() {
       | map(. + {url: (.detailsUrl // .targetUrl // "")}
           | . + (.url | capture("/actions/runs/(?<run>[0-9]+)/job/(?<job>[0-9]+)") // {run: "-", job: "-"}))
       | map(select(.run as $run | ($run | IN($superseded[]) | not) and ($attempt[$run] == null or (.job | IN($attempt[$run][])))))
-      | map(select(.run == "-" or (.run | IN($listedruns[])) or (.workflowName | IN($listednames[]) | not)))
+      | map(select(.run == "-" or (.run | IN($listedruns[])) or (.workflowName // "" | ctl | IN($listednames[]) | not)))
       | (map(select(.run != "-")) | group_by(workflow)
           | map({key: (.[0] | workflow), value: (map(.run | tonumber) | max | tostring)}) | from_entries) as $latest
       | map(select(.run == "-" or .run == $latest[workflow]))
@@ -158,7 +164,7 @@ commit_runs() {
           (latest | run_line),
           (workflows | map(sort_by(.databaseId) | .[:-1][]) | .[] | "superseded\t\(.databaseId)"),
           (map(select(.status == "completed")) | latest | select(.conclusion == "failure")
-            | "failedrun\t\(.databaseId)\t\(.workflowName)"),
+            | ["failedrun", .databaseId, .workflowName] | tsv),
           (latest | select((.attempt // 1) > 1) | "rerun\t\(.databaseId)\t\(.attempt)")' \
     </dev/null 2>/dev/null) || return 0
   printf '%s\n' "$list"
@@ -186,11 +192,11 @@ branch_base() {
 # "with:" name or a script's line are deeper, so left out. A quoted key or value reads as YAML
 # reads it ('' a quote in single quotes; each escape in double quotes, a surrogate pair as the one
 # character it stands for, a lone surrogate as U+FFFD), its comment left out, a name that is only a
-# comment read as none; a control character an escape gives reads as a space, as a tab or a line
-# break in a check's name does. A line may end in CRLF. Not read, the job named by its id: a name
-# that goes on past its line (a block scalar, | or >, or a plain or quoted name over several lines),
-# and a job written as a flow mapping ({ }). Not read either: an anchor, alias or tag (&n, *n,
-# !!str), read as the text it is.
+# comment read as none; a control character, from an escape or written as it is (a tab), reads as a
+# space, as it does in a check's name (ctl). A line may end in CRLF. Not read, the job named by its
+# id: a name that goes on past its line (a block scalar, | or >, or a plain or quoted name over
+# several lines), and a job written as a flow mapping ({ }). Not read either: an anchor, alias or
+# tag (&n, *n, !!str), read as the text it is.
 workflow_jobs() {
   LC_ALL=C awk -v q="'" '
     # The value of the hexadecimal digits h.
@@ -263,8 +269,10 @@ workflow_jobs() {
       multi = c == "|" || c == ">"
       return s
     }
+    # Each control character of s, C0, DEL or C1 in its UTF-8 form, a space.
+    function spaced(s) { gsub(/[\001-\037\177]/, " ", s); gsub(/\302[\200-\237]/, " ", s); return s }
     function flush() {
-      if (id != "") print (kind != "" ? kind : "-") "\t" (name != "" && !unread ? name : id)
+      if (id != "") print (kind != "" ? kind : "-") "\t" spaced(name != "" && !unread ? name : id)
       id = ""; name = ""; kind = ""; unread = 0
     }
     { sub(/\r$/, "") }

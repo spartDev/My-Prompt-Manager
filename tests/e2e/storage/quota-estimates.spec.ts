@@ -234,9 +234,12 @@ test.describe('The quota counts what Chrome counts', () => {
     });
   });
 
-  // Items 1 and (a) of the ticket: the save puts back each Prompt as read
-  test('saving a Prompt next to Prompts stored before 1.8.0 and one without a Category', async ({ page, storage, extensionId }) => {
+  // The save puts back each other Prompt as it is stored, so it adds its own bytes alone (My-Prompt-Manager-omo9)
+  test('saving a Prompt next to Prompts stored before 1.8.0 and one without a Category', async ({ page, storage, extensionId, extensionErrors }) => {
     test.setTimeout(120_000);
+    // Its third write, a byte short, is refused: the editor logs it twice, as the save's and as its form's
+    extensionErrors.allow('Failed to save prompt', 'the test leaves a byte less than the save needs under 98%, so the quota check refuses it');
+    extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
     await atTheThreshold(page, storage, extensionId, savePrompt({
       prompts: [beforeUsage('old-1'), beforeUsage('old-2'), withoutCategory, current('now')],
       categories: [defaultCategory, work],
@@ -246,8 +249,11 @@ test.describe('The quota counts what Chrome counts', () => {
   });
 
   // Item 2: the key and the list's brackets
-  test('saving the first Prompt of a store with no prompts key, as after Clear All Data', async ({ page, storage, extensionId }) => {
+  test('saving the first Prompt of a store with no prompts key, as after Clear All Data', async ({ page, storage, extensionId, extensionErrors }) => {
     test.setTimeout(120_000);
+    // Its third write, a byte short, is refused: the editor logs it twice, as the save's and as its form's
+    extensionErrors.allow('Failed to save prompt', 'the test leaves a byte less than the save needs under 98%, so the quota check refuses it');
+    extensionErrors.allow('Failed to submit prompt form', 'the same refusal, as the editor form reports it');
     await atTheThreshold(page, storage, extensionId, savePrompt({
       categories: [defaultCategory, work],
       settings,
@@ -256,8 +262,9 @@ test.describe('The quota counts what Chrome counts', () => {
   });
 
   // Item 3: each list gains its entries and their commas, no more
-  test('adding the Packs at the Welcome\'s end over a Library with Prompts and Categories, in Debug mode', async ({ page, storage, extensionId }) => {
+  test('adding the Packs at the Welcome\'s end over a Library with Prompts and Categories, in Debug mode', async ({ page, storage, extensionId, extensionErrors }) => {
     test.setTimeout(120_000);
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test leaves a byte less than the add needs under 98%, so the quota check refuses it');
     await atTheThreshold(page, storage, extensionId, addPacks({
       prompts: [current('now')],
       categories: [defaultCategory, work],
@@ -266,8 +273,9 @@ test.describe('The quota counts what Chrome counts', () => {
     }, { overLibrary: true }));
   });
 
-  test('adding the Packs at the Welcome\'s end of a first install', async ({ page, storage, extensionId }) => {
+  test('adding the Packs at the Welcome\'s end of a first install', async ({ page, storage, extensionId, extensionErrors }) => {
     test.setTimeout(120_000);
+    extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test leaves a byte less than the add needs under 98%, so the quota check refuses it');
     await atTheThreshold(page, storage, extensionId, addPacks({ settings, interfaceMode: 'popup' }, { overLibrary: false }));
   });
 });

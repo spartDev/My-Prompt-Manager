@@ -19,12 +19,15 @@ interface SupportedSitesListProps {
   /** The Custom sites: one kept at a host to grant decides there, and its row says so */
   customSites?: CustomSite[];
   onSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
-  saving?: boolean;
+  /** The hostnames whose switch's change is saving: each of those switches waits, the others stay free */
+  savingSites?: ReadonlySet<string>;
   /** How the icon was placed on the Platforms whose Toolbar was not found */
   placementRepairs?: IconPlacementRepairs;
   onPlaceIcon?: (hostname: string) => void;
   placeError?: { hostname: string; message: string } | null;
 }
+
+const NONE_SAVING: ReadonlySet<string> = new Set();
 
 /**
  * The domains a Platform's switch turns on: its own, then its linked Platforms' (Copilot and M365
@@ -47,7 +50,7 @@ const SupportedSitesList: FC<SupportedSitesListProps> = ({
   enabledPlatforms,
   customSites = [],
   onSiteToggle,
-  saving = false,
+  savingSites = NONE_SAVING,
   placementRepairs = {},
   onPlaceIcon,
   placeError = null,
@@ -66,11 +69,12 @@ const SupportedSitesList: FC<SupportedSitesListProps> = ({
           hostname={hostname}
           name={config.name}
           detail={platformDomains(hostname)}
-          // The logo keeps its brand colors; the row greys and dims it when the site is off
+          // The logo keeps its brand colors; when the site is off, the row greys it, and dims it outside
+          // forced colors
           icon={config.icon(true)}
           isEnabled={isEnabled}
           onToggle={onSiteToggle}
-          saving={saving}
+          saving={savingSites.has(hostname)}
           placement={repair && onPlaceIcon ? {
             status: repair.status,
             onPlace: () => { onPlaceIcon(repair.hostname); },

@@ -142,7 +142,7 @@ describe('StorageManager', () => {
 
     it('should increment usage count and update lastUsedAt', async () => {
       const initialLastUsed = FIXED_TIME.getTime() - 5000;
-      const prompt = buildPrompt({ id: 'usage-test', usageCount: 2, lastUsedAt: initialLastUsed });
+      const prompt = buildPrompt({ id: 'usage-test', createdAt: initialLastUsed - 1000, usageCount: 2, lastUsedAt: initialLastUsed });
       await chrome.storage.local.set({ prompts: [prompt] });
 
       const updatedPrompt = await storageManager.incrementUsageCount('usage-test');
@@ -412,7 +412,9 @@ describe('StorageManager', () => {
           category: work,
           index: 1,
           movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-          namesakes: []
+          sharedBearers: [],
+          namesakes: [],
+          renewedIds: []
         });
 
         const restored = await storageManager.restoreCategory(deleted);
@@ -576,8 +578,9 @@ describe('StorageManager', () => {
 
       // My-Prompt-Manager-7aim: the Undo leaves the Library as the upgrade pass would leave the Library as it
       // was before the deletion. The pass keeps two Categories whose names were already the same ignoring
-      // case, a pair an earlier Release left ("" and "" from 1.8.2's importCategory, Work and work): the
-      // Undo puts the deleted one back beside the other, as it was. The pass merges a Category whose name,
+      // case, a pair an earlier Release left (Work and work): the Undo puts the deleted one back beside the
+      // other, as it was. Two of the very same name ("" and "" from 1.8.2's importCategory) are one since
+      // My-Prompt-Manager-3dh7: the read and the pass merge the later into the first. The pass merges a Category whose name,
       // cleaned, meets another's, which a hand edit since the last pass can leave: the Undo moves the deleted
       // Category's Prompts into the Category that holds the name. Both were refused: the Category was lost
       // and its Prompts stayed in the default Category
@@ -604,8 +607,6 @@ describe('StorageManager', () => {
         };
 
         it.each([
-          ['"" beside "", the first deleted', ['', ''], 0],
-          ['"" beside "", the second deleted', ['', ''], 1],
           ['Work beside work, Work deleted', ['Work', 'work'], 0],
           ['Work beside work, work deleted', ['Work', 'work'], 1],
           [`a name of ${String(overLimit.length)} characters beside the same in lowercase`, [overLimit, overLimit.toLowerCase()], 1]
@@ -619,6 +620,33 @@ describe('StorageManager', () => {
           await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(before.categories[at + 1]);
 
           expect(await storedLibrary()).toEqual(before);
+        });
+
+        // My-Prompt-Manager-3dh7: "" beside "", which 1.8.2's importCategory left, is a pair of the very same
+        // name, which the read and the pass merge into the first, its Prompts naming it already. Deleting the
+        // first moves the Prompts of both into the default Category, and the Undo puts it back with them, as
+        // the pass leaves the Library; the second, merged at the read, is not found
+        it('"" beside "": the pass merges the second into the first; the first deleted comes back with the Prompts of both, and the second is not found', async () => {
+          const before = libraryOf(['', '']);
+          const passed = await passedOver(before);
+          expect(passed).toEqual({ categories: [uncategorized, before.categories[1]], prompts: before.prompts });
+
+          await storeLibrary(before);
+          await expect(storageManager.deleteCategory('c1')).rejects.toThrow('Category with id c1 not found');
+          expect(await storedLibrary()).toEqual(passed);
+
+          await storeLibrary(before);
+          const deleted = await storageManager.deleteCategory('c0');
+          expect(deleted.namesakes).toEqual([]);
+          expect((await storedLibrary()).prompts).toMatchObject([
+            { id: 'p0', category: DEFAULT_CATEGORY },
+            { id: 'p1', category: DEFAULT_CATEGORY },
+            { id: 'in-default', category: DEFAULT_CATEGORY }
+          ]);
+
+          await expect(storageManager.restoreCategory(deleted)).resolves.toEqual(before.categories[1]);
+
+          expect(await storedLibrary()).toEqual(passed);
         });
 
         // The Category that holds the name is the one the pass keeps: the first of the two, or of a pair it
@@ -794,7 +822,19 @@ describe('StorageManager', () => {
                 const label = JSON.stringify(names) + ' deleting ' + JSON.stringify(name);
                 const passed = await passedOver(before);
                 await storeLibrary(before);
-                const deleted = await storageManager.deleteCategory(`c${String(at)}`);
+                let deleted: Awaited<ReturnType<typeof storageManager.deleteCategory>>;
+                try {
+                  deleted = await storageManager.deleteCategory(`c${String(at)}`);
+                } catch (error) {
+                  // A later Category of the very same name as one before it ("" beside ""): the read merged it
+                  // into that one, as the pass does, and its id is not found (My-Prompt-Manager-3dh7)
+                  expect((error as Error).message, label).toBe(`Category with id c${String(at)} not found`);
+                  expect(names.slice(0, at), label).toContain(name);
+                  await storageManager.upgradeStoredData();
+                  expect(await storedLibrary(), label).toEqual(passed);
+                  cases += 1;
+                  continue;
+                }
                 const undone = await storageManager.restoreCategory(deleted).then(c => c, (error: unknown) => error);
                 await storageManager.upgradeStoredData();
                 const after = await storedLibrary();
@@ -1040,7 +1080,9 @@ describe('StorageManager', () => {
             category: work,
             index: 2,
             movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-            namesakes: []
+            sharedBearers: [],
+            namesakes: [],
+            renewedIds: []
           });
           expect(await storedCategories()).toEqual([uncategorized, malformed]);
           expect(await categoryOf('in-work')).toBe(DEFAULT_CATEGORY);
