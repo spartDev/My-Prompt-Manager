@@ -11,6 +11,7 @@ Terms (`CONTEXT.md`, section Releases): a **Submission** is a Release sent to th
 | Version | the tag's; `package.json` must say the same | `package.json`'s |
 | Validation, build, attested zip, Release notes | yes | yes |
 | GitHub Release, with the zip attached | yes | no |
+| The zip and the tag locked, once that Release is published ([Immutable releases](#immutable-releases)) | yes | no: it publishes no Release |
 | Submission to the Chrome Web Store | yes, after the owner approves `chrome-webstore`; never for a tag with `-alpha`, `-beta` or `-rc` | never |
 | Store status call (read-only) | no | yes, on `main` only, after the owner approves `chrome-webstore` |
 
@@ -40,7 +41,7 @@ One file, `prompt-library-extension-vX.Y.Z.zip`: the contents of `dist/`, with `
 
 - attested by `actions/attest-build-provenance`;
 - the artifact `chrome-extension-release-vX.Y.Z` of the run (90 days);
-- attached to the GitHub Release under its own name, once: the GitHub Release job fails rather than put another zip in its place (see Rerunning);
+- attached to the GitHub Release under its own name, once: the GitHub Release job fails rather than put another zip in its place (see Rerunning), and GitHub refuses any change to it once the Release is published ([Immutable releases](#immutable-releases));
 - uploaded to the store. Each store job first checks that its copy has the SHA-256 Release Build computed.
 
 To check a Release's zip:
@@ -49,9 +50,34 @@ To check a Release's zip:
 gh release download vX.Y.Z --repo spartDev/My-Prompt-Manager --pattern 'prompt-library-extension-v*.zip'
 unzip -Z1 prompt-library-extension-vX.Y.Z.zip | grep -x manifest.json
 gh attestation verify prompt-library-extension-vX.Y.Z.zip --repo spartDev/My-Prompt-Manager
+gh release verify vX.Y.Z --repo spartDev/My-Prompt-Manager
+gh release verify-asset vX.Y.Z prompt-library-extension-vX.Y.Z.zip --repo spartDev/My-Prompt-Manager
 ```
 
+`gh attestation verify` proves that `release.yml` built the zip. The two `gh release` commands prove that the Release is immutable and that the zip is the one it was published with; they fail for v2.0.1 and earlier, which have no release attestation.
+
 `npm run package` makes a zip of the same name locally; it reinstalls and rebuilds first, so the workflow does not use it.
+
+## Immutable releases
+
+The repository has GitHub's [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) on (**Settings**, **General**, **Releases**, **Enable release immutability**; admin only). `gh api repos/spartDev/My-Prompt-Manager/immutable-releases` answers `"enabled":true`. So nobody can swap the GitHub Release's zip, while the Submission waits for approval or later.
+
+The lock takes effect when a Release is **published**; a draft is never locked:
+
+| | Draft | Published |
+| --- | --- | --- |
+| Add, replace or delete an asset | yes | no |
+| Move or delete the tag | yes | no, while the Release exists |
+| Edit the title and the notes, or the pre-release and "Latest" marks | yes | yes |
+| Delete the Release | yes | yes, but its tag name can never be used again |
+
+- **The run needs nothing special.** The GitHub Release job creates the Release as a draft, attaches the zip, then publishes it, all in one step. A draft is left behind only when that step is cut off. Leave the tag's Release to the run: one published by hand without the zip can never receive it.
+- **Never delete a published Release.** Its version is then lost: the tag name is burned, even if the tag is deleted too, and a rerun cannot publish that Release again. Wrong notes are fixed in place, with `gh release edit vX.Y.Z --notes-file <file>`; anything else is fixed by the next version.
+- **Publication adds a release attestation**: the tag, its commit and the digest of each asset, signed by GitHub. `gh release verify` and `gh release verify-asset` check it ([The zip](#the-zip)).
+- **v2.0.1 and earlier are not covered.** Only a Release published after the setting was turned on is locked: the assets and tags of the older ones can still be changed, so leave them alone.
+- **Turning the setting off unlocks nothing**: a Release published while it was on stays immutable.
+
+`gh release view vX.Y.Z --json isDraft,isImmutable` says which column a Release is in.
 
 ## The Submission
 
@@ -96,9 +122,9 @@ On another branch the status job is skipped (the environment admits `main` and t
 
 ## Rerunning
 
-On a tag run, only **Re-run failed jobs**, never **Re-run all jobs**. Re-run all jobs builds a new zip (zip stores the files' times) and attests it, while the GitHub Release and the store may already hold the first one. The GitHub Release job's first step, **🔒 Check the Release holds no other zip**, lists the Releases and fails before anything changes unless, across the tag's Releases (drafts included), no asset is named or labelled as the zip (softprops' own rule for an existing asset), or exactly one is, under the zip's own name, with this run's digest (the SHA-256 GitHub computed at its upload). A failed listing fails it too.
+On a tag run, only **Re-run failed jobs**, never **Re-run all jobs**. Re-run all jobs builds a new zip (zip stores the files' times) and attests it, while the GitHub Release and the store may already hold the first one. The GitHub Release job's first step, **🔒 Check the Release holds no other zip**, lists the Releases and fails before anything changes unless, across the tag's Releases (drafts included), no asset is named or labelled as the zip (softprops' own rule for an existing asset), or exactly one is, under the zip's own name, with this run's digest (the SHA-256 GitHub computed at its upload). A failed listing fails it too. Once the Release is published, a Re-run all jobs cannot be repaired by deleting the first zip: Troubleshooting says what is left to do.
 
-- **A failed run from a cause outside the tagged commit** (a GitHub or Google outage, a rate limit, a Google Cloud setting or the Developer Dashboard link fixed since, another version's Store review): fix the cause, then **Re-run failed jobs**. A rerun of the Submission for a version already submitted or published sends nothing and ends green; a rerun of the GitHub Release updates the Release of the tag and keeps the zip it already holds.
+- **A failed run from a cause outside the tagged commit** (a GitHub or Google outage, a rate limit, a Google Cloud setting or the Developer Dashboard link fixed since, another version's Store review): fix the cause, then **Re-run failed jobs**. A rerun of the Submission for a version already submitted or published sends nothing and ends green; a rerun of the GitHub Release keeps the zip the Release already holds, publishes the Release if it is still a draft, and touches only the title and notes of a published one, which stay editable.
 - **A failed run caused by the tagged commit** (lint, the tests or the audit in Release Validation, or `release.yml` itself): a rerun runs the same commit and fails again, since GitHub reruns use the original event's `GITHUB_SHA` and `GITHUB_REF`; a fix merged to `main` never reaches it. Fix it on `main`, then release the fix as the next version, with a new tag (the `release` skill from step 1), and carry over this version's notes as for [a refused Release](#a-release-refused-at-store-review).
 - **The publish call failed after the upload succeeded**: the upload is a draft in the Developer Dashboard. A rerun uploads the zip again; if the store refuses that, submit the draft from the Dashboard's **Package** tab.
 - **Another version is in Store review**: wait for its result, or cancel it in the Developer Dashboard, then rerun. The workflow never cancels a Submission.
@@ -111,7 +137,7 @@ It is never submitted again. Fix it, then release the fix as the next version, w
 
 | Failure | Fix |
 | --- | --- |
-| `Version mismatch between package.json (A) and release (B)` | the tag and `package.json` differ: tag the bump's merge commit, as the `release` skill does |
+| `Version mismatch between package.json (A) and release (B)` | the tag and `package.json` differ: tag the bump's merge commit, as the `release` skill does. The run stopped before the GitHub Release, so the tag is not locked: it can still be deleted and pushed again |
 | lint or tests fail in Release Validation | run `npm run lint` and `npm test` locally on the tagged commit; a rerun runs that same commit, so a fix ships as the next version (Rerunning) |
 | `Manifest version (A) doesn't match release (B)` | `manifest.json` was not bumped with `package.json` |
 | `... has no manifest.json at its root` | the zip step changed: it must zip the contents of `dist/`, not the folder |
@@ -119,7 +145,8 @@ It is never submitted again. Fix it, then release the fix as the next version, w
 | `Repository variables not set: ...` | [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), step 9 |
 | 🔑 Authenticate to Google Cloud fails | [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), Troubleshooting |
 | the store refuses a call | the job summary holds Google's message verbatim; for an HTTP 403 `Permission denied on resource 'publishers/<publisher>/items/<item>' (or it might not exist).`, [`GITHUB_ENVIRONMENTS.md`](GITHUB_ENVIRONMENTS.md), Troubleshooting |
-| `The GitHub Release of vX.Y.Z already holds another prompt-library-extension-vX.Y.Z.zip` | three rare causes first: an earlier upload of this run was cut off (an empty zip of that name, state `starter`): delete it, then Re-run failed jobs; or the tag has a second Release, such as a leftover draft: delete the leftover, then Re-run failed jobs; or an asset of another name is labelled as the zip, and the Release page shows a label in place of the file name: delete that asset, then Re-run failed jobs. Otherwise the tag run was rerun with Re-run all jobs; the GitHub Release keeps the first run's zip. If the first run's Submission submitted it, nothing is left to redo. If that Submission uploaded it but its publish call failed, the zip is a draft in the Developer Dashboard, which this run can no longer submit: submit it from the Dashboard's **Package** tab. If it uploaded nothing, delete the zip from the GitHub Release, then Re-run failed jobs: the new zip, attested by this attempt, is attached and then submitted |
+| `The GitHub Release of vX.Y.Z already holds another prompt-library-extension-vX.Y.Z.zip` | open the Releases page, which shows drafts to the owner, and see whether the tag's Release is a draft or published ([Immutable releases](#immutable-releases)).<br><br>**A draft only**: the run stopped before the publication, and nothing is locked. Delete the asset in the way, then Re-run failed jobs: an empty zip of that name (state `starter`), left by an upload that was cut off; an asset of another name labelled as the zip (the Release page shows a label in place of the file name); or, after a Re-run all jobs, the first run's zip.<br><br>**A published Release and a leftover draft**: delete the draft, then Re-run failed jobs. Delete it on the Releases page: `gh release delete vX.Y.Z` finds a Release by its tag and can take the published one. If the same message comes back, read the next case.<br><br>**A published Release only**: its assets cannot be deleted or replaced, so no rerun of this run can pass. Usually the tag run was rerun with Re-run all jobs, and the Release keeps the first run's zip. If the first run's Submission submitted it, nothing is left to redo. If that Submission uploaded it but its publish call failed, the zip is a draft in the Developer Dashboard: submit it from the Dashboard's **Package** tab. If it uploaded nothing, release the next version, with this version's notes carried over as for [a refused Release](#a-release-refused-at-store-review); or download the Release's zip, check it with the commands of [The zip](#the-zip), then upload it and submit it from the Dashboard's **Package** tab. If the Release holds no zip under its own name, only an asset labelled as it, release the next version |
+| `Cannot change assets of immutable release <id>` in 🏷️ Create GitHub Release | the tag's Release was published without the zip, by hand, before the run reached it; it can never receive one: release the next version |
 | `Could not list the GitHub Releases, so whether vX.Y.Z already holds a ... is unknown` | a GitHub API call failed (an outage, a rate limit); nothing was changed: Re-run failed jobs |
 
 ## Checklist
@@ -127,5 +154,6 @@ It is never submitted again. Fix it, then release the fix as the next version, w
 - [ ] The bump PR is merged, its checks green (`release` skill, steps 1 to 5).
 - [ ] The tag is the bump's merge commit, pushed (`release` skill, step 6).
 - [ ] The run's GitHub Release holds `prompt-library-extension-vX.Y.Z.zip`.
+- [ ] `gh release verify vX.Y.Z` passes and lists that zip: the Release is immutable.
 - [ ] The owner approved `chrome-webstore`; the Submission job is green and its summary says the version is in Store review.
 - [ ] Google's e-mail reports the Store review; on approval the Developer Dashboard shows the version published.
