@@ -17,6 +17,77 @@ const ringPast = (control: Element, view: Element): number => {
   return Math.max(0, box.bottom + RING_ROOM - area.bottom);
 };
 
+/**
+ * The smooth scrolls of bringKeyboardRingIntoView under way, by scroller: where each ends, and the last place its
+ * scroller was seen at. A scroller that leaves the page mid-scroll takes its own along
+ */
+const scrollsUnderWay = new WeakMap<Element, { end: number; seen: number }>();
+
+/**
+ * Forgets the scroll under way once it has ended, or once the list goes up, which it never does itself: the user
+ * scrolls back, and their place is theirs
+ */
+const followScroll = ({ type, currentTarget }: Event): void => {
+  if (!(currentTarget instanceof Element)) { return; }
+  const scroll = scrollsUnderWay.get(currentTarget);
+  if (scroll === undefined) { return; }
+  if (type === 'scrollend' || currentTarget.scrollTop < scroll.seen) {
+    scrollsUnderWay.delete(currentTarget);
+  } else {
+    scroll.seen = currentTarget.scrollTop;
+  }
+};
+
+/** How far the smooth scroll of `scroller` under way still has to go: 0 with none, or once the list has gone up */
+const leftToScroll = (scroller: Element): number => {
+  const scroll = scrollsUnderWay.get(scroller);
+  return scroll === undefined || scroller.scrollTop < scroll.seen ? 0 : Math.max(0, scroll.end - scroller.scrollTop);
+};
+
+/**
+ * Moves `scroller` down after something above it pushed its content down by `pushed` px, so that the ring of
+ * the control with the keyboard in it is not lost past its bottom: a Notification's room opening or growing
+ * under a Section's header (NotificationSlot, My-Prompt-Manager-og9g). Only when the keyboard is on a control
+ * inside `scroller` that matches `:focus-visible`: the keyboard reached it, not a click, so a pointer user's
+ * list stays where they left it. A text field and a `<select>` match it after a click too, and are kept in
+ * view on purpose: the next key goes to them.
+ *
+ * It takes back what the push did, no more: `scroller` moves by what the ring (RING_ROOM around the control's
+ * box) runs past its bottom, up to the whole pixel, and by `pushed` at most, so a ring the user had left cut
+ * at the bottom stays as cut, and one they had left wholly under it moves nothing. Never up, and never the
+ * ring's top out of view: a control already cut at the top, or taller than `scroller`, does not send the list
+ * to its top. Smoothly, but at once under `prefers-reduced-motion`. Returns whether it scrolled.
+ *
+ * A smooth scroll replaces the one under way from where it stands: when a second push comes before the first
+ * one's scroll has ended (a taller Notification within about 130 ms), what is left of that scroll counts with it
+ */
+export const bringKeyboardRingIntoView = (scroller: Element, pushed: number): boolean => {
+  const control = document.activeElement;
+  if (control === null || control === scroller || !scroller.contains(control) || !control.matches(':focus-visible')) { return false; }
+  const box = control.getBoundingClientRect();
+  const view = scroller.getBoundingClientRect();
+  const ringTop = box.top - RING_ROOM;
+  const owed = pushed + leftToScroll(scroller);
+  // Under the bottom before the push already
+  if (ringTop - owed >= view.bottom) { return false; }
+  const past = box.bottom + RING_ROOM - view.bottom;
+  const top = Math.min(Math.ceil(past), owed, ringTop - view.top);
+  if (top <= 0) { return false; }
+  const atOnce = prefersReducedMotion();
+  if (atOnce) {
+    scrollsUnderWay.delete(scroller);
+  } else {
+    // At the list's end at most, where the scroll stops
+    const end = Math.min(scroller.scrollTop + top, scroller.scrollHeight - scroller.clientHeight);
+    scrollsUnderWay.set(scroller, { end, seen: scroller.scrollTop });
+    // The same function each time, so each is added once
+    scroller.addEventListener('scroll', followScroll);
+    scroller.addEventListener('scrollend', followScroll);
+  }
+  scroller.scrollBy({ top, behavior: atOnce ? 'instant' : 'smooth' });
+  return true;
+};
+
 /** The height of `item` with its scroll margin above and below, which a scroll into view keeps clear */
 const heightWithMargins = (item: Element): number => {
   const style = window.getComputedStyle(item);
