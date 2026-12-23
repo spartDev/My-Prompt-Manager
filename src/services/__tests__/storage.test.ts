@@ -142,7 +142,7 @@ describe('StorageManager', () => {
 
     it('should increment usage count and update lastUsedAt', async () => {
       const initialLastUsed = FIXED_TIME.getTime() - 5000;
-      const prompt = buildPrompt({ id: 'usage-test', usageCount: 2, lastUsedAt: initialLastUsed });
+      const prompt = buildPrompt({ id: 'usage-test', createdAt: initialLastUsed - 1000, usageCount: 2, lastUsedAt: initialLastUsed });
       await chrome.storage.local.set({ prompts: [prompt] });
 
       const updatedPrompt = await storageManager.incrementUsageCount('usage-test');
@@ -412,7 +412,7 @@ describe('StorageManager', () => {
           category: work,
           index: 1,
           movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-          sharedWithUnmoved: [],
+          sharedBearers: [],
           namesakes: [],
           renewedIds: []
         });
@@ -1080,7 +1080,7 @@ describe('StorageManager', () => {
             category: work,
             index: 2,
             movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-            sharedWithUnmoved: [],
+            sharedBearers: [],
             namesakes: [],
             renewedIds: []
           });

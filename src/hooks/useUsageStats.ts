@@ -11,7 +11,9 @@ import type {
 } from '../types/hooks';
 import { Logger, toError } from '../utils';
 import { ensureStorageAvailable } from '../utils/chromeStorage';
+import { useNowByDay } from './useNowByDay';
 
+const RETENTION_MS = USAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const TIME_BUCKETS = ['Night', 'Morning', 'Afternoon', 'Evening'] as const;
 
 /**
@@ -41,13 +43,12 @@ function formatDate(date: Date): string {
 }
 
 /**
- * Calculate daily usage for the last 30 days
+ * Calculate daily usage for the 30 local days that end with the day of `now`
  */
-function calculateDailyUsage(events: UsageEvent[]): DailyUsage[] {
+function calculateDailyUsage(events: UsageEvent[], now: number): DailyUsage[] {
   const dailyMap = new Map<string, number>();
 
   // Initialize all 30 days with 0 counts
-  const now = new Date();
   for (let i = USAGE_RETENTION_DAYS - 1; i >= 0; i--) {
     const date = new Date(now);
     date.setDate(date.getDate() - i);
@@ -96,7 +97,7 @@ function calculateTimeOfDayDistribution(events: UsageEvent[]): TimeOfDayDistribu
  * Hook for fetching and aggregating usage analytics
  */
 export function useUsageStats(): UseUsageStatsReturn {
-  const [history, setHistory] = useState<UsageEvent[]>([]);
+  const [readHistory, setReadHistory] = useState<UsageEvent[]>([]);
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -124,7 +125,7 @@ export function useUsageStats(): UseUsageStatsReturn {
       ]);
 
       if (generation !== generationRef.current) { return; }
-      setHistory(usageHistory);
+      setReadHistory(usageHistory);
       setPrompts(allPrompts);
       setCategories(allCategories);
       hasLoadedRef.current = true;
@@ -147,7 +148,7 @@ export function useUsageStats(): UseUsageStatsReturn {
       setError(null);
       await UsageTracker.getInstance().clearHistory();
       generationRef.current++;
-      setHistory([]);
+      setReadHistory([]);
     } catch (err) {
       setError(err as AppError);
       throw err;
@@ -156,7 +157,14 @@ export function useUsageStats(): UseUsageStatsReturn {
     }
   }, []); // Singleton never changes
 
-  // Compute stats from history and prompts
+  // A read leaves out the uses older than the 30 days as it runs. In a view left open, those that have aged
+  // out since go as the local day changes, as a new read would leave them out. A new list each time, so
+  // that what is counted from it, here and in the views, is counted again on the new day, or in the new
+  // time zone, and not in between (My-Prompt-Manager-tysr)
+  const now = useNowByDay();
+  const history = useMemo(() => readHistory.filter(event => event.timestamp >= now - RETENTION_MS), [readHistory, now]);
+
+  // Compute stats from history
   const stats = useMemo((): UsageStats | null => {
     if (loading && history.length === 0) {
       return null;
@@ -164,10 +172,10 @@ export function useUsageStats(): UseUsageStatsReturn {
 
     return {
       totalUses: history.length,
-      dailyUsage: calculateDailyUsage(history),
+      dailyUsage: calculateDailyUsage(history, now),
       timeOfDayDistribution: calculateTimeOfDayDistribution(history)
     };
-  }, [history, loading]);
+  }, [history, loading, now]);
 
   // Initial load
   useEffect(() => {
@@ -189,7 +197,7 @@ export function useUsageStats(): UseUsageStatsReturn {
       void Promise.all([UsageTracker.getInstance().getHistory(), storageManager.getPrompts(), storageManager.getCategories()])
         .then(([usageHistory, allPrompts, allCategories]) => {
           if (stale || generation !== generationRef.current) { return; }
-          setHistory(usageHistory);
+          setReadHistory(usageHistory);
           setPrompts(allPrompts);
           setCategories(allCategories);
           hasLoadedRef.current = true;

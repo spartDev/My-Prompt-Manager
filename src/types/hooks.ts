@@ -29,11 +29,15 @@ export interface UsePromptsReturn {
   /** A failed load only: a failed save rejects to its caller instead */
   error: AppError | null;
   createPrompt: (prompt: Omit<Prompt, 'id' | 'createdAt' | 'updatedAt' | 'usageCount' | 'lastUsedAt'>) => Promise<void>;
-  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9) */
-  updatePrompt: (id: string, updates: Partial<Prompt>, asRead?: PromptIdAsRead) => Promise<void>;
+  /**
+   * Resolves to the Prompt as stored, with what `updates` left out as storage held it. `asRead`: what the read the id
+   * came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9)
+   */
+  updatePrompt: (id: string, updates: Partial<Prompt>, asRead?: PromptIdAsRead) => Promise<Prompt>;
   /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-2jk9) */
   deletePrompt: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
-  togglePin: (id: string) => Promise<void>;
+  /** `asRead`: what the read the id came from said of it (PromptIdAsRead, My-Prompt-Manager-idcm) */
+  togglePin: (id: string, asRead?: PromptIdAsRead) => Promise<void>;
   /** Never rejects: true once the Prompts are read, false when the read failed (its error in `error`) */
   refreshPrompts: () => Promise<boolean>;
 }

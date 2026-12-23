@@ -9,9 +9,11 @@ import userEvent, { type UserEvent } from '@testing-library/user-event';
 import LZString from 'lz-string';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AdmissionRefusedError, admit } from '../../services/promptAdmission';
+import { LOOKALIKE_PAUSE_MS } from '../../hooks/useLookalike';
+import { AdmissionRefusedError, admit, PROMPT_LIMITS } from '../../services/promptAdmission';
 import { encode } from '../../services/promptEncoder';
 import { PromptManager } from '../../services/promptManager';
+import { StorageManager } from '../../services/storage';
 import type { Category, Prompt } from '../../types';
 import { SHARE_CODE_DEBOUNCE_MS } from '../editor/useShareCodeImport';
 import PromptEditor from '../PromptEditor';
@@ -329,7 +331,7 @@ describe('PromptEditor - text typed in the editor, Admission (real StorageManage
   it('joins an emoji split by a Hidden character, in the title and in the content, in the Category chosen', async () => {
     await chrome.storage.local.set({ prompts: [], categories: defaultCategories });
     let saving: Promise<Prompt> | undefined;
-    const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category?: string }) => {
       saving = PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
       await saving;
     });
@@ -347,6 +349,181 @@ describe('PromptEditor - text typed in the editor, Admission (real StorageManage
     expect((await chrome.storage.local.get('prompts')).prompts).toEqual([
       expect.objectContaining({ title: 'Weekly \u{1F600}', content: ' a\uFFFDb \u{1F600} ', category: 'Work' })
     ]);
+  });
+});
+
+// My-Prompt-Manager-9ss1: a textarea reads every line break as \n and an input removes them, so a Prompt restored
+// with others shows another text than the one stored, and Save wrote what the fields showed over it. jsdom's
+// fields read line breaks as Chrome's do; tests/e2e/storage/unedited-line-breaks.spec.ts opens Chrome's
+describe('PromptEditor - line breaks the fields cannot hold, in a Prompt restored from a Backup (real StorageManager)', () => {
+  const LAST_EDIT = 1_797_000_000_000;
+  const RESTORED: Prompt = {
+    id: 'weekly',
+    title: 'Weekly\nreport',
+    content: '\r\nHi {{name}},\r\nhere are the notes of the week\rand the plan\n\r\nThanks\r',
+    category: 'Work',
+    createdAt: LAST_EDIT,
+    updatedAt: LAST_EDIT,
+    usageCount: 0,
+    lastUsedAt: LAST_EDIT
+  };
+  const SHOWN = { title: 'Weeklyreport', content: '\nHi {{name}},\nhere are the notes of the week\nand the plan\n\nThanks\n' };
+
+  const titleField = () => screen.getByLabelText<HTMLInputElement>('Title');
+  const contentField = () => screen.getByLabelText<HTMLTextAreaElement>('Content');
+  const stored = async () => (await chrome.storage.local.get('prompts')).prompts as Prompt[];
+
+  /** Opens the Prompt the Library holds in the editor, whose Save writes it to the Library */
+  const openStored = async (library: Prompt[] = []) => {
+    const [prompt] = await StorageManager.getInstance().getPrompts();
+    let saving: Promise<Prompt> | undefined;
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category?: string }) => {
+      saving = PromptManager.getInstance().updatePrompt(prompt.id, data);
+      await saving;
+    });
+    const form = renderForm({ prompt, library: [prompt, ...library], onSubmit });
+    const save = async () => {
+      await form.user.click(screen.getByRole('button', { name: 'Save' }));
+      await act(async () => { await saving; });
+    };
+    return { ...form, onSubmit, save };
+  };
+
+  /** Restores RESTORED, with `text` in it, from a Backup, and opens it in the editor */
+  const openRestored = async (text: Partial<Prompt> = {}, library: Prompt[] = []) => {
+    await chrome.storage.local.set({ prompts: [], categories: defaultCategories });
+    const refused = vi.fn();
+    await StorageManager.getInstance().importPrompts([{ ...RESTORED, ...text }], { imported: () => undefined, refused });
+    expect(refused).not.toHaveBeenCalled();
+    expect(await stored()).toEqual([{ ...RESTORED, ...text }]);
+    return openStored(library);
+  };
+
+  /** Cancel closes the editor at once: it finds nothing to lose */
+  const expectNothingToDiscard = async ({ user, props }: Pick<Awaited<ReturnType<typeof openRestored>>, 'user' | 'props'>) => {
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Discard changes?' })).not.toBeInTheDocument();
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  };
+
+  it('opened and saved with no edit, says there is nothing to save and stays as stored, its last edit included', async () => {
+    const editor = await openRestored();
+    expect(titleField()).toHaveValue(SHOWN.title);
+    expect(contentField()).toHaveValue(SHOWN.content);
+
+    await editor.save();
+
+    expect(await screen.findByRole('alert', {}, { timeout: REFUSAL_RENDER_TIMEOUT_MS })).toHaveTextContent('No changes to save');
+    expect(editor.onSubmit).not.toHaveBeenCalled();
+    expect(await stored()).toEqual([RESTORED]);
+    await expectNothingToDiscard(editor);
+  });
+
+  it('draws, under the Content, the text the Content shows: each line under its own', async () => {
+    await openRestored();
+
+    // The mirror ends with U+200B, which keeps a last empty line
+    expect(screen.getByTestId('variable-mirror').textContent).toBe(`${contentField().value}\u200b`);
+  });
+
+  it.each<{ edited: string; edit: (user: UserEvent) => Promise<void>; written: Partial<Prompt> }>([
+    {
+      edited: 'title, whose line break is not kept',
+      edit: async (user) => { await user.type(titleField(), ' 12'); },
+      written: { title: 'Weeklyreport 12' }
+    },
+    {
+      edited: 'content, whose line breaks all become \\n',
+      edit: async (user) => { await user.type(contentField(), 'Ana'); },
+      written: { content: `${SHOWN.content}Ana` }
+    },
+    {
+      edited: 'Category',
+      edit: async (user) => { await user.click(screen.getByRole('radio', { name: 'Personal' })); },
+      written: { category: 'Personal' }
+    }
+  ])('writes only the $edited, when only that is edited: the other parts stay as stored', async ({ edit, written }) => {
+    const { user, save } = await openRestored();
+
+    await edit(user);
+    await save();
+
+    const [prompt] = await stored();
+    expect(prompt).toEqual({ ...RESTORED, ...written, updatedAt: prompt.updatedAt });
+    expect(prompt.updatedAt).toBeGreaterThan(LAST_EDIT);
+  });
+
+  it('typed in, then put back as it was, is a Prompt not edited: nothing to save, nothing to discard', async () => {
+    const editor = await openRestored();
+
+    await editor.user.type(titleField(), '!{Backspace}');
+    await editor.user.type(contentField(), '!{Backspace}');
+    await editor.save();
+
+    expect(await screen.findByRole('alert', {}, { timeout: REFUSAL_RENDER_TIMEOUT_MS })).toHaveTextContent('No changes to save');
+    expect(await stored()).toEqual([RESTORED]);
+    await expectNothingToDiscard(editor);
+  });
+
+  it('a refused save keeps what was typed, and the part not edited as stored for the next save', async () => {
+    const { user, save, onSubmit } = await openRestored();
+
+    await user.clear(titleField());
+    await save();
+    expect(await screen.findByRole('alert', {}, { timeout: REFUSAL_RENDER_TIMEOUT_MS })).toHaveTextContent('Title is required');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(contentField()).toHaveValue(SHOWN.content);
+    await user.type(titleField(), 'Notes');
+    await save();
+
+    expect(await stored()).toEqual([expect.objectContaining({ title: 'Notes', content: RESTORED.content })]);
+  });
+
+  it('counts the text Save writes: as stored while not edited, as the field holds it once edited', async () => {
+    // At the limit as stored, the \r of its one \r\n counted; one character shorter in the field
+    const content = `a\r\n${'b'.repeat(PROMPT_LIMITS.content - 3)}`;
+    const { user, save } = await openRestored({ content });
+    expect(screen.getByText('20,000/20,000 characters')).toBeInTheDocument();
+
+    await user.click(contentField());
+    await user.paste('c');
+    expect(screen.getByText('20,000/20,000 characters')).toBeInTheDocument();
+    await save();
+
+    expect((await stored())[0].content).toBe(`a\n${'b'.repeat(PROMPT_LIMITS.content - 3)}c`);
+  });
+
+  it('holds to the limit the text Save writes: over it only by a \\r, an edit of the title is refused, and one of the content is saved', async () => {
+    // Admission refuses it: a hand edit, or an earlier Release, left it stored
+    const rest = 'b'.repeat(PROMPT_LIMITS.content - 3);
+    const overTheLimit = { ...RESTORED, content: `a\r\n${rest}b` };
+    await chrome.storage.local.set({ prompts: [overTheLimit], categories: defaultCategories });
+    const { user, save, onSubmit } = await openStored();
+    expect(screen.getByText('20,001/20,000 characters')).toBeInTheDocument();
+
+    await user.type(titleField(), ' 12');
+    await save();
+    expect(await screen.findByRole('alert', {}, { timeout: REFUSAL_RENDER_TIMEOUT_MS })).toHaveTextContent('Content cannot exceed 20,000 characters');
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(await stored()).toEqual([overTheLimit]);
+
+    await user.click(contentField());
+    await user.keyboard('{Backspace}');
+    await user.paste('c');
+    expect(screen.getByText('20,000/20,000 characters')).toBeInTheDocument();
+    await save();
+
+    expect(await stored()).toEqual([expect.objectContaining({ title: `${SHOWN.title} 12`, content: `a\n${rest}c` })]);
+  });
+
+  it('is compared with the Library as Save writes it: the Prompt of the very same text is 100% like it, typed in and put back too', async () => {
+    const twin: Prompt = { ...RESTORED, id: 'twin', title: 'Twin' };
+    const { user } = await openRestored({}, [twin]);
+
+    await user.type(contentField(), '!{Backspace}');
+    await act(async () => { await vi.advanceTimersByTimeAsync(LOOKALIKE_PAUSE_MS); });
+
+    expect(await screen.findByText('100% like “Twin”')).toBeInTheDocument();
   });
 });
 
@@ -371,7 +548,7 @@ describe('PromptEditor - Share code Admission (real StorageManager)', () => {
   // once the save has ended: the test awaits the save itself, not a state polled against a time limit
   const openShareCode = async (code: string): Promise<void> => {
     let saving: Promise<Prompt> | undefined;
-    const onSubmit = vi.fn(async (data: { title: string; content: string; category: string }) => {
+    const onSubmit = vi.fn(async (data: { title: string; content: string; category?: string }) => {
       saving = PromptManager.getInstance().createPrompt(data.title, data.content, data.category);
       await saving;
     });
