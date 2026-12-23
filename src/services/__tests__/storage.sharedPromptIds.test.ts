@@ -42,10 +42,6 @@ const review = stored('review', 'Code review');
 const storedPrompts = async (): Promise<Record<string, unknown>[]> =>
   (await chrome.storage.local.get('prompts')).prompts as Record<string, unknown>[];
 
-/** A stored entry as a writer of the Prompts writes it back: every field a reader knows, as stored, and no other */
-const asWritten = (entry: Record<string, unknown>): Record<string, unknown> =>
-  Object.fromEntries(Object.entries(entry).filter(([field]) => field !== 'note'));
-
 /** Seeds storage, then forgets the seeding so a test asserts only on what the code under test writes */
 const seed = async (prompts: unknown[]): Promise<void> => {
   await chrome.storage.local.set({ prompts, categories: [{ id: 'default', name: DEFAULT_CATEGORY }, { id: 'work', name: 'Work' }] });
@@ -272,7 +268,7 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
 
       await storageManager.deletePrompt(SHARED);
 
-      expect(await storedPrompts()).toEqual([standup, review].map(asWritten));
+      expect(await storedPrompts()).toEqual([standup, review]);
     });
 
     it('deleting another Prompt frees room: it goes, and the two stay as stored', async () => {
@@ -297,11 +293,11 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
   describe('while storage still refuses their new ids, a card\'s write reaches its own Prompt, by its rank under the id (My-Prompt-Manager-idcm)', () => {
     /**
      * The two cards as the screen read them, storage refusing their new ids: what each passes on of its id, and what
-     * gives storage its room back
+     * gives storage its room back. `room`: the bytes storage still takes, fewer than the new id does
      */
-    const readAtTheQuota = async (): Promise<{ first: PromptIdAsRead; second: PromptIdAsRead; giveRoom: () => void }> => {
+    const readAtTheQuota = async (room = 0): Promise<{ first: PromptIdAsRead; second: PromptIdAsRead; giveRoom: () => void }> => {
       await seed([weekly, standup, review]);
-      const giveRoom = refuseGrowthOf('prompts');
+      const giveRoom = await leaveRoom(room);
       const shown = await storageManager.getPrompts();
       expect(shown.map(prompt => prompt.id)).toEqual([SHARED, SHARED, 'review']);
       return { first: promptIdAsRead(shown, shown[0]), second: promptIdAsRead(shown, shown[1]), giveRoom };
@@ -315,9 +311,9 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
 
       expect(edited).toMatchObject({ id: SHARED, title: 'Standup', content: standup.content });
       const [first, after, rest] = await storedPrompts();
-      expect(first).toEqual(asWritten(weekly));
+      expect(first).toEqual(weekly);
       expect(after).toMatchObject({ id: SHARED, title: 'Standup', content: standup.content, createdAt: standup.createdAt });
-      expect(rest).toEqual(asWritten(review));
+      expect(rest).toEqual(review);
     });
 
     it.each([
@@ -328,29 +324,30 @@ describe('StorageManager: two Prompts stored under one id (My-Prompt-Manager-3dh
 
       await storageManager.deletePrompt(SHARED, cards[which]);
 
-      expect(await storedPrompts()).toEqual(left.map(asWritten));
+      expect(await storedPrompts()).toEqual(left);
     });
 
     it('the second card\'s pin changes Standup notes only, never Weekly report', async () => {
-      const { second } = await readAtTheQuota();
+      // Standup notes is stored pinned, Weekly report not: the pin unpins it, `false` for `true`, one byte more
+      const { second } = await readAtTheQuota(1);
 
-      // Standup notes is stored pinned, Weekly report not: the pin unpins it, in no more room
       const toggled = await storageManager.togglePinned(SHARED, second);
 
       expect(toggled).toMatchObject({ title: 'Standup notes', pinned: false });
       const [first, after] = await storedPrompts();
-      expect(first).toEqual(asWritten(weekly));
+      expect(first).toEqual(weekly);
       expect(after).toMatchObject({ title: 'Standup notes', pinned: false });
     });
 
     it('an Insertion of the second counts on Standup notes only', async () => {
-      // A use, from 2 to 3, at a time as long as the last, takes no more room: storage still full
-      const { second } = await readAtTheQuota();
+      // The count, from 2 to 3, takes no more room, and the time of the use 5 bytes at most over the last,
+      // 1.7000002e+12 as Chrome writes it
+      const { second } = await readAtTheQuota('1.700000200123e+12'.length - '1.7000002e+12'.length);
 
       await storageManager.incrementUsageCount(SHARED, second);
 
       const [first, after] = await storedPrompts();
-      expect(first).toEqual(asWritten(weekly));
+      expect(first).toEqual(weekly);
       expect(after).toMatchObject({ title: 'Standup notes', usageCount: 3 });
     });
 

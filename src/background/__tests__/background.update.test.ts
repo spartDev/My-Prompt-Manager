@@ -477,7 +477,8 @@ describe('background: stored data on browser startup', () => {
       [WELCOME_KEY]: { status: 'done' }
     });
     vi.mocked(chrome.storage.local.set).mockClear();
-    vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('QUOTA_EXCEEDED'));
+    // Not for lack of room, which the pass answers by writing less (My-Prompt-Manager-pj9s)
+    vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('IO error: the disk is gone'));
     const { onInstalled, onStartup, Logger } = await loadBackground();
 
     onInstalled(UPDATE);

@@ -740,7 +740,9 @@ describe('StorageManager: Undo of a Category deletion, the cases of My-Prompt-Ma
         { title: 'Other', content: 'Other text', category: 'Work' }
       ]);
       const created = (fields as { createdAt?: number }).createdAt ?? 0;
-      expect(after.map(({ updatedAt }) => updatedAt)).toEqual([created, created, created]);
+      expect((await storageManager.getPrompts()).map(({ updatedAt }) => updatedAt)).toEqual([created, created, created]);
+      // Neither the deletion nor its Undo changed it: as stored, the fields it lacks included
+      expect(after[0]).toEqual(apart);
     });
 
     it('R2-4: Undo merged into a namesake (My-Prompt-Manager-7aim), a twin already in Uncategorized first: the moved one goes into the namesake, the other stays', async () => {
