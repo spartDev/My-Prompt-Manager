@@ -1050,6 +1050,32 @@ describe('SettingsView', () => {
       });
     });
 
+    // My-Prompt-Manager-qsy6: the service worker injects only for a site it reads as on
+    it('a Platform turned on asks for the content script in its open tabs only once the change is saved', async () => {
+      const chromeMock = getChromeMockFunctions();
+      (chromeMock.tabs.query as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+        Promise.resolve(query.url === '*://claude.ai/*' ? [{ id: 12, url: 'https://claude.ai/new' }] : []));
+      (chromeMock.runtime.sendMessage as Mock).mockResolvedValue({ success: true });
+      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { platformChoices: { 'claude.ai': false }, customSites: [] } });
+      let finishTheWrite: () => void = () => undefined;
+      const heldWrite = vi.fn(() => new Promise<void>((resolve) => { finishTheWrite = resolve; }));
+      (chromeMock.storage.local.set as Mock).mockImplementation(heldWrite);
+      const injection = { type: 'REQUEST_INJECTION', data: { tabId: 12 } };
+
+      // The write held would keep the Site settings lock from every later test: released whatever happens
+      try {
+        await renderSettings();
+        await userEvent.click(await screen.findByRole('switch', { name: 'Claude' }));
+        await waitFor(() => { expect(heldWrite).toHaveBeenCalledTimes(1); });
+        await waitPastTheDebounce();
+        expect(chromeMock.runtime.sendMessage).not.toHaveBeenCalledWith(injection);
+      } finally {
+        finishTheWrite();
+      }
+
+      await waitFor(() => { expect(chromeMock.runtime.sendMessage).toHaveBeenCalledWith(injection); });
+    });
+
     // My-Prompt-Manager-v3hk: a Custom site turned on asks Chrome for the origin of its open tabs not
     // granted yet. Only once it is saved as on: the service worker injects into those tabs after the
     // grant only for a site it reads as on, and a save that fails leaves the site off

@@ -322,9 +322,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   }), [runInterfaceModeSave, showToast]);
 
   const { run: runSiteSwitch } = siteSwitches;
-  const handleSiteToggle = useCallback((hostname: string, enabled: boolean) => {
-    void runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled }));
-  }, [runSiteSwitch, switchChange]);
+  const handleSiteToggle = useCallback(
+    // Resolves once saved, or not: the open tabs are asked for then (SiteIntegrationSection)
+    (hostname: string, enabled: boolean) => runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled })),
+    [runSiteSwitch, switchChange]
+  );
 
   // Resolves once saved, with whether the Custom site is saved as on: then it asks for its open tabs'
   // origins (SiteIntegrationSection). Not when the save failed, nor when another surface removed the

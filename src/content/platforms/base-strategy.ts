@@ -5,7 +5,7 @@
  * Each platform must implement all abstract methods to ensure consistent behavior.
  */
 
-import { readInputText, textAround } from '../selector/inputText';
+import { takesPrompt as fieldTakesPrompt, insertionPointOf, isSelectedAt, readInputText, selectInsertionPoint, textAround } from '../selector/inputText';
 import type { InsertionResult, PlatformConfig, PlatformStrategyInterface } from '../types/index';
 import type { UIElementFactory } from '../ui/element-factory';
 import { debug, error as logError, warn  } from '../utils/logger';
@@ -118,14 +118,65 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
   }
 
   /**
+   * Whether an Insertion may put a Prompt in `field` through its value (insertIntoTextControl): a
+   * <textarea>, or an <input> of a type the user types text in (PROMPT_INPUT_TYPES), that is
+   * neither disabled nor read-only. A disabled or read-only field took its value all the same and
+   * counted a use. A strategy asks before it changes anything, the focus included, and fails the
+   * Insertion when this is false. The rule is takesPrompt() of src/content/selector/inputText.ts,
+   * which the Prompt selector follows too when it gives the keyboard back.
+   * @param field - The <textarea> or <input>
+   * @returns Whether the Insertion may go on
+   * @protected
+   */
+  protected static takesPrompt(field: HTMLTextAreaElement | HTMLInputElement): boolean {
+    return fieldTakesPrompt(field);
+  }
+
+  /**
+   * Gives `field` the focus for an Insertion, its caret or selection where the user left it, and
+   * tells whether the field still takes text. The page's own focus handler can select everything
+   * or move the caret, and the Prompt would replace the draft or cut it elsewhere: the caret is
+   * put back. It can also lock the field (read-only, disabled, no longer editable), which then
+   * takes no Prompt.
+   *
+   * The selection of a contenteditable is touched only when it no longer has the same text around
+   * it: an editor that builds its content again on focus puts the caret back itself. An <input>
+   * of type email has no caret to read, and takes the Prompt at its end whatever the page does.
+   * @param field - The input field
+   * @returns Whether the Insertion may go on
+   * @protected
+   */
+  protected static focusForInsertion(field: HTMLElement): boolean {
+    const point = insertionPointOf(field);
+    if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+      field.focus();
+      selectInsertionPoint(field, point);
+      return fieldTakesPrompt(field);
+    }
+    const around = point instanceof Range ? textAround(field, point) : null;
+    field.focus();
+    if (point === null) {
+      // It had no caret, and has none again: the strategy puts one at the end of the field
+      if (insertionPointOf(field) !== null) {
+        field.ownerDocument.getSelection()?.removeAllRanges();
+      }
+    } else if (!isSelectedAt(field, around)) {
+      selectInsertionPoint(field, point);
+    }
+    return fieldTakesPrompt(field);
+  }
+
+  /**
    * Puts `text` in a <textarea> or an <input> where its caret is, in place of the text selected
    * there: what an Insertion does. The text before and after stays, and the caret ends right
    * after `text`. A field that has no caret (an <input> of a type without a text selection)
    * takes the text at its end. The value goes through the native setter, so a framework that
    * tracks it on the element (React) sees the change, and the page is told as typing would.
+   * An <input> that would not keep the text as it is (keepsValue) is left as it was: nothing is
+   * written, and the page is told nothing.
    * @param element - The input field
    * @param text - The text to insert, exactly as given
-   * @returns Whether the field holds the text afterwards: a page whose own handler rewrote the value did not take it
+   * @returns Whether the field holds the text afterwards: an <input> that would not keep it, or a page whose own handler rewrote the value, did not take it
    * @protected
    */
   protected insertIntoTextControl(element: HTMLTextAreaElement | HTMLInputElement, text: string): boolean {
@@ -143,6 +194,9 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
       // An <input> of a type without a text selection: the text goes at the end
     }
     const expected = held.slice(0, start) + text + held.slice(end);
+    if (element instanceof HTMLInputElement && !PlatformStrategy.keepsValue(element, expected)) {
+      return false;
+    }
 
     element.focus();
     if (native?.set) {
@@ -158,6 +212,20 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
     element.dispatchEvent(new Event('input', { bubbles: true }));
     element.dispatchEvent(new Event('change', { bubbles: true }));
     return (native?.get ? native.get.call(element) : element.value) === expected;
+  }
+
+  /**
+   * Whether `input` would hold `value` as it is. The browser drops the line breaks of a value set
+   * on an <input>, and, for url and email, the spaces around it: a Prompt put there would not
+   * arrive Verbatim. A second <input> of the same type, out of the page, is asked, so the page's
+   * own field is written only when it keeps the whole text.
+   */
+  private static keepsValue(input: HTMLInputElement, value: string): boolean {
+    const probe = input.ownerDocument.createElement('input');
+    probe.type = input.type;
+    probe.multiple = input.multiple;
+    probe.value = value;
+    return probe.value === value;
   }
 
   /**
@@ -194,7 +262,7 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
    * there is no editing command, or the field does not read as expected afterwards, the whole
    * text of the field is written directly, one <br> between two lines: only when the text
    * around the caret could be read first. When it could not, nothing is written over it, and
-   * a refused editing command is a failure.
+   * a refused editing command is a failure. So is a field the page locks when it takes the focus.
    * @param element - The contenteditable input field
    * @param text - The text to insert, exactly as given
    * @param via - Prefix of the method named in the result ('default', 'chatgpt'...)
@@ -203,7 +271,9 @@ export abstract class PlatformStrategy implements PlatformStrategyInterface {
    */
   protected insertEditableText(element: HTMLElement, text: string, via: string): InsertionResult {
     const document = element.ownerDocument;
-    element.focus();
+    if (!PlatformStrategy.focusForInsertion(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
+    }
     const range = this.insertionRange(element);
     const around = textAround(element, range);
     if (text === '' && range.collapsed) {

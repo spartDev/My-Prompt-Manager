@@ -122,7 +122,7 @@ describe('Prompt selector stylesheet: motion', () => {
   });
 });
 
-describe('Prompt selector stylesheet: forced colors (My-Prompt-Manager-qofy)', () => {
+describe('Prompt selector stylesheet: forced colors (My-Prompt-Manager-qofy, My-Prompt-Manager-9jrv)', () => {
   const FORCED = '@media (forced-colors: active)';
   const uncommented = css.replace(/\/\*[\s\S]*?\*\//g, '');
   /** The forced-colors block, up to the reduced-motion one after it, its comments left out */
@@ -165,6 +165,19 @@ describe('Prompt selector stylesheet: forced colors (My-Prompt-Manager-qofy)', (
     expect(ring).toContain('outline: 2px solid Highlight');
     expect(ring).toContain('outline-offset: -4px');
     expect(border).toBeLessThanOrEqual(2);
+  });
+
+  it('edges each filled button with 1px of ButtonText inside its box, and the confirmation of an Insertion with CanvasText around its own', () => {
+    const buttons = /\.mpm-close,\s*\.mpm-insert,\s*\.mpm-inserted-undo \{([^}]*)\}/.exec(forced)?.[1] ?? '';
+    const pill = blockOf(forced, '.mpm-inserted');
+    const pixelsOf = (selector: string, property: string) => Number.parseFloat(new RegExp(`[^-]${property}: ([\\d.]+)px`).exec(blockOf(css, selector))?.[1] ?? 'NaN');
+
+    expect(buttons).toContain('outline: 1px solid ButtonText');
+    expect(buttons).toContain('outline-offset: -1px');
+    expect(pill).toContain('outline: 1px solid CanvasText');
+    // Around its box: Undo's focus ring, 2px wide 2px off it, takes the 4px between the two boxes
+    expect(pill).not.toContain('outline-offset');
+    expect((pixelsOf('.mpm-inserted', 'height') - pixelsOf('.mpm-inserted-undo', 'height')) / 2).toBe(4);
   });
 });
 

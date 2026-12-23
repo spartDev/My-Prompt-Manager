@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 
 import { Logger, toError } from '../utils';
+import { originPatternOf } from '../utils/originPattern';
 
 export interface UseSitePermissionsReturn {
   /** Every scheme of a hostname, as a configuration code names it (see `hostnameOriginPatterns`) */
@@ -13,8 +14,8 @@ export interface UseSitePermissionsReturn {
    */
   requestOpenTabOrigins: (hostname: string) => Promise<boolean>;
   /**
-   * Has the service worker add the content script to the open tabs of a Custom site just saved, so
-   * its Prompts button comes with no reload. For a site added: REQUEST_PERMISSION comes before the
+   * Has the service worker add the content script to the open tabs of a site just added, imported or
+   * turned on, so its Prompts button comes with no reload. For a site added: REQUEST_PERMISSION comes before the
    * save, when the site is not on yet and its tabs get nothing. Never rejects: a tab left without
    * the script gets it on its next load
    */
@@ -23,16 +24,7 @@ export interface UseSitePermissionsReturn {
   checkPermissionForOrigin: (origin: string) => Promise<boolean>;
 }
 
-/**
- * The host permission an address needs: its own scheme and hostname, every port and path.
- * http://localhost:3000/chat needs http://localhost/*, https://example.com needs https://example.com/*.
- *
- * Never the port: the service worker checks a Custom site's permission by hostname
- * (`hasPermissionForHostname` in src/background/background.ts), which asks for http://<host>/*, that
- * is every port, and a grant of http://<host>:3000/* alone does not contain it, so the page would get
- * no Prompts button. A Custom site is stored by hostname and applies to every port of it.
- */
-export const originPatternOf = (url: URL): string => `${url.protocol}//${url.hostname}/*`;
+export { originPatternOf };
 
 /**
  * The host permissions of a hostname with no address: https and http, asked in one request. A

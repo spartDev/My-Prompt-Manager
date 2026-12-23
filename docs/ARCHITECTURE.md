@@ -103,7 +103,7 @@ src/content/platforms/
 └── platform-manager.ts         # Strategy orchestration
 ```
 
-**Key Interfaces**: the members of `PlatformStrategy` a strategy implements, and the two insertion helpers it calls, without their bodies (hence `declare`). Left out: the protected `insertionRange()`, and `replaceEditableText()`, which `LexicalStrategy` calls; the logging helpers `_debug()`, `_warn()` and `_error()`, and the private members.
+**Key Interfaces**: the members of `PlatformStrategy` a strategy implements, the two insertion helpers it calls, and the two checks, `takesPrompt()` and `focusForInsertion()`, it asks before `insertIntoTextControl()`, without their bodies (hence `declare`). Left out: the protected `insertionRange()`, and `replaceEditableText()`, which `LexicalStrategy` calls; the logging helpers `_debug()`, `_warn()` and `_error()`, and the private members.
 
 ```typescript
 // base-strategy.ts
@@ -139,10 +139,14 @@ export declare abstract class PlatformStrategy {
   // Shared by the strategies: insertion at the caret, for each kind of input field
   protected insertIntoTextControl(element: HTMLTextAreaElement | HTMLInputElement, text: string): boolean;
   protected insertEditableText(element: HTMLElement, text: string, via: string): InsertionResult;
+  // Asked before insertIntoTextControl(), before the focus moves: false fails the Insertion
+  protected static takesPrompt(field: HTMLTextAreaElement | HTMLInputElement): boolean;
+  // The focus, with the user's caret kept whatever the page's focus handler does: false fails the Insertion
+  protected static focusForInsertion(field: HTMLElement): boolean;
 }
 ```
 
-An Insertion goes where the caret is (see `CONTEXT.md`, Insertion). The focus is in the Prompt selector while the user chooses, so `PromptSelectorController` reads the caret of the field when the selector opens (`insertionPointOf()` in `src/content/selector/inputText.ts`) and selects it again right before it calls the strategy (`selectInsertionPoint()`). A strategy therefore inserts at the field's current selection, and never sets the whole value of the field: `insertIntoTextControl()` does it for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, through the browser's editing command. An Insertion keeps the plain text around the caret, not always the field's markup: `insertEditableText()` reads the text before and after the caret first (`textAround()`), and when the editing command is refused, or the field does not read as expected afterwards, it writes the whole text of the field again as plain lines (the text before the caret, the content, the text after it). When that text cannot be read, nothing is written over it: the editing command is trusted, and a refused one is a failed Insertion (`{ success: false }`). `restore()` always replaces everything the field holds.
+An Insertion goes where the caret is (see `CONTEXT.md`, Insertion). The focus is in the Prompt selector while the user chooses, so `PromptSelectorController` reads the caret of the field when the selector opens (`insertionPointOf()` in `src/content/selector/inputText.ts`) and selects it again right before it calls the strategy (`selectInsertionPoint()`). A strategy therefore inserts at the field's current selection, and never sets the whole value of the field: `insertIntoTextControl()` does it for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, through the browser's editing command. A strategy asks `PlatformStrategy.takesPrompt()` of a `<textarea>` or an `<input>` first, before it moves the focus; it applies `takesPrompt()` of `src/content/selector/inputText.ts`, the rule the Prompt selector follows too. It accepts a field the user can type in, neither disabled nor read-only: a `<textarea>`, or an `<input>` of a type the user types text in (text, search, url, tel, email, or a missing or unknown type) other than password, whose value is masked and a credential. On any other field, such as a Send button picked on a Custom site, a checkbox, a password field or a disabled `<textarea>`, the strategy fails the Insertion without changing the field's value or moving the focus. So does a field the page's own focus handler locks as it takes the focus (`PlatformStrategy.focusForInsertion()`), its value left as it was. As the Prompt selector starts to close without an Insertion (Escape, its Close button, or a second click on the Prompts button), or after a failed Insertion the user has not moved on from, it gives the keyboard back to a field the user types in, a contenteditable editor included, but never leaves it on a field that `takesPrompt()` refuses, nor on one the page locks as it takes the focus, where the next Enter or Space would press a Send button and send the page's form. The keyboard goes instead to what had it when the selector opened, which is the Prompts button when a click or Enter on it opened the selector; when that was the field itself, or is gone, to the Prompts button; with neither in the page, no control of the page gets it. When the page's own focus handler locks the field and gives the keyboard to another field `takesPrompt()` accepts, such as its full editor, it stays there; it does not stay on any other control, such as its Send button, and goes back as above (`focusField()` and `focusInstead()` in `src/content/selector/controller.ts`, ticket My-Prompt-Manager-zhye). `DefaultStrategy` and `LexicalStrategy` ask it of both kinds of field. `ChatGPTStrategy`, `CopilotStrategy` and `MistralStrategy` are handed no `<input>`, only a `<textarea>` (ChatGPT's and Mistral's beside their editors), and ask it of that one; `CopilotStrategy` does through `insertIntoReactTextarea()`, which asks both checks itself. An Insertion keeps the plain text around the caret, not always the field's markup: `insertEditableText()` reads the text before and after the caret first (`textAround()`), and when the editing command is refused, or the field does not read as expected afterwards, it writes the whole text of the field again as plain lines (the text before the caret, the content, the text after it). When that text cannot be read, nothing is written over it: the editing command is trusted, and a refused one is a failed Insertion (`{ success: false }`). `restore()` always replaces everything the field holds.
 
 Where the icon goes is not a strategy's business: `PlatformManager.getIconPlacement()` returns the active Platform's `iconPlacement` chain from `src/config/platforms.ts`, and the injector resolves it with `resolveIconPlacement()` and `placeAtAnchor()` of `src/content/core/icon-placement.ts`.
 
@@ -168,7 +172,7 @@ A strategy whose `insert()` or `restore()` waits for the Platform's editor befor
 
 **Shared Methods**:
 - `validateContent(content)`: Type check only (the content must be a string); content is never trimmed, shortened or sanitized
-- `insertIntoReactTextarea(element, content, platformName, methodName?)`: React-compatible textarea insertion
+- `insertIntoReactTextarea(element, content, platformName, methodName?)`: React-compatible textarea insertion. It asks `takesPrompt()` and `focusForInsertion()` itself, and fails the Insertion on a textarea that is disabled or read-only, or that the page locks as it takes the focus
 
 **Benefits**:
 - **Code Reuse**: the content type check and the React insertion are written once; `CopilotStrategy` is the one strategy that extends it (`M365CopilotStrategy` extends `LexicalStrategy`)
@@ -184,7 +188,7 @@ A strategy whose `insert()` or `restore()` waits for the Platform's editor befor
 
 **Implementation**: `LexicalStrategy` (`src/content/platforms/lexical-strategy.ts`) extends `PlatformStrategy` and implements `insert()` and `restore()`:
 
-1. **Insertion**: a `paste` event whose `DataTransfer` carries only `text/plain`, where the caret is; Lexical lays the lines out itself. When nothing on the page takes the paste, the base strategy's `insertEditableText()` inserts instead; once the editor took it, the text is never written again by another path. A `<textarea>` or `<input>` takes the text through `insertIntoTextControl()`.
+1. **Insertion**: a `paste` event whose `DataTransfer` carries only `text/plain`, where the caret is; Lexical lays the lines out itself. When nothing on the page takes the paste, the base strategy's `insertEditableText()` inserts instead; once the editor took it, the text is never written again by another path. A `<textarea>`, or an `<input>`, that `takesPrompt()` accepts takes the text through `insertIntoTextControl()`; any other `<input>`, and a field that is disabled or read-only, or that the page locks as it takes the focus, fails the Insertion.
 2. **Undo**: `restore()` pastes the whole draft over everything a contenteditable field holds, so its line breaks come back too; any other field goes to the base strategy's `restore()`.
 
 A subclass gives only its constructor (name, priority, selectors), `canHandle()`, `getSelectors()` and `createIcon()`: `perplexity-strategy.ts` and `m365copilot-strategy.ts` are the two.
@@ -440,7 +444,7 @@ src/content/
 │   └── event-manager.ts           # Event listener cleanup
 ├── selector/                      # Prompt selector, in a shadow root (ADR-002)
 │   ├── controller.ts              # Shadow host, open/close, placement, insertion hand-off, confirmation and Undo
-│   ├── inputText.ts               # Plain text of the input field, the // trigger, where an Insertion goes (the caret), pure DOM
+│   ├── inputText.ts               # Plain text of the input field, the // trigger, where an Insertion goes (the caret), whether the field takes a Prompt (takesPrompt), pure DOM
 │   ├── InsertionFeedback.tsx      # Pill ('Inserted "title"' + Undo, or "Couldn't insert") and sweep over the field
 │   ├── selectorMachine.ts         # State machine (closed, list, variables, closing), pure
 │   ├── selectorKeys.ts            # Keyboard rules: (state, key) -> state, pure
@@ -488,7 +492,7 @@ src/content/
 | `StorageManager` | Centralized storage with keyed locks shared across contexts (Web Locks API) | Singleton |
 | `promptAdmission` | Admission of Prompt text, the one reader of stored Prompts, the upgrade scrubs (shared by popup, service worker and content script) | Pure module |
 | `PromptManager` | Business logic (creating and updating Prompts, validation, sorting, duplicates) | Service |
-| `PromptSelectorController` | Open, place and close the Prompt selector in its shadow root; hand the chosen Prompt back for Insertion; confirm it and undo it. Closed with nothing to insert, the input field has the focus back as the 180 ms closing animation starts, a `//` typed during it opens the selector again, and a press on the popover that leaves does not take the focus (My-Prompt-Manager-kedx) | Controller |
+| `PromptSelectorController` | Open, place and close the Prompt selector in its shadow root; hand the chosen Prompt back for Insertion; confirm it and undo it. Closed with nothing to insert, the input field has the focus back as the 180 ms closing animation starts, or, when it takes no Prompt, the control that had it before (My-Prompt-Manager-zhye); a `//` typed during the animation opens the selector again, and a press on the popover that leaves does not take the focus (My-Prompt-Manager-kedx) | Controller |
 | `selectorMachine`, `selectorKeys` | State and keyboard rules of the Prompt selector | Pure modules |
 | `EventManager` | Centralized event listener cleanup | Manager |
 
@@ -676,8 +680,8 @@ For a field that is neither a Lexical editor nor a React textarea, extend `Platf
 
 - It implements `canHandle()`, `insert()` and `getSelectors()`, the three abstract methods of `PlatformStrategy` (see Key Interfaces under [Strategy Pattern](#1-strategy-pattern)), and may give `createIcon(uiFactory)`.
 - Content is Verbatim: insert it exactly as given. Do not sanitize, trim or shorten it here; it was admitted once, when the Prompt was saved.
-- It goes where the caret of the field is, in place of the text selected there: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor. Never set the whole value of the field or clear it, or the user loses the text around the caret. An editor with an API of its own can take the text first, at its own selection, as `GeminiStrategy` does with Quill (Pattern 3 of [PLATFORM_INTEGRATION.md](./PLATFORM_INTEGRATION.md)).
-- Both helpers tell the page of the change, as typing would. `insertIntoTextControl()` sends `input` and `change`. `insertEditableText()` runs the editing command, which sends its own `input` event; when the command is refused, or the field does not read as expected after it, `insertEditableText()` goes on to write the whole text itself (`writeEditableText()`) and sends one more `input` event, carrying the inserted text alone. The two paths are not exclusive: a field whose command ran but read differently hears both events. That second path needs the text around the caret, which `insertEditableText()` reads before the command (`textAround()`): when it cannot be read, the command's own result stands, and a refused command returns `{ success: false }` with nothing written and no event sent.
+- It goes where the caret of the field is, in place of the text selected there: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts and that `PlatformStrategy.focusForInsertion()` gives the focus (any other fails the Insertion), `insertEditableText()`, which calls `focusForInsertion()` itself, for a contenteditable editor. Do not call `focus()` before either: the page's own focus handler can move the caret, and `focusForInsertion()` is what puts it back. Never set the whole value of the field or clear it, or the user loses the text around the caret. An editor with an API of its own can take the text first, at its own selection, as `GeminiStrategy` does with Quill (Pattern 3 of [PLATFORM_INTEGRATION.md](./PLATFORM_INTEGRATION.md)).
+- Both helpers tell the page of the change, as typing would. `insertIntoTextControl()` sends `input` and `change`; when an `<input>` would not keep the text as it is (the browser drops the line breaks of its value), it writes and sends nothing, and returns false. `insertEditableText()` runs the editing command, which sends its own `input` event; when the command is refused, or the field does not read as expected after it, `insertEditableText()` goes on to write the whole text itself (`writeEditableText()`) and sends one more `input` event, carrying the inserted text alone. The two paths are not exclusive: a field whose command ran but read differently hears both events. That second path needs the text around the caret, which `insertEditableText()` reads before the command (`textAround()`): when it cannot be read, the command's own result stands, and a refused command returns `{ success: false }` with nothing written and no event sent.
 - Dispatch no other `input` event carrying the content: on Perplexity, such an event made Lexical insert the text a second time (the header comment of `lexical-strategy.ts`). `GeminiStrategy` and `ClaudeStrategy` still send one after their Insertion (`_dispatchAngularEvents()` in `gemini-strategy.ts`, and after the editing command in `claude-strategy.ts`); their editors, Quill and ProseMirror, do not take its `data` as text.
 
 ---
@@ -690,7 +694,7 @@ For a textarea that React controls, extend `ReactPlatformStrategy`. Start from t
 
 **Key Points for React Platforms**:
 1. **Use** `validateContent()` for the content type check, then insert the content exactly as given (never sanitize, trim or shorten it)
-2. **Use** `insertIntoReactTextarea()` for insertion (handles all React events)
+2. **Use** `insertIntoReactTextarea()` for insertion (handles all React events, and refuses a textarea that takes no Prompt)
 3. **Handle errors**: Pattern 1 returns a failure for content that is not a string and for an element that is not a textarea; `copilot-strategy.ts` also catches what `insertIntoReactTextarea()` throws, with try-catch and `async`/`await`
 4. **Custom logging**: Pass platform name to `insertIntoReactTextarea()` for branded logs
 
@@ -794,7 +798,7 @@ const siteConfigs: Record<string, SiteConfig> = useMemo(() => ({
 
 **File**: `src/content/platforms/__tests__/newplatform-strategy.test.ts`
 
-Start from the `add-platform` skill's Step 6: `canHandle()` on the Platform's host and on another, the Insertion into a textarea and into a contenteditable field, an element no Insertion takes, `getSelectors()`. The skill says which of those tests change for a `LexicalStrategy` subclass (its Step 3) and for a `ReactPlatformStrategy` (its Pattern 1). Then add the tests Step 6 leaves out: the content arrives exactly as given (Verbatim, `CONTEXT.md`), hostile-looking text stays plain text, and the page is told of the change. They hold whatever the base class, since each of the three puts a textarea's text in through `insertIntoTextControl()`:
+Start from the `add-platform` skill's Step 6: `canHandle()` on the Platform's host and on another, the Insertion into a textarea and into a contenteditable field, an element no Insertion takes, an `<input>` that takes no Prompt, a textarea the page locks as it takes the focus, `getSelectors()`. The skill says which of those tests change for a `LexicalStrategy` subclass (its Step 3) and for a `ReactPlatformStrategy` (its Pattern 1). Then add the tests Step 6 leaves out: the content arrives exactly as given (Verbatim, `CONTEXT.md`), hostile-looking text stays plain text, and the page is told of the change. They hold whatever the base class, since each of the three puts a textarea's text in through `insertIntoTextControl()`:
 
 ```typescript
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -854,7 +858,7 @@ That the text around the caret stays is tested for every Platform at once: add y
 
 **Test Coverage Goals**:
 - `canHandle()`: the Platform's host, and another host (Step 6): 2 tests
-- Insertion into each kind of field the strategy takes, and into an element it refuses (Step 6): 3 tests
+- Insertion into each kind of field the strategy takes, and into each it refuses: an element that is no field, an `<input>` that takes no Prompt, a textarea locked on focus (Step 6): 5 tests
 - `getSelectors()` (Step 6): 1 test
 - Verbatim: the content exactly as given, the page told of the change, and one test per entry of `HOSTILE_TEXTS` (the block above)
 - **Minimum**: 15-20 tests per platform strategy
