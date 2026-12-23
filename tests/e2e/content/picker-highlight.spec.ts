@@ -49,7 +49,21 @@ const SCALED = {
   'a page with a zoom': 'html { zoom: 1.25; }',
   'a body with a scale': 'body { transform: scale(0.8); transform-origin: 0 0; }',
   'a page with a scale': 'html { transform: scale(0.8); transform-origin: 0 0; }',
+  'a body scaled sideways only': 'body { transform: scaleX(0.8); transform-origin: 0 0; }',
+  // What is as high as the body then has no height to read the scale from, or one that offsetHeight rounds
+  'a body of no height with a scale': 'body { height: 0; transform: scale(0.8); transform-origin: 0 0; }',
+  'a low body with a scale': 'body { height: 20.4px; transform: scale(0.8); transform-origin: 0 0; }',
 };
+
+/** What a site gives its divs, as the overlay is, that would hide or cut the highlight drawn outside it */
+const PAGE_DIVS = [
+  'div { overflow: hidden; }',
+  'body > div { contain: content; }',
+  'div { clip-path: inset(0); }',
+  'div { mask: linear-gradient(#000, #000); }',
+  // In per cent of the overlay
+  'div { max-width: 100%; max-height: 100%; }',
+];
 
 /** The blocks scroll in a shadow root of the site's own element, which holds them */
 const IN_A_SHADOW_ROOT = { css: RESET, body: `<block-list><template shadowrootmode="open"><div style="position: absolute; inset: 40px; overflow: auto"><slot></slot></div></template>${content}</block-list>` };
@@ -107,6 +121,19 @@ const isOnTheBlockAt = async (site: Page, at: { x: number; y: number }, message:
   await site.mouse.move(at.x, at.y);
   await expect.poll(async () => (await highlightAt(site, at)).off, { message }).toBeLessThanOrEqual(1);
   expect((await highlightAt(site, at)).under).toMatch(/^Block \d+$/);
+};
+
+/** The picture of the middle of each edge of the block under the point, 3 px into it */
+const edgesAt = async (site: Page, at: { x: number; y: number }) => {
+  const { left, top, right, bottom } = await site.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.getBoundingClientRect().toJSON() as DOMRect, at);
+  const [x, y] = [(left + right) / 2 - 10, (top + bottom) / 2 - 10];
+  const strips = {
+    left: { x: left, y, width: 3, height: 20 }, right: { x: right - 3, y, width: 3, height: 20 },
+    top: { x, y: top, width: 20, height: 3 }, bottom: { x, y: bottom - 3, width: 20, height: 3 },
+  };
+  const pictures: Record<string, string> = {};
+  for (const [edge, clip] of Object.entries(strips)) { pictures[edge] = (await site.screenshot({ clip })).toString('base64'); }
+  return pictures;
 };
 
 const POINTER = SCROLLED.at;
@@ -187,6 +214,26 @@ test.describe("Element picker: its highlight", () => {
         }, [left, top]);
         await isOnTheBlockAt(site, at, `scrolled by ${String(left)}, ${String(top)}`);
       }
+    });
+  }
+
+  // Read on the picture: where a box is says nothing of what is drawn of it
+  for (const css of PAGE_DIVS) {
+    test(`is drawn on the four edges of the element, on a page with ${css}`, async ({ context, page, background, extensionId }) => {
+      const { site } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${css}`, body: content });
+      const { at } = NOT_SCROLLED;
+      await site.mouse.move(at.x, at.y);
+      await expect(site.locator('#mpm-element-info')).toContainText('button');
+      // The glide has ended
+      await site.waitForFunction(() => document.getElementById('mpm-element-highlight')?.getAnimations().length === 0);
+      const highlighted = await edgesAt(site, at);
+
+      await site.locator('#mpm-element-highlight').evaluate((highlight) => { highlight.style.visibility = 'hidden'; });
+      await expect.poll(() => site.locator('#mpm-element-highlight').evaluate((highlight) => getComputedStyle(highlight).visibility)).toBe('hidden');
+      const without = await edgesAt(site, at);
+
+      expect(await edgesAt(site, at), 'the page with no highlight, unchanged between two pictures').toEqual(without);
+      expect(Object.keys(without).filter((edge) => highlighted[edge] !== without[edge])).toEqual(['left', 'right', 'top', 'bottom']);
     });
   }
 

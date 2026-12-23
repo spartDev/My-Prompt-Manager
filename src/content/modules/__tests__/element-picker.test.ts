@@ -1172,17 +1172,41 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(picks()).toEqual(['#stop']);
   });
 
-  it('is sized and placed in the overlay\'s own pixels, where the page zooms or scales its body', () => {
+  it.each([
+    ['zooms or scales its body', new DOMRect(10, -100, 125, 125), ['16px', '240px', '96px', '32px']],
+    ['scales its body sideways only', new DOMRect(10, -100, 125, 100), ['16px', '300px', '96px', '40px']],
+  ])("is sized and placed in the overlay's own pixels, where the page %s", (_page, inTheWindow, expected) => {
     const { element } = at(30, 200, 'send');
     elementFromPoint.mockReturnValue(element);
     const overlay = document.getElementById('mpm-element-picker-overlay');
     if (!overlay) { throw new Error('no overlay'); }
-    overlay.getBoundingClientRect = () => new DOMRect(10, -100, 1000, 500);
-    Object.defineProperty(overlay, 'offsetWidth', { value: 800 });
+    overlay.getBoundingClientRect = () => inTheWindow;
+    Object.defineProperties(overlay, { offsetWidth: { value: 100 }, offsetHeight: { value: 100 } });
 
     userMoves({ x: 40, y: 210 });
 
-    expect(box()).toEqual(['16px', '240px', '96px', '32px']);
+    expect(box()).toEqual(expected);
+  });
+
+  it("has nothing of the page's CSS for its divs cut it to its overlay, smaller than the window", () => {
+    const kept = (id: string, properties: string[]) => {
+      const style = document.getElementById(id)?.style;
+      return Object.fromEntries(properties.map((property) => [property, `${style?.getPropertyValue(property) ?? ''} ${style?.getPropertyPriority(property) ?? ''}`]));
+    };
+
+    expect(kept('mpm-element-picker-overlay', ['width', 'height', 'max-width', 'max-height', 'overflow', 'contain', 'content-visibility', 'clip-path', 'clip', 'mask'])).toEqual({
+      width: '100px important',
+      height: '100px important',
+      'max-width': 'none important',
+      'max-height': 'none important',
+      overflow: 'visible important',
+      contain: 'none important',
+      'content-visibility': 'visible important',
+      'clip-path': 'none important',
+      clip: 'auto important',
+      mask: 'none important',
+    });
+    expect(kept('mpm-element-highlight', ['max-width', 'max-height'])).toEqual({ 'max-width': 'none important', 'max-height': 'none important' });
   });
 
   it("a scroll event of the page's script changes no element", () => {
