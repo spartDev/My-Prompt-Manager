@@ -33,7 +33,7 @@ The argument wins when given. Otherwise read the commit list as conventional com
 - any `feat` → **minor**
 - anything else (`fix`, `perf`, `refactor`, `docs`, `chore`, `test`, `ci`, `build`) → **patch**
 
-The version is always three integers, `X.Y.Z`. Chrome's `manifest.json` accepts only dot-separated integers, and `release.yml` requires the built manifest to equal the tag, so a suffixed version (`-beta.1`) cannot pass the workflow. A request for a pre-release goes back to the user as out of scope for this skill.
+The version is always three integers, `X.Y.Z`. Chrome's `manifest.json` accepts only dot-separated integers, and nothing in `release.yml` refuses a suffixed version (`-beta.1`), so the check below is the only guard: never push such a tag. Its run publishes the pre-release before the zip is uploaded, and GitHub locks a published Release, which then never receives its zip and burns the tag name (`docs/RELEASE_WORKFLOW.md`, Two kinds of run). A request for a pre-release goes back to the user as out of scope for this skill.
 
 The new version must be three integers, move past `$LAST` and be untagged; this prints `ok` only then:
 
@@ -107,7 +107,7 @@ gh run watch "$RUN" --exit-status
 
 The run stops at the 🚀 Chrome Web Store Submission job until the owner approves `chrome-webstore` on the run's page (**Review deployments**). Tell the user when it waits; only they can approve it.
 
-Done when: the run is green, `gh release view vX.Y.Z` shows the release with `prompt-library-extension-vX.Y.Z.zip` attached, `gh release verify vX.Y.Z` passes and lists that zip (the Release is immutable), and the Submission job's summary says the version is in Store review.
+Done when: the run is green, `gh release view vX.Y.Z` shows the release with `prompt-library-extension-vX.Y.Z.zip` attached, `gh release verify vX.Y.Z` passes and lists that zip (the Release is immutable), and the Submission job's summary says the version is in Store review. If `gh release verify` fails, follow the Checklist of `docs/RELEASE_WORKFLOW.md`: tell the user when `isImmutable` is `false`, since the setting was most likely off and only they can turn it on.
 
 ## 7. Chrome Web Store
 
