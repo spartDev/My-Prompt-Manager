@@ -659,7 +659,10 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
         action: { label: 'Undo', onClick: () => { void handleRestoreCategory(deleted); } }
       });
     } catch (error) {
-      showToast("Couldn't delete Category", 'error', { sub: category.name });
+      // Its Prompts take the default Category's name, longer than a short one: a full storage can refuse the
+      // deletion, and says so in the name's place, which the sheet still shows
+      const storageFull = (error as Partial<AppError> | null)?.type === 'STORAGE_QUOTA_EXCEEDED';
+      showToast("Couldn't delete Category", 'error', { sub: storageFull ? 'Storage is full' : category.name });
       throw error;
     }
   };
