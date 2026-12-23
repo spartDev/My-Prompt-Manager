@@ -1188,25 +1188,16 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(box()).toEqual(expected);
   });
 
-  it("has nothing of the page's CSS for its divs cut it to its overlay, smaller than the window", () => {
-    const kept = (id: string, properties: string[]) => {
-      const style = document.getElementById(id)?.style;
-      return Object.fromEntries(properties.map((property) => [property, `${style?.getPropertyValue(property) ?? ''} ${style?.getPropertyPriority(property) ?? ''}`]));
-    };
+  // Inline and !important, no rule of the page wins over them, and `all` leaves the page no property to set
+  it.each(['mpm-element-picker-overlay', 'mpm-element-highlight'])("takes no style from the page's CSS: %s", (id) => {
+    const { element } = at(30, 200, 'send');
+    elementFromPoint.mockReturnValue(element);
+    userMoves({ x: 40, y: 210 });
 
-    expect(kept('mpm-element-picker-overlay', ['width', 'height', 'max-width', 'max-height', 'overflow', 'contain', 'content-visibility', 'clip-path', 'clip', 'mask'])).toEqual({
-      width: '100px important',
-      height: '100px important',
-      'max-width': 'none important',
-      'max-height': 'none important',
-      overflow: 'visible important',
-      contain: 'none important',
-      'content-visibility': 'visible important',
-      'clip-path': 'none important',
-      clip: 'auto important',
-      mask: 'none important',
-    });
-    expect(kept('mpm-element-highlight', ['max-width', 'max-height'])).toEqual({ 'max-width': 'none important', 'max-height': 'none important' });
+    const declarations = document.getElementById(id)?.style.cssText.split(';').map((declaration) => declaration.trim()).filter(Boolean) ?? [];
+
+    expect(declarations[0]).toBe('all: initial !important');
+    expect(declarations.filter((declaration) => !declaration.endsWith('!important'))).toEqual([]);
   });
 
   it("a scroll event of the page's script changes no element", () => {

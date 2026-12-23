@@ -51,27 +51,7 @@ const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
 const LOOK_INTERVAL = 1000; // How often the picker looks whether what started it is still there (ms)
 const LOOKS_BEFORE_HELD = 5; // Looks given to the page that asked for a pick to hold it (holdPick)
 
-/** The highlight is in the overlay: a page's `div { max-width: 100% }` would hold it to the overlay's width */
-const UNBOUND = { 'max-width': 'none', 'max-height': 'none' };
-
-/**
- * What the overlay keeps, whatever CSS the page gives its divs. It is smaller than the window, and the
- * highlight is drawn outside it: a page that clips its divs to their box would hide the highlight
- */
-const OVERLAY_SIZE_AND_CLIP = {
-  ...UNBOUND,
-  width: '100px',
-  height: '100px',
-  overflow: 'visible',
-  contain: 'none',
-  'content-visibility': 'visible',
-  'clip-path': 'none',
-  clip: 'auto',
-  mask: 'none',
-  '-webkit-mask-box-image': 'none'
-};
-
-/** Sets what no rule of the page wins over, `!important` or not */
+/** Sets what no rule of the page wins over: inline, and `!important` */
 const keepStyle = (element: HTMLElement, style: Record<string, string>): void => {
   for (const [property, value] of Object.entries(style)) {
     element.style.setProperty(property, value, 'important');
@@ -577,19 +557,28 @@ export class ElementPicker {
 
   /**
    * Create overlay for visual feedback. What it holds is placed from its corner, so its size only gives the
-   * scale it is drawn at: in per cent it would have the height of a transformed body, which can be 0
+   * scale it is drawn at: in per cent it would have the height of a transformed body, which can be 0.
+   *
+   * For the overlay and the highlight, no rule of the page for its divs places, sizes, clips or hides them:
+   * `all` takes every property from it but `direction` and `unicode-bidi`, which place no box that has its
+   * left, top, width and height. The page acts on them through its `<html>` and `<body>` alone, whose zoom and
+   * scale placeHighlight reads, though not a rotation. In a contrast theme they keep their own colors or take
+   * the system's, as the page does (`forced-color-adjust`)
    */
   private createOverlay(): void {
     this.overlay = document.createElement('div');
     this.overlay.id = 'mpm-element-picker-overlay';
-    this.overlay.style.cssText = `
-      position: fixed;
-      top: 0;
-      left: 0;
-      pointer-events: none;
-      z-index: 2147483646;
-    `;
-    keepStyle(this.overlay, OVERLAY_SIZE_AND_CLIP);
+    keepStyle(this.overlay, {
+      all: 'initial',
+      'forced-color-adjust': 'inherit',
+      position: 'fixed',
+      top: '0',
+      left: '0',
+      width: '100px',
+      height: '100px',
+      'pointer-events': 'none',
+      'z-index': '2147483646'
+    });
     document.body.appendChild(this.overlay);
   }
 
@@ -599,16 +588,17 @@ export class ElementPicker {
   private createHighlightBox(): void {
     this.highlightBox = document.createElement('div');
     this.highlightBox.id = 'mpm-element-highlight';
-    this.highlightBox.style.cssText = `
-      position: absolute;
-      box-sizing: border-box;
-      border: 2px solid #7c3aed;
-      background: rgba(124, 58, 237, 0.1);
-      pointer-events: none;
-      z-index: 2147483647;
-      box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.3);
-    `;
-    keepStyle(this.highlightBox, UNBOUND);
+    keepStyle(this.highlightBox, {
+      all: 'initial',
+      'forced-color-adjust': 'inherit',
+      position: 'absolute',
+      'box-sizing': 'border-box',
+      border: '2px solid #7c3aed',
+      background: 'rgba(124, 58, 237, 0.1)',
+      'pointer-events': 'none',
+      'z-index': '2147483647',
+      'box-shadow': '0 0 0 1px rgba(124, 58, 237, 0.3)'
+    });
     
     if (this.overlay) {
       this.overlay.appendChild(this.highlightBox);
@@ -992,11 +982,13 @@ export class ElementPicker {
     const across = origin.width / this.overlay.offsetWidth || 1;
     const down = origin.height / this.overlay.offsetHeight || 1;
     
-    this.highlightBox.style.transition = glide ? 'all 0.1s ease' : 'none';
-    this.highlightBox.style.left = `${String((rect.left - origin.left) / across)}px`;
-    this.highlightBox.style.top = `${String((rect.top - origin.top) / down)}px`;
-    this.highlightBox.style.width = `${String(rect.width / across)}px`;
-    this.highlightBox.style.height = `${String(rect.height / down)}px`;
+    keepStyle(this.highlightBox, {
+      transition: glide ? 'all 0.1s ease' : 'none',
+      left: `${String((rect.left - origin.left) / across)}px`,
+      top: `${String((rect.top - origin.top) / down)}px`,
+      width: `${String(rect.width / across)}px`,
+      height: `${String(rect.height / down)}px`
+    });
   }
 
   /** Where the highlight is drawn, or on its way to */
@@ -1014,17 +1006,17 @@ export class ElementPicker {
     this.placeHighlight(element, { glide: true });
     
     // Update highlight style based on block status
-    if (isBlocked) {
-      this.highlightBox.style.backgroundColor = 'rgba(239, 68, 68, 0.3)'; // Red for blocked
-      this.highlightBox.style.borderColor = '#dc2626';
-      this.highlightBox.style.cursor = 'not-allowed';
-      this.highlightBox.style.boxShadow = '0 0 0 1px rgba(220, 38, 38, 0.5)';
-    } else {
-      this.highlightBox.style.backgroundColor = 'rgba(124, 58, 237, 0.1)'; // Purple for allowed
-      this.highlightBox.style.borderColor = '#7c3aed';
-      this.highlightBox.style.cursor = 'pointer';
-      this.highlightBox.style.boxShadow = '0 0 0 1px rgba(124, 58, 237, 0.3)';
-    }
+    keepStyle(this.highlightBox, isBlocked ? {
+      'background-color': 'rgba(239, 68, 68, 0.3)', // Red for blocked
+      'border-color': '#dc2626',
+      cursor: 'not-allowed',
+      'box-shadow': '0 0 0 1px rgba(220, 38, 38, 0.5)'
+    } : {
+      'background-color': 'rgba(124, 58, 237, 0.1)', // Purple for allowed
+      'border-color': '#7c3aed',
+      cursor: 'pointer',
+      'box-shadow': '0 0 0 1px rgba(124, 58, 237, 0.3)'
+    });
   }
 
   /**
