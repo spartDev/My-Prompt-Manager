@@ -494,6 +494,58 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(vi.mocked(chrome.runtime.sendMessage)).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'ELEMENT_SELECTED' }));
   });
 
+  /** A click of the user's mouse, which the browser trusts and counts; a key's has no count */
+  const clickOf = (from: 'mouse' | 'key' | 'script') => {
+    const click = new MouseEvent('click', { detail: from === 'key' ? 0 : 1, bubbles: true, cancelable: true });
+    if (from !== 'script') { Object.defineProperty(click, 'isTrusted', { value: true }); }
+    return click;
+  };
+  const picks = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+    .map(([message]) => message as { type?: string; data?: { selector?: string } })
+    .filter((message) => message.type === 'ELEMENT_SELECTED')
+    .map((message) => message.data?.selector);
+
+  // A container in a shadow root scrolls, or the page changes: no event tells the picker
+  it('a mouse click on another element than the highlighted one picks nothing, and moves the highlight there; the next one picks it', () => {
+    const { element } = at(30, 200, 'send');
+    const other = at(30, 190, 'stop').element;
+    elementFromPoint.mockReturnValue(element);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+
+    elementFromPoint.mockReturnValue(other);
+    other.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual([]);
+    expect(box()).toEqual(['30px', '190px', '120px', '40px']);
+    other.dispatchEvent(clickOf('mouse'));
+    expect(picks()).toEqual(['#stop']);
+  });
+
+  it.each(['key', 'script'] as const)('a click made by a %s, which has no place of its own, picks the highlighted element', (from) => {
+    const { element } = at(30, 200, 'send');
+    const other = at(30, 190, 'stop').element;
+    elementFromPoint.mockReturnValue(element);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+
+    elementFromPoint.mockReturnValue(other);
+    other.dispatchEvent(clickOf(from));
+
+    expect(picks()).toEqual(['#send']);
+  });
+
+  it('is sized and placed in the overlay\'s own pixels, where the page zooms or scales its body', () => {
+    const { element } = at(30, 200, 'send');
+    elementFromPoint.mockReturnValue(element);
+    const overlay = document.getElementById('mpm-element-picker-overlay');
+    if (!overlay) { throw new Error('no overlay'); }
+    overlay.getBoundingClientRect = () => new DOMRect(10, -100, 1000, 500);
+    Object.defineProperty(overlay, 'offsetWidth', { value: 800 });
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+
+    expect(box()).toEqual(['16px', '240px', '96px', '32px']);
+  });
+
   it('reads nothing on a scroll before the pointer has moved, nor once the pick has ended', () => {
     document.dispatchEvent(new Event('scroll'));
     expect(elementFromPoint).not.toHaveBeenCalled();

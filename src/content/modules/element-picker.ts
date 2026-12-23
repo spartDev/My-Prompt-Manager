@@ -235,6 +235,7 @@ export class ElementPicker {
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
+      pointer-events: none;
       background: #dc2626;
       color: white;
       padding: 16px 24px;
@@ -602,7 +603,7 @@ export class ElementPicker {
       this.handleMouseMove(event as MouseEvent);
     };
     const boundHandleScroll: EventListener = () => {
-      this.pointAt({ scrolled: true });
+      this.pointAt({ glide: false });
     };
     const boundHandleClick: EventListener = (event: Event) => {
       this.handleClick(event as MouseEvent);
@@ -616,7 +617,8 @@ export class ElementPicker {
     };
     
     document.addEventListener('mousemove', boundHandleMouseMove, true);
-    // Captured on the document, it hears the window scroll and every container of the page
+    // Captured on the document, it hears the window scroll and every container of the page, but for those
+    // in a shadow root, whose scroll events stay in it (clickedElsewhere)
     document.addEventListener('scroll', boundHandleScroll, { capture: true, passive: true });
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
@@ -665,14 +667,15 @@ export class ElementPicker {
     event.stopPropagation();
     
     this.pointer = { x: event.clientX, y: event.clientY };
-    this.pointAt({ scrolled: false });
+    this.pointAt({ glide: true });
   }
 
   /**
    * Takes the element under the pointer, which a click then picks, and draws the highlight on it: as the
-   * pointer moves, and as the page scrolls under a pointer that stays still
+   * pointer moves, where the highlight glides to it, and as the page scrolls under a pointer that stays
+   * still
    */
-  private pointAt({ scrolled }: { scrolled: boolean }): void {
+  private pointAt({ glide }: { glide: boolean }): void {
     if (!this.pointer) {return;}
     const element = document.elementFromPoint(this.pointer.x, this.pointer.y);
     if (!element) {return;}
@@ -686,9 +689,23 @@ export class ElementPicker {
       this.highlightElement(element, blockCheck.blocked);
       this.updateInfoBox(element, blockCheck);
     }
-    if (scrolled) {
-      this.placeHighlight(element, { glide: false });
+    if (!glide) {
+      this.placeHighlight(element, { glide });
     }
+  }
+
+  /**
+   * Whether the user's mouse clicks on another element than the highlighted one: the page has changed
+   * under a pointer that stayed still, with no event the picker hears, a container scrolled in a shadow
+   * root say. The highlight then goes to that element. A click of a key (no `detail`) or of the page's
+   * script (not trusted) has no place of the pointer's: it is on the highlighted element
+   * (My-Prompt-Manager-2hxy)
+   */
+  private clickedElsewhere(event: MouseEvent): boolean {
+    if (!event.isTrusted || event.detail === 0) {return false;}
+    const highlighted = this.currentElement;
+    this.pointAt({ glide: false });
+    return this.currentElement !== highlighted;
   }
 
   /**
@@ -706,6 +723,9 @@ export class ElementPicker {
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
+    
+    // The user picks what they saw highlighted, so the next click is the one that picks
+    if (this.clickedElsewhere(event)) {return;}
     
     if (this.currentElement) {
       // Check if element is blocked
@@ -812,12 +832,14 @@ export class ElementPicker {
     // From the overlay's own corner: the window's, unless the page's body has a transform or a filter,
     // which its fixed descendants are then placed in, and scroll with (My-Prompt-Manager-uydl)
     const origin = this.overlay.getBoundingClientRect();
+    // The window's pixels for one of the overlay's: not 1 where the page zooms or scales its body
+    const scale = origin.width / this.overlay.offsetWidth || 1;
     
     this.highlightBox.style.transition = glide ? 'all 0.1s ease' : 'none';
-    this.highlightBox.style.left = `${String(rect.left - origin.left)}px`;
-    this.highlightBox.style.top = `${String(rect.top - origin.top)}px`;
-    this.highlightBox.style.width = `${String(rect.width)}px`;
-    this.highlightBox.style.height = `${String(rect.height)}px`;
+    this.highlightBox.style.left = `${String((rect.left - origin.left) / scale)}px`;
+    this.highlightBox.style.top = `${String((rect.top - origin.top) / scale)}px`;
+    this.highlightBox.style.width = `${String(rect.width / scale)}px`;
+    this.highlightBox.style.height = `${String(rect.height / scale)}px`;
   }
 
   /**
@@ -1028,8 +1050,10 @@ export class ElementPicker {
    * or a draft it copies into `data-draft`, goes into the selector only in a shape those rules keep
    * (a token such as `deadbeef123`, a draft that is only `true` or `false`). An id is used only when
    * no other element of the page has it, the element's and an ancestor's alike. Every name and value the
-   * page wrote is escaped (`CSS.escape`), and an id, a `data-` attribute or classes that do not find the
-   * element leave it to the next route, so the selector parses and finds it (My-Prompt-Manager-y3v6)
+   * page wrote is escaped (`CSS.escape`), so the selector parses and matches the element
+   * (My-Prompt-Manager-y3v6). An id, a `data-` attribute or classes that match another element too leave
+   * it to the next route; the last one, the path, can match others (docs/ELEMENT_PICKER_SECURITY.md,
+   * section 3)
    */
   private generateSelector(element: Element): string {
     // Try ID first

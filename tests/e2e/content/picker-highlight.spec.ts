@@ -9,6 +9,9 @@
  *
  * Screenshots in test-results/picker-highlight: the page scrolled, in light and dark (the highlight draws
  * its own colors, the page's color scheme changes what is behind it).
+ *
+ * A container that scrolls inside a shadow root tells the page nothing: the highlight stays, and the user's
+ * click moves it to what is under the pointer rather than pick what has scrolled away.
  */
 import type { BrowserContext, Page, Worker } from '@playwright/test';
 
@@ -38,6 +41,17 @@ const PAGES = {
   'a page that scrolls the window, its body transformed': { css: `${RESET} body { transform: translateZ(0); }`, body: content, scroller: 'html' },
   'a page that scrolls a container of its own': { css: `${RESET} #scroller { position: absolute; inset: 40px; overflow: auto; }`, body: `<div id="scroller">${content}</div>`, scroller: '#scroller' },
 } as const;
+
+/** The page, or its body, in pixels of its own: the overlay in the body, and the highlight in it, are too */
+const SCALED = {
+  'a body with a zoom': 'body { zoom: 1.25; }',
+  'a page with a zoom': 'html { zoom: 1.25; }',
+  'a body with a scale': 'body { transform: scale(0.8); transform-origin: 0 0; }',
+  'a page with a scale': 'html { transform: scale(0.8); transform-origin: 0 0; }',
+};
+
+/** The blocks scroll in a shadow root of the site's own element, which holds them */
+const IN_A_SHADOW_ROOT = { css: RESET, body: `<block-list><template shadowrootmode="open"><div style="position: absolute; inset: 40px; overflow: auto"><slot></slot></div></template>${content}</block-list>` };
 
 const servedPage = ({ css, body }: { css: string; body: string }) => `<!DOCTYPE html><html><head><title>Chat</title><style>
   :root { color-scheme: light dark; } body { margin: 0; } ${css} .block { position: absolute; left: 700px; width: 300px; height: 90px; }
@@ -75,6 +89,13 @@ const isOnTheBlockAt = async (site: Page, at: { x: number; y: number }, message:
 };
 
 const POINTER = SCROLLED.at;
+
+/** The selector of the pick the form receives */
+const pickReceived = (form: Page) => form.evaluate(() => new Promise<string>((resolve) => {
+  chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
+    if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
+  });
+}));
 
 test.describe("Element picker: its highlight", () => {
   test.beforeEach(async ({ context, storage, extensionId }) => {
@@ -132,16 +153,90 @@ test.describe("Element picker: its highlight", () => {
       // Pressed where the pointer is, with no move before: the element picked is the one highlighted
       const { under } = await highlightAt(site, POINTER);
       expect(under).toMatch(/^Block \d+$/);
-      const picked = form.evaluate(() => new Promise<string>((resolve) => {
-        chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
-          if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
-        });
-      }));
+      const picked = pickReceived(form);
       await site.mouse.down();
       await site.mouse.up();
       await expect(site.locator(await picked)).toHaveText(under);
     });
   }
+
+  for (const [name, css] of Object.entries(SCALED)) {
+    test(`is on the element under the pointer: ${name}`, async ({ context, page, background, extensionId }) => {
+      const { site } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${css}`, body: content });
+      for (const [left, top] of [[0, 0], [300, 1000]]) {
+        const at = await site.evaluate(([x, y]) => {
+          window.scrollTo(x, y);
+          const shown = Array.from(document.querySelectorAll('.block'), (block) => block.getBoundingClientRect())
+            .find((rect) => rect.top > 150 && rect.left >= 0 && rect.left + 40 < window.innerWidth);
+          if (!shown) { throw new Error('no block in the window'); }
+          return { x: shown.left + 30, y: shown.top + 30 };
+        }, [left, top]);
+        await isOnTheBlockAt(site, at, `scrolled by ${String(left)}, ${String(top)}`);
+      }
+    });
+  }
+
+  /** The pointer on a block, then the shadow root's container scrolled: another block is under it */
+  const scrolledInAShadowRoot = async (site: Page) => {
+    const scrollBy = (left: number, top: number) => site.locator('block-list').evaluate((list, [x, y]) => { list.shadowRoot?.querySelector('div')?.scrollBy(x, y); }, [left, top]);
+    await scrollBy(260, 0);
+    await isOnTheBlockAt(site, POINTER, 'before the scroll');
+    const { under: highlighted } = await highlightAt(site, POINTER);
+    await scrollBy(0, 1040);
+    const { under } = await highlightAt(site, POINTER);
+    expect(under).toMatch(/^Block \d+$/);
+    expect(under).not.toBe(highlighted);
+    return { highlighted, under };
+  };
+
+  test('a click after a scroll in a shadow root picks nothing, and moves the highlight to what is under the pointer; the next click picks that', async ({ context, page, background, extensionId }) => {
+    const { site, form } = await openWithPicker(context, page, background, extensionId, IN_A_SHADOW_ROOT);
+    const { under } = await scrolledInAShadowRoot(site);
+    const picked = pickReceived(form);
+
+    await site.mouse.down();
+    await site.mouse.up();
+
+    await expect.poll(async () => (await highlightAt(site, POINTER)).off).toBeLessThanOrEqual(1);
+    await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1);
+    await site.mouse.down();
+    await site.mouse.up();
+    await expect(site.locator(await picked)).toHaveText(under);
+  });
+
+  // It has no place of its own: it picks the element highlighted, as it did (My-Prompt-Manager-2hxy)
+  for (const [name, click] of Object.entries({
+    'a key': (site: Page) => site.keyboard.press('Enter'),
+    "the page's script": (site: Page) => site.evaluate(() => { document.querySelector<HTMLElement>('.block')?.click(); }),
+    "the page's script, with a place and a count": (site: Page) => site.evaluate(({ x, y }) => {
+      document.elementFromPoint(x, y)?.dispatchEvent(new MouseEvent('click', { clientX: x, clientY: y, detail: 1, bubbles: true }));
+    }, POINTER),
+  })) {
+    test(`a click made by ${name} after a scroll in a shadow root picks the element highlighted`, async ({ context, page, background, extensionId }) => {
+      const { site, form } = await openWithPicker(context, page, background, extensionId, IN_A_SHADOW_ROOT);
+      const { highlighted } = await scrolledInAShadowRoot(site);
+      await site.locator('.block').last().evaluate((block) => { (block as HTMLElement).focus({ preventScroll: true }); });
+      const picked = pickReceived(form);
+
+      await click(site);
+
+      await expect(site.locator(await picked)).toHaveText(highlighted);
+    });
+  }
+
+  test('a refused click again and again where the warning box shows is refused each time: the box is not picked', async ({ context, page, background, extensionId }) => {
+    const middle = { x: 500, y: 300 };
+    const { site } = await openWithPicker(context, page, background, extensionId, { css: RESET, body: '<input type="password" style="position: absolute; left: 400px; top: 250px; width: 200px; height: 100px">' });
+    // Each refusal the picker logs in the page: the box itself leaves after three seconds
+    const refusals = () => site.evaluate(() => (JSON.parse(sessionStorage.getItem('element-picker-audit') ?? '[]') as Array<{ action?: string }>).filter(({ action }) => action === 'blocked_selection').length);
+    await site.mouse.move(middle.x, middle.y);
+    for (let click = 1; click <= 3; click++) {
+      await site.mouse.down();
+      await site.mouse.up();
+      expect(await refusals()).toBe(click);
+    }
+    await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1);
+  });
 
   for (const colorScheme of ['light', 'dark'] as const) {
     test(`on a page scrolled down and sideways, drawn (${colorScheme})`, async ({ context, page, background, extensionId }) => {
