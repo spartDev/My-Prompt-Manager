@@ -119,11 +119,11 @@ describe('App prompt workflows', () => {
     await userEvent.click(saveButton);
 
     await waitFor(() => {
-      // The Library read held no other Prompt under its id (My-Prompt-Manager-2jk9)
+      // The Library read held no other Prompt under its id (My-Prompt-Manager-2jk9); no Category picked, so none
+      // written (My-Prompt-Manager-s4jk)
       expect(promptMock.updatePrompt).toHaveBeenCalledWith(basePrompt.id, {
         title: basePrompt.title,
-        content: 'Updated body copy',
-        category: basePrompt.category
+        content: 'Updated body copy'
       }, { bearers: 1, rank: 0, createdAt: basePrompt.createdAt });
     });
 
