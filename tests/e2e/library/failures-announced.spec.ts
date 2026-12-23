@@ -391,6 +391,16 @@ test.describe('A key held on a refused field is one refusal (My-Prompt-Manager-t
       await expectOneRefusalWhileHeld(page, from === 'the field' ? name : sheet.getByRole('button', { name: 'Add', exact: true }), ['Category name is required']);
     });
 
+    // My-Prompt-Manager-2vqm: refused once the create had failed, 300 ms after the press, not at once
+    test(`a name already taken, in the editor's new Category row: Enter held on ${from}`, async ({ page }) => {
+      const sheet = await openEditor(page);
+      await sheet.getByRole('button', { name: 'New category', exact: true }).press('Enter');
+      const name = sheet.getByLabel('New category name', { exact: true });
+      await name.fill('Work');
+
+      await expectOneRefusalWhileHeld(page, from === 'the field' ? name : sheet.getByRole('button', { name: 'Add', exact: true }), ['Category with name "Work" already exists']);
+    });
+
     test(`the Title and the Content, cleared in an edit: Enter held on ${from}`, async ({ page }) => {
       const sheet = await openEditor(page);
       const title = sheet.getByLabel('Title', { exact: true });
@@ -406,6 +416,31 @@ test.describe('A key held on a refused field is one refusal (My-Prompt-Manager-t
       await expectOneRefusalWhileHeld(page, from === 'the field' ? sheet.getByLabel('Title', { exact: true }) : sheet.getByRole('button', { name: 'Save', exact: true }), ['No changes to save']);
     });
   }
+
+  // My-Prompt-Manager-2vqm: the keyboard goes to the field opened, which the repeats submitted at once
+  for (const [name, reason] of [['Add new prompt', 'Content is required'], ['Edit Draft email', 'No changes to save']] as const) {
+    test(`"${name}" with Enter held opens the editor with nothing refused; a fresh Enter is refused`, async ({ page }) => {
+      await page.getByRole('button', { name, exact: true }).first().focus();
+      await hold(page, 'Enter');
+      const title = page.getByTestId('editor-sheet').getByLabel('Title', { exact: true });
+      await expect(title).toBeFocused();
+      expect(await announced(page, reason)).toEqual([]);
+
+      await page.keyboard.press('Enter');
+      await expect.poll(async () => (await announced(page, reason))?.length).toBe(1);
+    });
+  }
+
+  test('"New category" in the editor with Enter held opens its row with nothing refused; a fresh Enter is refused', async ({ page }) => {
+    const sheet = await openEditor(page);
+    await sheet.getByRole('button', { name: 'New category', exact: true }).focus();
+    await hold(page, 'Enter');
+    await expect(sheet.getByLabel('New category name', { exact: true })).toBeFocused();
+    expect(await announced(page, 'Category name is required')).toEqual([]);
+
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await announced(page, 'Category name is required'))?.length).toBe(1);
+  });
 
   test('the Content cleared: Cmd/Ctrl+S held in it is one refusal; an Enter held in it then adds a line break at each repeat', async ({ page }) => {
     const sheet = await openEditor(page);

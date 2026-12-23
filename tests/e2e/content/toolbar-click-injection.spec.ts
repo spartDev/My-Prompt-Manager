@@ -24,15 +24,19 @@
  * toolbar icon does, and in side panel mode, the default, Chrome then fires `chrome.action.onClicked`.
  * A script cannot click the toolbar itself. The browser starts with no extension and installs a copy of
  * dist/ over CDP (`Extensions.loadUnpacked`), as tests/e2e/welcome/chat-open-before-install.spec.ts does.
+ *
+ * Without activeTab, the click reaches a page only over a scheme Chrome granted the site: a second test
+ * clicks on the https page, then on the http page, of a Custom site granted https alone.
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { CDPSession, Worker } from '@playwright/test';
+import type { CDPSession, Page, Worker } from '@playwright/test';
 import { chromium } from '@playwright/test';
 
 import { applySiteSettingsChange, parseSiteSettings, SITE_SETTINGS_KEY } from '../../../src/services/siteSettings';
+import { CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
 import { copyDistWithManifest } from '../fixtures/dist-copy';
 import { DEFAULT_EXTENSION_PATH, expect, test } from '../fixtures/extension';
 import { serviceWorkerAt, updateExtensionInPlace } from '../fixtures/extension-update';
@@ -173,6 +177,75 @@ test('after the update that drops activeTab, a toolbar click adds the Prompts bu
     expect(await hasScriptOfRunningVersion(worker, claudeTab)).toBe(true);
     // The same page all along: never reloaded
     expect(await claude.evaluate(() => (globalThis as MarkedWindow).openBeforeInstall)).toBe(true);
+  } finally {
+    await context.close();
+    await fs.rm(userDataDir, { recursive: true, force: true });
+    await fs.rm(extensionPath, { recursive: true, force: true });
+  }
+});
+
+test('without activeTab, a toolbar click on a Custom site granted https alone adds the Prompts button to its https page, not to its http page', async ({ extensionErrors }) => {
+  test.slow();
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-toolbar-click-'));
+  const extensionPath = await fs.mkdtemp(path.join(os.tmpdir(), 'mpm-toolbar-click-build-'));
+  const httpsOrigin = `https://${CUSTOM_SITE_HOSTNAME}/*`;
+  copyDistWithManifest(path.resolve(DEFAULT_EXTENSION_PATH), extensionPath, (manifest) => ({
+    ...manifest,
+    host_permissions: [...(manifest.host_permissions ?? []), httpsOrigin]
+  }));
+  const { version } = JSON.parse(await fs.readFile(path.join(extensionPath, 'manifest.json'), 'utf8')) as { version: string };
+  const context = await chromium.launchPersistentContext(userDataDir, {
+    channel: 'chromium',
+    headless: Boolean(process.env.CI),
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: ['--enable-unsafe-extension-debugging', '--no-first-run', '--no-default-browser-check'],
+    timeout: process.env.CI ? 120_000 : 30_000
+  });
+  extensionErrors.watch(context);
+  try {
+    // Both pages open before the install, whose injection passes them by: the site is not added yet
+    const openPage = async (url: string) => {
+      await context.route(`${url}**`, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<!DOCTYPE html><title>Local chat</title><textarea aria-label="Message"></textarea>' }));
+      const page = await context.newPage();
+      await page.goto(url);
+      await expect(page.getByLabel('Message')).toBeVisible();
+      return page;
+    };
+    const httpsUrl = `https://${CUSTOM_SITE_HOSTNAME}/`;
+    const httpUrl = `http://${CUSTOM_SITE_HOSTNAME}:3000/`;
+    const httpsPage = await openPage(httpsUrl);
+    const httpPage = await openPage(httpUrl);
+
+    const browser = context.browser();
+    if (!browser) {
+      throw new Error('The persistent context has no browser to open a CDP session on');
+    }
+    const cdp = await browser.newBrowserCDPSession();
+    const { id } = await cdp.send('Extensions.loadUnpacked', { path: extensionPath });
+    const worker = await serviceWorkerAt(context, id, version);
+    const granted = await grantedTo(worker);
+    expect(granted.permissions).not.toContain('activeTab');
+    expect(granted.origins?.filter((origin) => origin.includes(CUSTOM_SITE_HOSTNAME))).toEqual([httpsOrigin]);
+    await worker.evaluate(({ key, value }) => chrome.storage.local.set({ [key]: value }), {
+      key: SITE_SETTINGS_KEY,
+      value: { platformChoices: {}, customSites: [{ hostname: CUSTOM_SITE_HOSTNAME, displayName: 'Local chat', enabled: true, dateAdded: 1_760_000_000_000 }] }
+    });
+
+    const clickOn = async (page: Page, url: string) => {
+      await page.bringToFront();
+      await expect
+        .poll(() => worker.evaluate(async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.url))
+        .toBe(url);
+      await cdp.send('Extensions.triggerAction', { id, targetId: await tabTargetAt(cdp, url) });
+    };
+    await expect(promptsButton(httpsPage)).toHaveCount(0);
+    await clickOn(httpPage, httpUrl);
+    await clickOn(httpsPage, httpsUrl);
+    // The later click has ended: the one on the http page added nothing
+    await expect(promptsButton(httpsPage)).toHaveCount(1, { timeout: 30_000 });
+    await httpPage.waitForTimeout(1000);
+    await expect(promptsButton(httpPage)).toHaveCount(0);
+    await cdp.detach();
   } finally {
     await context.close();
     await fs.rm(userDataDir, { recursive: true, force: true });

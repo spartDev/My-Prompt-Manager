@@ -92,9 +92,9 @@ When you click the extension's icon in Chrome's toolbar, with the extension set 
 
 Lets the extension see the address of your open tabs, to know which ones show an AI chat site or a site you added. It uses this to add the Prompts button to the tabs already open when you install or update the extension or add a site, to apply a theme change to them, to bring the right tab forward when you use the Element picker, and to remember where the Prompts button was placed in each tab until the tab leaves the site or closes. It also reads the address and title of the tab you are on, to offer that site when you add one in Settings. The extension never sends tab addresses anywhere.
 
-> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add this sentence before the last one of the paragraph above, since turning a site on then reads its open tabs (ticket My-Prompt-Manager-v3hk):
+> Not pasted for the published 2.0.0 and 2.0.1. With the Release after 2.0.1, add these two sentences before the last one of the paragraph above, since the side panel's Settings then follow the tab you are on (ticket My-Prompt-Manager-uhbg), and turning a site on reads its open tabs (ticket My-Prompt-Manager-v3hk):
 >
-> When you turn on a site you added, it also reads the address of that site's open tabs, to ask Chrome for access to those it cannot reach yet, and to add the Prompts button to them once you allow it.
+> While Settings is open in the side panel, it reads the address and title again each time you go to another tab or page, or the page changes its title. When you turn on a site you added, it also reads the address of that site's open tabs, to ask Chrome for access to those it cannot reach yet, and to add the Prompts button to them once you allow it.
 
 #### sidePanel
 

@@ -5,7 +5,7 @@ import type { Category, Prompt } from '../../types';
 import type {} from '../../types/file-system-access-api';
 import type { ShowToast } from '../../types/hooks';
 import { findInvalidImportCategory, findInvalidImportPrompt, formatCount, Logger, toError } from '../../utils';
-import { keyboardOnAnElement } from '../../utils/keyboard';
+import { ignoreHeldEnter, keyboardOnAnElement } from '../../utils/keyboard';
 import { describeStorageUsage } from '../../utils/storageQuota';
 import { ExportIcon, ImportIcon } from '../icons/SettingsIcons';
 
@@ -134,6 +134,8 @@ const DataStorageSection: FC<DataStorageSectionProps> = ({
     if (importing) {
       return;
     }
+    // Held, the Enter would open the file chooser again at each repeat (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     fileInputRef.current?.click();
   };
 

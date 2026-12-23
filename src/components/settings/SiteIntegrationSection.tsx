@@ -1,6 +1,7 @@
 import { type FC, type RefCallback, useCallback, useId, useLayoutEffect, useReducer, useRef } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../constants/ui';
 import { type BusyResult, useBusyButton } from '../../hooks/useBusyButton';
 import { useClipboard } from '../../hooks/useClipboard';
 import { useIconPlacementRepairs } from '../../hooks/useIconPlacementRepairs';
@@ -8,6 +9,7 @@ import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUn
 import { usePickerWindow } from '../../hooks/usePickerWindow';
 import { useSitePermissions } from '../../hooks/useSitePermissions';
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../../services/configurationEncoder';
+import { CustomSiteExistsError } from '../../services/siteSettings';
 import type { CustomSite, CustomSiteConfiguration, SecurityWarning } from '../../types';
 import type { ToastType } from '../../types/components';
 import type { ShowToast } from '../../types/hooks';
@@ -61,8 +63,6 @@ function viewReducer(state: ViewState, action: ViewAction): ViewState {
 interface PendingImport {
   config: CustomSiteConfiguration;
   warnings: SecurityWarning[];
-  duplicate: boolean;
-  existingSite?: CustomSite;
 }
 
 interface ImportState {
@@ -79,6 +79,9 @@ interface ImportState {
   // (My-Prompt-Manager-xcyv); counted, so that each failure is a new alert
   importFailure: string | null;
   importFailures: number;
+  // The import's own save runs: the site it replaces, if any, as the save starts. Settings can show the site
+  // saved, from storage, before the save answers, and the preview never warns of that one
+  saving: { replaces: CustomSite | undefined } | null;
   previewOpen: boolean;
   pendingImport: PendingImport | null;
   exportingHostname: string | null;
@@ -90,6 +93,7 @@ type ImportAction =
   | { type: 'START_DECODE' }
   | { type: 'DECODE_SUCCESS'; payload: PendingImport }
   | { type: 'DECODE_FAILURE'; payload: string }
+  | { type: 'START_SAVE'; payload: CustomSite | undefined }
   | { type: 'CONFIRM_SUCCESS' }
   | { type: 'CONFIRM_FAILURE'; payload: string }
   | { type: 'CLOSE_PREVIEW' }
@@ -106,6 +110,7 @@ const importInitialState: ImportState = {
   isDecoding: false,
   importFailure: null,
   importFailures: 0,
+  saving: null,
   previewOpen: false,
   pendingImport: null,
   exportingHostname: null,
@@ -123,12 +128,14 @@ function importReducer(state: ImportState, action: ImportAction): ImportState {
       return { ...state, isDecoding: false, pendingImport: action.payload, previewOpen: true };
     case 'DECODE_FAILURE':
       return { ...state, isDecoding: false, error: action.payload, codeRefused: true };
+    case 'START_SAVE':
+      return { ...state, saving: { replaces: action.payload } };
     case 'CONFIRM_SUCCESS':
       return { ...importInitialState };
     case 'CONFIRM_FAILURE':
-      return { ...state, importFailure: action.payload, importFailures: state.importFailures + 1 };
+      return { ...state, saving: null, importFailure: action.payload, importFailures: state.importFailures + 1 };
     case 'CLOSE_PREVIEW':
-      return { ...state, previewOpen: false, pendingImport: null, importFailure: null };
+      return { ...state, previewOpen: false, pendingImport: null, saving: null, importFailure: null };
     case 'CLEAR':
       return { ...importInitialState, exportingHostname: state.exportingHostname };
     case 'START_EXPORT':
@@ -158,7 +165,13 @@ interface SiteIntegrationSectionProps {
    */
   onCustomSiteToggle: (hostname: string, enabled: boolean) => Promise<boolean>;
   onRemoveCustomSite: (hostname: string) => Promise<void> | void;
-  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
+  /**
+   * Saves the site; rejects when it cannot be saved, which this section says, once (My-Prompt-Manager-2vqm).
+   * Without `replace`, rejects with CustomSiteExistsError when storage holds a site of its hostname by then
+   */
+  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'>, options: { replace: boolean }) => Promise<void> | void;
+  /** The surface Settings is in: the side panel follows the active tab of its window (usePickerWindow) */
+  context?: 'popup' | 'sidepanel';
   interfaceMode?: 'popup' | 'sidepanel';
   /**
    * The hostnames whose switch's change is saving (SettingsView): each of those switches waits, keeping
@@ -188,6 +201,10 @@ const customSiteWithKeyboard = (rowIdPrefix: string): string | null => {
   return null;
 };
 
+/** The last switch of the card 'Add a custom site' ends: it takes the keyboard while that row is off */
+const lastSwitchAbove = (addRow: HTMLElement | null): HTMLButtonElement | undefined =>
+  Array.from(addRow?.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="switch"]') ?? []).at(-1);
+
 /** Where the keyboard lands as the user closes the way to add a site: 'Add a custom site'. No hostname is empty */
 const TO_THE_ADD_ROW = '';
 
@@ -216,6 +233,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   onCustomSiteToggle,
   onRemoveCustomSite,
   onAddCustomSite,
+  context = 'popup',
   interfaceMode = 'popup',
   savingSites,
   onShowToast,
@@ -238,11 +256,12 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     startElementPicker,
     resetPickerState,
   } = usePickerWindow({
+    context,
     interfaceMode,
     siteConfigs,
     customSites,
   });
-  const { requestSitePermission, requestOpenTabOrigins } = useSitePermissions();
+  const { requestSitePermission, requestOpenTabOrigins, injectIntoOpenTabs } = useSitePermissions();
   const { repairs: placementRepairs, placeError, placeIcon } = useIconPlacementRepairs();
 
   // A Custom site turned on asks Chrome for the origin of each of its open tabs not granted yet:
@@ -334,13 +353,30 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
   // The hostname of the switch the keyboard lands on, or TO_THE_ADD_ROW
   const landOn = useRef<string | null>(null);
 
-  // The view on screen as an add ends. While Add Site waits, an export the clipboard refuses swaps the
-  // form for the import drawer, with the code to copy by hand: the add then closes nothing, and the
-  // drawer, its code and a preview opened from it stay (My-Prompt-Manager-d24h)
-  const viewMode = useRef(viewState.mode);
+  // The view on screen as an add ends, null once Settings is left. While Add Site waits, an export the
+  // clipboard refuses swaps the form for the import drawer, with the code to copy by hand: the add then
+  // closes nothing, and the drawer, its code and a preview opened from it stay (My-Prompt-Manager-d24h)
+  const viewMode = useRef<ViewMode | null>(viewState.mode);
   useLayoutEffect(() => {
     viewMode.current = viewState.mode;
+    return () => { viewMode.current = null; };
   }, [viewState.mode]);
+
+  // A save that fails is said once, by the view that asked, the form or the import's preview over the import
+  // drawer, beside its button; the Notification says it only when that view has gone (My-Prompt-Manager-2vqm).
+  // Asked as the failure shows, once its hold has passed (useBusyButton), not as the save is refused: Settings
+  // left in between, neither said it (Copilot 5027372205 on PR #936). A site added meanwhile is named there:
+  // the view's words, which name none, are cut on the one line of a Notification (My-Prompt-Manager-uml4)
+  const sayNotSavedIfGone = useCallback((view: ViewMode, hostname: string, error: unknown) => {
+    if (viewMode.current === view) {
+      return;
+    }
+    if (error instanceof CustomSiteExistsError) {
+      notify('Site already added', 'error', hostname);
+    } else {
+      notify("Couldn't save the setting", 'error');
+    }
+  }, [notify]);
 
   const handleSiteAdded = useCallback((hostname: string) => {
     if (viewMode.current !== 'manual-form') {
@@ -406,7 +442,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     }
     const addRow = addRowRef.current;
     const landing = (hostname === TO_THE_ADD_ROW
-      ? [addRow, Array.from(addRow?.parentElement?.querySelectorAll<HTMLButtonElement>('button[role="switch"]') ?? []).at(-1)]
+      ? [addRow, lastSwitchAbove(addRow)]
       : [customSiteSwitches.current.get(hostname), addRow]
     ).find((control) => control?.isConnected && !control.disabled);
     if (landing) {
@@ -451,7 +487,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       ? document.getElementById(customRowIdOf(neighbour.hostname))?.querySelector<HTMLElement>('[aria-haspopup="menu"]')
       : addRow && !addRow.disabled
         ? addRow
-        : Array.from(addRow?.parentElement?.querySelectorAll<HTMLElement>('[role="switch"]') ?? []).at(-1);
+        : lastSwitchAbove(addRow);
     // A key the row's control took while the removal saved, still held as the row goes, presses nothing
     // where the keyboard lands: Enter or Space held on the ⋯ button, which opens its menu, or Space on the
     // switch. An Enter's repeats would press the landing, a Space's arm it for the key let go
@@ -496,10 +532,13 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
   /**
    * Validates and prepares an imported configuration for preview.
-   * Decodes the configuration string, validates its structure, checks for duplicate
-   * hostnames and built-in site conflicts, and identifies any security warnings.
+   * Decodes the configuration string, validates its structure, checks for built-in site
+   * conflicts, and identifies any security warnings.
    */
   const handlePreviewImport = useCallback(async () => {
+    // Held, the Enter would close the preview from Close, open it again from Preview Configuration, and so
+    // on at each repeat (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     if (!importState.code.trim()) {
       importDispatch({ type: 'SET_ERROR', payload: 'Enter a configuration code to continue.' });
       return;
@@ -511,7 +550,6 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     try {
       const decodedConfig = await ConfigurationEncoder.decode(importState.code.trim());
       const validation = ConfigurationEncoder.validate(decodedConfig);
-      const existingCustomSite = customSites.find((site) => site.hostname === validation.sanitizedConfig.hostname);
       const isBuiltIn = getPlatformByHostname(validation.sanitizedConfig.hostname) !== undefined
         || Object.prototype.hasOwnProperty.call(siteConfigs, validation.sanitizedConfig.hostname);
 
@@ -527,8 +565,6 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         payload: {
           config: validation.sanitizedConfig,
           warnings: validation.warnings.filter((warning) => warning.severity !== 'error'),
-          duplicate: Boolean(existingCustomSite),
-          existingSite: existingCustomSite,
         },
       });
     } catch (error) {
@@ -539,7 +575,16 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       importDispatch({ type: 'DECODE_FAILURE', payload: message });
       notify("Couldn't import configuration", 'error', message);
     }
-  }, [importState.code, customSites, siteConfigs, notify, openImportFlow]);
+  }, [importState.code, siteConfigs, notify, openImportFlow]);
+
+  // The site the configuration previewed would replace, worked out at each render from the sites as they are
+  // now, never kept from Preview: the other surface, or Add Site's grant, can add one while the preview is
+  // open (My-Prompt-Manager-uml4)
+  const previewedHostname = importState.pendingImport?.config.hostname;
+  const siteToReplace = importState.saving
+    ? importState.saving.replaces
+    : customSites.find((site) => site.hostname === previewedHostname);
+  const warnedOfReplacing = siteToReplace !== undefined;
 
   /**
    * Imports the configuration previewed: requests site permission, then saves the site. Run as the busy
@@ -571,9 +616,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         ...(pendingImport.config.positioning ? { positioning: pendingImport.config.positioning } : {}),
       };
 
-      if (onAddCustomSite) {
-        await Promise.resolve(onAddCustomSite(siteData));
-      }
+      importDispatch({ type: 'START_SAVE', payload: customSitesShown.current.find((site) => site.hostname === siteData.hostname) });
+      await onAddCustomSite?.(siteData, { replace: warnedOfReplacing });
 
       importDispatch({ type: 'CONFIRM_SUCCESS' });
       // The preview, a modal, has the keyboard, or no element has it after a press on its backdrop: the
@@ -581,12 +625,23 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       landOn.current = pendingImport.config.hostname;
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
+      // As Add Site does, but the import is over: nothing waits for the tabs (My-Prompt-Manager-uyew)
+      void injectIntoOpenTabs(pendingImport.config.hostname);
       return undefined;
     } catch (error) {
-      Logger.error('Failed to import configuration', toError(error));
-      return () => { importDispatch({ type: 'CONFIRM_FAILURE', payload: 'Failed to import configuration. Please try again.' }); };
+      // Pressed as Import Configuration, and a site of this hostname added while Chrome asked: the user was
+      // not warned that the import replaces it. The preview warns by now, and Replace & Import replaces it
+      // (My-Prompt-Manager-uml4)
+      const exists = error instanceof CustomSiteExistsError;
+      if (!exists) {
+        Logger.error('Failed to import configuration', toError(error));
+      }
+      return () => {
+        importDispatch({ type: 'CONFIRM_FAILURE', payload: exists ? CUSTOM_SITE_ADDED_MEANWHILE : 'Failed to import configuration. Please try again.' });
+        sayNotSavedIfGone('import-drawer', pendingImport.config.hostname, error);
+      };
     }
-  }, [importState, requestSitePermission, onAddCustomSite, notify, closeAllForms]);
+  }, [importState, warnedOfReplacing, requestSitePermission, injectIntoOpenTabs, onAddCustomSite, sayNotSavedIfGone, notify, closeAllForms]);
 
   // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
   // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
@@ -601,6 +656,18 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
   const addActionDisabled = !isPickerWindow && isCurrentSiteIntegrated;
   const addActionReason = addActionDisabled ? `Current site (${currentSiteHostname}) is already integrated` : undefined;
+
+  // Turned off with the keyboard on it, as the user of the side panel goes to a tab whose site is
+  // integrated: Chrome takes the keyboard off a disabled button onto the page, so the switch of the row
+  // above takes it, in the commit that turns the row off. A key held on the row presses nothing there
+  // (My-Prompt-Manager-uhbg)
+  useLayoutEffect(() => {
+    if (addActionDisabled && document.activeElement !== null && document.activeElement === addRowRef.current) {
+      ignoreHeldEnter();
+      ignoreHeldSpace();
+      lastSwitchAbove(addRowRef.current)?.focus();
+    }
+  }, [addActionDisabled]);
 
   return (
     <>
@@ -643,7 +710,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
                 <AddCustomSiteForm
                   siteConfigs={siteConfigs}
                   customSites={customSites}
-                  onAddCustomSite={onAddCustomSite}
+                  onAddCustomSite={(siteData) => onAddCustomSite?.(siteData, { replace: false })}
+                  onNotSaved={(hostname, error) => { sayNotSavedIfGone('manual-form', hostname, error); }}
                   onAdded={handleSiteAdded}
                   onCancel={() => { closeTheWay(closeAllForms); }}
                   addSite={addSite}
@@ -718,9 +786,11 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         isOpen={importState.previewOpen}
         config={importState.pendingImport?.config ?? null}
         warnings={importState.pendingImport?.warnings ?? []}
-        duplicate={Boolean(importState.pendingImport?.duplicate)}
-        existingDisplayName={importState.pendingImport?.existingSite?.displayName}
+        duplicate={siteToReplace !== undefined}
+        existingDisplayName={siteToReplace?.displayName}
         onClose={() => {
+          // Preview Configuration takes the keyboard back: an Enter still held would open the preview again
+          ignoreHeldEnter();
           importDispatch({ type: 'CLOSE_PREVIEW' });
         }}
         onConfirm={() => {

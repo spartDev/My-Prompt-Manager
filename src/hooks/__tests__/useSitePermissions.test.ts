@@ -64,46 +64,25 @@ describe('useSitePermissions', () => {
       expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['http://ollama.lan/*'] });
     });
 
-    // Review round 1: the service worker's own re-request after REQUEST_PERMISSION needs the click's
-    // user activation, gone when the person answers Chrome's prompt more than 5 s after the click. An
-    // injection asked for each tab needs none
-    it('once granted, asks the service worker to inject into each open tab of the origins granted', async () => {
+    // The service worker adds the content script to the open tabs of those origins, if the site is still
+    // on (background.permission.test.ts, My-Prompt-Manager-uyew): the page names no tab itself
+    it('once granted, tells the service worker the origins granted, and nothing more', async () => {
       tabsOpen(['http://ollama.lan:3000/chat', 'http://ollama.lan/b', undefined, 'https://ollama.lan/'], ['https://ollama.lan/*']);
       const { result } = renderHook(() => useSitePermissions());
 
       await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(true);
 
-      const injections = (chrome.runtime.sendMessage as unknown as Mock).mock.calls
-        .map(([message]) => message as { type: string; data?: { tabId?: number } })
-        .filter((message) => message.type === 'REQUEST_INJECTION');
-      // The tabs on http, ids 1 and 2; not the https tab, granted before, nor the one with no address
-      expect(injections).toEqual([
-        { type: 'REQUEST_INJECTION', data: { tabId: 1 } },
-        { type: 'REQUEST_INJECTION', data: { tabId: 2 } },
+      expect((chrome.runtime.sendMessage as unknown as Mock).mock.calls).toEqual([
+        [{ type: 'REQUEST_PERMISSION', data: { origins: ['http://ollama.lan/*'] } }],
       ]);
     });
 
-    it('injects into every granted tab even when the service worker\'s own re-request fails', async () => {
+    it('a service worker that does not take the message does not take the grant back', async () => {
       tabsOpen(['http://ollama.lan/chat']);
-      (chrome.runtime.sendMessage as unknown as Mock).mockImplementation((message: { type: string }) =>
-        Promise.resolve(message.type === 'REQUEST_PERMISSION' ? { success: false, error: 'This function must be called during a user gesture' } : { success: true }));
+      (chrome.runtime.sendMessage as unknown as Mock).mockRejectedValue(new Error('Could not establish connection. Receiving end does not exist.'));
       const { result } = renderHook(() => useSitePermissions());
 
       await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(true);
-
-      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 1 } });
-    });
-
-    // Review round 2: a REQUEST_PERMISSION that rejects (the service worker restarting, say) does not take the grant back
-    it('injects into every granted tab even when the message to the service worker rejects', async () => {
-      tabsOpen(['http://ollama.lan/chat']);
-      (chrome.runtime.sendMessage as unknown as Mock).mockImplementation((message: { type: string }) =>
-        (message.type === 'REQUEST_PERMISSION' ? Promise.reject(new Error('Could not establish connection. Receiving end does not exist.')) : Promise.resolve({ success: true })));
-      const { result } = renderHook(() => useSitePermissions());
-
-      await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(true);
-
-      expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({ type: 'REQUEST_INJECTION', data: { tabId: 1 } });
     });
 
     it('asks for nothing with no tab open, or every one granted', async () => {
@@ -126,8 +105,34 @@ describe('useSitePermissions', () => {
       (chrome.permissions.request as unknown as Mock).mockRejectedValueOnce(new Error('This function must be called during a user gesture'));
       await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(false);
 
-      // Neither REQUEST_PERMISSION nor REQUEST_INJECTION
+      // The service worker is told nothing
       expect(chrome.runtime.sendMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('injectIntoOpenTabs, for a site just saved', () => {
+    it('asks the service worker for the content script in each loaded tab of the hostname, whatever its scheme and port', async () => {
+      tabsOpen(['http://ollama.lan:3000/chat', 'https://ollama.lan/']);
+      const { result } = renderHook(() => useSitePermissions());
+
+      await result.current.injectIntoOpenTabs('ollama.lan');
+
+      // One still loading gets it from the service worker once loaded
+      expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://ollama.lan/*', status: 'complete' });
+      expect((chrome.runtime.sendMessage as unknown as Mock).mock.calls).toEqual([
+        [{ type: 'REQUEST_INJECTION', data: { tabId: 1 } }],
+        [{ type: 'REQUEST_INJECTION', data: { tabId: 2 } }],
+      ]);
+    });
+
+    it('never rejects: tabs that cannot be read, or a service worker that does not answer', async () => {
+      const { result } = renderHook(() => useSitePermissions());
+
+      (chrome.tabs.query as unknown as Mock).mockRejectedValueOnce(new Error('tabs API error'));
+      await expect(result.current.injectIntoOpenTabs('ollama.lan')).resolves.toBeUndefined();
+      tabsOpen(['http://ollama.lan/']);
+      (chrome.runtime.sendMessage as unknown as Mock).mockRejectedValue(new Error('Could not establish connection. Receiving end does not exist.'));
+      await expect(result.current.injectIntoOpenTabs('ollama.lan')).resolves.toBeUndefined();
     });
   });
 });

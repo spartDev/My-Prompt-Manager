@@ -15,8 +15,8 @@
  * write to the clipboard, no "Configuration copied"); Tab in the open menu closes it and the keyboard goes
  * on to Notion's switch, Shift+Tab to Wiki's switch, the control before the button.
  *
- * A Space held on Remove of the only custom site, Wiki, then of the current tab's own (this page's host,
- * which turns "Add a custom site" off while it is listed): "Add a custom site" takes the keyboard as the
+ * A Space held on Remove of the only custom site, Wiki, then of the current tab's own (open in a tab beside,
+ * it turns "Add a custom site" off while it is listed): "Add a custom site" takes the keyboard as the
  * row goes, turned on in the latter, and the key let go opens no chooser there and turns no Platform on,
  * Shift pressed and let go while the Space is held among them. A Space pressed on Wiki's switch while
  * Wiki's removal saves (the page holds the write), still held as the row goes: the same. A button presses
@@ -291,9 +291,14 @@ test.describe('The keyboard in a custom site\'s menu of actions (My-Prompt-Manag
       });
 
       test(`a Space held on Remove of the only custom site presses nothing where the keyboard lands: "Add a custom site", turned on as the current tab's own site goes ${label}`, async ({ page, storage, extensionId }) => {
-        // The current tab is this page: a custom site on its host turns "Add a custom site" off while it is listed
-        const own = site('This page', extensionId, 13);
+        // The current tab's own custom site turns "Add a custom site" off while it is listed
+        const own = site('Chat', 'chat.example.com', 13);
         for (const [only, step] of [[WIKI, 'space-held-only'], [own, 'space-held-own']] as const) {
+          if (only === own) {
+            // In a tab beside, the active one from then on: this page goes on behind it
+            await page.context().route('https://chat.example.com/', (route) => route.fulfill({ contentType: 'text/html', body: '<!DOCTYPE html><title>Chat</title>' }));
+            await (await page.context().newPage()).goto('https://chat.example.com/');
+          }
           await openSettings(page, storage, extensionId, surface, theme, [only]);
           const addRow = page.getByRole('button', { name: /Add a custom site/ });
           if (only === own) {

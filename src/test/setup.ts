@@ -382,7 +382,12 @@ const mockChrome = {
     // The port by which a page holds its pick (src/utils/holdPick.ts)
     connect: vi.fn(() => ({ disconnect: vi.fn(), postMessage: vi.fn(), onMessage: { addListener: vi.fn() }, onDisconnect: { addListener: vi.fn() } })),
     onUpdated: {
-      addListener: vi.fn()
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    },
+    onActivated: {
+      addListener: vi.fn(),
+      removeListener: vi.fn()
     },
     onRemoved: {
       addListener: vi.fn()
