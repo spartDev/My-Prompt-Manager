@@ -23,6 +23,15 @@ const AlertGlyph = (
   </svg>
 );
 
+/**
+ * The Notification whose pill is leaving the document with the keyboard in it, noted before React takes
+ * the pill out, for the pill that shows it anew in the same commit to take the keyboard back. App moves a
+ * Notification between a Section's room and the top of the screen as the side panel is resized across
+ * 360px, or as the Section changes (My-Prompt-Manager-og9g): there, the keyboard on Undo fell to the
+ * document. One App per document, so one move at a time
+ */
+let keyboardLeftWith: string | null = null;
+
 interface ToastContainerProps {
   /** The one Notification on screen, or none */
   toast: Toast | null;
@@ -83,8 +92,12 @@ interface ToastContainerProps {
  * landing before its pill leaves, so the keyboard is never on the document (My-Prompt-Manager-o9ro).
  * One can ask its action to take the keyboard as it shows (`Toast.focusAction`, the Welcome's Try
  * again refused again): it does when the keyboard is on no element, or still on the landing the pressed
- * action gave it to; otherwise no Notification ever moves the keyboard. Escape closing one with the
- * keyboard on its action says so (`onEscapeWithKeyboard`), for the screen to give it a place.
+ * action gave it to. A Notification App shows anew elsewhere while the keyboard is on its action (a side
+ * panel resized across 360px, or a Section change, moves it between a Section's room and the top of the
+ * screen) takes the keyboard back on its new pill's action, in the same commit, when it is on no element,
+ * and its time stays held while the keyboard stays there (My-Prompt-Manager-og9g); otherwise no
+ * Notification ever moves the keyboard. Escape closing one with the keyboard on its action says so
+ * (`onEscapeWithKeyboard`), for the screen to give it a place.
  */
 const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, onResume, onEscapeWithKeyboard, wrap = false, inFlow = false, centered = false }) => {
   const pillRef = useRef<HTMLDivElement>(null);
@@ -101,6 +114,29 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
   // The landing a Notification gave the keyboard to as it left, for as long as the landing keeps it: the
   // next Notification's focusAction takes it back from there, not from a control the user moved it to
   const handedTo = useRef<HTMLElement | null>(null);
+
+  // The keyboard follows the Notification to its new place (My-Prompt-Manager-og9g). The pill that has it
+  // says so as it leaves, React running this cleanup before it takes the pill out of the document; the pill
+  // that shows the same Notification anew, in the same commit, takes it back on its action when it is on no
+  // element, before the paint: the keyboard is never on the document, and Undo keeps it. A pill already out
+  // of the document (replaced by the next Notification, or gone) hands nothing on. The time is left to the
+  // hold below, which follows the keyboard wherever it goes next
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    if (!pill || toastId === undefined) {return;}
+    if (keyboardLeftWith === toastId) {
+      keyboardLeftWith = null;
+      const active = document.activeElement;
+      if (active === null || active === document.body) {
+        actionRef.current?.focus();
+      }
+    }
+    return () => {
+      if (pill.isConnected && pill.contains(document.activeElement)) {
+        keyboardLeftWith = toastId;
+      }
+    };
+  }, [toastId]);
 
   // The keyboard still on the pill as it leaves goes to the slot's landing, before the pill leaves: in
   // the handler of the press or of the Escape that takes it away, ahead of the commit that removes it
@@ -134,8 +170,14 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
 
   // Hovered or focused, the Notification keeps its time, so its action (Undo) can be reached and
   // read; it runs on once neither is true. Each Notification starts unheld, unless the keyboard is in
-  // it already: its action took it as it showed (focusAction, above), before these listeners were
-  // put on, so the hold starts from where the keyboard is, whatever order the effects run in.
+  // it already: its action took it as it showed (focusAction, above), or took it back from the pill the
+  // Notification left (above), before these listeners were put on, so the hold starts from where the
+  // keyboard is, whatever order the effects run in. Moved with the keyboard, a Notification gives its time
+  // back as its old pill leaves and its new pill holds it again here: in the same task after a resize or
+  // Cmd/Ctrl+K, sync updates whose passive effects React runs at once; a task later as Error Loading Data
+  // takes the screen (2.4-2.5 ms, no frame between). The keyboard gone from the new pill before its
+  // listeners were put on (the Library's search after Cmd/Ctrl+K, in a passive effect that runs first),
+  // nothing holds it, and it runs on (review og9g r1).
   // Listened to on the element, as hovering or focusing the status region is no interaction with it.
   useEffect(() => {
     const pill = pillRef.current;
@@ -172,12 +214,21 @@ const ToastContainer: FC<ToastContainerProps> = ({ toast, onDismiss, onPause, on
       pill.removeEventListener('mouseleave', handleLeave);
       pill.removeEventListener('focusin', handleFocusIn);
       pill.removeEventListener('focusout', handleFocusOut);
-      // Taken out of the document while held, the pill fires no leave nor focusout: a Notification still
-      // on screen shows anew elsewhere (into the editor's room as it opens, back to the top as it closes)
-      // unheld, so its time runs on. Gone or replaced, it is no longer the one shown, and this changes
-      // nothing. A pill still in the document (StrictMode's second run of the effects) holds on
-      if ((hovered || focused) && !pill.isConnected) {
-        onResume?.(toastId);
+      // Taken out of the document while held, the pill gives its time back here, once: it fires no leave,
+      // and the focusout Chrome fires as it removes the action with the keyboard, if any, gave it back
+      // already. A Notification still on screen shows anew elsewhere (into the editor's room as it opens,
+      // back to the top as it closes, between a Section's room and the top of the screen), and its new pill
+      // holds it again if the keyboard is on it, or once the pointer enters it. Gone or replaced, it is no
+      // longer the one shown, and this changes nothing; nor does a keyboard it noted as leaving with it
+      // that no pill took back. A pill still in the document (StrictMode's second run of the effects)
+      // holds on
+      if (!pill.isConnected) {
+        if (keyboardLeftWith === toastId) {
+          keyboardLeftWith = null;
+        }
+        if (hovered || focused) {
+          onResume?.(toastId);
+        }
       }
     };
   }, [toastId, onPause, onResume]);

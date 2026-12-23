@@ -147,20 +147,10 @@ export function storedSize(value: unknown): number {
 }
 
 /**
- * storedSize of a list with one entry added at its end, from the list's storedSize and length and the
- * entry's storedSize, without measuring the list again. A list is stored as its two brackets, its
- * entries and a comma between two entries, and storedSize counts an entry that is an object, as a
- * Prompt is, alone as it counts it in the list (its escapes and its numbers included),
- * so this is `storedSize([...list, entry])` to the byte. Replacing an entry is the list's size less the old
- * entry's plus the new one's.
- *
- * @param listSize storedSize(list)
- * @param listLength list.length
- * @param entrySize storedSize(entry)
+ * The bytes a key takes in Chrome storage, as getBytesInUse counts them: its name and its JSON (storedSize),
+ * and none when it is absent (`undefined`). Chrome stores null as it stores any other value.
  */
-export function storedSizeWithEntry(listSize: number, listLength: number, entrySize: number): number {
-  return listSize + entrySize + (listLength > 0 ? 1 : 0);
-}
+export const keyBytes = (key: string, value: unknown): number => (value === undefined ? 0 : key.length + storedSize(value));
 
 /**
  * A size as every storage display shows it, the refusal reasons included: "0 Bytes", "1.5 KB", "10 MB"
