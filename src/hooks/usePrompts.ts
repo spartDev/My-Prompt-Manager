@@ -95,6 +95,7 @@ export const usePrompts = (): UsePromptsReturn => {
 
       setPrompts(prev => withWritten(prev, id, asRead, updatedPrompt));
       writesShown.current += 1;
+      return updatedPrompt;
     } finally {
       setLoading(false);
     }
