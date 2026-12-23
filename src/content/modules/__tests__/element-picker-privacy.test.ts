@@ -392,6 +392,32 @@ describe('Element picker: the selector of an element whose class holds a non-bre
   });
 });
 
+// Copilot on PR #639 (element-picker.ts:945): the path of a selector stops below the body, so the body
+// itself, its id refused, was sent with no selector at all, and Settings kept waiting for the pick
+describe('Element picker: the selector of the body itself', () => {
+  afterEach(() => {
+    document.body.removeAttribute('id');
+    document.body.innerHTML = '';
+  });
+
+  it.each([
+    ['an id the pick does not keep', 'session-layout'],
+    ['no id', undefined]
+  ])('is `body` when the body has %s, and its configuration code keeps it', async (_case, id) => {
+    if (id) {
+      document.body.id = id;
+    }
+    document.body.innerHTML = '<main><textarea></textarea></main>';
+
+    const data = pick(document.body);
+
+    expect(data.selector).toBe('body');
+    expectSelectorNamesOnly(data, document.body);
+    const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(customSiteOf(data)));
+    expect(decoded.positioning?.selector).toBe('body');
+  });
+});
+
 // A selector that matches one element of the page, but not the element picked, names another: a
 // `data-` attribute whose name ends in `*` gives `[data-x*="true"]`, which CSS reads as "data-x holds
 // true", so it matches Attach's data-x and not Send's own attribute. The attribute is set by script:

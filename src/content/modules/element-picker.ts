@@ -1010,7 +1010,8 @@ export class ElementPicker {
       }
     }
     
-    return path.join(' > ');
+    // The path stops below the body: the body itself has none, and is named by its tag
+    return path.join(' > ') || element.tagName.toLowerCase();
   }
 
   /**
