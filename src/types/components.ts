@@ -13,7 +13,8 @@ export interface PromptCardProps {
   categories: Category[];
   onEdit: (prompt: Prompt) => void;
   onCopy: (prompt: Prompt) => void;
-  onTogglePin: (id: string) => void;
+  /** The Prompt of the card, not its id alone: two Prompts can share one (My-Prompt-Manager-idcm) */
+  onTogglePin: (prompt: Prompt) => void;
   showToast: ShowToast;
   isSelected?: boolean;
   searchQuery?: string;
@@ -57,8 +58,11 @@ export interface PromptEditorProps {
   categories: Category[];
   /** The Prompts of the Library, to point out one the text looks like */
   library?: readonly Prompt[];
-  /** Saves the Prompt; rejects with the reason when it is refused, and the editor stays open */
-  onSubmit: (data: { title: string; content: string; category: string }) => Promise<void> | void;
+  /**
+   * Saves the Prompt; rejects with the reason when it is refused, and the editor stays open. `category` is left
+   * out for a Prompt edited whose user picked none: the Category storage holds is kept (My-Prompt-Manager-s4jk)
+   */
+  onSubmit: (data: { title: string; content: string; category?: string }) => Promise<void> | void;
   /** Leaves the editor: after a save, or on Cancel */
   onClose: () => void;
   /** Deletes the edited Prompt (edit only) */
@@ -87,7 +91,8 @@ export interface LibraryViewProps {
   focusSearch?: boolean;
   onSearchFocused?: () => void;
   onEditPrompt: (prompt: Prompt) => void;
-  onTogglePin: (id: string) => void;
+  /** The Prompt of the card, not its id alone: two Prompts can share one (My-Prompt-Manager-idcm) */
+  onTogglePin: (prompt: Prompt) => void;
   onCopyPrompt: (prompt: Prompt) => void;
   showToast: ShowToast;
   onLibraryFilterChange: (filter: LibraryFilter) => void;

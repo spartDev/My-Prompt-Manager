@@ -31,6 +31,11 @@ interface Refusal {
 /** No Library given: one array, so the Lookalike search is not restarted at each render */
 const NO_PROMPTS: readonly Prompt[] = [];
 
+// What the browser's fields hold of the text they are given: an input removes every line break, a textarea
+// reads each one, \r\n and \r too, as \n
+const asTitleField = (text: string): string => text.replace(/[\r\n]/g, '');
+const asContentField = (text: string): string => text.replace(/\r\n?/g, '\n');
+
 /** Share of a limit from which the counter shows the limit too */
 const NEAR_LIMIT = 0.9;
 
@@ -85,14 +90,25 @@ const PromptEditor: FC<PromptEditorProps> = ({
   useEffect(() => { titleRef.current?.focus({ preventScroll: true }); }, []);
 
   const [mode, setMode] = useState<EditorMode>('write');
-  // The text as typed, kept as the fields' defaultValue: React 19 resets a form's uncontrolled
+  const openedTitle = prompt?.title ?? initialTitle;
+  const openedContent = prompt?.content ?? '';
+  // The text the fields hold, kept as their defaultValue: React 19 resets a form's uncontrolled
   // fields once its action completes, and the reset restores the defaultValue, so a refused save
   // keeps exactly what the user typed
-  const [title, setTitle] = useState(prompt?.title ?? initialTitle);
-  const [content, setContent] = useState(prompt?.content ?? '');
+  const [heldTitle, setHeldTitle] = useState(asTitleField(openedTitle));
+  const [heldContent, setHeldContent] = useState(asContentField(openedContent));
+  // The text Save writes for what a field holds: a field that holds what it showed as the editor opened was
+  // not edited, and its text is the one stored, with the line breaks the field cannot hold (Verbatim,
+  // ADR-001); an edited one is what its field holds. Everything here but the fields reads this text, so the
+  // counters, the Lookalike and "Discard changes?" say what Save does (My-Prompt-Manager-9ss1)
+  const titleToSave = (held: string): string => held === asTitleField(openedTitle) ? openedTitle : held;
+  const contentToSave = (held: string): string => held === asContentField(openedContent) ? openedContent : held;
+  const title = titleToSave(heldTitle);
+  const content = contentToSave(heldContent);
   const [category, setCategory] = useState(prompt?.category ?? initialCategory);
-  // A chip the user picked, or a Category they created here: the chip is theirs from then on, and a read
-  // that moves the Prompt edited to another Category leaves it as it is (below)
+  // A chip the user picked, or a Category they created here: the chip is theirs from then on, a read that
+  // moves the Prompt edited to another Category leaves it as it is (below), and Save writes it. With none
+  // picked, Save leaves the Category of a Prompt edited out of its write (My-Prompt-Manager-s4jk)
   const [categoryPicked, setCategoryPicked] = useState(false);
   const pickCategory = (name: string): void => {
     setCategoryPicked(true);
@@ -151,6 +167,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
         return { errors, count: (previous?.count ?? 0) + 1 };
       };
       let data: { title: string; content: string; category: string };
+      // An edit writes the Category only once the user picked it: otherwise the one storage holds is kept, which
+      // may not be the chip's yet, as after an Undo whose read has not landed, or another window's rename
+      // (My-Prompt-Manager-s4jk). A new Prompt has none stored
+      let writesCategory = !isEdit || categoryPicked;
 
       if (isImport) {
         if (!shareCode.decoded || shareCode.error) {
@@ -163,8 +183,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
         // U+FFFD: an emoji split by a Hidden character, which Admission joins, came as two of them
         // (My-Prompt-Manager-imoy). Both fields are there whenever this runs; the text as typed otherwise
         data = {
-          title: titleRef.current?.value ?? title,
-          content: contentRef.current?.value ?? content,
+          title: titleToSave(titleRef.current?.value ?? heldTitle),
+          content: contentToSave(contentRef.current?.value ?? heldContent),
           category
         };
         const fieldErrors = validatePromptFields(data.title, data.content, {
@@ -188,6 +208,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
           return null;
         }
         data = { ...data, category: chosen.name };
+        writesCategory = true;
       }
 
       if (isEdit && data.title === prompt.title && data.content === prompt.content && data.category === prompt.category) {
@@ -198,7 +219,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
       const context = {
         component: 'PromptEditor',
         mode: isEdit ? 'edit' : mode,
-        category: data.category,
+        ...(writesCategory && { category: data.category }),
         ...(isEdit && { promptId: prompt.id })
       };
       // The hook's own busy state, set inside the action, would wait for the action's end to show:
@@ -207,7 +228,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
       const outcome: { failure?: string } = {};
       await runSave(async (): Promise<BusyResult> => {
         try {
-          await onSubmit(data);
+          await onSubmit(writesCategory ? data : { title: data.title, content: data.content });
           Logger.info('Prompt form submitted successfully', context);
           return undefined;
         } catch (err) {
@@ -251,12 +272,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
 
   // The Category the Prompt edited is stored in, as the chip last followed it. A read that moves the Prompt
   // (the Undo of its deleted Category, landing while the editor is open) moves the chip with it unless the
-  // user picked one: the chip shows where Save puts the Prompt, and Save does not undo that Undo
-  // (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write, before its read
-  // lands, which writes the chip as it was (My-Prompt-Manager-s4jk). Not while the save runs or Saved
-  // shows: the chip stays the Category written
+  // user picked one: the chip shows where Save leaves the Prompt, and Save does not undo that Undo
+  // (My-Prompt-Manager-nvfi). While the save runs and while Saved shows too: with no chip picked, a Save
+  // pressed after Undo, before the restore's read lands, keeps the Category the restore stored, and the chip
+  // goes to it with the Prompt as saved (My-Prompt-Manager-s4jk). A chip picked is the one the save writes
   const [followedCategory, setFollowedCategory] = useState(prompt?.category);
-  if (prompt !== undefined && prompt.category !== followedCategory && !locked) {
+  if (prompt !== undefined && prompt.category !== followedCategory) {
     setFollowedCategory(prompt.category);
     if (!categoryPicked) {
       setCategory(prompt.category);
@@ -331,8 +352,10 @@ const PromptEditor: FC<PromptEditorProps> = ({
       requestClose();
     }
   };
+  // In the commit that shows what the handler reads, not in a passive effect after it: an Escape in between,
+  // as a read makes the chip the user picked a change, would close the editor without asking
   const keyHandlerRef = useRef(handleKeyDown);
-  useEffect(() => { keyHandlerRef.current = handleKeyDown; });
+  useLayoutEffect(() => { keyHandlerRef.current = handleKeyDown; });
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = rootRef.current;
@@ -436,8 +459,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 ref={titleRef}
                 type="text"
                 name="title"
-                defaultValue={title}
-                onChange={(event) => { setTitle(event.target.value); }}
+                defaultValue={heldTitle}
+                onChange={(event) => { setHeldTitle(event.target.value); }}
                 placeholder={isEdit ? 'Name your prompt' : 'Name your prompt (optional)'}
                 // The save that runs holds the text: an edit now would show, then be lost
                 readOnly={locked}
@@ -537,8 +560,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   id={contentId}
                   name="content"
                   ariaLabel="Content"
-                  value={content}
-                  onChange={setContent}
+                  value={heldContent}
+                  onChange={setHeldContent}
                   placeholder="Write your prompt here."
                   readOnly={locked}
                   invalid={!!errors?.content}
