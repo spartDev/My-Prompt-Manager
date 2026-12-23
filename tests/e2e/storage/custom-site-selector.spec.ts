@@ -77,7 +77,7 @@ const sandwich = fc
   .tuple(fc.constantFrom(...QUOTE_CARRIERS), fc.constantFrom(...QUOTE_CARRIERS), fc.constantFrom('', ' '))
   .map(([before, after, space]) => `p${before}${space}<b${space}${after} b`);
 
-/** The Element picker's escape of an id (escapeCSSIdentifier, src/content/modules/element-picker.ts) */
+/** The Element picker's escape of an id before My-Prompt-Manager-y3v6, when it became CSS.escape */
 const escapeId = (id: string): string => id.replace(/([!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
 
 const PAGE_TEXT = ['a', 'b', ' ', '<', '>', '"', "'", '\\', '/', '*', '(', ')', 'url(', '/*', '*/', '&', '='];

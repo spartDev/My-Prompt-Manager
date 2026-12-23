@@ -232,6 +232,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const searchWithDebounce = useSearchWithDebounce(shownPrompts);
 
   const openEditor = (next: EditorState) => {
+    // New, Edit or "Create" pressed with Enter, still held as the editor's title takes the keyboard: a repeat
+    // there would save at once, "Content is required" on a new Prompt (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     editorTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // In the side panel the exit Notification of the Welcome (`whole`) leaves as the editor opens: it is
     // about the Library the user has moved on from, and its 6 s, over twice a confirmation's, would keep
@@ -833,6 +836,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [focusImport, setFocusImport] = useState(false);
   const handleImportFocused = useCallback(() => { setFocusImport(false); }, []);
   const handleImportBackup = useCallback(() => {
+    // Held, the Enter would open the file chooser from Import at each repeat (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     handleSelectSection('settings');
     setFocusSectionTab(true);
     setFocusImport(true);

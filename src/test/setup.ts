@@ -35,6 +35,7 @@ if (!globalForSetup.chrome) {
   } as unknown;
 }
 
+import { forgetPermissionRequests } from '../hooks/usePermissionRequest';
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
@@ -334,7 +335,11 @@ const mockChrome = {
       })
     }
   },
+  // What a content script reads a shadow root by, closed ones too, which happy-dom tells to none
+  dom: { openOrClosedShadowRoot: vi.fn((element: HTMLElement) => element.shadowRoot) },
   runtime: {
+    // Undefined in a content script whose extension is gone (src/content/utils/orphan.ts)
+    id: 'mpm-test-extension' as string | undefined,
     lastError: null as chrome.runtime.LastError | null,
     sendMessage: vi.fn().mockResolvedValue(undefined),
     onMessage: {
@@ -374,8 +379,15 @@ const mockChrome = {
     getCurrent: vi.fn().mockResolvedValue(undefined),
     create: vi.fn().mockResolvedValue({ id: 1, url: 'analytics.html' }),
     sendMessage: vi.fn().mockResolvedValue(undefined),
+    // The port by which a page holds its pick (src/utils/holdPick.ts)
+    connect: vi.fn(() => ({ disconnect: vi.fn(), postMessage: vi.fn(), onMessage: { addListener: vi.fn() }, onDisconnect: { addListener: vi.fn() } })),
     onUpdated: {
-      addListener: vi.fn()
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    },
+    onActivated: {
+      addListener: vi.fn(),
+      removeListener: vi.fn()
     },
     onRemoved: {
       addListener: vi.fn()
@@ -584,6 +596,9 @@ const resetChromeMocks = (): void => {
   (mockChrome.tabs.create as any).mockResolvedValue({ id: 1, url: 'analytics.html' });
   (mockChrome.tabs.sendMessage as any).mockResolvedValue(undefined);
   (mockChrome.scripting.executeScript as any).mockResolvedValue([{ result: true }]);
+  // A request a test left unanswered (Chrome held, never answered) is not under way in the next test,
+  // as each page of the extension starts with none (src/hooks/usePermissionRequest.ts)
+  forgetPermissionRequests();
 };
 
 /**

@@ -35,7 +35,7 @@ test.describe('Element picker integration', () => {
       interfaceMode: 'sidepanel',
     });
     // Chrome's prompt for the site, which Playwright cannot answer, allowed ahead of time: the hook's
-    // request, then the service worker's after REQUEST_PERMISSION, resolve true as after a person's Allow
+    // request resolves true as after a person's Allow
     await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
 
     const background = await resolveBackgroundWorker(context);
@@ -63,8 +63,11 @@ test.describe('Element picker integration', () => {
     await expect(page.getByRole('radio', { name: 'Side panel' })).toHaveAttribute('aria-checked', 'true');
 
     // START_ELEMENT_PICKER noted and answered as started, the hook awaiting its promise; every other
-    // message goes to the service worker
+    // message goes to the service worker. No picker runs in the tab to hold the pick's port, whose closing
+    // says that the page is left (src/utils/holdPick.ts): this one stays open, as the picker's does
     await page.evaluate(() => {
+      const open = { addListener: () => undefined };
+      chrome.tabs.connect = (() => ({ onMessage: open, onDisconnect: open })) as unknown as typeof chrome.tabs.connect;
       const starts: unknown[] = [];
       (window as unknown as { __pickerStarts: unknown[] }).__pickerStarts = starts;
       const originalSendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
@@ -89,22 +92,27 @@ test.describe('Element picker integration', () => {
 
     // Started on the site's tab, granted, in the side panel mode: it picks until the page sends the element
     await expect.poll(() => page.evaluate(() => (window as unknown as { __pickerStarts: unknown[] }).__pickerStarts)).toEqual([
-      { type: 'START_ELEMENT_PICKER', data: { tabId: siteTabId } },
+      { type: 'START_ELEMENT_PICKER', data: { tabId: siteTabId, pickId: expect.any(String) } },
     ]);
     expect(await page.evaluate(async (origin) => chrome.permissions.contains({ origins: [origin] }), SITE_ORIGIN), 'the site granted').toBe(true);
     await expect(page.getByRole('button', { name: 'Picking...' })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
 
-    await background.evaluate(() => {
+    // The element picked, as the service worker sends it every extension page: named by the pick the
+    // form started, which takes only its own (My-Prompt-Manager-nzbl)
+    const pickId = await page.evaluate(() =>
+      (window as unknown as { __pickerStarts: Array<{ data: { pickId: string } }> }).__pickerStarts[0]?.data.pickId);
+    await background.evaluate((name) => {
       void chrome.runtime.sendMessage({
         type: 'ELEMENT_PICKER_RESULT',
         data: {
           selector: '#notes',
           elementType: 'TEXTAREA',
           hostname: 'chat.example.com',
+          pickId: name,
         },
       });
-    });
+    }, pickId);
 
     // After element is picked, the positioning options should appear
     await expect(page.getByLabel('Placement')).toBeVisible();

@@ -8,10 +8,17 @@ export interface UseSitePermissionsReturn {
   requestPermissionForOrigin: (origin: string) => Promise<boolean>;
   /**
    * Asks Chrome for the origin of each open tab of `hostname` that is not granted yet, and for
-   * nothing when there is none; once granted, has those tabs injected. For a Custom site granted
-   * https only, used over http (My-Prompt-Manager-v3hk)
+   * nothing when there is none; once granted, the service worker adds the content script to those
+   * tabs. For a Custom site granted https only, used over http (My-Prompt-Manager-v3hk)
    */
   requestOpenTabOrigins: (hostname: string) => Promise<boolean>;
+  /**
+   * Has the service worker add the content script to the open tabs of a Custom site just saved, so
+   * its Prompts button comes with no reload. For a site added: REQUEST_PERMISSION comes before the
+   * save, when the site is not on yet and its tabs get nothing. Never rejects: a tab left without
+   * the script gets it on its next load
+   */
+  injectIntoOpenTabs: (hostname: string) => Promise<void>;
   checkPermission: (url: string) => Promise<boolean>;
   checkPermissionForOrigin: (origin: string) => Promise<boolean>;
 }
@@ -67,7 +74,9 @@ export function useSitePermissions(): UseSitePermissionsReturn {
       return false;
     }
 
-    // Granted: a failure of the service worker's own follow-up does not take the grant back
+    // Granted: the service worker adds the content script to the open tabs of the origins whose site is
+    // on, however late Chrome's answer came (My-Prompt-Manager-uyew). It answers at once, no tab holding
+    // the caller's save, and a failure there does not take the grant back
     try {
       await chrome.runtime.sendMessage({
         type: 'REQUEST_PERMISSION',
@@ -92,29 +101,17 @@ export function useSitePermissions(): UseSitePermissionsReturn {
   const requestOpenTabOrigins = useCallback(
     async (hostname: string): Promise<boolean> => {
       try {
-        const openTabs = (await chrome.tabs.query({ url: `*://${hostname}/*` })).flatMap((tab) => {
+        const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
+        const origins = new Set(tabs.flatMap((tab) => {
           try {
-            return tab.url ? [{ id: tab.id, origin: originPatternOf(new URL(tab.url)) }] : [];
+            return tab.url ? [originPatternOf(new URL(tab.url))] : [];
           } catch {
             return [];
           }
-        });
-        const origins = [...new Set(openTabs.map((tab) => tab.origin))];
-        const missing = (await Promise.all(origins.map(async (origin) => ((await checkPermissionForOrigin(origin)) ? [] : [origin])))).flat();
+        }));
+        const missing = (await Promise.all([...origins].map(async (origin) => ((await checkPermissionForOrigin(origin)) ? [] : [origin])))).flat();
 
-        if (missing.length === 0 || !(await requestPermissionForOrigins(missing))) {
-          return false;
-        }
-
-        // The service worker injects after REQUEST_PERMISSION only once its own chrome.permissions.request
-        // passes, which needs the click's user activation: 5 s, often gone by the time a person answers
-        // Chrome's prompt. An injection asked for a tab needs none (forceInjectContentScript)
-        await Promise.allSettled(
-          openTabs
-            .filter((tab): tab is { id: number; origin: string } => tab.id !== undefined && missing.includes(tab.origin))
-            .map((tab) => chrome.runtime.sendMessage({ type: 'REQUEST_INJECTION', data: { tabId: tab.id } }))
-        );
-        return true;
+        return missing.length > 0 && (await requestPermissionForOrigins(missing));
       } catch (error) {
         Logger.error('Failed to request the permission of open tabs', toError(error));
         return false;
@@ -123,10 +120,25 @@ export function useSitePermissions(): UseSitePermissionsReturn {
     [checkPermissionForOrigin, requestPermissionForOrigins]
   );
 
+  const injectIntoOpenTabs = useCallback(async (hostname: string): Promise<void> => {
+    try {
+      // A tab still loading gets the script from the service worker once loaded
+      const tabs = await chrome.tabs.query({ url: `*://${hostname}/*`, status: 'complete' });
+      await Promise.allSettled(
+        tabs
+          .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
+          .map((tab) => chrome.runtime.sendMessage({ type: 'REQUEST_INJECTION', data: { tabId: tab.id } }))
+      );
+    } catch (error) {
+      Logger.warn('Could not add the content script to the open tabs of a site', { component: 'useSitePermissions', error: toError(error).message, hostname });
+    }
+  }, []);
+
   return {
     requestSitePermission,
     requestPermissionForOrigin,
     requestOpenTabOrigins,
+    injectIntoOpenTabs,
     checkPermission,
     checkPermissionForOrigin,
   };

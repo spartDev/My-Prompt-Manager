@@ -6,7 +6,7 @@ The Custom Websites section lets you bring My Prompt Manager to any AI site that
 
 ## Before You Start
 - Open the extension settings and scroll to **AI sites**. Custom sites are listed after the AI platforms.
-- Check that the site you want to add is open in another browser tab. This helps the extension fill in details for you.
+- Go to the site you want to add first. The form fills in its address and name for you from the tab you are on: the one the popup opens over, or, in the side panel, the one in front when you open the form. It fills nothing in from a page that is not a website, such as a new tab or the Chrome Web Store: in the side panel, go to the site then, in that tab or another, and a form you have not touched yet fills in. Once filled in, it stays on that site when you go to another tab.
 - Decide whether you want to configure the site yourself or import settings that someone else shared.
 
 ## Option 1: Add Manually
@@ -28,7 +28,7 @@ Use this path when you want to make the integration from scratch.
 
 ### Tips for Manual Setup
 - If the site uses multiple subdomains (for example, `chat.example.ai` and `app.example.ai`), add the primary one first. You can come back and add more.
-- The **Pick Element** button opens a helper window so you can click directly on the chat box. Follow the on-screen instructions and press **Escape** if you want to cancel.
+- The **Pick Element** button lets you click directly on the chat box. With the side panel, you pick on the page itself; with the popup, which closes, a helper window opens. Follow the on-screen instructions and press **Escape** if you want to cancel.
 - If the icon doesn’t appear right away, reload the page or make sure the site is turned on in **AI sites**.
 
 ## Option 2: Import Configuration
