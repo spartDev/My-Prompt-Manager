@@ -282,12 +282,15 @@ test.describe("Element picker: its highlight", () => {
   });
 
   // A chat box that hides its placeholder as it is pressed: the user sees the chat box from then on
-  for (const hidden of ['display: none', 'visibility: hidden']) {
-    test(`a mouse that moves by a pixel while pressed picks the chat box, once the placeholder pressed is hidden (${hidden})`, async ({ context, page, background, extensionId }) => {
+  for (const [hidden, what] of [
+    ['display: none', 'hint'], ['visibility: hidden', 'hint'], ['opacity: 0; pointer-events: none', 'hint'], ['opacity: 0; pointer-events: none', 'wrapper'],
+    ['height: 0; overflow: hidden', 'hint'], ['width: 0; overflow: hidden', 'hint'],
+  ] as const) {
+    test(`a mouse that moves by a pixel while pressed picks the chat box, once the placeholder pressed is hidden (${hidden}, on the ${what})`, async ({ context, page, background, extensionId }) => {
       const { site, form } = await openWithPicker(context, page, background, extensionId, {
         css: `${RESET} #composer, #hint { position: absolute; left: 250px; top: 200px; width: 300px; height: 60px; }`,
-        body: `<div id="composer" contenteditable="true"></div><span id="hint">Ask anything</span>
-          <script>{ const hint = document.getElementById('hint'); hint.addEventListener('mousedown', () => { hint.style.cssText = '${hidden}'; }); }</script>`,
+        body: `<div id="composer" contenteditable="true"></div><div id="wrapper"><span id="hint">Ask anything</span></div>
+          <script>document.getElementById('hint').addEventListener('mousedown', () => { document.getElementById('${what}').style.cssText = '${hidden}'; });</script>`,
       });
       const picked = pickReceived(form);
       await site.mouse.move(302, 215);

@@ -145,8 +145,8 @@ export class ElementPicker {
   private currentElement: Element | null = null;
   /** Where the pointer last moved to, in the window */
   private pointer: { x: number; y: number } | null = null;
-  /** The press under way, of the mouse's main button or of a pen: the element it was made on, that element's box then, and its place */
-  private press: { by: string; element: Element; box: DOMRect; at: { x: number; y: number } } | null = null;
+  /** The press under way, of the mouse's main button or of a pen: the element it was made on, that element's box and whether it was shown then, and its place */
+  private press: { by: string; element: Element; box: DOMRect; at: { x: number; y: number }; shown: boolean } | null = null;
   /** Whether the user's last press was on another element than the highlighted one (handlePress) */
   private pressedElsewhere = false;
   private originalCursor: string = '';
@@ -780,14 +780,22 @@ export class ElementPicker {
    * press and the release of a click, which picked what the page had put there (My-Prompt-Manager-34hd).
    * Where the page has put nothing, the user has moved the mouse onto what is under it. None once the page
    * has removed the element, drawn it again, or hidden it, as a placeholder over a chat box: the user sees
-   * it no more
+   * it no more. Hidden is what `isShown` tells of an element shown at the press; one the page moves away,
+   * clips or covers with something opaque counts as covered, which a menu does too
    */
   private stillPressed({ x, y }: { x: number; y: number }): Element | null {
     if (!this.press) {return null;}
-    const { element, box, at } = this.press;
+    const { element, box, at, shown } = this.press;
     // A still mouse is on it even out of its box, on a text wider than it say
     const onIt = (x === at.x && y === at.y) || (x >= box.left && x < box.right && y >= box.top && y < box.bottom);
-    return onIt && element.checkVisibility({ checkVisibilityCSS: true }) && document.elementFromPoint(at.x, at.y) !== element ? element : null;
+    const hidden = !element.isConnected || (shown && !this.isShown(element));
+    return onIt && !hidden && document.elementFromPoint(at.x, at.y) !== element ? element : null;
+  }
+
+  /** Whether an element has a box of some size, visible, and neither it nor what holds it is transparent */
+  private isShown(element: Element): boolean {
+    const { width, height } = element.getBoundingClientRect();
+    return width > 0 && height > 0 && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
   }
 
   /**
@@ -812,7 +820,7 @@ export class ElementPicker {
     this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
     // No other button makes a click, and the menu a right one opens can keep its release from the page
     if (event.button === 0 && this.currentElement && this.pointer) {
-      this.press = { by: event.pointerType, element: this.currentElement, box: this.currentElement.getBoundingClientRect(), at: this.pointer };
+      this.press = { by: event.pointerType, element: this.currentElement, box: this.currentElement.getBoundingClientRect(), at: this.pointer, shown: this.isShown(this.currentElement) };
     }
   }
 

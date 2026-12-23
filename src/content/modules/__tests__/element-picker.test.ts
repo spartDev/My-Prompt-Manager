@@ -681,6 +681,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     picker.deactivate();
     elementFromPoint.mockRestore();
     document.body.replaceChildren();
+    document.body.removeAttribute('style');
   });
 
   it('is on the element where the window shows it, whatever the window has scrolled', () => {
@@ -863,6 +864,11 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
       expect(picks()).toEqual(['#icon']);
     });
 
+    /** The page gives an element another size */
+    const resized = (id: string, { width, height }: { width: number; height: number }) => {
+      const element = document.getElementById(id);
+      if (element) { element.getBoundingClientRect = () => new DOMRect(30, 200, width, height); }
+    };
     const FOLLOWED: Array<[name: string, pointer: { pointerType?: string }, move: () => void]> = [
       ['a drag off the element by its left, into what the page opened, takes what it is on', {}, () => { userMoves({ x: 29, y: 210, held: true }); }],
       ['a drag off it by its right', {}, () => { userMoves({ x: 150, y: 210, held: true }); }],
@@ -883,6 +889,26 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
       ['a page that displays the element no more, too', {}, () => {
         document.getElementById('send')?.style.setProperty('display', 'none');
         userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that makes it transparent, too', {}, () => {
+        document.getElementById('send')?.style.setProperty('opacity', '0');
+        userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that makes what holds it transparent, too', {}, () => {
+        document.body.style.setProperty('opacity', '0');
+        userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that leaves it no height, too', {}, () => {
+        resized('send', { width: 120, height: 0 });
+        userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that leaves it no width, too', {}, () => {
+        resized('send', { width: 0, height: 40 });
+        userMoves({ x: 41, y: 210, held: true });
+      }],
+      ['a page that removes it gives what the user then sees', {}, () => {
+        document.getElementById('send')?.remove();
+        userMoves({ x: 41, y: 210, held: true });
       }]
     ];
     it.each(FOLLOWED)('%s', (_name, pointer, move) => {
@@ -891,6 +917,36 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
       press(pointer);
       covered();
       move();
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#backdrop']);
+    });
+
+    // A transparent file field over a button of the page's own, a box with no height whose text shows out of it:
+    // the page has not hidden them since the press
+    it.each<[string, (send: HTMLElement) => void]>([
+      ['transparent', (send) => { send.style.opacity = '0'; }],
+      ['with no height', () => { resized('send', { width: 120, height: 0 }); }]
+    ])('an element %s before the press is still the one pressed, once the page covers it', (_name, change) => {
+      const { send, backdrop, covered } = sendBesideStop();
+      change(send);
+
+      press();
+      covered();
+      userMoves({ x: 40, y: 210, held: true });
+      backdrop.dispatchEvent(clickOf('mouse'));
+
+      expect(picks()).toEqual(['#send']);
+    });
+
+    it('but not once the page has removed it', () => {
+      const { send, backdrop, covered } = sendBesideStop();
+      send.style.opacity = '0';
+
+      press();
+      covered();
+      send.remove();
+      userMoves({ x: 40, y: 210, held: true });
       backdrop.dispatchEvent(clickOf('mouse'));
 
       expect(picks()).toEqual(['#backdrop']);
