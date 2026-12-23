@@ -14,6 +14,7 @@ import {
   type PlacementReportResponse,
   repairablePlatformHostname,
 } from "../services/iconPlacementRepairs";
+import { tellSidePanelsOfRefusedClick } from "../services/siteAccessNotice";
 import {
   enabledCustomSite,
   enabledHostnames,
@@ -25,6 +26,7 @@ import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
 import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
+import { originPatternOf } from "../utils/originPattern";
 import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
@@ -399,7 +401,7 @@ export class ContentScriptInjector {
   private async shouldInjectIntoTab(tabId: number): Promise<boolean> {
     const { url } = await chrome.tabs.get(tabId);
     // Don't inject on extension or browser pages
-    return url !== undefined && url !== "" && !this.isRestrictedUrl(url) && this.shouldInjectForSite(new URL(url).hostname);
+    return url !== undefined && url !== "" && !this.isRestrictedUrl(url) && this.shouldInjectForSite(new URL(url));
   }
 
   /**
@@ -421,12 +423,13 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Determine if content script should be injected for the given hostname
+   * Determine if content script should be injected in the page at the given address
    */
-  private async shouldInjectForSite(hostname: string): Promise<boolean> {
+  private async shouldInjectForSite(url: URL): Promise<boolean> {
+    const { hostname } = url;
     try {
-      // First, check if we have the required permissions for this hostname
-      const hasPermission = await this.hasPermissionForHostname(hostname);
+      // First, check if we have the required permission for this page
+      const hasPermission = await this.hasPermissionForPage(url);
       if (!hasPermission) {
         return false;
       }
@@ -442,26 +445,21 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Check if the extension has permission for the given hostname
+   * Whether Chrome granted the page's own origin, scheme included, on every port: a grant of
+   * https://<host>/* lets no script into http://<host>/ (My-Prompt-Manager-qsy6)
    */
-  private async hasPermissionForHostname(hostname: string): Promise<boolean> {
-    try {
-      const origins = [`https://${hostname}/*`, `http://${hostname}/*`];
-
-      // Check if we have permission for any of the origins
-      for (const origin of origins) {
-        const hasPermission = await chrome.permissions.contains({
-          origins: [origin],
-        });
-        if (hasPermission) {
-          return true;
-        }
-      }
-
+  private async hasPermissionForPage(url: URL): Promise<boolean> {
+    // The schemes a site can be granted over: Chrome refuses the pattern of some others
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
       return false;
+    }
+    try {
+      return await chrome.permissions.contains({
+        origins: [originPatternOf(url)],
+      });
     } catch (error) {
       Logger.error(
-        `[ContentScriptInjector] Error checking permissions for ${hostname}`,
+        `[ContentScriptInjector] Error checking permissions for ${url.hostname}`,
         toError(error),
       );
       return false;
@@ -564,10 +562,11 @@ export class ContentScriptInjector {
         throw new Error("Tab has no URL");
       }
 
-      const hostname = new URL(tab.url).hostname;
+      const url = new URL(tab.url);
+      const { hostname } = url;
 
       // Double-check permissions right before injection
-      const hasPermission = await this.hasPermissionForHostname(hostname);
+      const hasPermission = await this.hasPermissionForPage(url);
       if (!hasPermission) {
         throw new Error(`No permission to inject into ${hostname}`);
       }
@@ -719,23 +718,40 @@ export class ContentScriptInjector {
   }
 
   /**
+   * A click on the toolbar icon, on the page at `pageUrl`: adds the content script where a page load does,
+   * on a page Chrome granted whose site is on. Returns whether Chrome refuses it on the http page of a
+   * Custom site that is on, which the user can put right; it is false anywhere else.
+   */
+  async injectOnActionClick(tabId: number, pageUrl: string): Promise<boolean> {
+    const url = new URL(pageUrl);
+    if (await this.hasPermissionForPage(url)) {
+      if (isHostnameEnabled(await readSiteSettings(), url.hostname)) {
+        await this.forceInjectContentScript(tabId, () => this.shouldInjectIntoTab(tabId));
+      }
+      return false;
+    }
+    return url.protocol === "http:" && enabledCustomSite(await readSiteSettings(), url.hostname) !== null;
+  }
+
+  /**
    * Injects the content script even into a tab tracked as injected, and whatever the Site settings say:
-   * on a click on the toolbar icon and for the Element picker. The other callers, an install or an
-   * update and the REQUEST_PERMISSION and REQUEST_INJECTION messages among them, go through
+   * for the Element picker, which picks on a site not added yet, and on a click on the toolbar icon, which
+   * checks them itself (`injectOnActionClick`), once more through `stillWanted`. The other callers, an
+   * install or an update and the REQUEST_PERMISSION and REQUEST_INJECTION messages among them, go through
    * `injectIfNeeded`. Only where the extension holds the host permission for the tab's page
-   * (`injectContentScript`). A failure comes back with `error`, the advice shown to the user who clicked,
+   * (`injectContentScript`). A failure comes back with `error`, the advice shown to the user who picks,
    * and `cause`, what failed, as thrown: the advice is written for a click (an orphaned tab's "refresh
    * this tab"), the cause holds wherever the injection was asked from
    */
   async forceInjectContentScript(
     tabId: number,
+    stillWanted?: () => Promise<boolean>,
   ): Promise<{ success: boolean; error?: string; cause?: string }> {
     try {
       // Remove from injected and orphaned tabs to force re-injection
       this.injectedTabs.delete(tabId);
       this.orphanedTabs.delete(tabId);
-      await this.injectContentScript(tabId);
-      return { success: true };
+      return { success: await this.injectContentScript(tabId, stillWanted) };
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
       const errorType = this.classifyInjectionError(toError(error), tabId);
@@ -914,24 +930,46 @@ function forgetPlacementTab(tabId: number, keepHostname: string | null): void {
 
 // Inject when the extension icon is clicked (side panel mode; in popup mode Chrome opens the popup
 // instead). The click grants no access of its own: only a page the extension holds the host
-// permission for gets the script
-chrome.action.onClicked.addListener((tab) => {
-  if (tab.id !== undefined) {
-    const tabId = tab.id; // Capture the value to ensure TypeScript knows it's defined
-    void (async () => {
-      try {
-        // Refused where the extension has no host permission for the tab's page: the result says so
-        await injector.forceInjectContentScript(tabId);
-      } catch (error) {
-        Logger.error("Failed to inject on a toolbar click", toError(error), {
-          component: "Background",
-          tabId,
-          url: tab.url,
-        });
-      }
-    })();
+// permission for gets the script, and only while its site is on
+chrome.action.onClicked.addListener(({ id: tabId, url, windowId }) => {
+  if (tabId === undefined || !url) {
+    return;
   }
+  const refused = injector.injectOnActionClick(tabId, url).catch((error: unknown) => {
+    Logger.error("Failed to inject on a toolbar click", toError(error), {
+      component: "Background",
+      tabId,
+      url,
+    });
+    return false;
+  });
+  lastActionClicks.set(windowId, refused);
+  void refused.then((isRefused) => (isRefused ? tellSidePanelsOfRefusedClick() : undefined));
 });
+
+/**
+ * The last click of each window, until its side panel has asked about it: whether Chrome refused it on the
+ * http page of a Custom site that is on, for the side panel to say how to give access
+ * (src/services/siteAccessNotice.ts). The last click alone counts, whichever is answered first: an earlier
+ * one is of another page. In memory, so written nowhere: a side panel already open is told at once, and the
+ * one the click opens asks as it is drawn, long before Chrome stops an idle service worker (30 s)
+ */
+const lastActionClicks = new Map<number, Promise<boolean>>();
+
+/** The word on a window's last click, given once, and not if a later click came while Chrome was answering this one */
+async function handleTakeRefusedClick(windowId: number | undefined, sendResponse: (response: { refused: boolean }) => void): Promise<void> {
+  const click = windowId === undefined ? undefined : lastActionClicks.get(windowId);
+  if (windowId === undefined || click === undefined) {
+    sendResponse({ refused: false });
+    return;
+  }
+  const refused = await click;
+  const isStillLast = lastActionClicks.get(windowId) === click;
+  if (isStillLast) {
+    lastActionClicks.delete(windowId);
+  }
+  sendResponse({ refused: refused && isStillLast });
+}
 
 // Initialize the extension on service worker start
 void (async () => {
@@ -1036,7 +1074,8 @@ interface BackgroundMessage {
     | "REQUEST_INJECTION"
     | "REQUEST_PERMISSION"
     | "PROMPT_USAGE_INCREMENT"
-    | "ICON_PLACEMENT_REPORTED";
+    | "ICON_PLACEMENT_REPORTED"
+    | "TAKE_REFUSED_CLICK";
   /** PICKER_CANCELLED, ELEMENT_SELECTED: the start whose picker the page cancelled, or the element comes from */
   attempt?: string;
   data?: {
@@ -1056,6 +1095,8 @@ interface BackgroundMessage {
     pickId?: unknown;
     /** PROMPT_USAGE_INCREMENT: what the Prompt selector's read said of `promptId` (handlePromptUsageIncrement) */
     asRead?: unknown;
+    /** TAKE_REFUSED_CLICK: the window of the side panel that asks */
+    windowId?: number;
   };
 }
 
@@ -1116,6 +1157,10 @@ chrome.runtime.onMessage.addListener(
 
       case "ICON_PLACEMENT_REPORTED":
         void handleIconPlacementReported(message.data?.placement, sender, sendResponse);
+        break;
+
+      case "TAKE_REFUSED_CLICK":
+        void handleTakeRefusedClick(message.data?.windowId, sendResponse);
         break;
 
       default:

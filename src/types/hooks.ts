@@ -133,7 +133,8 @@ export interface ToastOptions {
   duration?: number;
   action?: ToastAction;
   /**
-   * For a Notification that must be read whole wherever it shows (the exit of the Welcome): its sub
+   * For a Notification that must be read whole wherever it shows (the exit of the Welcome, a click
+   * Chrome refused on an http page): its sub
    * takes a line of its own under the message, and neither is cut. Left out, the sub is cut as above,
    * but in a side panel under 360px, where every Notification is laid out so
    */

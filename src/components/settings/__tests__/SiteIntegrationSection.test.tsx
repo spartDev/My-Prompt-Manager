@@ -291,6 +291,47 @@ describe('SiteIntegrationSection - a Platform whose icon fell to the Anchored ov
   });
 });
 
+// My-Prompt-Manager-qsy6: a tab left open across an update while its Platform was off holds no script that works
+describe('SiteIntegrationSection - the open tabs of a Platform turned on', () => {
+  const siteConfigs = { 'copilot.microsoft.com': { name: 'Microsoft Copilot', icon: () => <span>C</span> } };
+  const injectionsAsked = () => (chrome.runtime.sendMessage as unknown as Mock).mock.calls
+    .map(([message]) => message as { type: string; data?: { tabId?: number } })
+    .filter((message) => message.type === 'REQUEST_INJECTION')
+    .map((message) => message.data?.tabId);
+
+  beforeEach(() => {
+    const tabs: Record<string, number> = { '*://copilot.microsoft.com/*': 20, '*://m365.cloud.microsoft/*': 21 };
+    (chrome.tabs.query as unknown as Mock).mockImplementation((query: chrome.tabs.QueryInfo) =>
+      Promise.resolve(typeof query.url === 'string' && query.url in tabs ? [{ id: tabs[query.url] }] : []));
+  });
+
+  it('are asked for the content script once it is saved, on every host its switch turns on', async () => {
+    const user = userEvent.setup();
+    let saved = (): void => undefined;
+    const onSiteToggle = vi.fn(() => new Promise<void>((resolve) => { saved = resolve; }));
+    render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} enabledPlatforms={[]} onSiteToggle={onSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Microsoft Copilot' }));
+    expect(onSiteToggle).toHaveBeenCalledWith('copilot.microsoft.com', true);
+    expect(injectionsAsked()).toEqual([]);
+
+    await act(async () => { saved(); await Promise.resolve(); });
+    await waitFor(() => { expect(injectionsAsked()).toEqual([20, 21]); });
+  });
+
+  it('are asked for nothing when it is turned off', async () => {
+    const user = userEvent.setup();
+    const onSiteToggle = vi.fn(() => Promise.resolve());
+    render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} enabledPlatforms={['copilot.microsoft.com']} onSiteToggle={onSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Microsoft Copilot' }));
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+
+    expect(onSiteToggle).toHaveBeenCalledWith('copilot.microsoft.com', false);
+    expect(injectionsAsked()).toEqual([]);
+  });
+});
+
 describe('SiteIntegrationSection - importing a configuration', () => {
   beforeEach(() => {
     (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
@@ -705,6 +746,42 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
       expect(chrome.permissions.contains).toHaveBeenCalledWith({ origins: ['https://ollama.lan/*'] });
     });
     expect(chrome.permissions.request).not.toHaveBeenCalled();
+  });
+
+  // My-Prompt-Manager-qsy6: a tab loaded while the site was off has no script, the click on the toolbar icon
+  // that opened the side panel adds none, and REQUEST_PERMISSION goes out only for an origin not granted yet
+  it('turned on, asks for the content script in its open tabs, once saved and not waiting for Chrome\'s answer for the others', async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    givenTabs(['https://ollama.lan/chat', 'http://ollama.lan/chat'], ['https://ollama.lan/*']);
+    holdThePermission();
+    (chrome.runtime.sendMessage as unknown as Mock).mockImplementation(async (message: { type: string; data: { tabId: number } }) => {
+      await Promise.resolve();
+      calls.push(`${message.type} ${String(message.data.tabId)}`);
+    });
+    const onCustomSiteToggle = vi.fn(async () => { await Promise.resolve(); calls.push('saved'); return true; });
+    render(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+
+    await waitFor(() => { expect(calls).toEqual(['saved', 'REQUEST_INJECTION 10', 'REQUEST_INJECTION 11']); });
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['turned off', true, () => Promise.resolve(false)],
+    ['turned on by a save that fails', false, () => Promise.resolve(false)]
+  ])('%s, asks for the content script in none of its tabs', async (_case, enabled, save) => {
+    const user = userEvent.setup();
+    givenTabs(['https://ollama.lan/chat'], ['https://ollama.lan/*']);
+    const onCustomSiteToggle = vi.fn(save);
+    render(<SiteIntegrationSection {...defaultProps} customSites={[{ ...ollama, enabled }]} onCustomSiteToggle={onCustomSiteToggle} />);
+
+    await user.click(screen.getByRole('switch', { name: 'Ollama' }));
+    await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+
+    expect(onCustomSiteToggle).toHaveBeenCalledWith('ollama.lan', !enabled);
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'REQUEST_INJECTION' }));
   });
 
   it('turned off, asks Chrome for nothing', async () => {
