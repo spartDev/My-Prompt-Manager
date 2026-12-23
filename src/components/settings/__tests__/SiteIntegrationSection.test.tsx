@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { type ReactElement, useState } from 'react';
 import type { Mock } from 'vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { CUSTOM_SITE_ADDED_MEANWHILE, RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../../services/iconPlacementRepairs';
+import { CustomSiteExistsError } from '../../../services/siteSettings';
+import { followedTabs } from '../../../test/helpers/followed-tabs';
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import { keyboardAtCommits } from '../../../test/utils/keyboardAtCommits';
 import type { CustomSite } from '../../../types';
@@ -535,7 +538,7 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
     await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
 
     await waitFor(() => {
-      expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'ollama.lan', enabled: true }));
+      expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'ollama.lan', enabled: true }), { replace: false });
     });
     expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
     expect(chrome.permissions.request).toHaveBeenCalledWith({ origins: ['https://ollama.lan/*', 'http://ollama.lan/*'] });
@@ -550,15 +553,16 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
       .filter((message) => message.type === 'REQUEST_INJECTION')
       .map((message) => message.data?.tabId);
 
-    const importOllama = async (onAddCustomSite: Mock) => {
+    const importOllama = async (onAddCustomSite: Mock, onShowToast?: Mock) => {
       const user = userEvent.setup();
       const code = await ConfigurationEncoder.encode({ ...ollama, enabled: true });
-      render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+      const settings = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} onShowToast={onShowToast} />);
       await user.click(getAddButton());
       await user.click(screen.getByText('Import Configuration'));
       await user.type(screen.getByLabelText('Encoded configuration string'), code);
       await user.click(screen.getByRole('button', { name: 'Preview Configuration' }));
       await user.click(await screen.findByRole('button', { name: 'Import Configuration' }));
+      return { user, ...settings };
     };
 
     it('get the content script with no reload, asked for once the site is saved, the import not waiting for them', async () => {
@@ -591,6 +595,50 @@ describe('SiteIntegrationSection - the host permission of a Custom site', () => 
 
       expect(await screen.findByText(said)).toBeInTheDocument();
       expect(injectionsAsked()).toEqual([]);
+    });
+
+    // With My-Prompt-Manager-uml4: Import Configuration does not replace the site the other surface added
+    // while Chrome asked. Nothing is saved then, so nothing is asked for its tabs; Replace & Import asks
+    it('get nothing when a site of its hostname was added while Chrome asked; then the script, once Replace & Import has saved it', async () => {
+      givenTabs([HTTP_TAB_URL, HTTPS_TAB_URL]);
+      const askedBeforeTheSave: unknown[] = [];
+      const onAddCustomSite = vi.fn(async (_site: unknown, { replace }: { replace: boolean }) => {
+        await Promise.resolve();
+        askedBeforeTheSave.push(...injectionsAsked());
+        if (!replace) {
+          throw new CustomSiteExistsError('ollama.lan');
+        }
+      });
+      const { user, rerender } = await importOllama(onAddCustomSite);
+      expect(await screen.findByText(CUSTOM_SITE_ADDED_MEANWHILE)).toBeInTheDocument();
+      expect(injectionsAsked()).toEqual([]);
+
+      rerender(<SiteIntegrationSection {...defaultProps} customSites={[ollama]} onAddCustomSite={onAddCustomSite} />);
+      await user.click(screen.getByRole('button', { name: 'Replace & Import' }));
+
+      await waitFor(() => { expect(injectionsAsked()).toEqual([10, 11]); });
+      expect(onAddCustomSite.mock.calls.map(([, { replace }]) => replace)).toEqual([false, true]);
+      expect(askedBeforeTheSave).toEqual([]);
+    });
+
+    it.each([
+      { ending: 'saved: they get the script', save: () => Promise.resolve(), asked: [10], said: ['Configuration imported', 'success', { sub: 'ollama.lan' }] },
+      { ending: 'refused, a site of its hostname added meanwhile: they get nothing', save: () => Promise.reject(new CustomSiteExistsError('ollama.lan')), asked: [], said: ['Site already added', 'error', { sub: 'ollama.lan' }] }
+    ])('with Settings left while Chrome asks, the site then $ending, and one Notification says which', async ({ save, asked, said }) => {
+      givenTabs([HTTP_TAB_URL]);
+      let grant: (granted: boolean) => void = () => undefined;
+      (chrome.permissions.request as unknown as Mock).mockImplementation(() => new Promise<boolean>((resolve) => { grant = resolve; }));
+      const onAddCustomSite = vi.fn(save);
+      const onShowToast = vi.fn();
+      const { unmount } = await importOllama(onAddCustomSite, onShowToast);
+      await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(1); });
+
+      unmount();
+      await act(async () => { grant(true); await Promise.resolve(); });
+
+      await waitFor(() => { expect(onShowToast.mock.calls).toEqual([said]); });
+      expect(onAddCustomSite).toHaveBeenCalledTimes(1);
+      expect(injectionsAsked()).toEqual(asked);
     });
   });
 
@@ -790,9 +838,9 @@ describe('SiteIntegrationSection - Add a custom site while Add Site waits for Ch
 
 /**
  * Settings as SettingsView holds them: a site added shows in the list once saved, last, in place of a site
- * of the same hostname, as `siteSettings` writes it; a switch turned as saved
+ * of the same hostname, as `siteSettings` writes it; a switch turned as saved. `overrides` replace its props
  */
-const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
+const SettingsWithItsSites = ({ initial = [] as CustomSite[], overrides = {} as Partial<typeof defaultProps> }) => {
   const [sites, setSites] = useState<CustomSite[]>(initial);
   return (
     <SiteIntegrationSection
@@ -806,6 +854,7 @@ const SettingsWithItsSites = ({ initial = [] as CustomSite[] }) => {
         setSites((previous) => previous.map((site) => (site.hostname === hostname ? { ...site, enabled } : site)));
         return Promise.resolve(false);
       }}
+      {...overrides}
     />
   );
 };
@@ -1026,9 +1075,180 @@ describe('SiteIntegrationSection - Import Configuration while Chrome asks', () =
     // The retry the preview was kept for: Chrome is asked again, and the site imported
     (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
     await user.keyboard('{Enter}');
-    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' })); });
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ hostname: 'wiki.example.com' }), { replace: false }); });
     expect(chrome.permissions.request).toHaveBeenCalledTimes(2);
     await waitFor(() => { expect(screen.queryByRole('dialog')).not.toBeInTheDocument(); });
+  });
+});
+
+// My-Prompt-Manager-2vqm: the keyboard goes to Close as the preview opens, and back to Preview Configuration as
+// it closes, so a held Enter opened and closed the preview at each repeat
+describe('SiteIntegrationSection - an Enter held as the preview opens or closes', () => {
+  const dialogs = () => {
+    let shown = 0;
+    let there = false;
+    const observer = new MutationObserver(() => {
+      const now = document.querySelector('[role="dialog"]') !== null;
+      shown += now && !there ? 1 : 0;
+      there = now;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    onTestFinished(() => { observer.disconnect(); });
+    return () => shown;
+  };
+
+  it('held on Preview Configuration: the preview opens once and stays; held on Cancel, it closes once and stays closed', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const { user, preview } = await previewTheCodeOf({ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 });
+    await user.click(within(preview).getByRole('button', { name: 'Cancel' }));
+    const open = screen.getByRole('button', { name: 'Preview Configuration' });
+    expect(open).toHaveFocus();
+    const opened = dialogs();
+    // One keydown every 30 ms: the code is read, and the preview open, well before the last
+    const held = userEvent.setup({ delay: 30 });
+
+    await held.keyboard('{Enter>15/}');
+    expect(screen.getByRole('button', { name: 'Close preview' })).toHaveFocus();
+    expect(opened()).toBe(1);
+
+    act(() => { within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }).focus(); });
+    await held.keyboard('{Enter>15/}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Preview Configuration' })).toHaveFocus();
+    expect(opened()).toBe(1);
+
+    await held.keyboard('{Enter}');
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+});
+
+// My-Prompt-Manager-2vqm: a key held is one press, and Chrome is asked once for it
+describe('SiteIntegrationSection - an Enter held on Import Configuration as Chrome refuses', () => {
+  it('asks Chrome once; a fresh Enter asks again', async () => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+    (chrome.permissions.request as unknown as Mock).mockClear().mockResolvedValue(false);
+    render(<SiteIntegrationSection {...defaultProps} />);
+    const { user, preview } = await previewTheCodeOf({ hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 });
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    act(() => { button.focus(); });
+
+    await user.keyboard('{Enter>}');
+    expect(await within(preview).findByRole('alert')).toHaveTextContent('Permission denied.');
+    act(() => { enterRepeatOn(button); });
+    act(() => { enterRepeatOn(button); });
+    await user.keyboard('{/Enter}');
+    expect(button).toHaveAccessibleName('Import Configuration');
+    expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(chrome.permissions.request).toHaveBeenCalledTimes(2); });
+  });
+});
+
+// My-Prompt-Manager-uml4: whether the site exists was read once, at Preview. A site of the same hostname saved
+// since, by the other surface or by Add Site's grant, was replaced by "Import Configuration" with no warning
+describe('SiteIntegrationSection - a site of the same hostname added once its code is previewed', () => {
+  const wiki: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1_760_000_000_000 };
+  const meanwhile: CustomSite = { ...wiki, displayName: 'Added meanwhile', dateAdded: 2 };
+
+  beforeEach(() => {
+    (chrome.tabs.query as unknown as Mock).mockResolvedValue([]);
+  });
+
+  it('the button becomes Replace & Import, with the warning that names the site added; removed since, it is Import Configuration again', async () => {
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} />);
+    const { preview } = await previewTheCodeOf(wiki);
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} />);
+
+    expect(button).toHaveAccessibleName('Replace & Import');
+    expect(within(preview).getByRole('alert')).toHaveTextContent('A custom site named Added meanwhile already exists for this hostname.');
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[]} />);
+    expect(button).toHaveAccessibleName('Import Configuration');
+    expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
+  });
+
+  // The one check that counts is the save's own, made on what storage holds: Settings may not show the site yet
+  it.each([
+    ['shown by Settings before the grant', true],
+    ['not shown by Settings yet', false]
+  ])('added while Chrome asks for Import Configuration, %s: the grant replaces nothing and says so, the keyboard on Replace & Import, which then replaces it', async (_case, shownBefore) => {
+    const answer = holdEachPermission();
+    const showTheSite: { now?: () => void } = {};
+    // As SettingsView's: what storage holds is shown as the add is refused
+    const onAddCustomSite = vi.fn((_site: unknown, { replace }: { replace: boolean }) => {
+      showTheSite.now?.();
+      return replace ? Promise.resolve() : Promise.reject(new CustomSiteExistsError(wiki.hostname));
+    });
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+    showTheSite.now = () => { rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />); };
+    const { user, preview } = await previewTheCodeOf(wiki);
+    const button = within(preview).getByRole('button', { name: 'Import Configuration' });
+    act(() => { button.focus(); });
+    await user.keyboard('{Enter}');
+    await waitFor(() => { expect(button).toHaveAccessibleName('Importing...'); });
+
+    if (shownBefore) {
+      showTheSite.now();
+    }
+    act(() => { answer(true); });
+
+    await waitFor(() => { expect(button).toHaveAccessibleName('Replace & Import'); });
+    expect(onAddCustomSite.mock.calls).toEqual([[expect.objectContaining({ hostname: 'wiki.example.com', displayName: 'Wiki' }), { replace: false }]]);
+    expect(button).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
+    expect(within(preview).getByText('Existing Configuration')).toBeInTheDocument();
+    expect(button).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    act(() => { answer(true); });
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(2); });
+    expect(onAddCustomSite).toHaveBeenLastCalledWith(expect.objectContaining({ hostname: 'wiki.example.com', displayName: 'Wiki' }), { replace: true });
+    await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+  });
+
+  // Settings shows what storage holds as soon as it changes, before the save answers
+  it.each([['works', false], ['fails', true]] as const)('the site the import saves shows before its save %s: never warned of as one added meanwhile', async (_, fails) => {
+    holdEachPermission();
+    let endSave = (): void => undefined;
+    const onAddCustomSite = vi.fn(() => new Promise<void>((resolve, reject) => {
+      endSave = () => { if (fails) { reject(new Error('storage')); } else { resolve(); } };
+    }));
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    await user.click(within(preview).getByRole('button', { name: 'Import Configuration' }));
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledTimes(1); });
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[wiki]} onAddCustomSite={onAddCustomSite} />);
+
+    expect(within(preview).queryByText('Existing Configuration')).not.toBeInTheDocument();
+    expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
+    act(() => { endSave(); });
+    if (fails) {
+      // What Settings shows is read again: with the site there after all, the next press replaces it
+      expect(await within(preview).findByText('Failed to import configuration. Please try again.')).toBeInTheDocument();
+      expect(within(preview).getByRole('button', { name: 'Replace & Import' })).toBeInTheDocument();
+      expect(within(preview).getByText('Existing Configuration')).toBeInTheDocument();
+    } else {
+      await waitFor(() => { expect(preview).not.toBeInTheDocument(); });
+    }
+  });
+
+  it('pressed as Replace & Import, the site renamed while Chrome asks: the grant replaces it, as the user was warned', async () => {
+    const answer = holdEachPermission();
+    const onAddCustomSite = vi.fn(noopAsync);
+    const { rerender } = render(<SiteIntegrationSection {...defaultProps} customSites={[wiki]} onAddCustomSite={onAddCustomSite} />);
+    const { user, preview } = await previewTheCodeOf(wiki);
+    await user.click(within(preview).getByRole('button', { name: 'Replace & Import' }));
+
+    rerender(<SiteIntegrationSection {...defaultProps} customSites={[meanwhile]} onAddCustomSite={onAddCustomSite} />);
+    act(() => { answer(true); });
+
+    await waitFor(() => { expect(onAddCustomSite).toHaveBeenCalledWith(expect.objectContaining({ displayName: 'Wiki' }), { replace: true }); });
   });
 });
 
@@ -1168,9 +1388,9 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
   });
 
   /** Add Site pressed and waiting for Chrome, then Notion exported with the clipboard refused, and its code previewed */
-  const previewAnExportWhileAddSiteWaits = async () => {
+  const previewAnExportWhileAddSiteWaits = async (overrides: Partial<typeof defaultProps> = {}) => {
     const answer = holdEachPermission();
-    render(<SettingsWithItsSites initial={[notion]} />);
+    render(<SettingsWithItsSites initial={[notion]} overrides={overrides} />);
     const { user } = await addASiteWithEnter('chat.example.com', 'Chat');
     await screen.findByRole('button', { name: 'Adding Site...' });
 
@@ -1201,6 +1421,8 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
 
     expect(chrome.permissions.request).toHaveBeenCalledTimes(1);
     expect(replace).toHaveFocus();
+    // Add Site, busy, is gone with its form: the preview says what the press waits for (My-Prompt-Manager-2vqm)
+    expect(replace).toHaveAccessibleDescription('Chrome is asking for another permission. Answer it first.');
   });
 
   it('Add Site\'s grant saves its site and leaves the drawer, its code and the preview; Replace & Import is then free, and asks Chrome for its own site', async () => {
@@ -1221,6 +1443,55 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
     expect(chrome.permissions.request).toHaveBeenLastCalledWith({ origins: ['https://notion.so/*', 'http://notion.so/*'] });
     act(() => { answer(false); });
     expect(await within(preview).findByRole('alert')).toHaveTextContent('Permission denied. Please allow access to the site and try again.');
+  });
+
+  // My-Prompt-Manager-2vqm: the form says a failed save beside Add Site, alone. Gone, it can say nothing
+  it.each([
+    ['storage refuses it', new Error('QUOTA_BYTES quota exceeded'), "Couldn't save the setting", undefined],
+    ['the other surface added one of its hostname', new CustomSiteExistsError('chat.example.com'), 'Site already added', 'chat.example.com']
+  ])('Add Site\'s site cannot be saved, %s, its form gone: a Notification says so, once, and the preview says nothing', async (_case, reason, message, sub) => {
+    const onShowToast = vi.fn();
+    const { answer, preview, replace } = await previewAnExportWhileAddSiteWaits({
+      onAddCustomSite: () => Promise.reject(reason),
+      onShowToast
+    });
+    onShowToast.mockClear();
+
+    act(() => { answer(true); });
+
+    await waitFor(() => { expect(replace).not.toHaveAttribute('aria-disabled'); });
+    expect(onShowToast.mock.calls).toEqual([[message, 'error', { sub }]]);
+    expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // Copilot 5027372205 on PR #936: with the site's permission already granted, Chrome answers with no prompt,
+  // and the save can fail within a few ms of the press. The form then holds its reason until 300 ms: Settings
+  // left in that time, neither the form nor a Notification said anything
+  it.each([
+    ['storage refuses it', new Error('QUOTA_BYTES quota exceeded'), "Couldn't save the setting", undefined],
+    ['the other surface added one of its hostname', new CustomSiteExistsError('chat.example.com'), 'Site already added', 'chat.example.com']
+  ])('Add Site\'s site cannot be saved, %s, and Settings is left before the form shows why: a Notification says so, once', async (_case, reason, message, sub) => {
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const onShowToast = vi.fn();
+    const onAddCustomSite = vi.fn(() => Promise.reject(reason));
+    const { unmount } = render(<SiteIntegrationSection {...defaultProps} onAddCustomSite={onAddCustomSite} onShowToast={onShowToast} />);
+    const user = userEvent.setup();
+    await waitFor(() => { expect(getAddButton()).toBeEnabled(); });
+    await user.click(getAddButton());
+    await user.click(screen.getByText('Manual Configuration'));
+    fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'chat.example.com' } });
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(RETRY_FAILURE_HOLD_MS - 1); });
+    expect(onAddCustomSite).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(onShowToast).not.toHaveBeenCalled();
+
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    expect(onShowToast.mock.calls).toEqual([[message, 'error', { sub }]]);
   });
 });
 
@@ -1282,6 +1553,14 @@ const removeWithKey = async (name: string, beforePress: () => void = () => undef
   beforePress();
   await user.keyboard(press);
   return user;
+};
+
+/** A repeat of `key` as the browser sends one, on the control with the keyboard; then the key let go */
+const repeatThenLetGo = (key: 'Enter' | ' '): KeyboardEvent => {
+  const repeat = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true });
+  act(() => { document.activeElement?.dispatchEvent(repeat); });
+  act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true })); });
+  return repeat;
 };
 
 // My-Prompt-Manager-2pfa: Remove closed the menu and the keyboard Remove had fell to the document, before
@@ -1399,14 +1678,6 @@ describe('SiteIntegrationSection - the keyboard once a custom site is removed fr
     expect(onSiteToggle).not.toHaveBeenCalled();
     expect(claude).toHaveFocus();
   });
-
-  /** A repeat of `key` as the browser sends one, on the control with the keyboard; then the key let go */
-  const repeatThenLetGo = (key: 'Enter' | ' '): KeyboardEvent => {
-    const repeat = new KeyboardEvent('keydown', { key, repeat: true, bubbles: true, cancelable: true });
-    act(() => { document.activeElement?.dispatchEvent(repeat); });
-    act(() => { document.activeElement?.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true })); });
-    return repeat;
-  };
 
   // One user, one surface: Remove pressed and let go, a key pressed on the row's controls while the removal
   // saves, still held as the row goes. The key reached no item of the menu, so the menu's guard is not on
@@ -2024,5 +2295,122 @@ describe('SiteIntegrationSection - the form given up while its picker is on the 
     expect(picksSent('START_ELEMENT_PICKER')).toEqual([pick, expect.any(String)]);
     expect(picksSent('START_ELEMENT_PICKER')[1]).not.toBe(pick);
     expect(picksSent('STOP_ELEMENT_PICKER')).toEqual([pick]);
+  });
+});
+
+// My-Prompt-Manager-uhbg: the side panel stays open as the user goes from tab to tab, and Settings read
+// the current tab once per visit
+describe('SiteIntegrationSection - the side panel follows the active tab of its window', () => {
+  const ALPHA_TAB = { id: 1, url: `https://${ALPHA.hostname}/wiki`, title: 'Alpha' };
+  const NOTES_TAB = { id: 2, url: 'https://notes.example.com/', title: 'Notes' };
+  const CLAUDE_TAB = { id: 3, url: 'https://claude.ai/new', title: 'Claude' };
+
+  let tabs: ReturnType<typeof followedTabs>;
+  beforeEach(() => { tabs = followedTabs(ALPHA_TAB); });
+  afterEach(() => { tabs.restore(); });
+
+  const renderPanel = async (wrap: (tree: ReactElement) => ReactElement = (tree) => tree) => {
+    render(wrap(<SiteIntegrationSection {...defaultProps} context="sidepanel" interfaceMode="sidepanel" customSites={[ALPHA]} />));
+    await act(async () => { await Promise.resolve(); });
+  };
+  const openTheForm = async () => {
+    const user = userEvent.setup();
+    await user.click(getAddButton());
+    await user.click(screen.getByRole('button', { name: /Manual Configuration/ }));
+  };
+
+  it('another tab activated, or the active tab at another address, turns Add a custom site on or off, with the reason of that tab', async () => {
+    await renderPanel();
+    expect(getAddButton()).toBeDisabled();
+    expect(getAddButton()).toHaveTextContent(`Current site (${ALPHA.hostname}) is already integrated`);
+
+    await tabs.switchTo(NOTES_TAB);
+    expect(getAddButton()).toBeEnabled();
+    expect(getAddButton()).not.toHaveTextContent('already integrated');
+
+    await tabs.updateActive({ url: CLAUDE_TAB.url, title: 'Claude' });
+    expect(getAddButton()).toBeDisabled();
+    expect(getAddButton()).toHaveTextContent('Current site (claude.ai) is already integrated');
+  });
+
+  it('the form is filled from the tab the user is on as they open it, then stays that site\'s; opened again on another tab, it is that tab\'s', async () => {
+    await renderPanel();
+    await tabs.switchTo(NOTES_TAB);
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(NOTES_TAB.url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Notes');
+
+    await tabs.switchTo({ id: 4, url: 'https://other.example.com/', title: 'Other' });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(NOTES_TAB.url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Notes');
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Cancel' }));
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('https://other.example.com/');
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Other');
+  });
+
+  it.each([
+    ['http://localhost:56884/app/c/123?model=x', 'localhost:56884/app/c/123?model=x', 'Localhost'],
+    ['https://www.acme.example.com/c/1?q=my+secret', 'acme.example.com/c/1?q=my+secret', 'Acme.example'],
+    ['https://acme.example.com/%D7%A9%D7%9C', '\u202aacme.example.com/\u05e9\u05dc\u202c', 'Acme.example']
+  ])('open on a new tab, the form is filled by the site the user goes to in it, %s: never named after the address Chrome titles the page with, but after the page once it has a title', async (url, address, site) => {
+    await renderPanel();
+    await tabs.switchTo({ id: 5, url: 'chrome://newtab/', title: 'New Tab' });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+
+    await tabs.updateActive({ status: 'loading', url, title: address });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue(site);
+
+    await tabs.updateActive({ title: 'Acme Chat' });
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue('Acme Chat');
+  });
+
+  it.each([
+    ['https://duck.ai/', 'Duck.ai', 'Duck.ai'],
+    ['https://example.com/news/today', 'example.com', 'example.com'],
+    ['http://localhost:3000/app', 'localhost:3000', 'localhost:3000'],
+    ['https://xn--bcher-kva.example/lesen', 'b\u00fccher.example', 'b\u00fccher.example'],
+    ['https://www.acme.example.com/chat', 'www.acme.example.com', 'www.acme.example.com'],
+    // Chrome titles an untitled page the same: the site's name, not told apart
+    ['https://example.com/', 'example.com', 'Example'],
+    ['https://www.example.com/', 'example.com', 'Example']
+  ])('on %s, a page that titles itself "%s", the form is named "%s"', async (url, title, name) => {
+    await renderPanel();
+    await tabs.switchTo({ id: 6, url, title });
+    await openTheForm();
+    expect(screen.getByLabelText('Website URL *')).toHaveValue(url);
+    expect(screen.getByLabelText('Display Name')).toHaveValue(name);
+  });
+
+  it.each(['Enter', ' '] as const)('Add a custom site turned off with the keyboard on it: the last switch of the card takes it in that commit, never the document nor the row turned off, and "%s" held presses nothing there', async (key) => {
+    const keyboard = keyboardAtCommits();
+    await renderPanel(keyboard.wrap);
+    await tabs.switchTo(NOTES_TAB);
+    act(() => { getAddButton().focus(); });
+    keyboard.start();
+
+    await tabs.switchTo(CLAUDE_TAB);
+
+    expect(getAddButton()).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Alpha' })).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
+    expect(keyboard.onDisabled()).toEqual([]);
+    expect(repeatThenLetGo(key).defaultPrevented).toBe(true);
+  });
+
+  it('turned off with the keyboard elsewhere, it moves nothing', async () => {
+    await renderPanel();
+    await tabs.switchTo(NOTES_TAB);
+    act(() => { screen.getByRole('switch', { name: 'Claude.ai' }).focus(); });
+
+    await tabs.switchTo(CLAUDE_TAB);
+
+    expect(getAddButton()).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Claude.ai' })).toHaveFocus();
   });
 });

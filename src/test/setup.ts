@@ -376,7 +376,12 @@ const mockChrome = {
     create: vi.fn().mockResolvedValue({ id: 1, url: 'analytics.html' }),
     sendMessage: vi.fn().mockResolvedValue(undefined),
     onUpdated: {
-      addListener: vi.fn()
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    },
+    onActivated: {
+      addListener: vi.fn(),
+      removeListener: vi.fn()
     },
     onRemoved: {
       addListener: vi.fn()

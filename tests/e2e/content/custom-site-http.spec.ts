@@ -25,6 +25,9 @@
  * - Added by its address or from a configuration code with its http page open, Chrome answering 8 s
  *   after the click and the service worker stopped meanwhile: the page gets its Prompts button with
  *   no reload, and the service worker logs no error (the extensionErrors guard of every test).
+ * - The same with a site of its hostname added from the other surface while Chrome asks
+ *   (My-Prompt-Manager-uml4): that one is kept, and the page gets its Prompts button if it is on, none if
+ *   it is off. Replace & Import then replaces it, and the page gets the button.
  * - A Custom site that is on, replaced from a configuration code while an alert() of its page is open,
  *   so the page runs no script: the import saves the site and closes its preview all the same, and the
  *   page gets its Prompts button once the alert is closed (My-Prompt-Manager-uyew, review round 1).
@@ -283,6 +286,54 @@ test.describe('A Custom site served over http', () => {
       expect(answered.isActiveAtAnswer).toBe(false);
       await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
     });
+  }
+
+  // The save refuses a site the other surface added while Chrome asked (My-Prompt-Manager-uml4), and the service
+  // worker, told of the late grant, gives its open tabs the script if it is on (My-Prompt-Manager-uyew)
+  for (const [how, add] of Object.entries(ADDS)) {
+    for (const enabled of [true, false]) {
+      test(`added ${how} with its http page open, Chrome answering 8 s after the click and the service worker stopped meanwhile, a site of its hostname added from the other surface first, ${enabled ? 'on: it is kept, and the page gets its Prompts button' : 'off: it is kept, and the page gets no Prompts button'}${how === 'from a configuration code' ? '; Replace & Import then gives the page the button of the site imported' : ''}`, async ({ context, storage, extensionId }) => {
+        test.slow();
+        await seedLibrary(storage);
+        await serveSite(context);
+        await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
+        const storedSites = async () => (await storage.get<{ promptLibrarySettings: { customSites: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites;
+
+        const target = await openHttpPage(context);
+        const icon = target.locator(ICON);
+        const { settings, section } = await openSiteSettings(context, extensionId, LATE_ANSWER_MS);
+        await section.getByRole('button', { name: /Add a custom site/ }).click();
+        await add(settings, section);
+        await expect.poll(async () => (await seenRequests(settings)).length).toBe(1);
+        const theirs: CustomSite = { hostname: CUSTOM_SITE_HOSTNAME, displayName: 'Added meanwhile', enabled, dateAdded: 1_760_000_000_000 };
+        await storage.seed({ promptLibrarySettings: { platformChoices: {}, customSites: [theirs] } });
+        await stopServiceWorker(context, settings);
+
+        // Read on the site's page until Chrome has answered: a look at Settings meanwhile would lend it the user
+        // activation it has lost
+        if (enabled) {
+          await expect(icon).toHaveCount(1, { timeout: LATE_ANSWER_MS + 15_000 });
+        } else {
+          // Past the answer by longer than the page of a site that is on takes to get it
+          await target.waitForTimeout(LATE_ANSWER_MS + 2000);
+          await expect(icon).toHaveCount(0);
+        }
+        await expect(settings.getByText('A custom site for this hostname was added meanwhile. Nothing was saved.', { exact: true })).toBeVisible();
+        const [answered] = await seenRequests(settings);
+        expect((answered.answeredAt ?? 0) - answered.requestedAt).toBeGreaterThanOrEqual(LATE_ANSWER_MS - CLOCK_TOLERANCE_MS);
+        expect(answered.isActiveAtAnswer).toBe(false);
+        expect(await storedSites()).toEqual([theirs]);
+
+        if (how === 'from a configuration code') {
+          await settings.getByRole('dialog').getByRole('button', { name: 'Replace & Import', exact: true }).click();
+          await expect(settings.getByRole('dialog')).toHaveCount(0, { timeout: LATE_ANSWER_MS + 15_000 });
+          await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
+          await expect(section.getByRole('switch', { name: 'Added meanwhile' })).toHaveCount(0);
+          await expect(icon).toHaveCount(1);
+          expect(await storedSites()).toEqual([expect.objectContaining({ hostname: CUSTOM_SITE_HOSTNAME, displayName: 'Local chat', enabled: true })]);
+        }
+      });
+    }
   }
 
   test('replaced from a configuration code while an alert of its page is open: the import ends, and the page gets the Prompts button once the alert is closed', async ({ context, storage, extensionId }) => {

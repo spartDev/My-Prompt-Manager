@@ -91,4 +91,18 @@ describe('CategoriesEmpty starters busy', () => {
     act(() => { research.click(); });
     expect(onQuickCreate).toHaveBeenCalledTimes(2);
   });
+
+  // My-Prompt-Manager-2vqm: the starter is idle again 300 ms after the press, the key still down
+  it('Enter held on a starter whose creation fails: it is asked for once; a fresh Enter asks again', async () => {
+    const onQuickCreate = vi.fn(() => Promise.reject(new Error('full')));
+    const { starter } = renderEmpty(onQuickCreate);
+    act(() => { starter('Work').focus(); });
+
+    await userEvent.setup({ delay: 100 }).keyboard('{Enter>8/}');
+    expect(starter('Work')).not.toHaveAttribute('aria-disabled');
+    expect(onQuickCreate).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard('{Enter}');
+    expect(onQuickCreate).toHaveBeenCalledTimes(2);
+  });
 });
