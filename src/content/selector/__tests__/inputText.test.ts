@@ -18,6 +18,7 @@ import {
   readInputText,
   removeTypedTrigger,
   selectInsertionPoint,
+  takesPrompt,
   textAround,
   textBeforeCaret
 } from '../inputText';
@@ -36,6 +37,17 @@ const textarea = (value: string, caret = value.length): HTMLTextAreaElement => {
   field.value = value;
   field.setSelectionRange(caret, caret);
   return field;
+};
+
+/**
+ * `root` and what is in it as a page served as application/xhtml+xml has them, their tag names
+ * lowercase: happy-dom gives an HTML element an uppercase one, as an HTML document does
+ */
+const asInXhtml = <T extends Element>(root: T): T => {
+  for (const element of [root, ...root.querySelectorAll('*')]) {
+    Object.defineProperty(element, 'tagName', { value: element.tagName.toLowerCase() });
+  }
+  return root;
 };
 
 afterEach(() => {
@@ -1119,6 +1131,57 @@ describe('focusAtEnd', () => {
   });
 });
 
+// My-Prompt-Manager-ikk3 and My-Prompt-Manager-zhye: the strategies refuse a field that takes no
+// Prompt, and the Prompt selector gives the keyboard to another control in its place
+describe('takesPrompt', () => {
+  const inputOf = (type: string | null): HTMLInputElement => {
+    const field = document.createElement('input');
+    if (type !== null) {
+      field.setAttribute('type', type);
+    }
+    return field;
+  };
+
+  it.each([null, 'text', 'search', 'url', 'tel', 'email', 'not-a-type'])('takes an <input type="%s">, which the user types text in', (type) => {
+    expect(takesPrompt(inputOf(type))).toBe(true);
+  });
+
+  it.each(['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'hidden', 'file', 'number', 'range', 'color', 'date', 'password'])(
+    'refuses an <input type="%s">',
+    (type) => {
+      expect(takesPrompt(inputOf(type))).toBe(false);
+    }
+  );
+
+  it('takes a textarea, and an editable element', () => {
+    expect(takesPrompt(document.createElement('textarea'))).toBe(true);
+    expect(takesPrompt(editable('draft'))).toBe(true);
+  });
+
+  it('refuses a disabled or read-only field', () => {
+    const disabled = Object.assign(document.createElement('textarea'), { disabled: true });
+    const readOnly = Object.assign(inputOf('text'), { readOnly: true });
+
+    expect([takesPrompt(disabled), takesPrompt(readOnly)]).toEqual([false, false]);
+  });
+
+  it('refuses an element that is neither a text field nor editable: a <button>, a <div>', () => {
+    const button = document.createElement('button');
+    button.textContent = 'Send';
+
+    expect([takesPrompt(button), takesPrompt(document.createElement('div'))]).toEqual([false, false]);
+  });
+
+  // A page served as application/xhtml+xml keeps its tag names lowercase ('textarea'), and its
+  // <textarea> is an HTMLTextAreaElement all the same: told apart by its tag name, it was refused
+  it('tells the fields of an XHTML page apart by what they are, not by their lowercase tag name', () => {
+    expect(takesPrompt(asInXhtml(document.createElement('textarea')))).toBe(true);
+    expect(takesPrompt(asInXhtml(inputOf('text')))).toBe(true);
+    expect(takesPrompt(asInXhtml(inputOf('submit')))).toBe(false);
+    expect(takesPrompt(asInXhtml(Object.assign(document.createElement('textarea'), { readOnly: true })))).toBe(false);
+  });
+});
+
 describe('textAround', () => {
   /** A range in `field`, from a point to another (the same one for a caret). */
   const rangeIn = (start: Node, startOffset: number, end = start, endOffset = startOffset): Range => {
@@ -1216,6 +1279,32 @@ describe('insertionPointOf and selectInsertionPoint', () => {
     expect(document.getSelection()?.toString()).toBe('selected');
   });
 
+  // Pull request #841: Chromium gives a contenteditable the focus when the selection goes in it, and
+  // the page's focus handler selected the whole draft, which the Prompt then replaced
+  it.each([
+    ['selects everything', (field: HTMLElement) => { document.getSelection()?.selectAllChildren(field); }],
+    ['changes the range that is selected', (field: HTMLElement) => { document.getSelection()?.getRangeAt(0).selectNodeContents(field); }]
+  ])('give a contenteditable its caret back when the page, as the field takes the focus, %s', (_name, onFocus) => {
+    const field = editable('before after');
+    document.getSelection()?.collapse(field.firstChild, 7);
+    const point = insertionPointOf(field);
+    (document.activeElement as HTMLElement | null)?.blur();
+    const heard = vi.fn(() => { onFocus(field); });
+    field.addEventListener('focus', heard);
+    const selection = document.getSelection() as Selection;
+    const addRange = selection.addRange.bind(selection);
+    const spy = vi.spyOn(selection, 'addRange').mockImplementation((range) => {
+      addRange(range);
+      field.focus();
+    });
+
+    selectInsertionPoint(field, point);
+    spy.mockRestore();
+
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(textBeforeCaret(field)).toBe('before ');
+  });
+
   it('read no point in a contenteditable the selection is not in, and then select its end', () => {
     const field = editable('draft');
     const other = editable('elsewhere');
@@ -1239,5 +1328,74 @@ describe('insertionPointOf and selectInsertionPoint', () => {
     selectInsertionPoint(field, point);
 
     expect(textBeforeCaret(field)).toBe('rebuilt');
+  });
+});
+
+// My-Prompt-Manager-ofp0: told apart by its uppercase tag name, a field of a page served as XHTML was
+// read as an editable element. It held no text (Undo emptied the draft), had no caret of its own and
+// never showed a //. Proved on such a page in tests/e2e/content/custom-site.spec.ts
+describe('the fields of a page served as XHTML', () => {
+  const textInput = (value: string, caret = value.length): HTMLInputElement => {
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.append(field);
+    field.value = value;
+    field.setSelectionRange(caret, caret);
+    return field;
+  };
+
+  describe.each([
+    ['a <textarea>', textarea],
+    ['a text <input>', textInput]
+  ])('%s', (_name, make) => {
+    it('gives the text it holds, and the text before its caret', () => {
+      const field = asInXhtml(make('Hello draft', 5));
+
+      expect(readInputText(field)).toBe('Hello draft');
+      expect(textBeforeCaret(field)).toBe('Hello');
+    });
+
+    it('lets the // typed in it go, and has no editor to ask or to wait for', async () => {
+      const field = asInXhtml(make('My draft // goes on', 11));
+
+      expect(await deleteTypedTriggerByEditor(field)).toBeNull();
+      expect(await removeTypedTrigger(field)).toBe(true);
+      await editorSettled(field);
+      expect(field.value).toBe('My draft  goes on');
+      expect(field.selectionStart).toBe(9);
+    });
+
+    it('gives its caret and takes it back, as offsets in its value', () => {
+      const field = asInXhtml(make('before selected after'));
+      field.setSelectionRange(7, 15);
+      const point = insertionPointOf(field);
+      field.setSelectionRange(0, 0);
+
+      selectInsertionPoint(field, point);
+      expect(point).toMatchObject({ start: 7, end: 15 });
+      expect([field.selectionStart, field.selectionEnd]).toEqual([7, 15]);
+
+      selectInsertionPoint(field, null);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([21, 21]);
+    });
+
+    it('takes the caret at its end, and the page keeps its own selection', () => {
+      const field = asInXhtml(make('Hello draft', 0));
+      const page = editable('elsewhere');
+      document.getSelection()?.collapse(page.firstChild, 4);
+
+      focusAtEnd(field);
+      expect(document.activeElement).toBe(field);
+      expect(field.selectionStart).toBe(11);
+      expect(field.contains(document.getSelection()?.focusNode ?? null)).toBe(false);
+    });
+  });
+
+  it('an editable element gives its lines, a <br> and an empty paragraph included', () => {
+    const lines = '<div>first<br>second</div><p><br></p><p>last</p>';
+    const field = asInXhtml(editable(lines));
+
+    expect(readInputText(field)).toBe('first\nsecond\n\nlast');
+    expect(readInputText(field)).toBe(readInputText(editable(lines)));
   });
 });

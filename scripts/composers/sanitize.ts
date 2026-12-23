@@ -1,12 +1,13 @@
 /**
  * Turns a Platform's live composer into a fixture of tests/fixtures/composers: the structure, and
  * of the attributes only an allowlist: what an element is (contenteditable, role, type), with a
- * value the web platform defines, and what the Platform's own selectors read (sanitizeRulesOf),
- * test ids and class names included. Text, comments, links, media and SVG content go, and so does
- * any attribute nobody reads. An attribute a selector reads by its value gets a value written from
- * the selector, never the page's, so a fixture holds nothing the user wrote and nothing that names
- * them (data-user-id, `placeholder="Message Alice"`, `data-testid="user-menu-alice"`), and any
- * value still kept that looks like an address or an e-mail is dropped as well.
+ * value the web platform defines, whether it is disabled or read-only, with no value, and what the
+ * Platform's own selectors read (sanitizeRulesOf), test ids and class names included. Text,
+ * comments, links, media and SVG content go, and so does any attribute nobody reads. An attribute a
+ * selector reads by its value gets a value written from the selector, never the page's, so a fixture
+ * holds nothing the user wrote and nothing that names them (data-user-id,
+ * `placeholder="Message Alice"`, `data-testid="user-menu-alice"`), and any value still kept that
+ * looks like an address or an e-mail is dropped as well.
  *
  * DOM code with no Node or browser global, so `npm run composers:capture` runs it on jsdom and
  * the unit tests on happy-dom.
@@ -47,6 +48,13 @@ const ENUMERATED_ATTRIBUTES: Readonly<Record<string, ReadonlySet<string>>> = {
     'hidden', 'image', 'range', 'color', 'date', 'datetime-local', 'month', 'week', 'time'
   ])
 };
+
+/**
+ * Whether the user can type in a field or press a button. An Insertion refuses a disabled or
+ * read-only field (takesPrompt), so a capture taken while the Platform answers says whether its
+ * composer is one. HTML reads them by name alone: kept with an empty value, never the page's.
+ */
+const BOOLEAN_ATTRIBUTES = new Set(['disabled', 'readonly']);
 
 /** The value kept for an enumerated attribute: its tokens the web platform defines, or null */
 function enumeratedValue(name: string, value: string): string | null {
@@ -203,7 +211,8 @@ function sanitizeAttributes(element: Element, rules: SanitizeRules): void {
       kept = value.split(/\s+/).filter((token) => rules.classes.has(token)).join(' ') || null;
     } else {
       const rule = rules.attributes.get(lower);
-      kept = rule ? selectorValue(value, rule.conditions) ?? (rule.bare ? '' : null) : null;
+      const named = rule?.bare === true || BOOLEAN_ATTRIBUTES.has(lower);
+      kept = (rule ? selectorValue(value, rule.conditions) : null) ?? (named ? '' : null);
     }
     if (kept === null || looksPersonal(kept)) {
       element.removeAttribute(name);
@@ -264,7 +273,7 @@ function fold(element: Element, isRoot: boolean, anchors: readonly string[]): vo
  * kept as it is, even when it could fold, so the selector still finds it.
  *
  * @param rules - What the Platform's selectors read (sanitizeRulesOf); with none, only
- *   contenteditable, role and type stay
+ *   contenteditable, role, type, disabled and readonly stay
  */
 export function sanitizeComposer(root: Element, rules: SanitizeRules = sanitizeRulesOf([])): void {
   sanitizeAttributes(root, rules);
@@ -323,8 +332,9 @@ export function composerFixture(root: Element, header: FixtureHeader): string {
     '<!--',
     `  ${header.platformName} composer, captured from ${header.url} on ${header.date} by npm run composers:capture.${origin}`,
     '  Sanitized: text, links, media and SVG content removed; of the attributes, only contenteditable, role',
-    '  and type of the web platform\'s values, and what the Platform\'s selectors read, with the selector\'s value;',
-    '  wrappers with no attribute and one child folded into that child, unless an anchor of the chain finds them.',
+    '  and type of the web platform\'s values, disabled and readonly with no value, and what the Platform\'s',
+    '  selectors read, with the selector\'s value; wrappers with no attribute and one child folded into that',
+    '  child, unless an anchor of the chain finds them.',
     '-->',
     serializeComposer(root),
     ''

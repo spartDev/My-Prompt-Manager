@@ -158,8 +158,13 @@ export class YourPlatformStrategy extends PlatformStrategy {
    */
   insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
-      // A <textarea> or an <input>: through the native value setter, with the page told
+      // A <textarea> or an <input>: through the native value setter, with the page told. One
+      // that takes no Prompt (a button, a password, a disabled field) fails, left as it was. So
+      // does one the page's own focus handler locks: focusForInsertion() gives the focus
       if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+        if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
+          return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
+        }
         return Promise.resolve(this.insertIntoTextControl(element, content)
           ? { success: true, method: 'yourplatform-textarea' }
           : { success: false, error: 'The input field did not keep the text' });
@@ -201,7 +206,7 @@ createYourPlatformIcon(): HTMLElement {
 }
 ```
 
-**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`.
+**Reference Example:** `src/content/platforms/mistral-strategy.ts` is a whole `PlatformStrategy` built on this template: a textarea through `insertIntoTextControl()`, a ProseMirror contenteditable through `insertEditableText()`. It is handed no `<input>`, so it asks the template's `takesPrompt()` and `focusForInsertion()` checks of its textarea alone.
 
 ### Step 4: Register the Strategy
 
@@ -301,6 +306,35 @@ describe('YourPlatformStrategy', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toBeDefined();
+    });
+
+    it('fails on an <input> that takes no Prompt, and leaves its value as it was', async () => {
+      // A Send button: PlatformStrategy.takesPrompt() refuses it, as it does a password field
+      const button = document.createElement('input');
+      button.type = 'submit';
+      button.value = 'Send';
+      document.body.appendChild(button);
+
+      const result = await strategy.insert(button, 'Test content');
+
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(button.value).toBe('Send');
+
+      document.body.removeChild(button);
+    });
+
+    it('fails on a textarea the page makes read-only as it takes the focus', async () => {
+      const textarea = document.createElement('textarea');
+      textarea.value = 'draft';
+      textarea.addEventListener('focus', () => { textarea.readOnly = true; });
+      document.body.appendChild(textarea);
+
+      const result = await strategy.insert(textarea, 'Test content');
+
+      expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+      expect(textarea.value).toBe('draft');
+
+      document.body.removeChild(textarea);
     });
   });
 
@@ -475,7 +509,7 @@ iconPlacement: {
 
 **Solutions:**
 1. Verify correct element type (textarea vs contenteditable)
-2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, which writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
+2. Insert through the base strategy's helpers, which put the Prompt where the caret is: `insertIntoTextControl()` for a `<textarea>` or an `<input>` that `PlatformStrategy.takesPrompt()` accepts (ask it first, then give the focus with `PlatformStrategy.focusForInsertion()` in place of `focus()`, as Step 3's template does: a button, a password field, a disabled field, or one the page locks as it takes the focus, fails the Insertion, and a caret the page moves is put back), `insertEditableText()` for a contenteditable editor, which gives the focus the same way, and writes the text itself, the text around the caret included, when the editor refuses the editing command or the field does not read as expected after it. It does so only when it could read the text around the caret first (`textAround()`); when it could not, it writes nothing over that text, and a refused command is a failed Insertion (`{ success: false }`). An editor with an API of its own can take the text first, at its own selection: see Pattern 3 (Complex Platform) in `docs/PLATFORM_INTEGRATION.md`, not this skill's own Pattern 3 (Dynamic Input Elements). Never set the field's whole `value` or `textContent` yourself: the text around the caret would be lost (CONTEXT.md, Insertion)
 3. The helpers already tell the page of the change, as typing would; when the Platform still does not see the text, see Pitfall 4, which adds events that carry no content
 4. Wait for platform initialization (50-100ms delay)
 
@@ -529,7 +563,7 @@ describe('insert', () => {
 
 ### Pattern 1: React-Based Platforms
 
-When the input field is a textarea that React controls, extend `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) and insert with its `insertIntoReactTextarea()`. It puts the Prompt where the caret is, in place of the text selected there (`insertIntoTextControl()`), through the native value setter so React sees the change, then dispatches `input` and `change`. Never write the whole value of the field yourself: the text around the caret would be lost (CONTEXT.md, Insertion). `canHandle()` checks `element.tagName === 'TEXTAREA'`, unlike Step 3's, so a contenteditable falls to `DefaultStrategy` rather than to this `insert()`, which refuses it. `src/content/platforms/copilot-strategy.ts` is the real one. Of Step 6's tests, the contenteditable one changes with this pattern: `canHandle()` returns false for the div and `insert()` returns `success: false`, so test those two instead of the inserted text; the others hold as written.
+When the input field is a textarea that React controls, extend `ReactPlatformStrategy` (`src/content/platforms/react-platform-strategy.ts`) and insert with its `insertIntoReactTextarea()`. It puts the Prompt where the caret is, in place of the text selected there (`insertIntoTextControl()`), through the native value setter so React sees the change, then dispatches `input` and `change`. Never write the whole value of the field yourself: the text around the caret would be lost (CONTEXT.md, Insertion). `canHandle()` checks `element.tagName === 'TEXTAREA'`, unlike Step 3's, so a contenteditable falls to `DefaultStrategy` rather than to this `insert()`, which refuses it. `src/content/platforms/copilot-strategy.ts` is the real one. Of Step 6's tests, two change with this pattern. In the contenteditable one, `canHandle()` returns false for the div and `insert()` returns `success: false`, so test those two instead of the inserted text. In the one of the `<input>` that takes no Prompt, `insert()` refuses any `<input>` as it does a span, so expect the error `Unsupported element type`, with the button's value still `Send`. The others hold as written.
 
 ```typescript
 import { getPlatformById } from '../../config/platforms';
@@ -553,6 +587,8 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
     if (!(element instanceof HTMLTextAreaElement)) {
       return Promise.resolve({ success: false, error: 'Unsupported element type' });
     }
+    // It asks takesPrompt() and focusForInsertion() itself: a textarea that is disabled or read-only,
+    // or that the page locks as it takes the focus, fails the Insertion
     return this.insertIntoReactTextarea(element, content, 'YourPlatform React', 'yourplatform-textarea');
   }
 }
