@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { compressToEncodedURIComponent } from 'lz-string';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { anyText, pastedText, runs, SPACES } from '../../test/arbitraries';
+import { anyText, EMOJI, pastedText, runs, SPACES } from '../../test/arbitraries';
 import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
 import { tokenizeCss } from '../../utils/cssTokenizer';
 import { keepsAttribute, keepsIdentifier, keepsLabel, selectorKeepsOnlyKeptValues } from '../../utils/pickedValues';
@@ -30,13 +30,19 @@ const spaceAtCut: fc.Arbitrary<string> = fc
   .tuple(fc.constantFrom(...CUT_LENGTHS), fc.integer({ min: -2, max: 1 }), fc.constantFrom(...SPACES))
   .map(([cut, shift, space]) => `${'x'.repeat(cut + shift)}${space}tail`);
 
-/** Text a user could give a Custom site: pasted text, any string, text with markup in it, or a space where it is cut */
+/** Text with an emoji across one of those lengths, or right before or after it, where the encoder cuts it (My-Prompt-Manager-s8du) */
+const emojiAtCut: fc.Arbitrary<string> = fc
+  .tuple(fc.constantFrom(...CUT_LENGTHS), fc.integer({ min: -3, max: 1 }), fc.constantFrom(...EMOJI))
+  .map(([cut, shift, emoji]) => `${'x'.repeat(cut + shift)}${emoji} tail`);
+
+/** Text a user could give a Custom site: pasted text, any string, text with markup in it, or a space or an emoji where it is cut */
 const siteText = (maxLength: number): fc.Arbitrary<string> =>
   fc.oneof(
     { weight: 3, arbitrary: pastedText(8).map((text) => text.raw) },
     { weight: 2, arbitrary: anyText(maxLength) },
     { weight: 1, arbitrary: fc.constantFrom('Tom & Jerry <3', 'Q&A <beta>', 'Chat <b>beta</b>', '  Padded  ', 'a'.repeat(maxLength)) },
-    { weight: 1, arbitrary: spaceAtCut }
+    { weight: 1, arbitrary: spaceAtCut },
+    { weight: 1, arbitrary: emojiAtCut }
   );
 
 /** Selectors as the Element picker or a user writes them, unsafe ones included */
@@ -140,15 +146,31 @@ const customSite: fc.Arbitrary<CustomSite> = fc.record(
 );
 
 /**
+ * The code points of `text`, from the first, that fit whole in `maxLength` UTF-16 code units: a pair, as an
+ * emoji is made of, is kept or left out whole (My-Prompt-Manager-s8du). A model of its own, one code point
+ * at a time, not the cut of src/utils/truncate.ts, which the encoder uses
+ */
+const cutBetweenCodePoints = (text: string, maxLength: number): string => {
+  let kept = '';
+  for (const codePoint of text) {
+    if (kept.length + codePoint.length > maxLength) {
+      break;
+    }
+    kept += codePoint;
+  }
+  return kept;
+};
+
+/**
  * Text as the encoder must clean it (docs/ARCHITECTURE.md, Configuration security): trimmed, cut to the
- * field's length, trimmed again, and none when nothing is left. Nothing else: no tag removed, no
- * character escaped ("Tom & Jerry <3" stays so, My-Prompt-Manager-13zv)
+ * field's length between two code points, trimmed again, and none when nothing is left. Nothing else: no
+ * tag removed, no character escaped ("Tom & Jerry <3" stays so, My-Prompt-Manager-13zv)
  */
 const cleaned = (text: unknown, maxLength = Number.POSITIVE_INFINITY): string | undefined => {
   if (typeof text !== 'string') {
     return undefined;
   }
-  const kept = text.trim().slice(0, maxLength).trimEnd();
+  const kept = cutBetweenCodePoints(text.trim(), maxLength).trimEnd();
   return kept === '' ? undefined : kept;
 };
 

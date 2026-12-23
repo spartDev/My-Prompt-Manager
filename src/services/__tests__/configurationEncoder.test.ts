@@ -612,6 +612,49 @@ describe('ConfigurationEncoder', () => {
       expect([carried.displayName, carried.positioning?.description]).toContain('x'.repeat(cut - 1));
       await roundTrip(site);
     });
+
+    // My-Prompt-Manager-s8du: the cut fell between the two halves of an emoji, so the text ended in a lone
+    // surrogate, which the person given the code saw as a broken character and Chrome stores as U+FFFD
+    const cutTexts = (text: string): CustomSite => ({
+      ...baseCustomSite,
+      displayName: text,
+      positioning: {
+        mode: 'custom',
+        selector: '#prompt-input',
+        placement: 'before',
+        description: text,
+        fingerprint: {
+          ...sampleFingerprint,
+          secondary: { tagName: text, type: text, role: text },
+          context: { parentTagName: text },
+          classPatterns: [text]
+        }
+      }
+    });
+
+    it.each([
+      ['a display name', 80, ({ displayName }: CustomSiteConfiguration) => displayName],
+      ['a description', 160, ({ positioning }: CustomSiteConfiguration) => positioning?.description],
+      ['a tag name', 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.tagName],
+      ['a type', 120, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.type],
+      ['a role', 120, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.role],
+      ["a parent's tag name", 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.context.parentTagName],
+      ['a class', 80, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.classPatterns?.[0]]
+    ])('%s whose character %i is the first half of an emoji: cut before the emoji', async (_, cut, textOf) => {
+      const site = cutTexts(`${'x'.repeat(cut - 1)}\u{1F600} tail`);
+      const decoded = textOf(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site)));
+
+      expect(decoded).toBe('x'.repeat(cut - 1));
+      // encodeURIComponent throws on a lone surrogate
+      expect(() => encodeURIComponent(decoded ?? '')).not.toThrow();
+      await roundTrip(site);
+    });
+
+    it('an emoji that ends where the text is cut is kept whole', async () => {
+      const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(cutTexts(`${'x'.repeat(78)}\u{1F600} tail`)));
+
+      expect(decoded.displayName).toBe(`${'x'.repeat(78)}\u{1F600}`);
+    });
   });
 
   // My-Prompt-Manager-13zv: the cleaning gave back DOMPurify's HTML, so text holding a "<" came back

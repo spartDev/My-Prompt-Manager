@@ -7,6 +7,7 @@ import type {
 
 import { type CssToken, tokenizeCss } from './cssTokenizer';
 import { keepsAttribute, keepsIdentifier, keepsLabel, MAX_SELECTOR_LENGTH, selectorKeepsOnlyKeptValues } from './pickedValues';
+import { cutWithoutSplittingPairs } from './truncate';
 
 const MAX_OFFSET = 500;
 const MAX_Z_INDEX = 2147483647;
@@ -181,15 +182,15 @@ const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
 };
 
 /**
- * The text as typed, trimmed and cut to `maxLength` characters; a value that is not text is none. Nothing
- * is escaped or removed: the popup shows the text as React text and the content script compares it with
- * the page's own text or reads it as a selector, so nothing parses it as HTML, and "Tom & Jerry <3"
- * stays so (My-Prompt-Manager-13zv). A cut that ends on a space is trimmed too, so text cleaned once
- * comes out of a second cleaning unchanged: a configuration code gives back the configuration it
- * carried, which its decoding cleans again.
+ * The text as typed, trimmed and cut to `maxLength` characters, never between the two halves of an emoji
+ * (My-Prompt-Manager-s8du); a value that is not text is none. Nothing is escaped or removed: the popup
+ * shows the text as React text and the content script compares it with the page's own text or reads it as
+ * a selector, so nothing parses it as HTML, and "Tom & Jerry <3" stays so (My-Prompt-Manager-13zv). A cut
+ * that ends on a space is trimmed too, so text cleaned once comes out of a second cleaning unchanged: a
+ * configuration code gives back the configuration it carried, which its decoding cleans again.
  */
 const sanitizeText = (value: unknown, maxLength = Number.POSITIVE_INFINITY): string =>
-  typeof value === 'string' ? value.trim().slice(0, maxLength).trimEnd() : '';
+  typeof value === 'string' ? cutWithoutSplittingPairs(value.trim(), maxLength).trimEnd() : '';
 
 /** The whitespace of CSS: a space, a tab, a line feed, a carriage return or a form feed */
 const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
