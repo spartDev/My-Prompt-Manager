@@ -4,6 +4,8 @@ inclusion: always
 
 # Product Guidelines & User Experience
 
+`docs/PRODUCT.md` says who the product is for, what it promises and what it refuses. Where this file differs, that one wins.
+
 **My Prompt Manager** is a Chrome extension that provides seamless prompt library access within AI chat interfaces, enabling users to organize, search, and insert prompts with one click.
 
 ## Product Vision & Core Value

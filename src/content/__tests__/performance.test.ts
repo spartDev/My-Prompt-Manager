@@ -553,7 +553,7 @@ describe('Content Script Performance Tests', () => {
       await expectCostRatioUnder(4, { before: withLibrary(library), run: startAndStop }, { before: withLibrary([]), run: startAndStop });
     });
 
-    it('searches the page once per change and once per focus on a field, not once per node added', async () => {
+    it('searches the page twice for 50 changes and 50 focuses on a field that come together, not once for each', async () => {
       document.body.innerHTML = fields(1) + Array.from({ length: 200 }, (_, i) => `<p>Message ${i}</p>`).join('');
       const started = new PromptLibraryInjector();
       await started.initialize();
@@ -568,14 +568,16 @@ describe('Content Script Performance Tests', () => {
         nodes[9].dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
         await Promise.resolve();
       }
-      vi.advanceTimersByTime(100);
+      // The detection the first of them set, then the one for those that came while it waited
+      vi.advanceTimersByTime(300);
 
-      // 100 today, two per change. A detection for each node added makes 550
+      // 2 today, My-Prompt-Manager-bwcs. 100 with a detection for each change and each focus, 550 with one for
+      // each node added
       const fieldSearches = searches.mock.calls.filter(([selector]) => selector.includes(fieldSelector)).length;
       searches.mockRestore();
       started.cleanup();
       expect(fieldSearches).toBeGreaterThan(0);
-      expect(fieldSearches).toBeLessThanOrEqual(100);
+      expect(fieldSearches).toBeLessThanOrEqual(3);
     });
   });
 });
