@@ -305,20 +305,27 @@ const PAGE_GONE_MESSAGES: readonly RegExp[] = [
 ];
 
 /**
+ * What an attempt to give a tab the content script came to: the tab has it, its page is not one the
+ * script goes to (its site off or not granted, a page of the browser), or it failed, `cause` as thrown
+ */
+type InjectionOutcome = { result: "ready" | "left_out" } | { result: "failed"; cause: string };
+
+/**
  * Content script injection controller
  * Handles programmatic injection of content scripts based on site enablement
  */
 export class ContentScriptInjector {
   private injectedTabs: Set<number> = new Set();
-  private injectionPromises: Map<number, Promise<void>> = new Map();
+  private injectionPromises: Map<number, Promise<InjectionOutcome>> = new Map();
   private extensionStartTime: number = Date.now();
   private orphanedTabs: Set<number> = new Set();
 
   /**
-   * Inject content script if needed for the given tab. It ends only once the page has answered, which a
-   * page held by a dialog does not: nothing the user waits for may await it
+   * Inject content script if needed for the given tab. It never throws, and ends only once the page has
+   * answered, which a page held by a dialog does not: nothing the user waits for may await it, nor may
+   * the attempt in another tab
    */
-  async injectIfNeeded(tabId: number): Promise<void> {
+  async injectIfNeeded(tabId: number): Promise<InjectionOutcome> {
     // One attempt at a time in a tab. A call made while one runs makes its own once that one has ended,
     // rather than take its result: it may have read the Site settings before the change, or the page
     // before the one, this call is for (My-Prompt-Manager-uyew)
@@ -330,7 +337,7 @@ export class ContentScriptInjector {
     this.injectionPromises.set(tabId, injectionPromise);
 
     try {
-      await injectionPromise;
+      return await injectionPromise;
     } finally {
       this.injectionPromises.delete(tabId);
     }
@@ -340,7 +347,7 @@ export class ContentScriptInjector {
    * Injects the content script into the tab when its site is enabled, permitted and not injected
    * yet. A tab left with elements of an earlier injection (the extension was updated) is cleaned first.
    */
-  private async _injectIfNeededInternal(tabId: number): Promise<void> {
+  private async _injectIfNeededInternal(tabId: number): Promise<InjectionOutcome> {
     // Check our memory first for performance, but don't trust it completely
     // We'll verify actual injection state in injectContentScript
     if (this.injectedTabs.has(tabId)) {
@@ -365,25 +372,26 @@ export class ContentScriptInjector {
               this.injectedTabs.delete(tabId);
             } else {
               // It's actually there, we're done
-              return;
+              return { result: "ready" };
             }
           } else {
             // For non-custom sites (manifest-injected sites), trust our tracking
-            return;
+            return { result: "ready" };
           }
         }
       } catch {
         // If we can't verify, trust our tracking
-        return;
+        return { result: "ready" };
       }
     }
 
     try {
-      if (await this.shouldInjectIntoTab(tabId)) {
-        await this.injectContentScript(tabId, () => this.shouldInjectIntoTab(tabId));
-      }
-    } catch {
-      // Silently skip injection failures - they're handled gracefully by the caller
+      const ready = (await this.shouldInjectIntoTab(tabId))
+        && (await this.injectContentScript(tabId, () => this.shouldInjectIntoTab(tabId)));
+      return { result: ready ? "ready" : "left_out" };
+    } catch (error) {
+      // Never thrown: injectContentScript has logged a failure that is not an ordinary event
+      return { result: "failed", cause: getErrorMessage(error) };
     }
   }
 
@@ -544,11 +552,11 @@ export class ContentScriptInjector {
   }
 
   /**
-   * Inject the content script into the specified tab. `stillWanted` is asked last, once the page has
-   * answered, which can take long: false, the script is not added, as for a site turned off meanwhile or
-   * a tab moved to another site
+   * Inject the content script into the specified tab, and tells whether the tab has it. `stillWanted` is
+   * asked last, once the page has answered, which can take long: false, the script is not added, as for a
+   * site turned off meanwhile or a tab moved to another site
    */
-  private async injectContentScript(tabId: number, stillWanted?: () => Promise<boolean>): Promise<void> {
+  private async injectContentScript(tabId: number, stillWanted?: () => Promise<boolean>): Promise<boolean> {
     try {
       // Get tab info for permission double-check
       const tab = await chrome.tabs.get(tabId);
@@ -576,19 +584,20 @@ export class ContentScriptInjector {
       const isAlreadyInjected = await this.isContentScriptInjected(tabId);
       if (isAlreadyInjected) {
         this.injectedTabs.add(tabId);
-        return;
+        return true;
       }
 
       // Then inject the main content script
       const contentScriptFile = await this.getContentScriptFilename();
       if (stillWanted && !(await stillWanted())) {
-        return;
+        return false;
       }
       await chrome.scripting.executeScript({
         target: { tabId },
         files: [contentScriptFile],
       });
       this.injectedTabs.add(tabId);
+      return true;
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
 
@@ -1296,6 +1305,9 @@ async function handlePromptUsageIncrement(
   }
 }
 
+// How long the log of injectIntoOpenTabs waits for the open tabs' pages to answer
+const OPEN_TABS_LOG_WAIT_MS = 10_000;
+
 /**
  * Gives the content script to each open tab of a site the extension works on, as the extension
  * starts in it. After an update, the tabs' content scripts are orphaned: this handles them gracefully.
@@ -1304,6 +1316,10 @@ async function handlePromptUsageIncrement(
  * (decision D1, My-Prompt-Manager-ojz.19), so that chat must answer without a reload. On a fresh
  * install no Site settings are stored (the defaults apply) and no icon placement either, so the
  * count of the placement reports below does nothing.
+ * Every tab's attempt starts at once: a page held by a dialog answers no script until the dialog is
+ * closed, and holds no other tab (My-Prompt-Manager-uyew). Only the log waits, 10 s at most, and that
+ * tab still gets its script once its page answers, while this service worker runs: Chrome stopped it 6
+ * minutes into an alert(). A site turned off since the pass began counts nowhere.
  * Its logs are worded for both reasons (My-Prompt-Manager-2dqm): a first install has no orphaned tab
  * and re-injects nothing, and a tab that already has the content script is ready without an injection.
  * A tab it could not inject into is logged with its state as queried and what failed, not with the
@@ -1323,9 +1339,9 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
       hostname: string;
       status?: string;
       discarded: boolean;
-      success: boolean;
-      cause?: string;
+      outcome?: InjectionOutcome;
     }> = [];
+    const attempts: Promise<void>[] = [];
 
     for (const tab of tabs) {
       if (tab.id && tab.url) {
@@ -1334,16 +1350,17 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
           const hostname = url.hostname;
 
           if (allEnabledHosts.includes(hostname)) {
-            // A failure comes back as a result, the tab orphaned by an update among them
-            const result = await injector.forceInjectContentScript(tab.id);
-            injectionResults.push({
+            const injection: (typeof injectionResults)[number] = {
               tabId: tab.id,
               hostname,
               status: tab.status,
               discarded: tab.discarded === true,
-              success: result.success,
-              cause: result.cause,
-            });
+            };
+            injectionResults.push(injection);
+            // A failure comes back as an outcome, the tab orphaned by an update among them
+            attempts.push(injector.injectIfNeeded(tab.id).then((outcome) => {
+              injection.outcome = outcome;
+            }));
           }
         } catch {
           // Invalid URL, skip
@@ -1352,24 +1369,39 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
       }
     }
 
+    let logWait: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(attempts),
+      new Promise((resolve) => {
+        logWait = setTimeout(resolve, OPEN_TABS_LOG_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(logWait);
+
     // A warning only when a tab could not get the content script, each with its state and what failed
-    const failedInjections = injectionResults.filter((r) => !r.success);
+    const wantedInjections = injectionResults.filter(({ outcome }) => outcome?.result !== "left_out");
+    const failedInjections = wantedInjections.flatMap(({ outcome, ...tab }) => {
+      if (!outcome) {
+        return [{ ...tab, cause: `The page has run no script in ${(OPEN_TABS_LOG_WAIT_MS / 1000).toString()} s` }];
+      }
+      return outcome.result === "failed" ? [{ ...tab, cause: outcome.cause }] : [];
+    });
     if (failedInjections.length > 0) {
       Logger.warn(
-        `Could not inject the content script into ${failedInjections.length.toString()} of ${injectionResults.length.toString()} open tabs after extension ${reason}`,
+        `Could not inject the content script into ${failedInjections.length.toString()} of ${wantedInjections.length.toString()} open tabs after extension ${reason}`,
         {
           component: "ContentScriptInjector",
           failedCount: failedInjections.length,
-          totalTabs: injectionResults.length,
-          failedTabs: failedInjections.map(({ tabId, hostname, status, discarded, cause }) => ({ tabId, hostname, status, discarded, cause })),
+          totalTabs: wantedInjections.length,
+          failedTabs: failedInjections,
         },
       );
-    } else if (injectionResults.length > 0) {
+    } else if (wantedInjections.length > 0) {
       Logger.info(
-        `Content script ready in ${injectionResults.length.toString()} open tabs after extension ${reason}`,
+        `Content script ready in ${wantedInjections.length.toString()} open tabs after extension ${reason}`,
         {
           component: "ContentScriptInjector",
-          totalTabs: injectionResults.length,
+          totalTabs: wantedInjections.length,
         },
       );
     }
