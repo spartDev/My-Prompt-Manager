@@ -25,6 +25,9 @@
  * - Work renamed Projects from the side panel while the popup's editor is open on Draft email: Save keeps it in
  *   Projects, whose chip is there and chosen as the editor says Saved, where it was refused on main ("Category
  *   "Work" does not exist").
+ * - Work deleted from the side panel, the keyboard on its chip in the popup's editor, not picked, as Cmd+S saves:
+ *   the save's read of the Categories takes that chip away, and Uncategorized's, chosen, has the keyboard as the
+ *   editor says Saved, never the document until the editor closes and Edit, which opened it, takes it back.
  *
  * Light and dark, in the popup (400 x 500) and the side panel at 320 x 600 (the first case and the Save before the
  * read), the popup for the others. Screenshots in EDITOR_CATEGORY_UNDO_SCREENSHOTS (test-results/editor-category-undo when
@@ -32,8 +35,9 @@
  * is held), restore-landed-<surface>-<theme>.png (Work's chip chosen once it has landed),
  * undo-in-editor-<theme>.png (the same after Undo from the editor's room), picked-<theme>.png (Writing
  * still chosen once the restore has landed), saved-write-held-<surface>-<theme>.png and
- * saved-read-held-<surface>-<theme>.png (Saved, Work's chip chosen, after a Save pressed at each moment) and
- * saved-renamed-<theme>.png (Saved, Projects' chip chosen).
+ * saved-read-held-<surface>-<theme>.png (Saved, Work's chip chosen, after a Save pressed at each moment),
+ * saved-renamed-<theme>.png (Saved, Projects' chip chosen) and saved-deleted-<theme>.png (Saved, Uncategorized's
+ * chip chosen, with the keyboard).
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -44,6 +48,7 @@ import { DEFAULT_CATEGORY, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { CategoryManagerPage } from '../pages/CategoryManagerPage';
 import { animationsDone } from '../utils/animations';
+import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { stopPageTimers } from '../utils/pageClock';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -410,6 +415,40 @@ test.describe('A Save pressed after Undo, before the restore\'s read lands (My-P
       await expectSavedIn(page, 'Projects', `saved-renamed-${theme}.png`);
       await expect(chip(page, 'Work')).toHaveCount(0);
       await expectClosedAndStoredIn(page, storage, 'Projects');
+    });
+
+    test(`Work deleted from the side panel, the keyboard on its chip in the popup's editor, not picked, as Cmd+S saves (${theme}): Uncategorized's chip, chosen, has the keyboard as the editor says Saved, never the document`, async ({ page, storage, extensionId, context }) => {
+      await page.clock.install();
+      await seedLibrary(storage, { categories: CATEGORIES, prompts: PROMPTS, settings: { ...DEFAULT_SETTINGS, theme } });
+      await openSurface(page, extensionId, POPUP, theme);
+      const edit = page.getByRole('button', { name: 'Edit Draft email', exact: true });
+      await edit.press('Enter');
+      await expect(chip(page, 'Work')).toHaveAttribute('aria-checked', 'true');
+      await typeAChange(page);
+
+      const sidePanel = await context.newPage();
+      await openSurface(sidePanel, extensionId, SURFACES[1], theme);
+      const categories = new CategoryManagerPage(sidePanel);
+      await categories.openFromLibrary();
+      await categories.deleteCategory('Work');
+      await expect.poll(() => storedCategoryOfDraftEmail(storage)).toBe(DEFAULT_CATEGORY);
+      await sidePanel.close();
+      await page.bringToFront();
+      await editorSheet(page).getByRole('textbox', { name: 'Title', exact: true }).focus();
+      await page.keyboard.press('Tab');
+      await expect(chip(page, 'Work')).toBeFocused();
+      await watchTheKeyboard(page);
+
+      await stopPageTimers(page);
+      await page.keyboard.press('ControlOrMeta+s');
+
+      await expectSavedIn(page, DEFAULT_CATEGORY);
+      await expect(chip(page, 'Work')).toHaveCount(0);
+      await expect(chip(page, DEFAULT_CATEGORY)).toBeFocused();
+      await shoot(page, `saved-deleted-${theme}.png`);
+      await expectClosedAndStoredIn(page, storage, DEFAULT_CATEGORY);
+      await expect(edit).toBeFocused();
+      await expectNeverOnTheDocument(page, 'Edit, which opened the editor');
     });
   }
 });

@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../App';
 import { StorageManager } from '../../services/storage';
 import { getMockStorageManager } from '../../test/mocks';
+import { type KeyboardAtCommits, keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { pauseRead, pauseWrite } from '../../test/utils/storageGates';
 import { type Category, DEFAULT_CATEGORY, type DeletedCategory, type Prompt } from '../../types';
 
@@ -51,10 +52,10 @@ const storedPrompt = async ({ id }: Prompt): Promise<Prompt | undefined> =>
 
 const storedCategoryOf = async (edited: Prompt): Promise<string | undefined> => (await storedPrompt(edited))?.category;
 
-/** The App over the test storage, holding Draft email in Work and Summarize in Writing */
-const renderApp = async (): Promise<void> => {
+/** The App over the test storage, holding Draft email in Work and Summarize in Writing; `keyboard` watches it, when given */
+const renderApp = async (keyboard?: KeyboardAtCommits): Promise<void> => {
   await chrome.storage.local.set({ prompts: [DRAFT_EMAIL, SUMMARIZE], categories: [uncategorized, work, writing] });
-  render(<App />);
+  render(keyboard ? keyboard.wrap(<App />) : <App />);
   await screen.findByRole('button', { name: `Edit ${SUMMARIZE.title}` });
 };
 
@@ -313,8 +314,8 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
   const otherWindow = (): StorageManager => Reflect.construct(StorageManager, []) as StorageManager;
 
   /** The editor open on Draft email, in Work, a change typed */
-  const openInWork = async (user: User): Promise<void> => {
-    await renderApp();
+  const openInWork = async (user: User, keyboard?: KeyboardAtCommits): Promise<void> => {
+    await renderApp(keyboard);
     await user.click(screen.getByRole('button', { name: `Edit ${DRAFT_EMAIL.title}` }));
     await screen.findByTestId('editor-sheet');
     expect(chosenChip()).toBe('Work');
@@ -349,6 +350,33 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
     expect(await storedPrompt(DRAFT_EMAIL)).toMatchObject({ content: `${DRAFT_EMAIL.content} more`, category: kept });
     // Work, which the Library no longer has, is not offered either
     expect(within(within(editorSheet()).getByRole('radiogroup', { name: 'Category' })).queryByRole('radio', { name: 'Work' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      change: 'deleted there, its chip gone',
+      write: async () => { await otherWindow().deleteCategory(work.id); },
+      landing: DEFAULT_CATEGORY
+    },
+    {
+      change: 'renamed Projects there, its chip renamed',
+      write: async () => { await otherWindow().updateCategory(work.id, { name: 'Projects' }); },
+      landing: 'Projects'
+    }
+  ])('the keyboard on Work\'s chip, not picked, as Cmd+S saves, Work $change: the chip chosen has it as the editor says Saved, never the document', async ({ write, landing }) => {
+    const user = userEvent.setup();
+    const keyboard = keyboardAtCommits();
+    await openInWork(user, keyboard);
+    await act(write);
+    act(() => { chip('Work').focus(); });
+    keyboard.start();
+
+    await user.keyboard('{Meta>}s{/Meta}');
+
+    expect(await chipOnceSaved()).toBe(landing);
+    expect(chip(landing)).toHaveFocus();
+    expect(keyboard.commits()).toBeGreaterThan(0);
+    expect(keyboard.onDocument()).toEqual([]);
   });
 
   it('Work renamed there, the Categories then failing to be read after the save: the editor has closed with "Prompt saved" over Error Loading Data, and Try again shows the Library as saved, not the editor on the text from before', async () => {
