@@ -453,6 +453,10 @@ const UNSAFE_SELECTORS = [
   'div{-ms-behavior:url(a.htc)}',
   'div{_behavior:url(a.htc)}',
   'behavior:hover url(a.htc)',
+  // and behavior: where only CSS 2.1, which Internet Explorer read, reads it (My-Prompt-Manager-g0sm)
+  'url(a "x)" );behavior:url(c.htc)',
+  'div \u0085behavior:url(a.htc)',
+  'div a/**/behavi/**/our:url(a.htc)',
   // The same, in a label, whose value a pick keeps
   '[aria-label="<details "] /* open ontoggle=alert(1) */ > p',
   'a[aria-label="java\\73 cript:alert(1)"]',

@@ -364,7 +364,35 @@ describe('isSelectorSafe: script patterns', () => {
     // ends a name before, and behavior: as typed after an escape, which reads as a longer name (abehavior:)
     ['behavior split by a comment, before a pseudo-class, then a url', 'behavi/**/or:hover url(a.htc)'],
     ['behaviour: after a comment, before a pseudo-class, then a url', 'a/**/behaviou\\72:hover url(a.htc)'],
-    ['behavior: as typed after an escape, before a pseudo-class, then a url', '\\61 behavior:hover url(a.htc)']
+    ['behavior: as typed after an escape, before a pseudo-class, then a url', '\\61 behavior:hover url(a.htc)'],
+    // My-Prompt-Manager-g0sm: what CSS 2.1, which Internet Explorer read, reads otherwise than Chromium. A
+    // quote inside a url Chromium reads as broken opens a quoted value, so the next one closes it, where
+    // Chromium reads that one as opening another
+    ['behavior: after a broken url, in what only Chromium reads as a quoted value', 'url(a "x)" );behavior:url(c.htc)'],
+    ['_behavior: after a broken url, in what only Chromium reads as a quoted value', 'url(a "x)" );_behavior:url(c.htc)'],
+    ['behavior: in single quotes after a broken url', "url(a 'x)' );behavior:url(c.htc)"],
+    ['behavior: in a quoted value after a broken url that only CSS 2.1 reads, its name after U+0085', ':\u0085url(a "x)" );behavior:url(c.htc)'],
+    ['behavior: after a broken url, spelled with an escape, a comment before its colon', 'url(a "x)" );\\62 ehavior/* " */:url(c.htc)'],
+    ['behavior: after a broken url and a quoted "/*", a comment for Chromium', 'url(a "x)" );x:"/*";behavior/**/:url(c.htc)'],
+    ['behavior: inside what Chromium reads as the broken url', 'url(a b;behavior/**/:url(c.htc))'],
+    ['behavior: spelled with an escape, after a quoted value', 'url("a"\\62 ehavior:x'],
+    ['behavior: in a quoted value, after a block', 'div{x:y}[title="behavior:url(a.htc)"]'],
+    // U+0080 to U+009F are part of no name in CSS 2.1, so behavior: after one is the property's name whole
+    ['behavior: after U+0085', 'div \u0085behavior:url(a.htc)'],
+    ['behavior: after U+0085, in a block', 'div{\u0085behavior:url(a.htc)}'],
+    ['-ms-behavior: after U+009F, in a block', 'div{\u009F-ms-behavior:url(a.htc)}'],
+    // An id, its escapes read, as any other name is; its colon escaped is its own (`#behaviour\:x`, taken)
+    ['-ms-behavior: in an id, its first "-" escaped', '#\\2d ms-behavior:url(a.htc)'],
+    ['-ms-behavior: in an id, its "m" escaped', '#-\\6d s-behavior:url(a.htc)'],
+    ['_behavior: in an id, its "_" escaped with six hex digits', '#\\00005fbehavior:url(a.htc)'],
+    // A comment that ends the name before it, then one inside the property's name: neither a comment read as
+    // nothing nor one read as a space shows both
+    ['behaviour: split by a comment, after another that ends a name', 'div a/**/behavi/**/our:url(a.htc)'],
+    ['-ms-behavior: split by comments, after another that ends a name', 'div a/**/-m/**/s-/**/behavi/**/or/**/:url(a.htc)'],
+    ['_behavior: split by a comment, after another that ends a name', 'div a/**/_/**/behavior:url(a.htc)'],
+    ['behavior: split by a comment, after another that ends a name, before a pseudo-class, then a url', 'a/**/behavi/**/or:hover url(a.htc)'],
+    ['behavior: before a pseudo-class, then a comment and a function', 'behavior:hover/**/x(a.htc)'],
+    ['behavior split by a comment, after an id whose name ends in an escape in hex', '#\\behavi/**/or:url(a.htc)']
   ])('%s: refused', (_, selector) => {
     expect(isSelectorSafe(selector)).toBe(false);
   });
@@ -403,7 +431,16 @@ describe('isSelectorSafe: script patterns', () => {
     ['behavior: after a letter and "_"', '.x_behavior\\:open'],
     ['-ms-behavior: after a letter', '.x-ms-behavior\\:open'],
     ['-behavior: after a digit', '.v2-behavior\\:open'],
-    ['behavior: after a code point from U+0080 on', '.ébehavior\\:open']
+    ['behavior: after a code point from U+00A0 on', '.\u00A0behavior\\:open'],
+    ['behavior: after a letter with an accent', '.ébehavior\\:open'],
+    ['behavior: after a letter and a tab an escape writes, part of the name', '.x\\9 behavior\\:open'],
+    // My-Prompt-Manager-g0sm: an id read with its escapes, whose colon is its own
+    ['an id holding "behaviour:", spelled with an escape', '#\\62 ehaviour\\:x'],
+    ['an id holding "-ms-behavior:", spelled with an escape', '#\\2d ms-behavior\\3a x'],
+    ['an escape past the last code point, in a selector that holds a url', 'p.x url(\\ffffff)'],
+    ['an id named -ms-behavior, spelled with an escape, before a pseudo-class', '#\\2d ms-behavior:hover'],
+    ['a comment inside a name that only holds "behavior"', 'chat-behavi/**/or:hover'],
+    ['a form feed, a space for the browser, between "behav" and "ior"', 'behav\fior:before']
   ])('%s: taken', (_, selector) => {
     expect(isSelectorSafe(selector)).toBe(true);
   });

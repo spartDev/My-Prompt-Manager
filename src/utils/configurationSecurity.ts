@@ -19,13 +19,18 @@ const SCRIPT_PATTERNS: readonly RegExp[] = [/javascript\s*:/i, /vbscript\s*:/i, 
  * The behavior: property of old Internet Explorer (behaviour: too), by each name Internet Explorer read it
  * under: behavior:, -ms-behavior: (IE8's own) and the hacks of IE6 that put a "_" or a "-" first
  * (`_behavior:`, `-behavior:`; a run of them too, `__behavior:`, the safe side). The name whole: not right
- * after a code point of a name (a letter, a digit, "-", "_", or one from U+0080 on), which makes it the end
+ * after a code point of a name (a letter, a digit, "-", "_", or one from U+00A0 on), which makes it the end
  * of a longer name, such as a custom element's that the Element picker writes in a path
- * (`x-behavior:nth-of-type(2) > textarea`, `x-ms-behavior`, My-Prompt-Manager-t917). Chrome never reads the
- * property; it is refused outside a quoted value only, where a placeholder can hold the word
- * (`[placeholder="Expected behavior: it works"]`)
+ * (`x-behavior:nth-of-type(2) > textarea`, `x-ms-behavior`, My-Prompt-Manager-t917). Internet Explorer read
+ * names as CSS 2.1 does, where U+0080 to U+009F are part of none, though Chromium reads them in one, so
+ * behavior: after one of those is the property (My-Prompt-Manager-g0sm). A line feed is a comment
+ * (`holdsIeBehavior`), which can be anywhere in the name: it is nothing there, and ends the name before it.
+ * Between the name and its colon there can be spaces, and comments as typed. Chrome never reads the property;
+ * a placeholder can hold the word (`[placeholder="Expected behavior: it works"]`), so what a quoted value holds
+ * is looked at only in a selector that holds a declaration's text (`holdsIeBehavior`)
  */
-const IE_BEHAVIOR = /(?<![-\w\u0080-\u{10FFFF}])(?:-ms-|[-_])*behaviou?r\s*:/iu;
+const IE_BEHAVIOR =
+  /(?<![-\w\u00A0-\u{10FFFF}])(?:-\n*m\n*s\n*-\n*|[-_]\n*)*b\n*e\n*h\n*a\n*v\n*i\n*o\n*(?:u\n*)?r(?:\s|\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/)*:/iu;
 /**
  * The pseudo-classes the browser knows that are written as a name alone (`:hover`), taken from Selectors
  * Level 4, HTML, CSS Scoping, Fullscreen and Picture-in-Picture, none with a vendor prefix; Chromium 158
@@ -575,39 +580,59 @@ const behaviorText = (tokens: readonly CssToken[], read: (token: CssToken) => st
     })
     .join('');
 
-/** How a token reads (`readingOf`), but a comment as `comment` */
-const readingWithComment = (comment: string) => (token: CssToken): string => (token.type === 'comment' ? comment : readingOf(token));
-
 /**
  * Whether the selector holds what a declaration holds and no selector does: a token of one
- * (`isDeclarationToken`), or a url's opening (`URL_OPENING`) outside a quoted value. Chromium parses such text
- * only inside :is() or :where(), which drop what they cannot read, so what is refused for it costs no selector
+ * (`isDeclarationToken`), or a url's opening (`URL_OPENING`) outside a quoted value, split by a comment, a space
+ * or an escape, or after a comment that ends a name, too (`u/**\/rl(a.htc)`, `url\28 a.htc)`,
+ * `a/**\/url(a.htc)`). A comment's own text, which no browser reads, is none (`/* url(a.htc) *\/`). Chromium
+ * parses such text only inside :is() or :where(), which drop what they cannot read, so what is refused for it
+ * costs no selector
  */
 const holdsDeclaration = (tokens: readonly CssToken[]): boolean =>
   tokens.some((token, index) => isDeclarationToken(token, tokens[index - 1])) ||
-  URL_OPENING.test(behaviorText(tokens, readingWithComment('\n'), false));
+  URL_OPENING.test(behaviorText(tokens, (token) => (token.type === 'comment' ? '\n' : readingOf(token)), false));
+
+/** An escape: a backslash, then a code point in up to six hex digits and the space that may end them, or any other one */
+const ESCAPE = /\\(?:([\da-f]{1,6})[ \t\n\r\f]?|([\s\S]))/gi;
+
+/**
+ * The text with the escapes of a letter, a digit, "-" and "_" read, wherever they are, and every other as typed,
+ * so none becomes a quote or the end of a comment
+ */
+const withNameEscapesRead = (text: string): string =>
+  text.replace(ESCAPE, (asTyped, hex: string | undefined, typed: string | undefined) => {
+    const character = typed ?? String.fromCharCode(Math.min(Number.parseInt(hex ?? '', 16), 0x80));
+    return /[-\w]/.test(character) ? character : asTyped;
+  });
 
 /**
  * Whether the selector holds behavior: (`IE_BEHAVIOR`) outside a quoted value, but before a pseudo-class the
  * browser knows (My-Prompt-Manager-t917): in its text as typed, a comment's text included, or as the browser
- * reads it, escapes read (`behaviou\72:`), a comment read as nothing (`behavi/**\/our:`, `behaviour/**\/:`)
- * and as a space, which ends the name before it (`a/**\/behaviou\72:`). As read, the tabs and line breaks an
- * escape writes are left out, as `SCRIPT_PATTERNS` reads them, so what My-Prompt-Manager-b9sb refused that
- * way stays refused (`div behavio\9 r:url(a.htc)`). A pseudo-class makes a selector only of a selector's
- * text: in one that holds a declaration's, behavior: is refused before any name (`behavior:hover url(a.htc)`,
- * `div{behavior:active}`), in each text read. A declaration's text is a token of one (`isDeclarationToken`),
- * or a url's opening (`URL_OPENING`) outside a quoted value, split by a comment, a space or an escape, or after
- * a comment that ends a name, too (`behavior:hover u/**\/rl(a.htc)`, `behavior:hover url\28 a.htc)`,
- * `behavior:hover a/**\/url(a.htc)`). A comment's own text, which no browser reads, is none
- * (`behavior:hover /* url(a.htc) *\/`)
+ * reads it, escapes read (`behaviou\72:`) and a comment as a line feed, which is nothing inside the name and
+ * ends the one before it (`behavi/**\/our:`, `behaviour/**\/:`, `a/**\/behavi/**\/our:`,
+ * My-Prompt-Manager-g0sm). As read, the tabs and line breaks an escape writes are left out, as
+ * `SCRIPT_PATTERNS` reads them, so what My-Prompt-Manager-b9sb refused that way stays refused
+ * (`div behavio\9 r:url(a.htc)`).
+ *
+ * A pseudo-class makes a selector, and a quoted value a text, only of a selector's text. In one that holds a
+ * declaration's (`holdsDeclaration`), behavior: is refused before any name (`behavior:hover url(a.htc)`,
+ * `div{behavior:active}`), and wherever it is typed, with escapes or not, in a quoted value or an id too
+ * (My-Prompt-Manager-g0sm): CSS 2.1, which Internet Explorer read, pairs the quotes after a broken url
+ * otherwise than Chromium, so it reads a declaration where Chromium reads a quoted value
+ * (`url(a "x)" );behavior:url(c.htc)`), and My-Prompt-Manager-b9sb refused one in an id
+ * (`#\2d ms-behavior:url(a.htc)`), which without such text names an element (`#\2d ms-behavior:hover`)
  */
 const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
-  const texts = (pseudoClasses: boolean): string[] => [
-    behaviorText(tokens, (token) => token.source, pseudoClasses),
-    behaviorText(tokens, readingWithComment(''), pseudoClasses).replace(URL_DROPPED_CHARACTERS, ''),
-    behaviorText(tokens, readingWithComment(' '), pseudoClasses).replace(URL_DROPPED_CHARACTERS, '')
+  const declaration = holdsDeclaration(tokens);
+  const texts = [
+    // As typed, a line feed is a form feed preprocessed: a space for the browser, not a comment
+    behaviorText(tokens, (token) => token.source.replaceAll('\n', ' '), !declaration),
+    behaviorText(tokens, (token) => (token.type === 'comment' ? '\n' : readingOf(token).replace(URL_DROPPED_CHARACTERS, '')), !declaration)
   ];
-  return texts(!holdsDeclaration(tokens)).some((text) => IE_BEHAVIOR.test(text));
+  if (declaration) {
+    texts.push(withNameEscapesRead(tokens.map((token) => token.source).join('')));
+  }
+  return texts.some((text) => IE_BEHAVIOR.test(text));
 };
 
 /** The attributes whose value the Element picker compares: a label's, or a data- attribute's; typed with no escape */
@@ -656,8 +681,8 @@ const holdsScriptWord = (tokens: readonly CssToken[]): boolean => {
  * handler written after a "<", an event handler attribute compared with a value, and script words. A
  * "<" escaped or inside a quoted value, a url() or a comment that closes stays, as a character the
  * browser matches, and so does a script word in an id or in the quoted value of a label
- * (`[placeholder="Ask about JavaScript: closures"]`), behavior: in a quoted value, at the end of a longer name
- * or before a pseudo-class in a selector's text, and "on…=" inside a word after a "<" (`month=`).
+ * (`[placeholder="Ask about JavaScript: closures"]`), behavior: at the end of a longer name, or, in a selector's
+ * text, in a quoted value or before a pseudo-class, and "on…=" inside a word after a "<" (`month=`).
  *
  * A selector that is empty, over 300 characters, or holds a line break, a tab or a NUL character is
  * refused. Any other is read as the browser reads it, as CSS tokens (`tokenizeCss`,
@@ -671,10 +696,11 @@ const holdsScriptWord = (tokens: readonly CssToken[]): boolean => {
  *   escapes read, an id as typed, comments left out, and the tabs and line breaks an escape writes left
  *   out too, as the URL parser drops them: `java\73 cript:`, `java\9 script:`), but in a label's value as
  *   the Element picker writes one, in a selector that holds none of a declaration's text (`holdsScriptWord`);
- * - behavior: as a whole name (-ms-behavior:, _behavior: and -behavior: too), outside a quoted value and
- *   not before a pseudo-class the browser knows in a selector that holds none of a declaration's text: a
- *   url (split by a comment or a space, or spelled with escapes, too), a "(" that opens no function, a
- *   function after anything but a colon, a brace, ";" or "!" (`holdsIeBehavior`);
+ * - behavior: as a whole name (-ms-behavior:, _behavior: and -behavior: too), but, in a selector that holds
+ *   none of a declaration's text, in a quoted value or before a pseudo-class the browser knows
+ *   (`holdsIeBehavior`). A declaration's text (`holdsDeclaration`): a url (split by a comment or a space, or
+ *   spelled with escapes, too), a "(" that opens no function, a function after anything but a colon, a brace,
+ *   ";" or "!";
  * - an event handler (`namesEventHandler`).
  *
  * A comment or a url() is no fault in itself: the tokens say where each starts and ends, and that a quote
