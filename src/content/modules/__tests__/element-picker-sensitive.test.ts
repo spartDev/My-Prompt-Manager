@@ -4,7 +4,7 @@
  * the blocked selectors, what is inside one, and the words of the attributes, whose letters were looked for
  * inside any word, so a card, a spinner or "Pin this chat" was refused as a card number or a PIN is.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { userClicks, userMoves } from '../../../test/helpers/trusted-events';
 import { ElementPicker } from '../element-picker';
@@ -44,6 +44,35 @@ const elementOf = (html: string, selector = '*'): Element => {
   return element;
 };
 
+const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+/** The ways a form writes a name: kebab-case, snake_case, camelCase, in one word, as a label, and as Rails and PHP nest one */
+const written = (name: string): string[] => {
+  const words = name.split(' ');
+  const camel = [words[0], ...words.slice(1).map(capital)].join('');
+  return [...new Set([words.join('-'), words.join('_'), camel, words.join(''), capital(name), `user[${words.join('_')}]`])];
+};
+
+/** Those of these elements the picker would pick, as it points at each: the highlight is red on one it refuses */
+const pickable = (elements: Element[]): string[] => {
+  const picker = new ElementPicker();
+  picker.activate();
+  const elementFromPoint = vi.spyOn(document, 'elementFromPoint');
+  const found = elements.filter((element) => {
+    elementFromPoint.mockReturnValue(element);
+    userMoves();
+    expect(document.getElementById('mpm-element-info')?.textContent).toContain('Element Info');
+    return document.querySelector('#mpm-element-info .warning') === null;
+  });
+  elementFromPoint.mockRestore();
+  picker.deactivate();
+  return found.map((element) => element.outerHTML);
+};
+const withAttribute = (tag: string, attribute: string, value: string): Element => {
+  const element = document.createElement(tag);
+  element.setAttribute(attribute, value);
+  return element;
+};
+
 const inValue = (attribute: string) => `Sensitive attribute value detected: ${attribute}="[REDACTED]"`;
 const inName = (attribute: string) => `Sensitive attribute detected: ${attribute}`;
 const matches = (selector: string) => `Sensitive field detected: ${selector}`;
@@ -70,7 +99,9 @@ describe('Element picker: the ordinary elements it picks (My-Prompt-Manager-hx23
     ['an account menu in camelCase', '<div class="accountMenu"></div>'],
     ['the button that unpins a conversation, its title too', '<button aria-label="Unpin the conversation" title="Unpin the conversation"></button>'],
     ['a card around the chat box, its files too', '<div class="card"><textarea placeholder="Ask anything"></textarea><input type="file"></div>'],
-    ['a card around a field that is not refused', '<div class="card"><input type="text" name="title"></div>']
+    ['a card around a field that is not refused', '<div class="card"><input type="text" name="title"></div>'],
+    ["a card around the site's own elements, none a sensitive field", '<div class="card"><rich-textarea aria-label="Ask anything"></rich-textarea><mat-icon>send</mat-icon></div>'],
+    ['a card whose classes only look like the words of a form', '<div class="card no-border placeholder-shown panel expanded filename css-1pan" id="space-between"></div>']
   ])('and what is like them: %s', (_name, html) => {
     expect(pick(elementOf(html))).toEqual({ picked: true, reason: undefined });
   });
@@ -127,7 +158,7 @@ describe('Element picker: the sensitive elements it refuses, and by which rule',
     ['a card number in one word', '<div class="cardnumber"></div>', inValue('class')],
     ['the place of a card field another site fills in', '<div class="card-element"></div>', inValue('class')],
     ['a card, and its number', '<div class="card card-number"></div>', inValue('class')],
-    ...['card number', 'Card cardHolder', 'MuiCard-root expiry', 'card cvc', 'payment card', 'debit-row card', 'cc card', 'card no'].map((classes): [string, string, string] =>
+    ...['card number', 'Card cardHolder', 'MuiCard-root expiry', 'card cvc', 'payment card', 'debit-row card', 'cc card', 'card no', 'card num'].map((classes): [string, string, string] =>
       ['a payment card, by the class beside it', `<div class="${classes}"></div>`, inValue('class')]),
     ['the card of an account', '<div class="account-card"></div>', inValue('class')],
     ['an account', '<div class="account"></div>', inValue('class')],
@@ -152,6 +183,17 @@ describe('Element picker: the sensitive elements it refuses, and by which rule',
     expect(pick(elementOf(html))).toEqual({ picked: false, reason });
   });
 });
+
+/**
+ * What the picker refuses a field for by none of its words, in English, French and Spanish: alone, such a
+ * name refuses nothing, as before; beside an ordinary word, it leaves a doubt
+ */
+const NAMES_WITH_NO_WORD = [
+  'number', 'num', 'owner', 'holder', 'name', 'cc num', 'cc number', 'ccnum', 'ccn', 'cc', 'pan', 'no', 'expiry', 'expires', 'expiration date', 'exp', 'exp date', 'month', 'year', 'cvc', 'cvc2', 'csc', 'cid', 'last4', 'last-4',
+  'security', 'security code', 'verification code', 'verif', 'debit', 'payment method', 'billing', 'checkout', 'visa', 'amex', 'stripe', 'gift', 'iban', 'bic', 'swift', 'rib', 'routing', 'routing number', 'sort code',
+  'login', 'username', 'passwd', 'pwd', 'pass', 'passcode', 'passphrase', 'otp', 'totp', 'mfa', 'one time code', 'social', 'social security number', 'sin', 'nss', 'nir', 'dni', 'tax id', 'passport', 'signature', 'bearer',
+  'numero carte', 'carte bancaire', 'cryptogramme', 'code securite', 'numéro de sécurité', 'compte', 'mot de passe', 'motdepasse', 'mdp', 'cle api', 'contrasena', 'contraseña', 'clave', 'tarjeta', 'codigo', 'código', 'seguridad', 'cuenta'
+];
 
 describe('Element picker: where an ordinary word is not taken as ordinary', () => {
   const ORDINARY = [
@@ -184,9 +226,70 @@ describe('Element picker: where an ordinary word is not taken as ordinary', () =
     ['a card number', '<input autocomplete="cc-number">'],
     ['a card field another site fills in', '<iframe></iframe>'],
     ['a field whose name alone is refused', '<label><input type="text" name="accountNumber"></label>'],
-    ['a field with an ordinary word', '<input type="text" class="card">']
+    ['a field with an ordinary word', '<input type="text" class="card">'],
+    ['a field a form calls sensitive by another word', '<input type="text" name="cvc">'],
+    // The site's own elements keep their field in a shadow root, which can come later
+    ["a password field of the site's own", '<sl-input type="password" label="Password"></sl-input>'],
+    ['a password field of Material Web', '<div><md-outlined-text-field type="password"></md-outlined-text-field></div>'],
+    ["a payment field of the site's own", '<payment-field name="card-number"></payment-field>'],
+    ["a password field of the site's own, by its tag", '<vaadin-password-field></vaadin-password-field>'],
+    ["a field of the site's own, by its tag", '<api-key-field></api-key-field>'],
+    ["a field of the site's own, by its tag, in another word", '<payment-element></payment-element>'],
+    ["a field of the site's own, by another word", '<x-field data-name="cvc"></x-field>']
   ])('on what holds %s', (_name, field) => {
     expect(pickedWith(`<div ORDINARY>${field}</div>`, 'div')).toEqual([]);
+  });
+
+  describe('where a shadow root keeps from the picker what an element holds', () => {
+    /** The host of a shadow root with a password: the element itself, or one it holds */
+    const cardWith = (host: 'itself' | 'held', attribute: string): Element => {
+      const card = elementOf(`<div ${attribute}><section><p></p></section></div>`, 'div');
+      (host === 'itself' ? card : elementIn(card, 'p')).attachShadow({ mode: 'open' }).innerHTML = '<input type="password">';
+      return card;
+    };
+    const answers = vi.mocked(chrome.dom.openOrClosedShadowRoot);
+    const byItself = answers.getMockImplementation();
+    // Left as they are, the answers below would refuse whatever the tests after them point at
+    afterEach(() => { if (byItself) { answers.mockImplementation(byItself); } });
+    const elementIn = (root: Element, selector: string): Element => root.querySelector(selector) ?? root;
+
+    it.each(['itself', 'held'] as const)('its own or that of what it holds: %s', (host) => {
+      expect(ORDINARY.filter((attribute) => pick(cardWith(host, attribute)).picked)).toEqual([]);
+    });
+
+    it('closed, which only Chrome tells a content script', () => {
+      answers.mockImplementation((element) => (element.localName === 'p' ? ({} as ShadowRoot) : null));
+      expect(pickedWith('<div ORDINARY><p></p></div>', 'div')).toEqual([]);
+    });
+
+    it('nor when Chrome gives no answer', () => {
+      answers.mockImplementation(() => { throw new Error('Extension context invalidated.'); });
+      expect(pickedWith('<div ORDINARY></div>', 'div')).toEqual([]);
+    });
+  });
+
+  const inAnAttributeName = (value: string): string => value.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^a-zA-Z0-9]+/g, '-').replace(/-$/, '');
+  const besideAnOrdinaryWord = (value: string): Element[] => [
+    ['div', 'id', value], ['label', 'for', value], ['div', 'aria-label', value], ['div', 'data-field', value], ['div', `data-${inAnAttributeName(value)}`, ''], ['div', 'class', value]
+  ].map(([tag, attribute, name]) => {
+    const element = withAttribute(tag, attribute, name);
+    element.classList.add('card');
+    return element;
+  });
+  it.each(NAMES_WITH_NO_WORD)('beside "%s", however it is written', (name) => {
+    expect(pickable(written(name).flatMap(besideAnOrdinaryWord))).toEqual([]);
+  });
+
+  it.each(['id="cvc"', 'data-field="Security code"'])('beside %s, any of them', (attribute) => {
+    expect(pickedWith(`<div ORDINARY ${attribute}></div>`, 'div')).toEqual([]);
+  });
+
+  it('beside any other name, each of them is', () => {
+    expect(pickable(besideAnOrdinaryWord('message list')).length).toBe(6);
+  });
+
+  it('and such a name alone refuses nothing, as before', () => {
+    expect(NAMES_WITH_NO_WORD.filter((name) => pickable([withAttribute('input', 'name', name)]).length === 0)).toEqual([]);
   });
 });
 
@@ -208,35 +311,6 @@ const REAL_FIELDS = [
   'token', 'access token', 'auth token', 'refresh token', 'bearer token', 'csrf token', 'bot token', 'secret', 'client secret', 'shared secret', 'secret answer', 'secret question',
   'credential', 'credentials', 'code secret', 'cle secrete', 'clave secreta', 'numero secreto', 'token acceso'
 ];
-const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
-/** The ways a form writes a name: kebab-case, snake_case, camelCase, in one word, as a label, and as Rails and PHP nest one */
-const written = (name: string): string[] => {
-  const words = name.split(' ');
-  const camel = [words[0], ...words.slice(1).map(capital)].join('');
-  return [...new Set([words.join('-'), words.join('_'), camel, words.join(''), capital(name), `user[${words.join('_')}]`])];
-};
-
-/** Those of these elements the picker would pick, as it points at each: the highlight is red on one it refuses */
-const pickable = (elements: Element[]): string[] => {
-  const picker = new ElementPicker();
-  picker.activate();
-  const elementFromPoint = vi.spyOn(document, 'elementFromPoint');
-  const found = elements.filter((element) => {
-    elementFromPoint.mockReturnValue(element);
-    userMoves();
-    expect(document.getElementById('mpm-element-info')?.textContent).toContain('Element Info');
-    return document.querySelector('#mpm-element-info .warning') === null;
-  });
-  elementFromPoint.mockRestore();
-  picker.deactivate();
-  return found.map((element) => element.outerHTML);
-};
-const withAttribute = (tag: string, attribute: string, value: string): Element => {
-  const element = document.createElement(tag);
-  element.setAttribute(attribute, value);
-  return element;
-};
-
 describe('Element picker: the fields of real forms, whatever way they are written', () => {
   it.each(REAL_FIELDS)('refuses the field "%s"', (name) => {
     expect(pickable(written(name).flatMap((value) =>

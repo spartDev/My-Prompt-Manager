@@ -23,21 +23,23 @@ An extension that clicks for the user from its own script in the page, as keyboa
 `isElementBlocked(element)` runs on each element that the pointer moves onto, or that comes under it as the page scrolls or as the user presses the mouse, which colors the highlight red instead of purple, and again on the click, unless the site ends the picker first (section 2). A blocked click shows a warning and picks nothing. The checks run in this order, and the first match blocks:
 
 1. **`BLOCKED_SELECTORS`**: the element matches one of them. They cover password, hidden, tel, email and ssn inputs, inputs marked `data-sensitive` or `data-private`, `autocomplete` values of cards, passwords, payments and one-time codes, the `.sensitive` class, a `data-testid` or an `aria-label` holding `password`, an `id` holding `cvv` or `pin`, a `name` holding `creditcard` or `ssn`, and every `iframe`. Reason: `Sensitive field detected: <selector>`. Step 3 catches the other spellings, such as `id="password"`.
-2. **A blocked ancestor**: `element.closest()` finds a match among the element's ancestors, so everything inside a sensitive field or container is blocked. A wrapper that only contains a sensitive field is not: what it holds is looked at only when one of its own attributes has an ordinary word of step 3, below.
+2. **A blocked ancestor**: `element.closest()` finds a match among the element's ancestors, so everything inside a sensitive field or container is blocked. A wrapper that only contains a sensitive field is not: what it holds is looked at only when one of its own attributes has a word of step 3.
 3. **The words of its attributes** (`sensitiveAttributeOf`): each attribute's name, then its value, is tested against `/password|secret|token|key|credential|private|ssn|credit|card|cvv|pin|bank|account/i`. Reasons: `Sensitive attribute detected: <name>`, or `Sensitive attribute value detected: <name>="[REDACTED]"`. The letters count inside a longer word too, since a form can write `userpin` or `cardnumber`.
 
 Some ordinary words hold those letters, and step 3 leaves them out of what it reads (My-Prompt-Manager-hx23):
 
 - `keyboard`, `spinner`, and a word that ends in `ping`, such as `typing` or `wrapping`, in any attribute's value, as `keyboard-shortcuts` and `typing-indicator` hold them;
 - the name of the `accesskey` attribute, whose value is still read;
-- a class name that is a card or an account menu, or one of their parts, and nothing else: `card`, `card__body`, `MuiCardContent-root`, `account-menu`. `card-number`, `account-number`, `account` alone and a part not on the list (`LAYOUT_CLASS`) are refused, and so is `card` with a class beside it that makes it a payment card (`card number`);
+- a class name that is a card or an account menu, or one of their parts, and nothing else: `card`, `card__body`, `MuiCardContent-root`, `account-menu`. `card-number`, `account-number`, `account` alone and a part not on the list (`LAYOUT_CLASS`) are refused;
 - an `aria-label` or a `title` that is exactly "Pin this chat" or its like: `Pin` or `Unpin`, `this` or `the`, then `chat`, `conversation`, `thread` or `message`. "Pin" alone, "PIN" and "Pin this code" are refused.
 
-In doubt the picker refuses. None of those words is left out:
+In doubt the picker refuses. None of those words is left out (`takesOrdinaryWords`):
 
 - on a field, or on what is inside one: an `input`, a `select`, a `textarea`, an element with `contenteditable`, or with the role `textbox`, `searchbox`, `combobox` or `spinbutton`. A card number field that its site names `ccnum` can be refused for its class alone, so every field refused up to 2.0.1 still is. A chat box with such a class is refused as well; the wrapper or the button beside it can be picked, and a Custom site with no pick has its Prompts button on the chat box;
-- on an element that holds one the picker refuses, by step 1 or by the whole of step 3: a `div.card` around a card number field, or around the `iframe` of a payment service;
-- on a site's own element (a tag with a dash, such as `payment-field`), whose fields can be out of the picker's sight.
+- on a site's own element (a tag with a dash, such as `payment-field`), whose fields can be out of the picker's sight;
+- on an element one of whose attributes has a word that forms call a sensitive field by, and that step 3 does not look for (`FORM_WORDS`): `cvc`, `security`, `expiry`, `iban`, `code`, `name`, `mot de passe`, `tarjeta` and others in English, French and Spanish, in an attribute's value or in the name of a `data-` one. So `<div class="card" id="cvc">`, `<label class="card" for="cvc">`, `<div class="card" aria-label="Security code">` and `<div class="card number">` are refused. Such a word alone refuses nothing, since many an ordinary element has one: a field that only its name `cvc` marks can be picked, as before;
+- on an element that holds one the picker refuses by step 1, or a field, or a site's own element, that has a word of step 3 or one of those form words in its attributes, or in its tag for a site's own: a `div.card` around a card number field, around the `iframe` of a payment service, or around `<sl-input type="password">`;
+- on an element that has a shadow root, open or closed, or holds one that has, since the picker does not look into it (`chrome.dom.openOrClosedShadowRoot`). A site built of such elements has its cards refused, as up to 2.0.1. The browser's own shadow roots, of a `video` or a `details`, are not told and do not count.
 
 Step 1 has no such exception: an `id` that holds `pin`, as `spinner` and `typing-area` do, blocks the element and everything inside it. Other ordinary words are still refused for their letters: `pink`, `pinned`, `spin`, `discard`, `hotkey`.
 

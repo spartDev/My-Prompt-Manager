@@ -45,6 +45,29 @@ const refusedAt = async (site: Page, left: number, row: number): Promise<boolean
   return color === 'rgb(220, 38, 38)';
 };
 
+/** Cards the picker refuses for what they hold, or for what their other attributes say: where the page alone has no field to look at */
+const PASSWORD = '<input type="password">';
+const CARDS_OF_A_FIELD = {
+  "a password field of the site's own": '<div class="card row"><sl-input type="password"></sl-input></div>',
+  'a password field of Material Web': '<div class="card row"><md-outlined-text-field type="password"></md-outlined-text-field></div>',
+  "a payment field of the site's own": '<div class="card row"><payment-field name="card-number"></payment-field></div>',
+  'a password in its own shadow root': `<div class="card row"><template shadowrootmode="open">${PASSWORD}</template></div>`,
+  'a password in its own shadow root, closed': `<div class="card row"><template shadowrootmode="closed">${PASSWORD}</template></div>`,
+  'a password in the shadow root of what it holds': `<div class="card row"><div><template shadowrootmode="open">${PASSWORD}</template></div></div>`,
+  'a password in the closed shadow root of what it holds': `<div class="card row"><div><template shadowrootmode="closed">${PASSWORD}</template></div></div>`,
+  'a security code, by its id': '<div class="card row" id="cvc"></div>',
+  'a security code, by the field it labels': '<label class="card row" for="cvc"></label>',
+  'a security code, by its label': '<div class="card row" aria-label="Security code"></div>',
+};
+/** And cards it picks: Chrome's own fields and players have a shadow root of the browser's, which is not one of the page */
+const CARDS_OF_NONE = {
+  'a chat box, a file and a list': '<div class="card row"><textarea placeholder="Ask anything"></textarea><input type="file"><select><option>Auto</option></select></div>',
+  "a video, a sound and Chrome's own disclosure": '<div class="card row"><video controls></video><audio controls></audio><details><summary>More</summary></details></div>',
+};
+const cardsPage = `<!DOCTYPE html><html><head><title>Chat</title><style>
+  body { margin: 0; } .row { box-sizing: border-box; display: block; width: 300px; height: 40px; margin: 0 0 8px 40px; padding-left: 100px; overflow: hidden; }
+</style></head><body>${[...Object.values(CARDS_OF_A_FIELD), ...Object.values(CARDS_OF_NONE)].join('')}</body></html>`;
+
 test.describe('Element picker: ordinary elements and sensitive ones', () => {
   test.beforeEach(async ({ context, storage, extensionId }) => {
     await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
@@ -76,6 +99,34 @@ test.describe('Element picker: ordinary elements and sensitive ones', () => {
     await site.mouse.up();
     await expect(site.locator(await picked)).toHaveAttribute('aria-label', 'Pin this chat');
     await expect(form.getByRole('combobox', { name: 'Placement' })).toBeVisible();
+  });
+
+  test('a card is refused for a sensitive field it holds out of sight, or that its other attributes name', async ({ context, page, background, extensionId }) => {
+    const { site, form } = await openWithPicker(context, page, background, extensionId, { url: SITE_URL, html: cardsPage });
+    const picked: string[] = [];
+    await form.exposeFunction('onPicked', (selector: string) => { picked.push(selector); });
+    await form.evaluate(() => {
+      chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
+        if (message.type === 'ELEMENT_PICKER_RESULT') { (window as unknown as { onPicked: (selector: string) => void }).onPicked(message.data?.selector ?? ''); }
+      });
+    });
+
+    const pickable: string[] = [];
+    const names = [...Object.keys(CARDS_OF_A_FIELD), ...Object.keys(CARDS_OF_NONE)];
+    for (const [row, name] of names.entries()) {
+      await site.mouse.move(700, 590);
+      await site.mouse.move(60, 20 + row * 48);
+      const { width, color } = await site.locator('#mpm-element-highlight').evaluate((box) => ({ width: box.style.width, color: box.style.borderColor }));
+      expect(width, name).toBe('300px');
+      if (color !== 'rgb(220, 38, 38)') { pickable.push(name); }
+    }
+    expect(pickable).toEqual(Object.keys(CARDS_OF_NONE));
+
+    await site.mouse.move(60, 20);
+    await site.mouse.down();
+    await site.mouse.up();
+    await expect(site.locator('#mpm-security-warning')).toContainText('Cannot select this element');
+    expect(picked).toEqual([]);
   });
 
   for (const colorScheme of ['light', 'dark'] as const) {

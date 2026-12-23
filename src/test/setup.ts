@@ -335,6 +335,8 @@ const mockChrome = {
       })
     }
   },
+  // What a content script reads a shadow root by, closed ones too, which happy-dom tells to none
+  dom: { openOrClosedShadowRoot: vi.fn((element: HTMLElement) => element.shadowRoot) },
   runtime: {
     // Undefined in a content script whose extension is gone (src/content/utils/orphan.ts)
     id: 'mpm-test-extension' as string | undefined,

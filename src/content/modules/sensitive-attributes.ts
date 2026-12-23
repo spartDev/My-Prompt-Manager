@@ -13,11 +13,20 @@ const ORDINARY_LETTERS = /[Kk]eyboard|[Ss]pinner|(?<=[a-z])ping(?![a-z])/g;
 /** A class name of a page's layout, once written with dashes: a card, an account menu, and their parts */
 const LAYOUT_CLASS = /^(?:mui-)?(?:card|account-menu)(?:-(?:root|container|wrapper|content|body|header|footer|title|actions|media|button|icon))*$/;
 
-/** Class names that make the card beside them a payment card: `card number`, `payment card` */
-const OF_A_PAYMENT_CARD = /(?:^|[\s-])(?:number|num|no|holder|owner|name|expiry|expiration|exp|cvc|csc|code|security|verification|debit|payment|billing|gift|cc)(?:$|[\s-])/;
-
 /** The label of a button that pins a chat, not that of a PIN */
 const PINS_A_CHAT = /^(?:un)?pin (?:this|the) (?:chat|conversation|thread|message)$/i;
+
+/**
+ * What a form calls a sensitive field with none of those words, in English, French and Spanish: `cvc`, `iban`,
+ * `mot de passe`. Many an ordinary element has one, `code` or `name`, so none refuses an element by itself:
+ * beside an ordinary word, it leaves a doubt. The first are looked for inside longer words too
+ */
+const FORM_WORDS = new RegExp([
+  /number|owner|expir|cvc|csc|securi|segur|verif|debit|payment|billing|checkout|login|username|passw|passphrase|passport|motdepasse|contrasen|iban|routing|social/,
+  /bearer|signature|cryptogramme|compte|cuenta|tarjeta|numero|codigo|clave|code/,
+  /(?<![a-z])(?:holder|carte|gift|visa|amex|stripe|swift|no(?![a-z-]))/,
+  /(?<![a-z0-9])(?:name|num|exp|expdate|month|year|cc|ccn|ccnum|cid|pan|last-?4|bic|rib|pass|passe|pwd|mdp|cle|cleapi|otp|totp|mfa|sin|nss|nir|dni|tax|taxid)(?![a-z])/
+].map(({ source }) => source).join('|'));
 
 /** What the user types in, whatever the page makes it of */
 const FIELDS = 'input, select, textarea, [contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]';
@@ -28,12 +37,9 @@ export interface SensitiveAttribute {
   in: 'name' | 'value';
 }
 
-const withDashes = (className: string): string => className.replace(/([a-z])(?=[A-Z])/g, '$1-').toLowerCase().replace(/[-_]+/g, '-');
+const withDashes = (text: string): string => text.replace(/([a-z])(?=[A-Z])/g, '$1-').toLowerCase().replace(/[-_]+/g, '-');
 
-const withoutLayoutClasses = (value: string): string => {
-  const others = value.split(/\s+/).filter((className) => !LAYOUT_CLASS.test(withDashes(className)));
-  return OF_A_PAYMENT_CARD.test(withDashes(others.join(' '))) ? value : others.join(' ');
-};
+const withoutLayoutClasses = (value: string): string => value.split(/\s+/).filter((className) => !LAYOUT_CLASS.test(withDashes(className))).join(' ');
 
 /** The attribute's value less its ordinary words, each left as a space so that what is around it stays apart */
 const withoutOrdinaryWords = (name: string, value: string): string => {
@@ -43,10 +49,12 @@ const withoutOrdinaryWords = (name: string, value: string): string => {
   return (name === 'class' ? withoutLayoutClasses(value) : value).replace(ORDINARY_LETTERS, ' ');
 };
 
+/** By their names: `attributes` of a form is its field of that name, if it has one */
+const attributesOf = (element: Element): Array<[name: string, value: string]> =>
+  element.getAttributeNames().map((name) => [name, element.getAttribute(name) ?? '']);
+
 const attributeWithAWord = (element: Element, { ordinary }: { ordinary: boolean }): SensitiveAttribute | null => {
-  // By their names: `attributes` of a form is its field of that name, if it has one
-  for (const name of element.getAttributeNames()) {
-    const value = element.getAttribute(name) ?? '';
+  for (const [name, value] of attributesOf(element)) {
     // The key of a shortcut: only the attribute's own name is ordinary
     if (SENSITIVE_WORDS.test(name) && !(ordinary && name === 'accesskey')) {
       return { name, in: 'name' };
@@ -58,16 +66,42 @@ const attributeWithAWord = (element: Element, { ordinary }: { ordinary: boolean 
   return null;
 };
 
+/** Accents apart, and with the name of an attribute of the page: `data-cvc` */
+const saysAFormField = (element: Element): boolean => attributesOf(element).some(([name, value]) =>
+  FORM_WORDS.test(withDashes(`${name.startsWith('data-') ? name : ''} ${value}`.normalize('NFD').replace(/\p{M}/gu, ''))));
+
+/** A site's own element, `payment-field`, whose fields can be out of sight */
+const isTheSitesOwn = (element: Element): boolean => element.localName.includes('-');
+
+/** Open or closed: what the page keeps in one is out of sight. The browser's own, of a video say, is not told */
+const hasAShadowRoot = (element: Element): boolean => {
+  try {
+    return element instanceof HTMLElement && chrome.dom.openOrClosedShadowRoot(element) !== null;
+  } catch {
+    // No answer, as once the extension is gone
+    return true;
+  }
+};
+
+/** Whether a field, or an element of the site's own, can be a sensitive one, by the name of its tag and its attributes */
+const canBeSensitive = (field: Element): boolean =>
+  SENSITIVE_WORDS.test(field.localName) || FORM_WORDS.test(field.localName)
+  || attributeWithAWord(field, { ordinary: false }) !== null || saysAFormField(field);
+
 /**
- * Whether an ordinary word is taken as ordinary on this element: not on a field, nor on what is in one or
- * holds one the picker refuses, nor on a site's own element, whose fields can be out of sight. A field named
- * `ccnum` was refused for its class alone: none refused before those words were told apart is picked since
+ * Whether an ordinary word is taken as ordinary on this element: only where nothing leaves a doubt. Not on a
+ * field, nor on what is in one, nor on a site's own element, nor beside a word that a form calls a field by, nor
+ * around a field, seen or in a shadow root, that can be a sensitive one. A field named `ccnum` was refused
+ * for its class alone: none refused before those words were told apart is picked since
  */
 const takesOrdinaryWords = (element: Element, blockedSelectors: string): boolean =>
-  !element.localName.includes('-')
+  !isTheSitesOwn(element)
   && element.closest(FIELDS) === null
+  && !saysAFormField(element)
+  && !hasAShadowRoot(element)
   && element.querySelector(blockedSelectors) === null
-  && !Array.from(element.querySelectorAll(FIELDS)).some((field) => attributeWithAWord(field, { ordinary: false }) !== null);
+  && !Array.from(element.querySelectorAll(FIELDS)).some(canBeSensitive)
+  && !Array.from(element.querySelectorAll('*')).some((held) => hasAShadowRoot(held) || (isTheSitesOwn(held) && canBeSensitive(held)));
 
 /** The attribute the picker refuses this element for, if any. `blockedSelectors` find what it refuses for itself */
 export const sensitiveAttributeOf = (element: Element, blockedSelectors: string): SensitiveAttribute | null => {
