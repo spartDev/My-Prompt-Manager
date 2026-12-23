@@ -51,6 +51,33 @@ const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
 const LOOK_INTERVAL = 1000; // How often the picker looks whether what started it is still there (ms)
 const LOOKS_BEFORE_HELD = 5; // Looks given to the page that asked for a pick to hold it (holdPick)
 
+/** The highlight is in the overlay: a page's `div { max-width: 100% }` would hold it to the overlay's width */
+const UNBOUND = { 'max-width': 'none', 'max-height': 'none' };
+
+/**
+ * What the overlay keeps, whatever CSS the page gives its divs. It is smaller than the window, and the
+ * highlight is drawn outside it: a page that clips its divs to their box would hide the highlight
+ */
+const OVERLAY_SIZE_AND_CLIP = {
+  ...UNBOUND,
+  width: '100px',
+  height: '100px',
+  overflow: 'visible',
+  contain: 'none',
+  'content-visibility': 'visible',
+  'clip-path': 'none',
+  clip: 'auto',
+  mask: 'none',
+  '-webkit-mask-box-image': 'none'
+};
+
+/** Sets what no rule of the page wins over, `!important` or not */
+const keepStyle = (element: HTMLElement, style: Record<string, string>): void => {
+  for (const [property, value] of Object.entries(style)) {
+    element.style.setProperty(property, value, 'important');
+  }
+};
+
 // Sensitive field selectors that should be blocked
 const BLOCKED_SELECTORS = [
   'input[type="password"]',
@@ -559,11 +586,10 @@ export class ElementPicker {
       position: fixed;
       top: 0;
       left: 0;
-      width: 100px;
-      height: 100px;
       pointer-events: none;
       z-index: 2147483646;
     `;
+    keepStyle(this.overlay, OVERLAY_SIZE_AND_CLIP);
     document.body.appendChild(this.overlay);
   }
 
@@ -582,6 +608,7 @@ export class ElementPicker {
       z-index: 2147483647;
       box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.3);
     `;
+    keepStyle(this.highlightBox, UNBOUND);
     
     if (this.overlay) {
       this.overlay.appendChild(this.highlightBox);

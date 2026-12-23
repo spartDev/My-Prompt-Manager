@@ -1188,6 +1188,27 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     expect(box()).toEqual(expected);
   });
 
+  it("has nothing of the page's CSS for its divs cut it to its overlay, smaller than the window", () => {
+    const kept = (id: string, properties: string[]) => {
+      const style = document.getElementById(id)?.style;
+      return Object.fromEntries(properties.map((property) => [property, `${style?.getPropertyValue(property) ?? ''} ${style?.getPropertyPriority(property) ?? ''}`]));
+    };
+
+    expect(kept('mpm-element-picker-overlay', ['width', 'height', 'max-width', 'max-height', 'overflow', 'contain', 'content-visibility', 'clip-path', 'clip', 'mask'])).toEqual({
+      width: '100px important',
+      height: '100px important',
+      'max-width': 'none important',
+      'max-height': 'none important',
+      overflow: 'visible important',
+      contain: 'none important',
+      'content-visibility': 'visible important',
+      'clip-path': 'none important',
+      clip: 'auto important',
+      mask: 'none important',
+    });
+    expect(kept('mpm-element-highlight', ['max-width', 'max-height'])).toEqual({ 'max-width': 'none important', 'max-height': 'none important' });
+  });
+
   it("a scroll event of the page's script changes no element", () => {
     const { stop } = stopComesOverSend();
     const shown = document.getElementById('mpm-element-info')?.textContent;
