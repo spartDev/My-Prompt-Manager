@@ -142,7 +142,7 @@ describe('StorageManager', () => {
 
     it('should increment usage count and update lastUsedAt', async () => {
       const initialLastUsed = FIXED_TIME.getTime() - 5000;
-      const prompt = buildPrompt({ id: 'usage-test', usageCount: 2, lastUsedAt: initialLastUsed });
+      const prompt = buildPrompt({ id: 'usage-test', createdAt: initialLastUsed - 1000, usageCount: 2, lastUsedAt: initialLastUsed });
       await chrome.storage.local.set({ prompts: [prompt] });
 
       const updatedPrompt = await storageManager.incrementUsageCount('usage-test');

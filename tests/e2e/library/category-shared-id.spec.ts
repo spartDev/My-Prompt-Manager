@@ -36,7 +36,7 @@ import { expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
-import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
+import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.SHARED_CATEGORY_ID_SCREENSHOTS ?? 'test-results/shared-category-id';
 
@@ -132,15 +132,6 @@ test.describe('Two Categories stored with one id (My-Prompt-Manager-szi4)', () =
   }
 });
 
-/** Fills Chrome storage to QUOTA_BYTES, to the byte, from the service worker; resolves to the room left */
-const fillToTheByte = (worker: Worker): Promise<number> =>
-  worker.evaluate(async (key) => {
-    const local = chrome.storage.local;
-    // The key and the quotes of its JSON count too
-    await local.set({ [key]: 'x'.repeat(local.QUOTA_BYTES - (await local.getBytesInUse(null)) - key.length - 2) });
-    return local.QUOTA_BYTES - (await local.getBytesInUse(null));
-  }, FILLER_KEY);
-
 /** The upgrade pass as a browser startup runs it, in the service worker */
 const runTheUpgradePass = (worker: Worker): Promise<void> =>
   worker.evaluate(() => { (chrome.runtime.onStartup as unknown as { dispatch: () => void }).dispatch(); });
@@ -162,7 +153,7 @@ test.describe('The upgrade pass while the Categories are on screen, storage full
         extensionErrors.allow('Failed to delete category', 'the upgrade pass merged that Category away, so its deletion is refused');
         await seedLibrary(storage, { categories: LIBRARY, prompts: [IN_BAR], settings: { ...DEFAULT_SETTINGS, theme } });
         const worker = await backgroundWorker(context);
-        expect(await fillToTheByte(worker)).toBe(0);
+        expect(await leaveRoom(worker, 0)).toBe(0);
         await page.setViewportSize({ width, height });
         await page.goto(`chrome-extension://${extensionId}/src/${entry}`);
         await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /\bdark\b/ : /^(?!.*\bdark\b)/);

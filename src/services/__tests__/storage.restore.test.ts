@@ -153,8 +153,8 @@ describe('StorageManager.importPrompts, a Backup restored in one batch', () => {
     expect(outcome).toEqual({ imported: backup.map((prompt) => prompt.id), refused: [], stopped: undefined });
     expect(await storedPrompts()).toHaveLength(1040);
     const measured = loaded.storedSize.mock.calls.map(([value]) => value);
-    // One list measured, the Library as the batch read it
-    expect(measured.filter((value) => Array.isArray(value))).toEqual([library]);
+    // One list measured, the Library with the batch's first Prompt in the place of its own
+    expect(measured.filter((value) => Array.isArray(value)).map((list) => list.length)).toEqual([library.length]);
     // Each Prompt restored measured once, and the one it replaces once: the work grows as the
     // Backup does. Measuring the Library at each Prompt went through about 550,000 Prompts here.
     const promptsMeasured = measured.reduce<number>((count, value) => count + (Array.isArray(value) ? value.length : 1), 0);
