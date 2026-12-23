@@ -507,9 +507,22 @@ export function insertionPointOf(field: HTMLElement): InsertionPoint {
 }
 
 /**
- * Makes `point` the caret or the selection of the input field again, without moving the focus.
- * With no point, or one the Platform has since removed from the field, the caret goes after the
- * last character of the field.
+ * Whether the caret or the selection is in the contenteditable `field` with the text of `around`
+ * on each side of it: the same place, even in an editor that has built its content again since.
+ */
+export function isSelectedAt(field: HTMLElement, around: { before: string; after: string } | null): boolean {
+  const point = insertionPointOf(field);
+  const now = point instanceof Range ? textAround(field, point) : null;
+  return around !== null && now?.before === around.before && now.after === around.after;
+}
+
+/**
+ * Makes `point` the caret or the selection of the input field again. With no point, or one the
+ * Platform has since removed from the field, the caret goes after the last character of the field.
+ *
+ * A <textarea> or an <input> does not take the focus from it. A contenteditable does, in Chromium,
+ * and a focus handler of the page that selects everything would leave the whole draft selected for
+ * the Prompt to replace: the point is then selected once more, in a field that has the focus.
  */
 export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint): void {
   if (isTextControl(field)) {
@@ -534,8 +547,14 @@ export function selectInsertionPoint(field: HTMLElement, point: InsertionPoint):
     range.selectNodeContents(field);
     range.collapse(false);
   }
+  const around = textAround(field, range);
   selection.removeAllRanges();
-  selection.addRange(range);
+  // A copy: the page can change the range that is selected, and this one is needed again
+  selection.addRange(range.cloneRange());
+  if (!isSelectedAt(field, around)) {
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
 }
 
 /** Puts the focus in the input field, with the caret after its last character. */
