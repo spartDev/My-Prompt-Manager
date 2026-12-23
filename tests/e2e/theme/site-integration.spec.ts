@@ -13,7 +13,7 @@
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
-import type { BrowserContext, Locator, Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
@@ -172,14 +172,9 @@ const holdPermissionRequests = (page: Page) =>
   });
 
 /**
- * A grant `answerPermission` gives is the page's alone: the form then sends REQUEST_PERMISSION, and the
- * service worker asks Chrome for the origin itself, a prompt nobody answers in a test. Allowed ahead
- * of time from chrome://extensions, its request resolves true at once, as after a person's Allow
+ * Answers the oldest request `holdPermissionRequests` holds. A grant is the page's alone: the service
+ * worker, told of it, finds Chrome holds none, and leaves the open tabs as they are
  */
-const allowTheServiceWorkersRequest = (context: BrowserContext, extensionId: string) =>
-  allowSiteAccessWhenAsked(context, extensionId, ['https://chat.example.com/*']);
-
-/** Answers the oldest request `holdPermissionRequests` holds */
 const answerPermission = (page: Page, granted: boolean) =>
   page.evaluate((answer) => { (window as unknown as HeldPermissions).__answerPermission(answer); }, granted);
 
@@ -785,10 +780,9 @@ test.describe('Site integration Settings on the tokens', () => {
 
       // My-Prompt-Manager-0qbx: a save that failed said "Please enter a valid URL", and in the extension
       // the form closed at once, the address lost. It waits for the save, and keeps the address
-      test(`a site Chrome grants that storage cannot save: the reason beside Add Site names the failure, the address kept and not marked, the keyboard on Add Site (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+      test(`a site Chrome grants that storage cannot save: the reason beside Add Site names the failure, the address kept and not marked, the keyboard on Add Site (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject once Chrome grants the site');
         await holdPermissionRequests(page);
-        await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -827,9 +821,8 @@ test.describe('Site integration Settings on the tokens', () => {
       // My-Prompt-Manager-hwzy: a permission Chrome granted closed the form, and the keyboard it had fell to
       // the page. It goes to the switch of the site added, as the new Category row of the Prompt editor
       // gives it to the chip of the Category it created
-      test(`Chrome grants: the form closes once the site is saved, and the keyboard goes to the switch of the site added, never on the document (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      test(`Chrome grants: the form closes once the site is saved, and the keyboard goes to the switch of the site added, never on the document (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
         await holdPermissionRequests(page);
-        await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -863,9 +856,8 @@ test.describe('Site integration Settings on the tokens', () => {
 
       // PR #815 review: an Enter held on Add Site went on repeating once the switch of the site added had
       // the keyboard, and its repeats pressed that switch, saving the site off
-      test(`Enter held on Add Site: its repeats press nothing once the switch of the site added has the keyboard, the site stays on; a fresh Enter turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      test(`Enter held on Add Site: its repeats press nothing once the switch of the site added has the keyboard, the site stays on; a fresh Enter turns it off (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
         await holdPermissionRequests(page);
-        await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -900,9 +892,8 @@ test.describe('Site integration Settings on the tokens', () => {
       // A button presses on Space's keyup when a keydown of it, a repeat too, was not prevented: a Space
       // pressed on the busy "Adding Site..." and held as the form went armed the switch of the site added
       // with its repeats, and the key let go saved the site off (My-Prompt-Manager-sd84, as vx3b for Remove)
-      test(`Space pressed on the busy Adding Site... and held as the form goes: its repeats arm nothing on the switch of the site added, and the key let go leaves the site on (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      test(`Space pressed on the busy Adding Site... and held as the form goes: its repeats arm nothing on the switch of the site added, and the key let go leaves the site on (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
         await holdPermissionRequests(page);
-        await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -941,9 +932,8 @@ test.describe('Site integration Settings on the tokens', () => {
       for (const held of [' ', 'Enter'] as const) {
         const keyName = held === ' ' ? 'Space' : 'Enter';
 
-        test(`${keyName} that answered Chrome's prompt, held unheard as the switch of the site added takes the keyboard: its repeats and its keyup press nothing, the site stays on; a fresh ${keyName} turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        test(`${keyName} that answered Chrome's prompt, held unheard as the switch of the site added takes the keyboard: its repeats and its keyup press nothing, the site stays on; a fresh ${keyName} turns it off (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
           await holdPermissionRequests(page);
-          await allowTheServiceWorkersRequest(context, extensionId);
           const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
           await (await openAddMethod(section, 'Manual Configuration')).click();
 
@@ -1407,14 +1397,13 @@ test.describe('Site integration Settings on the tokens', () => {
       // preview; with Notifications off it said nothing at all. The reason shows in the preview whatever
       // the setting, the preview and the configuration kept for another try
       for (const notifications of ['on', 'off'] as const) {
-        test(`a site Chrome grants that storage cannot save, Notifications ${notifications}: the reason is seen in the preview beside the idle Replace & Import, which keeps the keyboard, and the previous site is kept (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        test(`a site Chrome grants that storage cannot save, Notifications ${notifications}: the reason is seen in the preview beside the idle Replace & Import, which keeps the keyboard, and the previous site is kept (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
           extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export it previews leaves its code in the field');
           extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject once Chrome grants the site');
           extensionErrors.allow('Failed to import configuration', 'the same refused save, as the import reports it');
           const { origins } = IMPORTS['Replace & Import'];
           await holdPermissionRequests(page);
           await refuseTheClipboard(page);
-          await allowSiteAccessWhenAsked(context, extensionId, [...origins]);
           await storage.seed({ toast_settings: { enabled: notifications === 'on' } });
           const section = await openSiteIntegration(page, storage, extensionId, theme, IMPORTS['Replace & Import'].sites, surface);
           const { drawer, dialog } = await openThePreview(section, 'Replace & Import');
@@ -1489,9 +1478,8 @@ test.describe('Site integration Settings on the tokens', () => {
         await expect.poll(() => permissionRequests(page)).toEqual([['https://custom-site.example/*', 'http://custom-site.example/*']]);
       });
 
-      test(`a site of the same hostname added while Chrome asks for Import Configuration: the grant replaces nothing and says so, the warning in view, the keyboard on Replace & Import, which then replaces it (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      test(`a site of the same hostname added while Chrome asks for Import Configuration: the grant replaces nothing and says so, the warning in view, the keyboard on Replace & Import, which then replaces it (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
         await holdPermissionRequests(page);
-        await allowSiteAccessWhenAsked(context, extensionId, ['https://custom-site.example/*', 'http://custom-site.example/*']);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
         await dialog.getByRole('button', { name: 'Import Configuration', exact: true }).focus();
@@ -1528,9 +1516,8 @@ test.describe('Site integration Settings on the tokens', () => {
 
       // My-Prompt-Manager-uml4, review round 1: Add Site's grant replaced the site the other surface had added
       // while Chrome asked, its picked place included, and said nothing
-      test(`a site of the same hostname added while Chrome asks for Add Site: the grant leaves it as it was, its picked place too, and says so beside Add Site, which keeps the keyboard, the address marked (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+      test(`a site of the same hostname added while Chrome asks for Add Site: the grant leaves it as it was, its picked place too, and says so beside Add Site, which keeps the keyboard, the address marked (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
         await holdPermissionRequests(page);
-        await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
         await (await openAddMethod(section, 'Manual Configuration')).click();
         const url = section.getByLabel('Website URL *');
@@ -1652,9 +1639,8 @@ test.describe('Site integration Settings on the tokens', () => {
         const keyName = held === ' ' ? 'Space' : 'Enter';
         const { sites, origins } = IMPORTS['Import Configuration'];
 
-        test(`${keyName} that answered Chrome's prompt for Import Configuration, held unheard as the switch of the site imported takes the keyboard: its repeats and its keyup press nothing, the site stays on; a fresh ${keyName} turns it off (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        test(`${keyName} that answered Chrome's prompt for Import Configuration, held unheard as the switch of the site imported takes the keyboard: its repeats and its keyup press nothing, the site stays on; a fresh ${keyName} turns it off (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
           await holdPermissionRequests(page);
-          await allowSiteAccessWhenAsked(context, extensionId, [...origins]);
           const section = await openSiteIntegration(page, storage, extensionId, theme, sites, surface);
           const { drawer, dialog } = await openThePreview(section, 'Import Configuration');
           await dialog.getByRole('button', { name: 'Import Configuration', exact: true }).focus();
@@ -1879,11 +1865,10 @@ test.describe('Site integration Settings on the tokens', () => {
   // My-Prompt-Manager-2vqm: at full strength, with the busy Add Site gone, Replace & Import looked as if it
   // ignored the press. A status beside it says why
   for (const [surface, theme] of [['popup', 'light'], ['popup', 'dark'], ['sidepanel', 'light'], ['sidepanel', 'dark']] as const) {
-    test(`while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it and says why, and Add Site's grant leaves the drawer, its code and the preview (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+    test(`while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it and says why, and Add Site's grant leaves the drawer, its code and the preview (${surface}, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
       extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export leaves its code in the import field');
       await holdPermissionRequests(page);
       await refuseTheClipboard(page);
-      await allowTheServiceWorkersRequest(context, extensionId);
       const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
       await (await openAddMethod(section, 'Manual Configuration')).click();
       await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
@@ -1959,11 +1944,10 @@ test.describe('Site integration Settings on the tokens', () => {
   // is a Notification. The form's words, cut at 400 px to "A custom site for this ...", named no site there
   for (const [surface, width] of [['popup', 400], ['sidepanel', 400], ['sidepanel', 320]] as const) {
     for (const theme of ['light', 'dark'] as const) {
-      test(`a site of the same hostname added while Chrome asks for Add Site, its form gone: one Notification says so and names the site, whole (${surface}, ${width} px, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+      test(`a site of the same hostname added while Chrome asks for Add Site, its form gone: one Notification says so and names the site, whole (${surface}, ${width} px, ${theme})`, async ({ page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export swaps the form for the import drawer');
         await holdPermissionRequests(page);
         await refuseTheClipboard(page);
-        await allowTheServiceWorkersRequest(context, extensionId);
         const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
         await page.setViewportSize({ width, height: SURFACES[surface].height });
         await (await openAddMethod(section, 'Manual Configuration')).click();
@@ -2003,7 +1987,7 @@ test.describe('Site integration Settings on the tokens', () => {
   // between, nothing said that the site was not saved
   test('Add Site\'s site cannot be saved, and Settings is left before the form shows why: one Notification says so, on the Library', async ({ context, page, storage, extensionId, extensionErrors }) => {
     extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject');
-    await allowTheServiceWorkersRequest(context, extensionId);
+    await allowSiteAccessWhenAsked(context, extensionId, ['https://chat.example.com/*']);
     const section = await openSiteIntegration(page, storage, extensionId, 'light');
     await (await openAddMethod(section, 'Manual Configuration')).click();
     await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');

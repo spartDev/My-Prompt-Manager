@@ -261,7 +261,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
     siteConfigs,
     customSites,
   });
-  const { requestSitePermission, requestOpenTabOrigins } = useSitePermissions();
+  const { requestSitePermission, requestOpenTabOrigins, injectIntoOpenTabs } = useSitePermissions();
   const { repairs: placementRepairs, placeError, placeIcon } = useIconPlacementRepairs();
 
   // A Custom site turned on asks Chrome for the origin of each of its open tabs not granted yet:
@@ -625,6 +625,8 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
       landOn.current = pendingImport.config.hostname;
       closeAllForms();
       notify('Configuration imported', 'success', pendingImport.config.hostname);
+      // As Add Site does, but the import is over: nothing waits for the tabs (My-Prompt-Manager-uyew)
+      void injectIntoOpenTabs(pendingImport.config.hostname);
       return undefined;
     } catch (error) {
       // Pressed as Import Configuration, and a site of this hostname added while Chrome asked: the user was
@@ -639,7 +641,7 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
         sayNotSavedIfGone('import-drawer', pendingImport.config.hostname, error);
       };
     }
-  }, [importState, warnedOfReplacing, requestSitePermission, onAddCustomSite, sayNotSavedIfGone, notify, closeAllForms]);
+  }, [importState, warnedOfReplacing, requestSitePermission, injectIntoOpenTabs, onAddCustomSite, sayNotSavedIfGone, notify, closeAllForms]);
 
   // Import Configuration's busy state, Replace & Import's for a code of a site already added: the Loading
   // State of docs/DESIGN_GUIDELINES.md, a failure held RETRY_FAILURE_HOLD_MS from the press. Never
