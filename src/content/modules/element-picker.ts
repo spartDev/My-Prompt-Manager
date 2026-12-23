@@ -9,6 +9,8 @@ import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
 import { isOrphaned } from '../utils/orphan';
 
+import { sensitiveAttributeOf } from './sensitive-attributes';
+
 // Interface for audit log details
 interface AuditDetails {
   reason?: string;
@@ -193,42 +195,14 @@ export class ElementPicker {
       debug('[ElementPicker] Error checking parent containers:', { error: String(error) });
     }
 
-    // Check element attributes for sensitive patterns
-    const attributes = element.getAttributeNames();
-    const sensitivePatterns = /password|secret|token|key|credential|private|ssn|credit|card|cvv|pin|bank|account/i;
-    
-    for (const attr of attributes) {
-      if (sensitivePatterns.test(attr)) {
-        return {
-          blocked: true,
-          reason: `Sensitive attribute detected: ${attr}`
-        };
-      }
-      
-      const attrValue = element.getAttribute(attr);
-      if (attrValue && sensitivePatterns.test(attrValue)) {
-        return {
-          blocked: true,
-          reason: `Sensitive attribute value detected: ${attr}="[REDACTED]"`
-        };
-      }
-    }
-
-    // Check placeholder text for sensitive patterns
-    const placeholder = element.getAttribute('placeholder');
-    if (placeholder && sensitivePatterns.test(placeholder)) {
+    // Check the words of its attributes
+    const sensitive = sensitiveAttributeOf(element, BLOCKED_SELECTORS.join(','));
+    if (sensitive) {
       return {
         blocked: true,
-        reason: 'Sensitive placeholder text detected'
-      };
-    }
-
-    // Check ARIA labels for sensitive patterns
-    const ariaLabel = element.getAttribute('aria-label');
-    if (ariaLabel && sensitivePatterns.test(ariaLabel)) {
-      return {
-        blocked: true,
-        reason: 'Sensitive ARIA label detected'
+        reason: sensitive.in === 'name'
+          ? `Sensitive attribute detected: ${sensitive.name}`
+          : `Sensitive attribute value detected: ${sensitive.name}="[REDACTED]"`
       };
     }
 
