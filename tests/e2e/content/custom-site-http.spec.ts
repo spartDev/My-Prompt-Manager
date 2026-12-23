@@ -476,6 +476,10 @@ test.describe('A Custom site served over http', () => {
 
         // Granted, the open tab gets its Prompts button with no reload, however late the answer came
         await expect(target.locator(ICON)).toHaveCount(1, { timeout: answerDelayMs + 15_000 });
+        // The button can come before the answer: the switch also asks for the script in the site's open tabs at once
+        // (My-Prompt-Manager-qsy6), and Chrome holds the grant from the request here. Settings tells the service
+        // worker once it has its answer: read there, as a look at Settings would lend it the user activation it lost
+        await expect.poll(async () => (await storage.get<{ grantedPermissions?: string[] }>('grantedPermissions')).grantedPermissions ?? [], { timeout: answerDelayMs + 15_000 }).toContain(HTTP_ORIGIN);
         const [answered] = await seenRequests(settings);
         expect(answered.answer).toBe(true);
         expect((answered.answeredAt ?? 0) - answered.requestedAt).toBeGreaterThanOrEqual(answerDelayMs - CLOCK_TOLERANCE_MS);
