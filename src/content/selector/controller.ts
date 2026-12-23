@@ -52,7 +52,7 @@ interface OpenSession {
   target: HTMLElement;
   trigger: HTMLElement | null;
   side: Side;
-  /** Whether the focus goes back to the input field once the selector has closed. */
+  /** Whether the focus still goes back to the input field: as the selector closes, or after its Prompt */
   restoreFocus: boolean;
   /** Where the caret of the input field was when the selector opened: where an Insertion goes. */
   point: InsertionPoint;
@@ -147,9 +147,14 @@ export class PromptSelectorController {
     this.stopFollowingFocus = () => { document.removeEventListener('focusin', onFocus, true); };
   }
 
-  /** True from the opening until the closing animation has run. */
+  /**
+   * True from the opening until the selector closes. While the closing animation runs it is still open
+   * when it has a Prompt to insert; with none, it is over for the user, and a `//` opens another
+   * (My-Prompt-Manager-kedx).
+   */
   get isOpen(): boolean {
-    return this.session !== null;
+    const { phase, pending } = this.store.getState();
+    return this.session !== null && (phase !== 'closing' || pending !== null);
   }
 
   /**
@@ -265,7 +270,8 @@ export class PromptSelectorController {
     if (!this.session) {
       return;
     }
-    this.session.restoreFocus = restoreFocus;
+    // Closed again while it closes: a focus already given back, or left to the user, is not taken back
+    this.session.restoreFocus &&= restoreFocus;
     this.store.dispatch({ type: 'close' });
   }
 
@@ -349,6 +355,15 @@ export class PromptSelectorController {
     for (const type of CONTAINED_EVENTS) {
       host.addEventListener(type, (event) => { event.stopPropagation(); });
     }
+
+    // The popover still takes the pointer while it leaves. With no Prompt to insert, the input field has
+    // the focus by then, or what the user clicked: a press on the popover, like the second one of a double
+    // click on Close, does not take it. A pen and a finger make a mousedown too (My-Prompt-Manager-kedx)
+    host.addEventListener('mousedown', (event) => {
+      if (this.session && !this.isOpen) {
+        event.preventDefault();
+      }
+    });
 
     document.body.appendChild(host);
     this.host = host;
@@ -454,13 +469,34 @@ export class PromptSelectorController {
     };
   }
 
-  /** When the state turns to closing, waits for the closing animation, once, before the selector is removed. */
+  /**
+   * When the state turns to closing, waits for the closing animation, once, before the selector is
+   * removed. With no Prompt to insert, the input field has the focus back at once: what the user types
+   * during the animation, a `//` among others, goes there, not in the search field that is leaving.
+   */
   private onStateChange(): void {
-    if (this.store.getState().phase !== 'closing' || this.closeTimer !== null) {
+    const { phase, pending } = this.store.getState();
+    if (!this.session || phase !== 'closing' || this.closeTimer !== null) {
       return;
     }
     // Unmount once the closing animation has run
     this.closeTimer = window.setTimeout(() => { this.finishClose(); }, prefersReducedMotion() ? 0 : DURATION.close);
+    if (pending === null) {
+      this.returnFocus(this.session);
+    }
+  }
+
+  /** Gives the input field the focus back, once, with the caret it had when the selector opened. */
+  private returnFocus(session: OpenSession): void {
+    if (!session.restoreFocus || !session.target.isConnected) {
+      return;
+    }
+    session.restoreFocus = false;
+    // The caret comes back with the focus: a contenteditable focused again takes it at its start
+    session.target.focus({ preventScroll: true });
+    if (session.point !== null) {
+      selectInsertionPoint(session.target, session.point);
+    }
   }
 
   /**
@@ -504,12 +540,8 @@ export class PromptSelectorController {
     } else if (pending && prompt) {
       // The Platform replaced its input field while the selector closed: the Prompt has nowhere to go
       this.showFeedback({ kind: 'failed', title: prompt.title, target: null, field: session.field, previous: '' });
-    } else if (session.restoreFocus && session.target.isConnected) {
-      // The caret comes back with the focus: a contenteditable focused again takes it at its start
-      session.target.focus({ preventScroll: true });
-      if (session.point !== null) {
-        selectInsertionPoint(session.target, session.point);
-      }
+    } else {
+      this.returnFocus(session);
     }
     this.render();
   }

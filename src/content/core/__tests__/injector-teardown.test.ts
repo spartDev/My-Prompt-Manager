@@ -1,7 +1,8 @@
 /**
  * What a cleanup of the injector stops (My-Prompt-Manager-1cwo, bwcs, 3zqx and ggif). A cleanup is the
- * page being left (`cleanup()`), an in-page navigation, which cleans up then starts again, or the site
- * turned off in Settings (a partial cleanup, which keeps following the Site settings). Whatever was
+ * page being left (`cleanup()`), an in-page navigation, which cleans up then starts again, the site
+ * turned off in Settings (a partial cleanup, which keeps following the Site settings), or the extension
+ * gone from under the script, updated or removed (My-Prompt-Manager-j2vd). Whatever was
  * waiting then, a read of storage, a timer, a `//` or an Insertion, ends there: it sets nothing up on
  * the page, opens nothing and writes nothing. What a start sets up after it runs once.
  *
@@ -870,5 +871,116 @@ describe('An in-page navigation while the user is in the Prompt selector', () =>
 
     expect(cleanup).toHaveBeenCalledTimes(1);
     expect(running()).toMatchObject({ observers: 0, timers: 0, buttons: 0 });
+  });
+});
+
+// Chrome leaves the script of an open page running when the extension is updated, turned off or removed
+describe('A script whose extension is gone from under it', () => {
+  type Chrome = { runtime?: unknown; storage?: unknown };
+  /** What the injector listens to on the page while its site is on: the focus, the keys, the text, the address */
+  const HEARD_ON = ['focusin', 'keydown', 'beforeinput', 'input', 'popstate'];
+  let field: HTMLElement;
+  /** What the page has before a start: the entry's listeners are not the injector's, and none is on */
+  let idle: ReturnType<typeof running>;
+  /** The timers of one injector at rest */
+  let once: number;
+
+  /** The extension's context goes, as Chrome does it: `chrome.runtime` and `chrome.storage` are undefined */
+  const orphan = (): void => {
+    const page = chrome as unknown as Chrome;
+    const { runtime, storage } = page;
+    Object.assign(page, { runtime: undefined, storage: undefined });
+    comeBack = () => { Object.assign(page, { runtime, storage }); };
+  };
+  /** Gives the extension back to the page, for the clean-up of the test */
+  let comeBack: () => void = () => undefined;
+  /** The listeners on the page: those on the extension's events went with it */
+  const pageListeners = (): string[] => running().listeners.filter((listener) => /^(document|window) /.test(listener));
+
+  beforeEach(async () => {
+    idle = running();
+    field = composer();
+    document.body.append(field);
+    await start();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(HEARD_ON.map((type) => `${type === 'popstate' ? 'window' : 'document'} ${type}`)));
+    expect(buttons()).toHaveLength(1);
+    once = running().timers;
+  });
+
+  afterEach(() => { comeBack(); });
+
+  it('takes its listeners, timers and Prompts button away within a second, with nothing done on the page', async () => {
+    orphan();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(listenersOf(...HEARD_ON, 'pageshow', 'prerenderingchange')).toEqual([]);
+    expect(pageListeners()).toEqual(idle.listeners);
+    expect(running()).toMatchObject({ observers: idle.observers, timers: idle.timers, themeObservers: idle.themeObservers, buttons: 0 });
+  });
+
+  // The Custom site of this host, then the element picked for the button: the page has listeners by then
+  it.each([3, 4])('while a start waits for its read %i of storage, which nothing answers any more: they go within a second too', async (nth) => {
+    injector.cleanup();
+    const read = holdRead(nth);
+    void injector.initialize();
+    await settle();
+    expect(read.held()).toBe(true);
+    expect(pageListeners()).not.toEqual(idle.listeners);
+    orphan();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(pageListeners()).toEqual(idle.listeners);
+    expect(running()).toMatchObject({ observers: idle.observers, timers: idle.timers, themeObservers: idle.themeObservers, buttons: 0 });
+  });
+
+  it('a start that ends keeps one look a second, the one at the address', async () => {
+    injector.cleanup();
+    const read = holdRead(4);
+    const starting = injector.initialize();
+    await settle();
+    // Three looks while it waits
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(running().timers).toBe(idle.timers + 1);
+    read.resume();
+    await starting;
+    await vi.advanceTimersByTimeAsync(8000);
+
+    expect(buttons()).toHaveLength(1);
+    expect(running().timers).toBe(once);
+  });
+
+  it('leaves in the field a // typed before that second is over', async () => {
+    orphan();
+    typeSlashes(field);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(field.textContent).toBe('Draft //');
+    expect(listenersOf(...HEARD_ON)).toEqual([]);
+  });
+
+  it('places no Prompts button again when the next version takes its own away, and leaves that version its button', async () => {
+    orphan();
+    // The service worker of the next version removes the button it finds, then its script places another
+    buttons()[0].remove();
+    const next = document.createElement('div');
+    next.className = 'prompt-library-pill prompt-library-cleanup-target';
+    next.setAttribute('data-prompt-library-icon', 'true');
+    await vi.advanceTimersByTimeAsync(50);
+    document.body.append(next);
+    const injected = vi.spyOn(document, 'createElement');
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(buttons()).toEqual([next]);
+    expect(injected).not.toHaveBeenCalled();
+    expect(listenersOf(...HEARD_ON)).toEqual([]);
+  });
+
+  it('a page left then is cleaned up all the same', () => {
+    orphan();
+    expect(() => { injector.cleanup(); }).not.toThrow();
+
+    expect(pageListeners()).toEqual(idle.listeners);
+    expect(buttons()).toHaveLength(0);
   });
 });

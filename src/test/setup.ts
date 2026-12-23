@@ -335,6 +335,8 @@ const mockChrome = {
     }
   },
   runtime: {
+    // Undefined in a content script whose extension is gone (src/content/utils/orphan.ts)
+    id: 'mpm-test-extension' as string | undefined,
     lastError: null as chrome.runtime.LastError | null,
     sendMessage: vi.fn().mockResolvedValue(undefined),
     onMessage: {

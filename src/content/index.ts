@@ -16,6 +16,7 @@
 import { PromptLibraryInjector } from './core/injector';
 import { getElementPicker } from './modules/element-picker';
 import { debug, error, info, warn } from './utils/logger';
+import { isOrphaned } from './utils/orphan';
 import { ThemeManager } from './utils/theme-manager';
 
 // Global instance management with proper typing
@@ -34,6 +35,12 @@ async function initializeExtension(): Promise<void> {
     // Prevent multiple initializations
     if (isInitialized) {
       debug('Extension already initialized, skipping');
+      return;
+    }
+
+    // The extension was updated, turned off or removed since this script loaded: nothing to start
+    if (isOrphaned()) {
+      debug('The extension is gone from this page, skipping');
       return;
     }
 
@@ -190,8 +197,8 @@ function handleUnhandledRejection(event: PromiseRejectionEvent): void {
 window.addEventListener('error', handleGlobalError);
 window.addEventListener('unhandledrejection', handleUnhandledRejection);
 
-// Set up cleanup handlers
-window.addEventListener('beforeunload', cleanupExtension);
+// Clean up when the page is left. Not on `beforeunload`: Chrome fires it too for a link that starts a
+// download, a 204 answer or a "Leave site?" the user refuses, and the page stays (My-Prompt-Manager-xiz2)
 window.addEventListener('pagehide', cleanupExtension);
 
 // Set up visibility change handler for performance optimization
