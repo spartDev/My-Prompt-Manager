@@ -393,6 +393,22 @@ export function scrubStored(
   raw: unknown,
   renames: ReadonlyMap<string, string> = NO_RENAMES
 ): { entries: unknown[]; changed: boolean } {
+  return scrubFields(raw, FIELDS, renames);
+}
+
+/**
+ * scrubStored for the title and the content alone, the category as it is stored: what the upgrade pass writes when
+ * storage has no room for its other repairs, the Categories then left as stored too (scrubbedWrites in storage.ts).
+ */
+export function scrubStoredText(raw: unknown): { entries: unknown[]; changed: boolean } {
+  return scrubFields(raw, ['title', 'content'], NO_RENAMES);
+}
+
+function scrubFields(
+  raw: unknown,
+  fields: readonly PromptField[],
+  renames: ReadonlyMap<string, string>
+): { entries: unknown[]; changed: boolean } {
   if (!Array.isArray(raw)) {
     return { entries: [], changed: false };
   }
@@ -406,7 +422,7 @@ export function scrubStored(
 
     let scrubbed: Record<string, unknown> | undefined;
 
-    for (const field of FIELDS) {
+    for (const field of fields) {
       const value = entry[field];
       if (typeof value !== 'string') {
         continue;
