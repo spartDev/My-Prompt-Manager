@@ -22,7 +22,7 @@ Use this path when you want to make the integration from scratch.
    - **Offsets & Z-Index (optional)** – fine-tune the position if the icon needs nudging left/right/up/down or if it needs to sit on top of other page elements.
    - **Description (optional)** – add a note that helps you remember what this setup does.
 4. Click **Add Site**. The extension will ask Chrome for permission if it needs access to the page.
-5. Refresh the AI site tab and look for the prompt library icon near the chat input.
+5. Go to the AI site tab and look for the prompt library icon near the chat input. If it has not come, refresh the tab.
 
 > [Image placeholder: Manual configuration form highlighting URL, Display Name, and Pick Element button]
 
@@ -49,7 +49,7 @@ Choose this when someone shares a configuration code with you.
 - **Permission denied** – Chrome may show a popup asking for site access. You need to allow it so My Prompt Manager can work on that site.
 
 ## Managing Your Custom Sites
-- **Turn a site on or off** with the switch on its row. Turning a site on while one of its pages is open asks Chrome for access to that page if the extension does not have it yet; once you allow it, the page gets its Prompts button without a reload. Access is given per scheme: a site added by its `https` address has none on its `http` pages, and one added by its `http` address none on its `https` pages. A site added by its address or a configuration code with version 2.0.1 or earlier has access to its `https` pages only, unless you added it with the Element picker on one of its `http` pages. If the Prompts button is missing on a page of the site, reload that page first. If it is still missing, turn the site off and on again with that page open, and allow the access Chrome asks for.
+- **Turn a site on or off** with the switch on its row. Turning a site on while one of its pages is open gives that page its Prompts button without a reload. Chrome asks you first for access to it if the extension does not have it yet. Access is given per scheme: a site added by its `https` address has none on its `http` pages, and one added by its `http` address none on its `https` pages. A site added by its address or a configuration code with version 2.0.1 or earlier has access to its `https` pages only, unless you added it with the Element picker on one of its `http` pages. If the Prompts button is missing on a page of the site, reload that page first. If it is still missing, turn the site off and on again with that page open, and allow the access Chrome asks for.
 - Open the **⋯** menu at the end of its row to:
   - **Export configuration**, which copies a code you can share with teammates.
   - **Remove** the site if you no longer need it. You can always add it back later.

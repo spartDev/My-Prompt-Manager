@@ -15,9 +15,10 @@
  *
  * So Claude is off across the update, and the update's re-injection (`injectIntoOpenTabs`) passes its
  * tab by. A ChatGPT tab, on, gets the new script: the re-injection reads the Site settings once before
- * it injects, so Claude is turned back on only after that read. Turning it on, as the Settings switch
- * does, writes the Site settings and sends the tabs nothing. From then on only the click can add the
- * script to the Claude tab.
+ * it injects, so Claude is turned back on only after that read, by a write of the Site settings alone. The
+ * Settings switch asks for the script in the Platform's open tabs too (My-Prompt-Manager-qsy6,
+ * toolbar-click-site-settings.spec.ts), which would leave the click nothing to add: with the write alone,
+ * only the click can add the script to the Claude tab.
  *
  * The click is `Extensions.triggerAction` over CDP, which Chromium offers with
  * --enable-unsafe-extension-debugging: it runs the extension's action on a tab as a click on its
@@ -77,7 +78,7 @@ const hasScriptOfRunningVersion = (worker: Worker, tabId: number): Promise<boole
     return result?.result === true;
   }, tabId);
 
-/** Turns Claude on or off as the Settings switch does: one write of the Site settings, nothing sent to the tabs */
+/** Turns Claude on or off by a write of the Site settings alone, as a switch pressed before My-Prompt-Manager-qsy6 did */
 async function switchClaude(worker: Worker, enabled: boolean): Promise<void> {
   const stored = await worker.evaluate(async (key) => (await chrome.storage.local.get(key))[key], SITE_SETTINGS_KEY);
   const settings = applySiteSettingsChange(parseSiteSettings(stored), { type: 'setPlatformEnabled', hostname: 'claude.ai', enabled }, Date.now());
@@ -161,7 +162,7 @@ test('after the update that drops activeTab, a toolbar click adds the Prompts bu
     await expect.poll(() => hasScriptOfRunningVersion(worker, chatgptTab), { timeout: 30_000 }).toBe(true);
     expect(await hasScriptOfRunningVersion(worker, claudeTab), 'the update passed the Claude tab by').toBe(false);
 
-    // Claude on, as Settings does: nothing reaches the Claude tab
+    // Claude on, by the write alone: nothing reaches the Claude tab
     await switchClaude(worker, true);
     expect(await hasScriptOfRunningVersion(worker, claudeTab), 'no script of the new version before the click').toBe(false);
     await expect(promptsButton(claude)).toHaveCount(0);
