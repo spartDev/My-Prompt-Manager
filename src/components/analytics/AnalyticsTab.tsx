@@ -114,7 +114,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   // control with the keyboard with them: a Most used row, or, the last use gone, Clear history, View all or Full
   // Dashboard. The content takes it in the commit that removes that control, never left on the document (When the
   // control with the keyboard leaves, My-Prompt-Manager-tysr). Read while rendering, before that commit; from a
-  // control of the Section only: the Clear history dialog, on the body, has its own ways back
+  // control of the Section only: the Clear history dialog, on the body, hands it on as it closes (below)
   const sectionId = useId();
   const keyboardInSection = document.getElementById(sectionId)?.contains(document.activeElement) ?? false;
   useLayoutEffect(() => {
@@ -139,16 +139,18 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
     initialFocusRef: clearCancelRef
   });
 
-  // The clear has ended, done or failed: the dialog closes, failed too, or the idle dialog would come back with
-  // the keyboard on the document once a later read clears the error. Clear history, which useModalFocus gives the
-  // keyboard back to, has gone with the history, and the error screen has no control: the content takes it, in
-  // the commit that closes the dialog, from the dialog or from no element (a click of the backdrop meanwhile),
-  // never left on the document (My-Prompt-Manager-dwg7). Cancel, Escape and the backdrop keep useModalFocus's way back
-  const clearEndedRef = useRef(false);
+  // The dialog closes, and useModalFocus gives the keyboard back to the Clear history that opened it, on Cancel,
+  // Escape and a click of the backdrop. When that button has gone, the content takes it, in the commit that closes
+  // the dialog, from the dialog or from no element (a click of the backdrop), never left on the document. It goes
+  // with the history as a clear ends, done, or failed, the error screen having no control (My-Prompt-Manager-dwg7);
+  // and under the open dialog with the last use that leaves the 30 days, whatever closes the dialog then, and
+  // another Clear history shown by a use counted since is not that one (My-Prompt-Manager-tysr)
+  const clearOpenerRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (showClearConfirm || !clearEndedRef.current) { return; }
-    clearEndedRef.current = false;
-    if (!keyboardOnAnElement()) {
+    const opener = clearOpenerRef.current;
+    if (showClearConfirm || opener === null) { return; }
+    clearOpenerRef.current = null;
+    if (!opener.isConnected && !keyboardOnAnElement()) {
       mainRef.current?.focus();
     }
   }, [showClearConfirm]);
@@ -158,9 +160,9 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
       try {
         await clearHistory();
       } catch {
-        // The hook shows the error: the tab says so at once, with no hold, in place of the data and the dialog
+        // The hook shows the error: the tab says so at once, with no hold, in place of the data and the dialog, which
+        // closes too, or it would come back, idle, once a later read clears the error
       }
-      clearEndedRef.current = true;
       setShowClearConfirm(false);
       return undefined;
     });
@@ -267,7 +269,10 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
               <div className="mt-3 text-center">
                 <button
                   type="button"
-                  onClick={() => { setShowClearConfirm(true); }}
+                  onClick={event => {
+                    clearOpenerRef.current = event.currentTarget;
+                    setShowClearConfirm(true);
+                  }}
                   className="text-[12.5px] font-semibold text-tertiary hover:text-danger px-2 py-1 rounded-md transition-colors focus-danger"
                 >
                   Clear history

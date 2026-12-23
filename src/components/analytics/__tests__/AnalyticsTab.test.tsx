@@ -721,6 +721,8 @@ describe('AnalyticsTab', () => {
         await user.keyboard('{Enter}');
         const dialog = screen.getByRole('dialog', { name: 'Clear Usage History?' });
         expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+        const contentFocused = vi.fn();
+        screen.getByRole('main', { name: 'Analytics' }).addEventListener('focus', contentFocused);
 
         if (way === 'Cancel') {
           await user.keyboard('{Enter}');
@@ -732,7 +734,8 @@ describe('AnalyticsTab', () => {
 
         expect(dialog).not.toBeInTheDocument();
         expect(opener).toHaveFocus();
-        expect(screen.getByRole('main', { name: 'Analytics' })).not.toHaveFocus();
+        // Not even in passing, before Clear history has it
+        expect(contentFocused).not.toHaveBeenCalled();
       });
     });
 
@@ -750,6 +753,11 @@ describe('AnalyticsTab', () => {
   // My-Prompt-Manager-tysr: in a side panel left open past midnight, useUsageStats lets go of the uses that leave the
   // 30 days, with no press of the user's, and the controls that stood for them go
   describe('where the keyboard goes as the local day changes', () => {
+    /** useUsageStats on the new day: the uses left in the period */
+    const usesLeft = (history: UsageEvent[]) => {
+      mockUseUsageStats.mockReturnValue(createMockReturn({ history, stats: { totalUses: history.length } as UsageStats }));
+    };
+
     /** The Section with the keyboard on the control `find` gives, then its history on the new day */
     const newDay = (find: () => HTMLElement, history: UsageEvent[]) => {
       const keyboard = keyboardAtCommits();
@@ -758,7 +766,7 @@ describe('AnalyticsTab', () => {
       const control = find();
       control.focus();
       keyboard.start();
-      mockUseUsageStats.mockReturnValue(createMockReturn({ history, stats: { totalUses: history.length } as UsageStats }));
+      usesLeft(history);
       rerender(tab());
       expect(keyboard.commits()).toBeGreaterThan(0);
       expect(keyboard.onDocument()).toEqual([]);
@@ -785,6 +793,83 @@ describe('AnalyticsTab', () => {
 
       expect(screen.getAllByTestId('most-used-row').indexOf(control)).toBe(2);
       expect(control).toHaveFocus();
+    });
+
+    it('stays where it is when the Section does not have it: on no element, or on a control outside it, gone in that commit or not', () => {
+      const tab = (outside: string[]) => (
+        <>
+          {outside.map(name => <button key={name} type="button">{name}</button>)}
+          <AnalyticsTab />
+        </>
+      );
+      const { rerender } = render(tab(['Undo', 'Library']));
+      const content = screen.getByRole('main', { name: 'Analytics' });
+      expect(document.activeElement).toBe(document.body);
+
+      usesLeft([event('p2', WED)]);
+      rerender(tab(['Undo', 'Library']));
+      expect(document.activeElement).toBe(document.body);
+
+      screen.getByRole('button', { name: 'Library' }).focus();
+      usesLeft([]);
+      rerender(tab(['Undo', 'Library']));
+      expect(screen.getByRole('button', { name: 'Library' })).toHaveFocus();
+
+      // Whatever removes a control outside the Section hands the keyboard on, not Analytics
+      screen.getByRole('button', { name: 'Undo' }).focus();
+      usesLeft([event('p2', WED)]);
+      rerender(tab(['Library']));
+      expect(content).toBeInTheDocument();
+      expect(content).not.toHaveFocus();
+    });
+
+    describe('with the Clear history dialog open, closed without clearing', () => {
+      /**
+       * The dialog opened by Enter on Clear history, the last use of the period gone under it, then each history of
+       * `since`, then the dialog closed by `way`. The keyboard read at each commit from the opening on
+       */
+      const closeOnANewDay = async (way: string, since: UsageEvent[][] = []) => {
+        const keyboard = keyboardAtCommits();
+        const user = userEvent.setup();
+        const { rerender } = render(keyboard.wrap(<AnalyticsTab />));
+        const opener = screen.getByRole('button', { name: 'Clear history' });
+        opener.focus();
+        await user.keyboard('{Enter}');
+        const dialog = screen.getByRole('dialog', { name: 'Clear Usage History?' });
+        keyboard.start();
+        for (const history of [[], ...since]) {
+          usesLeft(history);
+          rerender(keyboard.wrap(<AnalyticsTab />));
+        }
+        expect(opener).not.toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+
+        if (way === 'Cancel') {
+          await user.keyboard('{Enter}');
+        } else if (way === 'Escape') {
+          await user.keyboard('{Escape}');
+        } else {
+          await user.click(screen.getByTestId('modal-backdrop'));
+        }
+        expect(dialog).not.toBeInTheDocument();
+        return keyboard;
+      };
+
+      it.each(['Cancel', 'Escape', 'a click of the backdrop'])('the content takes it on %s, Clear history having gone', async way => {
+        const keyboard = await closeOnANewDay(way);
+
+        expect(screen.getByTestId('stats-empty')).toBeInTheDocument();
+        expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+      });
+
+      it('the content takes it too when a use counted since has brought another Clear history', async () => {
+        const keyboard = await closeOnANewDay('Cancel', [[event('p2', WED)]]);
+
+        expect(screen.getByRole('button', { name: 'Clear history' })).toBeInTheDocument();
+        expect(screen.getByRole('main', { name: 'Analytics' })).toHaveFocus();
+        expect(keyboard.onDocument()).toEqual([]);
+      });
     });
   });
 });
