@@ -29,7 +29,7 @@ import { ALL_PROMPTS } from './services/libraryFilter';
 import { onLibraryReviewRequested, takePendingLibraryReview } from './services/libraryReview';
 import { PromptChangedError } from './services/storage';
 import { MOTION } from './theme/motion';
-import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt, PromptIdAsRead } from './types';
+import { type AppError, type Category, DEFAULT_CATEGORY, type DeletedCategory, type LibraryFilter, type Prompt, type PromptIdAsRead } from './types';
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
 import { ignoreHeldEnter, ignoreHeldEscape, ignoreRepeatedEnter, keyboardOnAnElement } from './utils/keyboard';
@@ -267,11 +267,11 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The Prompt the editor edits, as Edit opened it, with the Category and the time of its last edit the
   // Library holds now. A read that moves it while the editor is open (the Undo of its deleted Category,
   // whose restore lands after Edit and gives back its time from before the deletion) moves the editor's
-  // chip with it unless the user picked one, so Save does not store it back in the Category the Undo took
-  // it out of (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write
-  // (My-Prompt-Manager-s4jk). Its title and text stay as Edit opened them; the time is only shown
-  // ("Edited"), as Save stamps its own. It is found as its writers find it, by its id and the rank of its card
-  // among the Prompts that bore it (followedPrompt), while storage refuses their new ids (My-Prompt-Manager-idcm);
+  // chip with it unless the user picked one, so the chip shows where Save leaves it (My-Prompt-Manager-nvfi).
+  // A Save pressed after Undo, before the restore's read lands, leaves the Category out of its write, so the
+  // Undo stays done for it (My-Prompt-Manager-s4jk). Its title and text stay as Edit opened them; the time is
+  // only shown ("Edited"), as Save stamps its own. It is found as its writers find it, by its id and the rank
+  // of its card among the Prompts that bore it (followedPrompt), while storage refuses their new ids (My-Prompt-Manager-idcm);
   // once a read gave the later ones theirs, by the id for the first (Copilot 4956454300 on PR #887), and not at
   // all for a later one, which the id no longer names: it never takes another's Category (My-Prompt-Manager-2jk9)
   const editing = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.prompt : undefined;
@@ -495,7 +495,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   };
 
-  const handleFormSubmit = async (data: { title: string; content: string; category: string }) => {
+  const handleFormSubmit = async (data: { title: string; content: string; category?: string }) => {
     // Save (or the field) has the keyboard as the form calls this, and keeps it while the save runs:
     // the editor's controls wait aria-disabled or read-only, never disabled (My-Prompt-Manager-9lfg)
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -503,20 +503,33 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       if (editor?.mode === 'edit') {
         // What Edit noted of the id: while two Prompts share it, storage refusing their new ids, the rank of the card
         // among them, so the Save of the second writes the second, never the first (My-Prompt-Manager-idcm)
-        await updatePrompt(editor.prompt.id, data, editor.asRead);
+        const saved = await updatePrompt(editor.prompt.id, data, editor.asRead);
         Logger.info('Prompt updated successfully', {
           component: 'App',
           operation: 'updatePrompt',
           promptId: editor.prompt.id,
-          category: data.category
+          category: saved.category
         });
         savedNoticeRef.current = { message: 'Prompt saved', sub: data.title };
+        // Kept in a Category that is not the one read here, as an Undo or another window changed it since, or whose
+        // chip is not there, the Undo's read of the Categories having failed (My-Prompt-Manager-s4jk): the Library is
+        // read again before "Saved", its Categories, so its chip is there to choose, and its Prompts, or the others
+        // of that Category would stay under the name it no longer has. Either read failing shows Error Loading Data
+        // once the editor has closed (shownLoadError)
+        if (data.category === undefined && (saved.category !== storedCategory || !categories.some(({ name }) => name === saved.category))) {
+          // The editor keeps what the save stored: with the room a shorter text frees, that read can give a Prompt that
+          // shared its id one of its own, which the editor, opened on the shared one, does not follow (followedPrompt)
+          const { category, updatedAt } = saved;
+          setEditor(open => (open?.mode === 'edit' ? { ...open, prompt: { ...open.prompt, category, updatedAt } } : open));
+          await Promise.all([refreshPrompts(), refreshCategories()]);
+        }
       } else {
-        await createPrompt(data);
+        const { category = DEFAULT_CATEGORY, ...text } = data;
+        await createPrompt({ ...text, category });
         Logger.info('Prompt created successfully', {
           component: 'App',
           operation: 'createPrompt',
-          category: data.category
+          category
         });
         savedNoticeRef.current = { message: 'Prompt created', sub: data.title };
       }
@@ -871,11 +884,18 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [loadStatus, setLoadStatus] = useState('');
   // While busy, the screen shows the error it tries past, even once a read has failed with its own:
   // the new error, the button and the role=status change together
-  const shownLoadError = retryBusy ? retryError : loadError ?? retryError;
+  const latestLoadError = retryBusy ? retryError : loadError ?? retryError;
   // Error Loading Data back over a Section, which no press of Try again brings (a later read failed):
   // the role=status, which said how an earlier press went, says nothing, never "Your library is back"
   // over it (My-Prompt-Manager-7v5k). Set while rendering, so the screen never shows with that text
   const [loadErrorOnScreen, setLoadErrorOnScreen] = useState(false);
+  // A read that fails under the editor (the Undo of a deleted Category's, the save's own, a review the side
+  // panel takes) waits for it to close: Error Loading Data in its place lost what was typed, and Try again
+  // brought the editor back on the text from before, for its next Save to write over an edit already stored
+  // (My-Prompt-Manager-s4jk). Save and Delete prompt read storage themselves, so none of them needs that read,
+  // and one that works meanwhile ends the error. Not the error on screen before the editor opens, that of
+  // the Welcome's Start empty, whose editor waits behind it (My-Prompt-Manager-ou48)
+  const shownLoadError = editorOpen && !loadErrorOnScreen ? null : latestLoadError;
   if ((shownLoadError !== null) !== loadErrorOnScreen) {
     setLoadErrorOnScreen(shownLoadError !== null);
     if (shownLoadError !== null) {
@@ -966,6 +986,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const [focusSectionTab, setFocusSectionTab] = useState(false);
   const handleSectionTabFocused = useCallback(() => {
     setFocusSectionTab(false);
+    // The one the editor asked of Analytics as it closed on Error Loading Data (My-Prompt-Manager-s4jk)
+    setFocusAnalytics(null);
     setUndoLanding(null);
     setEscapeLanding(false);
   }, []);
