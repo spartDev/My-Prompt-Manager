@@ -165,6 +165,8 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   useEffect(() => () => { leaveCreate.current(); }, []);
 
   const openAdd = () => {
+    // Held, the Enter would submit the row from its name, still blank (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     setColorIndex(firstUnusedColorIndex(categories));
     setNewName('');
     setCreateError(null);
@@ -179,12 +181,15 @@ const CategoryChips: FC<CategoryChipsProps> = ({
   };
 
   const submitNew = () => {
+    // An Enter held asks once: a refusal, of a blank name at once or of the create 300 ms after the press,
+    // leaves the row live under the key, and each repeat would ask again, each refusal read out again
+    // (My-Prompt-Manager-2vqm). Here, as the key goes down, not as the refusal comes: an Enter the user has
+    // pressed in the Content since keeps its line breaks
+    ignoreHeldEnter();
     if (!onCreateCategory || rowWaits) { return; }
     if (!newName.trim()) {
       setCreateError('Category name is required');
       setBlankRefusals(count => count + 1);
-      // An Enter held is one refusal, not one more at each repeat, each read out again
-      ignoreHeldEnter();
       return;
     }
     setCreateError(null);

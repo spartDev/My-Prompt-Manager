@@ -3,9 +3,10 @@ import userEvent from '@testing-library/user-event';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
+import { CUSTOM_SITE_ADDED_MEANWHILE, RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { useBusyButton } from '../../../hooks/useBusyButton';
 import { runPermissionRequest } from '../../../hooks/usePermissionRequest';
+import { CustomSiteExistsError } from '../../../services/siteSettings';
 import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
@@ -1468,6 +1469,48 @@ describe('AddCustomSiteForm', () => {
     });
   });
 
+  // My-Prompt-Manager-uml4: the form checks the sites Settings shows as Add Site is pressed. The other surface can
+  // add one of the same hostname while Chrome asks, which the save then refuses to replace
+  it('a site of the same hostname added while Chrome asks: says so beside Add Site, marks the address, and is done with nothing', async () => {
+    const user = userEvent.setup();
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const { props } = renderForm({ onAddCustomSite: vi.fn(() => Promise.reject(new CustomSiteExistsError('chat.example.com'))) });
+    const url = screen.getByLabelText('Website URL *');
+    fireEvent.change(url, { target: { value: 'chat.example.com' } });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A custom site for this hostname was added meanwhile. Nothing was saved.');
+    expect(addSite).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
+    expect(addSite).toHaveFocus();
+    expect(url).toHaveValue('chat.example.com');
+    expect(url).toHaveAttribute('aria-invalid', 'true');
+    expect(props.onAdded).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'REQUEST_INJECTION' }));
+  });
+
+  // My-Prompt-Manager-2vqm: a key held is one refusal, read out once. Each refusal is a new alert
+  it('an Enter held on Add Site with an address the form refuses is one refusal; a fresh Enter is another', async () => {
+    const user = userEvent.setup();
+    renderForm();
+    fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https//chat.example.com' } });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+
+    await user.keyboard('{Enter>}');
+    const refusal = await screen.findByRole('alert');
+    expect(refusal).toHaveTextContent('Please enter a valid URL');
+    act(() => { enterRepeatOn(addSite); });
+    act(() => { enterRepeatOn(addSite); });
+    await user.keyboard('{/Enter}');
+    expect(screen.getByRole('alert')).toBe(refusal);
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('alert')).not.toBe(refusal);
+  });
+
   // My-Prompt-Manager-nzbl: while Pick Element's start waited for Chrome, Add Site and Cancel stayed
   // live, so Add Site could start a second permission request
   describe('While Pick Element starts', () => {
@@ -1886,6 +1929,28 @@ describe('AddCustomSiteForm', () => {
       fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
       change({ currentTabState: WIKI });
       expectForm('', '');
+    });
+
+    // My-Prompt-Manager-uml4: the note of the form's own tab waits for the grant, as every change of the tab
+    // does, then stands with Add Site's reason, which it neither replaces nor takes the address mark from
+    it('its own tab\'s site added from another surface while Chrome asks for Add Site: once refused, the reason and the note both show, for the site the form holds', async () => {
+      let answer: (granted: boolean) => void = () => undefined;
+      (chrome.permissions.request as unknown as Mock).mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+      const { change } = renderOn(ACME, { onAddCustomSite: vi.fn(() => Promise.reject(new CustomSiteExistsError('acme.example.com'))) });
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      await screen.findByRole('button', { name: 'Adding Site...' });
+
+      change({ currentTabState: { ...ACME, isCurrentSiteIntegrated: true } });
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      act(() => { answer(true); });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(CUSTOM_SITE_ADDED_MEANWHILE);
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (acme.example.com) is already integrated');
+      change({ currentTabState: NOTES });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+      expect(screen.getByRole('alert')).toHaveTextContent(CUSTOM_SITE_ADDED_MEANWHILE);
+      expect(screen.getByLabelText('Website URL *')).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByLabelText('Website URL *')).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
     });
 
     describe('while another control asks Chrome for a site', () => {

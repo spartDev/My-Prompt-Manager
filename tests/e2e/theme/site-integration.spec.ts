@@ -8,7 +8,8 @@
  * %20 (My-Prompt-Manager-497j). Its error is an alert that describes the field, which it
  * marks invalid (My-Prompt-Manager-v4yo). An import that works gives the keyboard to the switch of the site
  * imported (My-Prompt-Manager-sd84); the import's preview lets the keyboard scroll its content, and scrolls
- * itself where the view is too short for its header and footer (My-Prompt-Manager-wy8f).
+ * itself where the view is too short for its header and footer (My-Prompt-Manager-wy8f). A site of its
+ * hostname added while it is open is warned of, and never replaced unwarned (My-Prompt-Manager-uml4).
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
@@ -266,6 +267,18 @@ const pressWithThePointer = async (locator: Locator): Promise<void> => {
  */
 const markAsSeen = (locator: Locator) => locator.evaluate((element) => { element.setAttribute('data-seen', ''); });
 
+/** From now on, notes the text of each alert that shows in `dialog`, even for one commit; the function returned reads them */
+const watchTheAlertsOf = async (dialog: Locator): Promise<() => Promise<string[]>> => {
+  await dialog.evaluate((element) => {
+    const noted: string[] = [];
+    (window as unknown as { __alerts: string[] }).__alerts = noted;
+    new MutationObserver(() => {
+      noted.push(...[...element.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent));
+    }).observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['role'] });
+  });
+  return () => dialog.page().evaluate(() => (window as unknown as { __alerts: string[] }).__alerts);
+};
+
 /** Chrome's own accessibility tree, the one a screen reader reads: its nodes of a role, not ignored */
 const chromeAccessibilityNodes = async (page: Page, role: string) => {
   const cdp = await page.context().newCDPSession(page);
@@ -339,6 +352,23 @@ const IMPORTS = {
   'Replace & Import': { slug: 'replace', sites: { customSites: customSites.slice(0, 1) }, origins: ['https://notion.so/*', 'http://notion.so/*'] },
   'Import Configuration': { slug: 'import', sites: {}, origins: ['https://custom-site.example/*', 'http://custom-site.example/*'] }
 } as const;
+
+/** Pastes `code` in the import drawer, opened by hand, and opens its preview */
+const previewTheCode = async (section: Locator, code: string) => {
+  const page = section.page();
+  await (await openAddMethod(section, 'Import Configuration')).click();
+  const drawer = page.locator('#custom-site-import-drawer');
+  await drawer.getByLabel('Encoded configuration string').fill(code);
+  await drawer.getByRole('button', { name: 'Preview Configuration' }).click();
+  await page.mouse.move(0, 0);
+  const dialog = page.getByRole('dialog', { name: 'Review Configuration' });
+  await expect(dialog).toBeVisible();
+  return dialog;
+};
+
+/** The other surface saves a custom site of the hostname the two codes above name */
+const addTheirSiteElsewhere = (storage: ExtensionStorage) =>
+  storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [{ hostname: 'custom-site.example', displayName: 'Added meanwhile', enabled: true, dateAdded: 1_760_000_000_000 }] } });
 
 /** Brings the code `confirm` imports into the import drawer, and opens its preview */
 const openThePreview = async (section: Locator, confirm: keyof typeof IMPORTS) => {
@@ -778,7 +808,9 @@ test.describe('Site integration Settings on the tokens', () => {
         await answerPermission(page, true);
 
         await expect(section.getByRole('alert')).toHaveText("Couldn't save the site. Please try again.");
-        await expect(page.getByRole('alert').filter({ hasText: "Couldn't save the setting" })).toBeVisible();
+        // The page's one alert: no Notification with it (My-Prompt-Manager-2vqm). Counted once, now: a
+        // Notification leaves by itself, so an assertion that retries would pass on the two
+        expect(await page.getByRole('alert').allTextContents()).toEqual(["Couldn't save the site. Please try again."]);
         await expect(addSite).toBeFocused();
         await expect(addSite).toHaveAccessibleDescription("Couldn't save the site. Please try again.");
         await expect(url).toHaveValue('chat.example.com');
@@ -788,8 +820,7 @@ test.describe('Site integration Settings on the tokens', () => {
         await expectNeverOnTheDocument(page, 'Add Site, its site not saved');
         expect(await storedCustomSites(storage)).toEqual([]);
         await page.mouse.move(0, 0);
-        const notification = page.getByRole('alert').filter({ hasText: "Couldn't save the setting" });
-        await notification.evaluate((element) => Promise.all(element.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+        await animationsDone(page);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-save-failed-${surface}-${theme}.png` });
       });
 
@@ -1407,16 +1438,126 @@ test.describe('Site integration Settings on the tokens', () => {
           await expectNeverOnTheDocument(page, 'Replace & Import, its site not saved');
           expect(await seenOnScreen(reason.locator('p')), 'the reason').toEqual({ onTop: true, inView: true });
           expect(await seenOnScreen(replace), 'Replace & Import').toEqual({ onTop: true, inView: true });
+          // Heard once, Notifications on or off: none in the drawer, no Notification of the import's nor of
+          // Settings' for the save (My-Prompt-Manager-2vqm). Read once, now: a Notification leaves by itself,
+          // so an assertion that retries would pass once it had. The export's own, of the clipboard, may still
+          // be there with Notifications on
           await expect(drawer.getByRole('alert')).toHaveCount(0);
-          await expect(page.getByRole('alert').filter({ hasText: "Couldn't import configuration" })).toHaveCount(0);
-          // Settings' own Notification of the save shows only with Notifications on
-          await expect(page.getByRole('alert').filter({ hasText: "Couldn't save the setting" })).toHaveCount(notifications === 'on' ? 1 : 0);
+          expect((await page.getByRole('alert').allTextContents()).filter((text) => /couldn't save|couldn't import|failed to import/i.test(text))).toEqual(['Failed to import configuration. Please try again.']);
           expect(await storedCustomSites(storage)).toEqual(['notion.so']);
           await expect(section.getByRole('switch', { name: 'Notion', exact: true })).toHaveCount(1);
           await page.mouse.move(0, 0);
           await page.screenshot({ path: `${SCREENSHOT_DIR}/import-save-failed-notifications-${notifications}-${surface}-${theme}.png` });
         });
       }
+
+      // My-Prompt-Manager-uml4: whether the site exists was read once, at Preview. A site of that hostname
+      // saved since was replaced by "Import Configuration", with no warning
+      test(`a site of the same hostname added while the preview is open: the warning, an alert, is scrolled into view, and a press begun before it asks Chrome nothing; the next one, on Replace & Import, does (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        // Its positioning makes the content taller than its room
+        const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+        await animationsDone(page);
+        const button = dialog.getByRole('button', { name: 'Import Configuration', exact: true });
+        const box = await button.boundingBox();
+        expect(box, 'the button').not.toBeNull();
+        if (!box) {return;}
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+
+        await addTheirSiteElsewhere(storage);
+
+        const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+        await expect(replace).toBeFocused();
+        const warning = dialog.getByRole('alert');
+        await expect(warning).toContainText('A custom site named Added meanwhile already exists for this hostname.');
+        expect(await wholeInViewOf(warning, dialog.getByRole('region', { name: 'Configuration details' })), 'the warning').toBe(true);
+        expect(await seenOnScreen(warning), 'the warning').toEqual({ onTop: true, inView: true });
+        // As Chrome gives it to a screen reader: an alert, read out at once as it shows
+        expect(await chromeAccessibilityNodeOf(page, '[role="dialog"] [role="alert"]')).toMatchObject({ ignored: false, role: 'alert', properties: { live: 'assertive' } });
+
+        await page.mouse.up();
+        await afterTwoFrames(page);
+        expect(await permissionRequests(page), 'after the press begun on Import Configuration').toEqual([]);
+        await expect(replace).toBeFocused();
+        await page.mouse.move(0, 0);
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/preview-late-warning-${surface}-${theme}.png` });
+
+        await pressWithThePointer(replace);
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://custom-site.example/*', 'http://custom-site.example/*']]);
+      });
+
+      test(`a site of the same hostname added while Chrome asks for Import Configuration: the grant replaces nothing and says so, the warning in view, the keyboard on Replace & Import, which then replaces it (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowSiteAccessWhenAsked(context, extensionId, ['https://custom-site.example/*', 'http://custom-site.example/*']);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+        await dialog.getByRole('button', { name: 'Import Configuration', exact: true }).focus();
+        await watchTheKeyboard(page);
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+        // Refused while Chrome asks: it takes nothing from the Enter below (review round 2)
+        await page.keyboard.press(' ');
+
+        await addTheirSiteElsewhere(storage);
+        const warning = dialog.getByRole('alert').filter({ hasText: 'Existing Configuration' });
+        await expect(warning).toBeVisible();
+        await answerPermission(page, true);
+
+        const added = 'A custom site for this hostname was added meanwhile. Nothing was saved.';
+        const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+        await expect(replace).toHaveAccessibleDescription(added);
+        await expect(replace).toBeFocused();
+        await expectNeverOnTheDocument(page, 'Replace & Import, the site added meanwhile');
+        expect(await seenOnScreen(dialog.getByText(added, { exact: true })), 'the reason').toEqual({ onTop: true, inView: true });
+        // The reason takes room from the content: the warning is back in view with it
+        expect(await wholeInViewOf(warning, dialog.getByRole('region', { name: 'Configuration details' })), 'the warning').toBe(true);
+        const names = async () => ((await storage.get<{ promptLibrarySettings: { customSites: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).map((site) => site.displayName);
+        expect(await names()).toEqual(['Added meanwhile']);
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/import-site-added-meanwhile-${surface}-${theme}.png` });
+
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toHaveLength(2);
+        await answerPermission(page, true);
+        await expect(dialog).toHaveCount(0);
+        expect(await names()).toEqual(['Tom & Jerry <3']);
+      });
+
+      // My-Prompt-Manager-uml4, review round 1: Add Site's grant replaced the site the other surface had added
+      // while Chrome asked, its picked place included, and said nothing
+      test(`a site of the same hostname added while Chrome asks for Add Site: the grant leaves it as it was, its picked place too, and says so beside Add Site, which keeps the keyboard, the address marked (${surface}, ${theme})`, async ({ context, page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+        const url = section.getByLabel('Website URL *');
+        await fillAddress(url, 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Mine');
+        const addSite = section.getByRole('button', { name: /^(Add Site|Adding Site\.\.\.)$/ });
+        await addSite.focus();
+        await page.keyboard.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+
+        const theirs = { hostname: 'chat.example.com', displayName: 'Added meanwhile', enabled: true, dateAdded: 1_760_000_000_000, positioning: { mode: 'custom', selector: '#composer', placement: 'after' } };
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [theirs] } });
+        await answerPermission(page, true);
+
+        const added = 'A custom site for this hostname was added meanwhile. Nothing was saved.';
+        const reason = section.getByRole('alert');
+        await expect(reason).toHaveText(added);
+        await expect(addSite).toHaveAccessibleName('Add Site');
+        await expect(addSite).toHaveAccessibleDescription(added);
+        await expect(addSite).toBeFocused();
+        await expect(url).toHaveAttribute('aria-invalid', 'true');
+        expect(await seenOnScreen(reason), 'the reason').toEqual({ onTop: true, inView: true });
+        expect((await storage.get<{ promptLibrarySettings: { customSites: unknown[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).toEqual([theirs]);
+        await expect(section.getByRole('switch', { name: 'Added meanwhile', exact: true })).toHaveCount(1);
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-added-meanwhile-${surface}-${theme}.png` });
+      });
 
       // My-Prompt-Manager-13zv: a configuration code gave its text back as HTML, "Tom &amp; Jerry &lt;3",
       // which the preview showed, then the list and storage once the site was imported
@@ -1463,6 +1604,7 @@ test.describe('Site integration Settings on the tokens', () => {
           const { drawer, dialog } = await openThePreview(section, confirm);
           await dialog.getByRole('button', { name: confirm, exact: true }).focus();
           await watchTheKeyboard(page);
+          const alerts = await watchTheAlertsOf(dialog);
 
           await page.keyboard.down('Enter');
 
@@ -1472,6 +1614,9 @@ test.describe('Site integration Settings on the tokens', () => {
           await expect(drawer).toHaveCount(0);
           await expect(imported).toHaveAttribute('aria-checked', 'true');
           await expectNeverOnTheDocument(page, `the switch of the site imported (${confirm})`);
+          // The site the import saves shows from storage before the preview closes: never warned of as one
+          // added meanwhile (My-Prompt-Manager-uml4)
+          expect(await alerts(), 'the alerts of the preview').toEqual([]);
           expect(await storedCustomSites(storage, { enabled: true })).toEqual([hostname]);
 
           // The key's auto-repeat, on the switch now, then the key let go
@@ -1573,6 +1718,9 @@ test.describe('Site integration Settings on the tokens', () => {
         const afterArrow = await settledScrollTop(content);
         await page.keyboard.press('PageDown');
         await expect.poll(scrollTop, 'the content scrolled on by Page Down').toBeGreaterThan(afterArrow);
+        // Pressed between the last frame of Page Down's scroll and its scrollend, End is dropped by Chrome, and
+        // the content stays where Page Down left it: once in 60 runs of this test on a slowed CPU, with no wait
+        await settledScrollTop(content);
         await page.keyboard.press('End');
         await expect.poll(() => wholeInViewOf(warning, content), 'the warning, after End').toBe(true);
         expect(await seenOnScreen(warning), 'the warning').toEqual({ onTop: true, inView: true });
@@ -1728,50 +1876,246 @@ test.describe('Site integration Settings on the tokens', () => {
   // swaps the form for the import drawer, with the code. Its preview's Replace & Import asked Chrome a
   // second time while the first request was open, and Chrome's grant of Add Site's site closed the drawer
   // and the preview, clearing the code the user was copying by hand
-  test('while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it, and Add Site\'s grant leaves the drawer, its code and the preview', async ({ context, page, storage, extensionId, extensionErrors }) => {
-    extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export leaves its code in the import field');
-    await holdPermissionRequests(page);
-    await refuseTheClipboard(page);
+  // My-Prompt-Manager-2vqm: at full strength, with the busy Add Site gone, Replace & Import looked as if it
+  // ignored the press. A status beside it says why
+  for (const [surface, theme] of [['popup', 'light'], ['popup', 'dark'], ['sidepanel', 'light'], ['sidepanel', 'dark']] as const) {
+    test(`while Add Site waits for Chrome, the preview of an export the clipboard refused waits with it and says why, and Add Site's grant leaves the drawer, its code and the preview (${surface}, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+      extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export leaves its code in the import field');
+      await holdPermissionRequests(page);
+      await refuseTheClipboard(page);
+      await allowTheServiceWorkersRequest(context, extensionId);
+      const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
+      await (await openAddMethod(section, 'Manual Configuration')).click();
+      await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+      await section.getByLabel('Display Name').fill('Chat Example');
+      await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+      await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
+      await expect(section.getByRole('button', { name: 'Adding Site...', exact: true })).toBeVisible();
+
+      const { code, dialog } = await openThePreview(section, 'Replace & Import');
+      const exported = await code.inputValue();
+      const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+
+      // Waiting with Add Site: aria-disabled at full strength, no spinner; a press or Enter asks Chrome nothing
+      await expect(replace).toHaveAttribute('aria-disabled', 'true');
+      expect(await replace.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(false);
+      expect(await opacityDown(replace)).toBe(1);
+      await expect(replace).toHaveCSS('cursor', 'wait');
+      await expect(replace.locator('.animate-spin')).toHaveCount(0);
+      const why = 'Chrome is asking for another permission. Answer it first.';
+      const status = dialog.getByRole('status');
+      await expect(status).toHaveText(why);
+      await expect(replace).toHaveAccessibleDescription(why);
+      await expect(status).toHaveCSS('color', EXPECTED[theme].secondary);
+      expect(await seenOnScreen(status), 'the status').toEqual({ onTop: true, inView: true });
+      await pressWithThePointer(replace);
+      await replace.focus();
+      await page.keyboard.press('Enter');
+      expect(await permissionRequests(page)).toHaveLength(1);
+      await page.mouse.move(0, 0);
+      await animationsDone(page);
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/import-waits-for-add-site-${surface}-${theme}.png` });
+
+      // A side panel 300 px high (My-Prompt-Manager-wy8f): the footer, which never shrinks, shows the status and
+      // Replace & Import whole at once, and the preview scrolls to Cancel
+      if (surface === 'sidepanel') {
+        await page.setViewportSize({ width: 320, height: 300 });
+        const panel = dialog.locator('> div').last();
+        const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+        expect(await wholeInViewOf(status, panel), 'the status, 300 px high').toBe(true);
+        expect(await wholeInViewOf(replace, panel), 'Replace & Import, 300 px high').toBe(true);
+        const box = await status.boundingBox();
+        expect(box, 'the status box').not.toBeNull();
+        if (!box) {return;}
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, 400);
+        await expect.poll(() => wholeInViewOf(cancel, panel), 'Cancel, after the wheel').toBe(true);
+        expect(await wholeInViewOf(status, panel), 'the status, after the wheel').toBe(true);
+        await page.mouse.move(0, 0);
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/import-waits-for-add-site-short-${surface}-${theme}.png` });
+        await page.setViewportSize(SURFACES[surface]);
+      }
+
+      // Chrome grants Add Site's site: saved, and the drawer, its code and the preview stay
+      await answerPermission(page, true);
+      await expect.poll(() => storedCustomSites(storage)).toEqual(['notion.so', 'chat.example.com']);
+      await expect(section.getByRole('switch', { name: 'Chat Example', exact: true })).toHaveCount(1);
+      await expect(dialog).toBeVisible();
+      await expect(code).toHaveValue(exported);
+      await expect(replace).not.toHaveAttribute('aria-disabled');
+      await expect(status).toHaveCount(0);
+      await expect(replace).toBeFocused();
+
+      // Free: Replace & Import asks Chrome for its own site
+      await page.keyboard.press('Enter');
+      await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*'], ['https://notion.so/*', 'http://notion.so/*']]);
+      await answerPermission(page, false);
+      await expect(dialog.getByRole('alert')).toHaveText('Permission denied. Please allow access to the site and try again.');
+    });
+  }
+
+  // My-Prompt-Manager-uml4, review round 2: with Add Site's form gone, swapped for the import drawer, its refusal
+  // is a Notification. The form's words, cut at 400 px to "A custom site for this ...", named no site there
+  for (const [surface, width] of [['popup', 400], ['sidepanel', 400], ['sidepanel', 320]] as const) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`a site of the same hostname added while Chrome asks for Add Site, its form gone: one Notification says so and names the site, whole (${surface}, ${width} px, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export swaps the form for the import drawer');
+        await holdPermissionRequests(page);
+        await refuseTheClipboard(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
+        await page.setViewportSize({ width, height: SURFACES[surface].height });
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Mine');
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+        await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+        const { dialog } = await openThePreview(section, 'Replace & Import');
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        // The refused export's own Notification, gone first
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('toast')).toHaveCount(0);
+
+        const stored = [customSites[0], { hostname: 'chat.example.com', displayName: 'Added meanwhile', enabled: true, dateAdded: 1_760_000_000_000 }];
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: stored } });
+        await answerPermission(page, true);
+
+        const notification = page.getByRole('alert');
+        await expect(notification).toHaveCount(1);
+        await expect(notification.getByTestId('toast-message')).toHaveText('Site already added');
+        await expect(notification.getByTestId('toast-sub')).toHaveText('chat.example.com');
+        await animationsDone(page);
+        for (const part of ['toast-message', 'toast-sub']) {
+          const { needs, has } = await notification.getByTestId(part).evaluate((element) => ({ needs: element.scrollWidth, has: element.clientWidth }));
+          expect(needs, `${part} cut`).toBeLessThanOrEqual(has);
+        }
+        expect(await seenOnScreen(notification), 'the Notification').toEqual({ onTop: true, inView: true });
+        expect((await storage.get<{ promptLibrarySettings: { customSites: unknown[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).toEqual(stored);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-added-meanwhile-form-gone-${surface}-${width}-${theme}.png` });
+      });
+    }
+  }
+
+  // Copilot 5027372205 on PR #936: with the site's permission already granted, Chrome answers with no prompt and
+  // the save fails about 7 ms after the press, while the form shows its reason at 300 ms. Settings left in
+  // between, nothing said that the site was not saved
+  test('Add Site\'s site cannot be saved, and Settings is left before the form shows why: one Notification says so, on the Library', async ({ context, page, storage, extensionId, extensionErrors }) => {
+    extensionErrors.allow('Failed to save the Site settings', 'the test makes every write of chrome.storage reject');
     await allowTheServiceWorkersRequest(context, extensionId);
-    const section = await openSiteIntegration(page, storage, extensionId, 'light', { customSites: customSites.slice(0, 1) });
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
     await (await openAddMethod(section, 'Manual Configuration')).click();
     await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
-    await section.getByLabel('Display Name').fill('Chat Example');
-    await section.getByRole('button', { name: 'Add Site', exact: true }).click();
-    await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*']]);
-    await expect(section.getByRole('button', { name: 'Adding Site...', exact: true })).toBeVisible();
 
-    const { code, dialog } = await openThePreview(section, 'Replace & Import');
-    const exported = await code.inputValue();
-    const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+    // The two presses in the page, the second as soon as the save has been refused: from the test, they are
+    // further apart than the hold on a loaded computer
+    const left = await page.evaluate(async () => {
+      const refused = new Promise<void>((resolve) => {
+        chrome.storage.local.set = () => { setTimeout(resolve, 50); return Promise.reject(new Error('QUOTA_BYTES quota exceeded')); };
+      });
+      const pressed = performance.now();
+      Array.from(document.querySelectorAll('button')).find((button) => button.textContent === 'Add Site')?.click();
+      await refused;
+      const reasonShown = document.querySelector('[role="alert"]') !== null;
+      document.querySelector<HTMLElement>('[data-testid="tab-library"]')?.click();
+      return { reasonShown, after: performance.now() - pressed };
+    });
+    expect(left.reasonShown, `Settings left ${left.after.toFixed(0)} ms after the press`).toBe(false);
 
-    // Waiting with Add Site: aria-disabled at full strength, no spinner; a press or Enter asks Chrome nothing
-    await expect(replace).toHaveAttribute('aria-disabled', 'true');
-    expect(await replace.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(false);
-    expect(await opacityDown(replace)).toBe(1);
-    await expect(replace).toHaveCSS('cursor', 'wait');
-    await expect(replace.locator('.animate-spin')).toHaveCount(0);
-    await pressWithThePointer(replace);
-    await replace.focus();
+    await expect(section).toHaveCount(0);
+    await expect(page.getByRole('alert')).toHaveText("Couldn't save the setting");
+    expect(await storedCustomSites(storage)).toEqual([]);
+  });
+
+  // My-Prompt-Manager-uml4, review round 1: a press that ended with no click was taken for the one a later
+  // click made, so that click, on Replace & Import, did nothing. element.click(), as assistive technology
+  // presses a button: Chrome hears no key and no pointer before it
+  for (const [ended, before] of [
+    ['Tab past the button and back', async (page: Page) => { await page.keyboard.press('Tab'); await page.keyboard.press('Shift+Tab'); }],
+    ['the pointer pressed on the button and let go outside', async (page: Page, button: Locator) => {
+      const box = await button.boundingBox();
+      if (!box) { throw new Error('The button is not on the screen'); }
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(2, 2);
+      await page.mouse.up();
+    }]
+  ] as const) {
+    test(`${ended}, then a site of the same hostname added: the first click with no press asks Chrome`, async ({ page, storage, extensionId }) => {
+      await holdPermissionRequests(page);
+      const section = await openSiteIntegration(page, storage, extensionId, 'light');
+      const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+      const button = dialog.getByRole('button', { name: /^(Import Configuration|Replace & Import)$/ });
+      await button.focus();
+      await before(page, button);
+      expect(await permissionRequests(page)).toEqual([]);
+
+      await addTheirSiteElsewhere(storage);
+      await expect(button).toHaveAccessibleName('Replace & Import');
+      await button.evaluate((element) => { (element as HTMLElement).click(); });
+
+      await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+    });
+  }
+
+  test('Space down on Import Configuration, a site of the same hostname added, Space let go on Replace & Import: Chrome is asked nothing; a fresh Space asks', async ({ page, storage, extensionId }) => {
+    await holdPermissionRequests(page);
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+    const button = dialog.getByRole('button', { name: /^(Import Configuration|Replace & Import)$/ });
+    await button.focus();
+    await page.keyboard.down(' ');
+    await addTheirSiteElsewhere(storage);
+    await expect(button).toHaveAccessibleName('Replace & Import');
+    await page.keyboard.down(' ');
+    await page.keyboard.up(' ');
+    await afterTwoFrames(page);
+    expect(await permissionRequests(page)).toEqual([]);
+
+    await page.keyboard.press(' ');
+    await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+  });
+
+  // My-Prompt-Manager-2vqm, review round 1: the keyboard goes to Close as the preview opens and back to
+  // Preview Configuration as it closes, so a held Enter opened the preview 16 times in a second
+  test('Enter held on Preview Configuration opens the preview once; held on Cancel, it closes it once', async ({ page, storage, extensionId }) => {
+    const section = await openSiteIntegration(page, storage, extensionId, 'light');
+    const dialog = await previewTheCode(section, TYPED_TEXT_CODE);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    const preview = section.getByRole('button', { name: 'Preview Configuration', exact: true });
+    await expect(preview).toBeFocused();
+    await page.evaluate(() => {
+      const seen = { opened: 0, there: false };
+      (window as unknown as { __previews: typeof seen }).__previews = seen;
+      new MutationObserver(() => {
+        const there = document.querySelector('[role="dialog"]') !== null;
+        seen.opened += there && !seen.there ? 1 : 0;
+        seen.there = there;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const opened = () => page.evaluate(() => (window as unknown as { __previews: { opened: number } }).__previews.opened);
+    const hold = async () => {
+      for (let down = 0; down < 20; down += 1) {
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(33);
+      }
+      await page.keyboard.up('Enter');
+    };
+
+    await hold();
+    await expect(dialog.getByRole('button', { name: 'Close preview' })).toBeFocused();
+    expect(await opened()).toBe(1);
+
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).focus();
+    await hold();
+    await expect(dialog).toHaveCount(0);
+    await expect(preview).toBeFocused();
+    expect(await opened()).toBe(1);
+
     await page.keyboard.press('Enter');
-    expect(await permissionRequests(page)).toHaveLength(1);
-    await page.mouse.move(0, 0);
-    await page.screenshot({ path: `${SCREENSHOT_DIR}/import-waits-for-add-site-popup-light.png` });
-
-    // Chrome grants Add Site's site: saved, and the drawer, its code and the preview stay
-    await answerPermission(page, true);
-    await expect.poll(() => storedCustomSites(storage)).toEqual(['notion.so', 'chat.example.com']);
-    await expect(section.getByRole('switch', { name: 'Chat Example', exact: true })).toHaveCount(1);
     await expect(dialog).toBeVisible();
-    await expect(code).toHaveValue(exported);
-    await expect(replace).not.toHaveAttribute('aria-disabled');
-    await expect(replace).toBeFocused();
-
-    // Free: Replace & Import asks Chrome for its own site
-    await page.keyboard.press('Enter');
-    await expect.poll(() => permissionRequests(page)).toEqual([['https://chat.example.com/*'], ['https://notion.so/*', 'http://notion.so/*']]);
-    await answerPermission(page, false);
-    await expect(dialog.getByRole('alert')).toHaveText('Permission denied. Please allow access to the site and try again.');
   });
 
   test('in a 320 px side panel, a custom site row and the Add Custom Site form stay inside their cards', async ({ page, storage, extensionId }) => {

@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PRESET_COLORS } from '../../constants/colors';
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { buildPrompt } from '../../test/builders';
+import { enterRepeatOn } from '../../test/helpers/held-keys';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import { CATEGORY_COLOR_FORCED_COLORS, NO_CATEGORY_COLOR_FORCED_COLORS } from '../../theme/forcedColors';
 import { MOTION } from '../../theme/motion';
@@ -788,6 +789,23 @@ describe('CategoryManager', () => {
       expect(screen.getByRole('button', { name: 'Add category' })).toHaveFocus();
       expect(keyboard.commits()).toBeGreaterThan(0);
       expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    // My-Prompt-Manager-2vqm: a repeat on "Add category" opened the "New category" sheet
+    it('Enter held on a starter: its repeats press nothing on "Add category" once it has the keyboard; a fresh Enter opens the sheet', async () => {
+      const { user, rerender, props } = renderManager({ categories: onlyDefault });
+      act(() => { screen.getByRole('button', { name: 'Create category Work' }).focus(); });
+      await user.keyboard('{Enter>}');
+      rerender(<CategoryManager {...props} categories={[...onlyDefault, { id: 'work', name: 'Work', color: '#2563EB' }]} />);
+      const add = screen.getByRole('button', { name: 'Add category' });
+      expect(add).toHaveFocus();
+
+      act(() => { enterRepeatOn(add); });
+      await user.keyboard('{/Enter}');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+      await user.keyboard('{Enter}');
+      expect(screen.getByRole('dialog', { name: 'New category' })).toBeInTheDocument();
     });
 
     it('"Create a category", then Create in its sheet, the Category shown before the sheet closes: the sheet closed, "Add category" has the keyboard', async () => {
