@@ -20,8 +20,9 @@
  *   tab, so the service worker tells the content script before anything else. The Prompts button
  *   goes, a // typed there stays, and the button comes back when the host is granted again, with no
  *   reload.
- * - Granted while Copilot is off: the page open there gets the Prompts button as the Microsoft Copilot
- *   switch is turned on, with no reload (My-Prompt-Manager-ot6c).
+ * - Granted while Copilot is off: the page open there gets the Prompts button and // as the Microsoft
+ *   Copilot switch is turned on, with no reload, and one button still after off and on again
+ *   (My-Prompt-Manager-ot6c).
  * - Held by a dialog as Pick Element starts there: once Chrome has granted the page, the switches that ask
  *   Chrome wait for it no longer, and Settings left frees every control at once, not after 15 s.
  *
@@ -213,24 +214,47 @@ test.describe('Granted, from Settings in the side panel', () => {
   };
 
   for (const host of HOSTS) {
-    test(`${host.hostname}: open since before the Microsoft Copilot switch was turned on, the page gets the Prompts button with no reload`, async ({ context, page, storage, extensionId }) => {
-      await seedLibrary(storage, { prompts: [REVIEW], settings: { theme: 'light' } });
-      await storage.seed({ promptLibrarySettings: { platformChoices: { 'copilot.microsoft.com': false }, customSites: [] } });
-      const chat = await openAt(context, host, host.hostname);
-      await chat.waitForLoadState('load');
-      await openSettings(page, extensionId);
-      const copilot = page.getByRole('switch', { name: 'Microsoft Copilot', exact: true });
-      await expect(copilot).toHaveAttribute('aria-checked', 'false');
-      // Chrome's grant stands while Copilot is off
-      await expect(page.getByRole('switch', { name: host.hostname, exact: true })).toHaveAttribute('aria-checked', 'true');
-      await expect(promptsButton(chat)).toHaveCount(0);
+    for (const theme of ['light', 'dark'] as const) {
+      test(`${host.hostname} (${theme}): open since before the Microsoft Copilot switch was turned on, the page gets the Prompts button and // with no reload; off then on again, one button`, async ({ context, page, storage, extensionId }) => {
+        await seedLibrary(storage, { prompts: [REVIEW], settings: { theme } });
+        await storage.seed({ promptLibrarySettings: { platformChoices: { 'copilot.microsoft.com': false }, customSites: [] } });
+        const chat = await openAt(context, host, host.hostname);
+        await chat.waitForLoadState('load');
+        if (theme === 'dark') {
+          await darkenPage(chat);
+        }
+        await chat.setViewportSize({ width: 900, height: 600 });
+        await openSettings(page, extensionId);
+        const copilot = page.getByRole('switch', { name: 'Microsoft Copilot', exact: true });
+        await expect(copilot).toHaveAttribute('aria-checked', 'false');
+        // Chrome's grant stands while Copilot is off
+        await expect(page.getByRole('switch', { name: host.hostname, exact: true })).toHaveAttribute('aria-checked', 'true');
+        await expect(promptsButton(chat)).toHaveCount(0);
 
-      await copilot.click();
+        await copilot.click();
+        await expect(copilot).toHaveAttribute('aria-checked', 'true');
+        await expect(promptsButton(chat)).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+        await expect(promptsButton(chat)).toHaveClass(theme === 'dark' ? /dark-theme/ : /^(?!.*dark-theme)/);
 
-      await expect(copilot).toHaveAttribute('aria-checked', 'true');
-      await expect(promptsButton(chat)).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
-      await expect(promptsButton(chat)).toHaveCount(1);
-    });
+        // The content script in the page follows the switch from now on: the one asked for again adds no second
+        await copilot.click();
+        await expect(copilot).toHaveAttribute('aria-checked', 'false');
+        await expect(promptsButton(chat)).toHaveCount(0);
+        await copilot.click();
+        await expect(copilot).toHaveAttribute('aria-checked', 'true');
+        await expect(promptsButton(chat)).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
+        await page.waitForTimeout(1_000);
+        await expect(promptsButton(chat)).toHaveCount(1);
+
+        await chat.bringToFront();
+        await chat.locator(PLATFORM_FIELD[host.composer]).click();
+        await chat.keyboard.type('//');
+        await expect(promptSelector(chat)).toBeVisible({ timeout: 30_000 });
+        await expect(chat.locator('#mpm-prompt-selector')).toHaveCount(1);
+        await expect.poll(() => composerText(chat, host), { message: 'the // is gone' }).toBe('');
+        await chat.screenshot({ path: `${SCREENSHOT_DIR}/${host.hostname}-copilot-turned-on-${theme}.png`, animations: 'disabled' });
+      });
+    }
   }
 
   test('copilot.com held by a dialog as Pick Element starts there: the switches that ask Chrome are free meanwhile, and Settings left frees the form at once', async ({ context, page, storage, extensionId }) => {
