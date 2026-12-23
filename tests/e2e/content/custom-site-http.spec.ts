@@ -28,11 +28,12 @@
  * - A Custom site that is on, replaced from a configuration code while an alert() of its page is open,
  *   so the page runs no script: the import saves the site and closes its preview all the same, and the
  *   page gets its Prompts button once the alert is closed (My-Prompt-Manager-uyew, review round 1).
+ *   The same for a site added by its address, and for one turned on: neither waits for the page.
  *
  * Light and dark screenshots of the http page with its Prompts button: test-results/custom-site-http/.
  */
 
-import type { BrowserContext, Locator, Page, Worker } from '@playwright/test';
+import type { BrowserContext, Dialog, Locator, Page, Worker } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME } from '../fixtures/custom-site-build';
@@ -101,6 +102,13 @@ const openHttpPage = async (context: BrowserContext): Promise<Page> => {
   await target.goto(HTTP_URL);
   await expect(target.locator('#message')).toBeVisible();
   return target;
+};
+
+/** Opens an alert() of the page: until the test closes it, the page runs no script */
+const openAlert = async (page: Page): Promise<Dialog> => {
+  const opened = page.waitForEvent('dialog');
+  await page.evaluate(() => { setTimeout(() => { alert('Still there?'); }, 0); });
+  return opened;
 };
 
 /**
@@ -285,9 +293,7 @@ test.describe('A Custom site served over http', () => {
     await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
 
     const target = await openHttpPage(context);
-    const opened = target.waitForEvent('dialog');
-    await target.evaluate(() => { setTimeout(() => { alert('Still there?'); }, 0); });
-    const openAlert = await opened;
+    const alertOfThePage = await openAlert(target);
 
     const { settings, section } = await openSiteSettings(context, extensionId);
     await section.getByRole('button', { name: /Add a custom site/ }).click();
@@ -296,7 +302,25 @@ test.describe('A Custom site served over http', () => {
     await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
     await expect(section.getByRole('switch', { name: 'Before the import' })).toHaveCount(0);
 
-    await openAlert.dismiss();
+    await alertOfThePage.dismiss();
+    await expect(target.locator(ICON)).toHaveCount(1);
+  });
+
+  test('added by its http address while an alert of its page is open: the form closes on the site added, and the page gets the Prompts button once the alert is closed', async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage);
+    await serveSite(context);
+    await allowSiteAccessWhenAsked(context, extensionId, [HTTPS_ORIGIN, HTTP_ORIGIN]);
+
+    const target = await openHttpPage(context);
+    const alertOfThePage = await openAlert(target);
+
+    const { settings, section } = await openSiteSettings(context, extensionId);
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await ADDS['by its http address'](settings, section);
+    await expect(section.getByRole('switch', { name: 'Local chat' })).toBeChecked();
+    await expect(section.getByLabel('Website URL *')).toHaveCount(0);
+
+    await alertOfThePage.dismiss();
     await expect(target.locator(ICON)).toHaveCount(1);
   });
 
@@ -310,6 +334,29 @@ test.describe('A Custom site served over http', () => {
       enabled: true,
       dateAdded: 1_760_000_000_000,
     };
+
+    test('turning its switch on while an alert of its http page is open: the switch is on, another site can be added, and the page gets the Prompts button once the alert is closed', async ({ context, storage, extensionId }) => {
+      await seedLibrary(storage);
+      await storage.seed({ promptLibrarySettings: { platformChoices: {}, customSites: [{ ...site, enabled: false }] } });
+      await serveSite(context);
+      await allowSiteAccessWhenAsked(context, extensionId, [HTTP_ORIGIN]);
+      const worker = (await waitForBackgroundTarget(context)) as Worker;
+
+      const target = await openHttpPage(context);
+      const alertOfThePage = await openAlert(target);
+
+      const { section } = await openSiteSettings(context, extensionId);
+      const siteSwitch = section.getByRole('switch', { name: 'Local chat' });
+      await expect(siteSwitch).not.toBeChecked();
+      await siteSwitch.click();
+      await expect(siteSwitch).toBeChecked();
+      await expect.poll(() => grantedOrigins(worker)).toEqual([HTTP_ORIGIN, HTTPS_ORIGIN]);
+      // The switch's request for the origin is over: the other controls that ask Chrome no longer wait for it
+      await expect(section.getByRole('button', { name: /Add a custom site/ })).toBeEnabled();
+
+      await alertOfThePage.dismiss();
+      await expect(target.locator(ICON)).toHaveCount(1);
+    });
 
     for (const answerDelayMs of [0, LATE_ANSWER_MS]) {
       test(`turning its switch on with its http page open asks for that origin, and the page gets the Prompts button with no reload, Chrome answering ${answerDelayMs === 0 ? 'at once' : `${String(answerDelayMs / 1000)} s after the click`}`, async ({ context, storage, extensionId }) => {
