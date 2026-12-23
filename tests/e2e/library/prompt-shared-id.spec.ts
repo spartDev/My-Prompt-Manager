@@ -53,14 +53,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import type { BrowserContext, Page, Worker } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS, type Prompt } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { animationsDone } from '../utils/animations';
 import { focusRingOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import { createCategorySeed, createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
-import { backgroundWorker, FILLER_KEY } from '../utils/storageFiller';
+import { backgroundWorker, leaveRoom } from '../utils/storageFiller';
 
 const SCREENSHOTS_DIR = process.env.PROMPT_SHARED_ID_SCREENSHOTS ?? 'test-results/prompt-shared-id';
 
@@ -141,15 +141,6 @@ test.describe('Two Prompts stored under one id (My-Prompt-Manager-3dh7)', () => 
     }
   }
 });
-
-/** Fills Chrome storage, from the service worker, to `room` bytes short of QUOTA_BYTES; resolves to the room left */
-const leaveRoom = (worker: Worker, room: number): Promise<number> =>
-  worker.evaluate(async ({ key, bytes }) => {
-    const local = chrome.storage.local;
-    // The key and the quotes of its JSON count too
-    await local.set({ [key]: 'x'.repeat(local.QUOTA_BYTES - (await local.getBytesInUse(null)) - key.length - 2 - bytes) });
-    return local.QUOTA_BYTES - (await local.getBytesInUse(null));
-  }, { key: FILLER_KEY, bytes: room });
 
 // A Prompt whose deletion frees room for Standup notes' new id, which adds 24 bytes. Edited a minute after the
 // two, so listed before them whatever the milliseconds between the seeds: deleting it is what left a card twice
