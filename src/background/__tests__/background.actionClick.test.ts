@@ -295,6 +295,41 @@ describe('background: a click on the toolbar icon', () => {
       expect(await takeNotice()).toBe(false);
     });
 
+    it('not to a side panel that asked about the first click, once a later click was made elsewhere before Chrome answered', async () => {
+      await storeSiteSettings({ customSites: [customSite(true)] });
+      const chromeAnswers = holdTheAnswer();
+      click(SITE_HTTP);
+      const taken = takeNotice();
+      await clickAndWait(OTHER_HTTP);
+
+      chromeAnswers();
+
+      expect(await taken).toBe(false);
+    });
+
+    it('once, of two clicks refused there while the side panel waits for the word on the first', async () => {
+      await storeSiteSettings({ customSites: [customSite(true)] });
+      const chromeAnswers = holdTheAnswer();
+      click(SITE_HTTP);
+      const taken = takeNotice();
+      click(SITE_HTTP);
+
+      chromeAnswers();
+
+      expect([await taken, await takeNotice(), await takeNotice()]).toEqual([false, true, false]);
+    });
+
+    it('once, to a side panel that asks twice before Chrome has answered', async () => {
+      await storeSiteSettings({ customSites: [customSite(true)] });
+      const chromeAnswers = holdTheAnswer();
+      click(SITE_HTTP);
+      const asked = [takeNotice(), takeNotice()];
+
+      chromeAnswers();
+
+      expect((await Promise.all(asked)).filter(Boolean)).toEqual([true]);
+    });
+
     it('no longer once the next click, made elsewhere, has come: no side panel opened to say it', async () => {
       granted.add(HTTPS_GRANT);
       await storeSiteSettings({ customSites: [customSite(true)] });

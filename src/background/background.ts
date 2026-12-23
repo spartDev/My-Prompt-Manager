@@ -1184,13 +1184,19 @@ chrome.action.onClicked.addListener(({ id: tabId, url, windowId }) => {
  */
 const lastActionClicks = new Map<number, Promise<boolean>>();
 
-/** The word on a window's last click, given once */
+/** The word on a window's last click, given once, and not if a later click came while Chrome was answering this one */
 async function handleTakeRefusedClick(windowId: number | undefined, sendResponse: (response: { refused: boolean }) => void): Promise<void> {
-  const refused = windowId === undefined ? undefined : lastActionClicks.get(windowId);
-  if (windowId !== undefined) {
+  const click = windowId === undefined ? undefined : lastActionClicks.get(windowId);
+  if (windowId === undefined || click === undefined) {
+    sendResponse({ refused: false });
+    return;
+  }
+  const refused = await click;
+  const isStillLast = lastActionClicks.get(windowId) === click;
+  if (isStillLast) {
     lastActionClicks.delete(windowId);
   }
-  sendResponse({ refused: (await refused) ?? false });
+  sendResponse({ refused: refused && isStillLast });
 }
 
 // Initialize the extension on service worker start
