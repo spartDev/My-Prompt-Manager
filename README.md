@@ -325,7 +325,7 @@ npm test -- src/content/platforms/__tests__/claude-strategy.test.ts
 
 - **Content Security Policy (CSP):** Strict CSP prevents XSS attacks
 - **DOMPurify Integration:** Used for custom site configuration security only; Prompt text is stored as written (Hidden characters are removed once, when it is saved) and is never rewritten on read, on insertion or on display
-- **Permissions:** `storage`, `activeTab`, `tabs`, `sidePanel` and `scripting`, each explained in the [privacy policy](privacy-policy.md#permissions). The addresses of the seven Platforms are granted at install; any other site only when you allow it, one site at a time
+- **Permissions:** `storage`, `tabs`, `sidePanel` and `scripting`, each explained in the [privacy policy](privacy-policy.md#permissions). 2.0.0 also asks for `activeTab`; from the version after 2.0.0, the extension no longer asks for it. The addresses of the seven Platforms are granted at install; any other site only when you allow it, one site at a time
 - **Restricted Host Access:** The extension's script is added only to the Platforms and the sites you allowed
 - **Chrome Web Store Compliance:** Follows security best practices
 - **Stored on your device:** What the extension keeps is in Chrome's storage on your computer, which Chrome does not sync, but for a short log that the Element picker leaves in the page you use it on, where that site can read it

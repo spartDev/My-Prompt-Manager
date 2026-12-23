@@ -5,11 +5,11 @@ How the content script reaches a tab: what `manifest.json` grants, when the serv
 ## The manifest
 
 - `host_permissions` and the `matches` of the one content script list the same seven hosts: claude.ai, chatgpt.com, gemini.google.com, www.perplexity.ai, chat.mistral.ai, copilot.microsoft.com and m365.cloud.microsoft. Chrome injects `src/content/index.ts` into them at `document_idle`, in the top frame only (`all_frames: false`). The seven Platforms of `src/config/platforms.ts` are on by default.
-- `permissions`: `storage`, `activeTab`, `tabs`, `sidePanel`, `scripting`.
+- `permissions`: `storage`, `tabs`, `sidePanel`, `scripting`. 1.9.0 and 2.0.0 also declare `activeTab`, which the owner dropped on 2026-12-07 (ticket My-Prompt-Manager-79h7): the click on the toolbar icon checks the host permission before it injects, as every caller does (below), so the host permissions let it in, except on an `http` page whose site holds only the `https` grant (ticket My-Prompt-Manager-v3hk, below). `tests/e2e/content/toolbar-click-injection.spec.ts` clicks without activeTab.
 - `optional_host_permissions`: `https://*/*` and `http://*/*`. A Custom site's origin is requested from these at run time.
 - `web_accessible_resources`, for `https://*/*` and `http://*/*`, lists by name pattern the chunks the content script imports. Chrome serves a chunk to a Custom site's page only if it is listed there, while crxjs lists every chunk for the Platforms' hosts itself. `npm run build` checks the list: `postbuild` runs `scripts/custom-site-chunks.mjs`, which fails on a chunk no pattern matches. `tests/e2e/content/custom-site-chunks.spec.ts` asks Chrome for each chunk.
 
-**The hosts and permissions are pinned.** `src/test/guardrails/manifestHosts.test.ts` holds `host_permissions`, the `matches` and `permissions` equal to those of 1.9.0, the Release on the Chrome Web Store. If an update adds a host, or a permission that shows a warning, Chrome disables the extension for every user until each one accepts the change (ticket My-Prompt-Manager-totf). A change to these lists therefore needs the owner's decision. A new host is reached through the optional host permission the user grants, as ticket My-Prompt-Manager-j74b, still open, plans for copilot.cloud.microsoft.
+**The hosts and permissions are pinned.** `src/test/guardrails/manifestHosts.test.ts` holds `host_permissions` and the `matches` equal to those of 1.9.0, which 2.0.0, the Release on the Chrome Web Store, keeps, and `permissions` equal to 1.9.0's less `activeTab`. If an update adds a host, or a permission that shows a warning, Chrome disables the extension for every user until each one accepts the change (ticket My-Prompt-Manager-totf); a removal, such as activeTab's, never does. A change to these lists therefore needs the owner's decision. A new host is reached through the optional host permission the user grants, as ticket My-Prompt-Manager-j74b, still open, plans for copilot.cloud.microsoft.
 
 ## ContentScriptInjector
 
@@ -33,7 +33,7 @@ The service worker holds one `ContentScriptInjector`, named `injector`. It track
 
 `_injectIfNeededInternal` swallows every failure. `forceInjectContentScript` skips steps 1, 2 and 4: it forgets the tab and calls `injectContentScript`, so the permission check, the probe and the marker still apply, and the probe's `canInjectIntoTab` refuses a restricted URL as step 3 does. It returns `{ success, error }`.
 
-Whatever the caller, the click included, `injectContentScript` requires the host permission that `chrome.permissions.contains` reports. The click therefore injects on a Platform, or on a Custom site whose origin the user granted. Elsewhere it fails with the permission error.
+Whatever the caller, the click included, `injectContentScript` requires the host permission that `chrome.permissions.contains` reports for the tab's hostname, and Chrome lets its probe run only on a page whose own origin is granted. The click therefore injects on a Platform, or on a page of a Custom site whose origin the user granted. Elsewhere it fails: with the permission error when neither `https://<host>/*` nor `http://<host>/*` is granted, and at the probe, with its `tab access denied` error, on an `http` page whose site holds only the `https` grant, since `hasPermissionForHostname` passes on the hostname and Chrome refuses the probe on that origin (the form and the import ask for `https` for an `http` address, ticket My-Prompt-Manager-v3hk).
 
 ### Site settings
 
@@ -57,8 +57,10 @@ Adding a Custom site asks the service worker to inject into its open tabs (`REQU
 `AddCustomSiteForm`). Importing a site configuration does not, so its open tabs get the script on
 their next page load. A Custom site that was off when its tab loaded has no script unless one was
 injected since: in side panel mode (the default) a click on the extension icon injects one into its
-tab, and so does the Element picker. Turning its switch back on injects nothing: a tab with no
-content script starts on the next page load.
+tab, and so does the Element picker, which asks for the page's own origin. The click does not on an
+`http` page whose site holds only the `https` grant (the end of "What `injectIfNeeded` checks, in
+order"). Turning its switch back on injects nothing: a tab with no content script starts on the next
+page load.
 
 ## Host permission for a Custom site
 
@@ -101,6 +103,6 @@ error asks for that reload (`tests/e2e/content/picker-stale-build.spec.ts`).
 - `src/background/__tests__/background.update.test.ts`: the injection into open tabs at an install and at an update, a Platform the user turned off left out, and a tab that already has the script left as it is.
 - `src/test/guardrails/manifestHosts.test.ts`: the pinned hosts and permissions.
 - `src/components/settings/__tests__/AddCustomSiteForm.test.tsx`: the permission request when a Custom site is added, and its refusal.
-- On the built extension: `tests/e2e/content/injection.spec.ts` (the manifest's content script on the Platforms' stand-ins), `tests/e2e/content/custom-site-chunks.spec.ts` and `tests/e2e/content/picker-stale-build.spec.ts`.
+- On the built extension: `tests/e2e/content/injection.spec.ts` (the manifest's content script on the Platforms' stand-ins), `tests/e2e/content/custom-site-chunks.spec.ts`, `tests/e2e/content/picker-stale-build.spec.ts`, and `tests/e2e/content/toolbar-click-injection.spec.ts` (the `onClicked` listener: a click on the toolbar icon, without activeTab, adds the Prompts button to a Platform tab open since before the install and across an update).
 
-No test covers the `onUpdated` and `onClicked` listeners, or the guard against concurrent injections.
+No test covers the `onUpdated` listener, or the guard against concurrent injections.
