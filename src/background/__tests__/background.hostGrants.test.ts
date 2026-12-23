@@ -589,12 +589,6 @@ describe('background: the hosts the user grants', () => {
   });
 
   /**
-   * A page busy as it loads (a long task) runs a script of the extension only once it is done, past
-   * the bound of a page probe (PAGE_PROBE_TIMEOUT_MS): it gets the content script then, as it did
-   * before the bound, and the Element picker starts there (review round 1 of tickets
-   * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b: a page busy 3.5 s got no Prompts button).
-   */
-  /**
    * Chrome gives a tab `loading` again while its page loads a frame it added after its load event, and
    * tells chrome.tabs.onUpdated nothing as that starts nor ends. A service worker that starts late looks
    * at the tab in that time: a page refused then never got its Prompts button.
@@ -725,6 +719,12 @@ describe('background: the hosts the user grants', () => {
     });
   });
 
+  /**
+   * A page busy as it loads (a long task) runs a script of the extension only once it is done, past
+   * the bound of a page probe (PAGE_PROBE_TIMEOUT_MS): it gets the content script then, as it did
+   * before the bound, and the Element picker starts there (review round 1 of tickets
+   * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b: a page busy 3.5 s got no Prompts button).
+   */
   describe('a page busy as it loads, past the bound of a page probe', () => {
     afterEach(() => {
       vi.useRealTimers();
