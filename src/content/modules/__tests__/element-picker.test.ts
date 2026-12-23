@@ -117,8 +117,13 @@ describe('ElementPicker: the page unloading', () => {
     button.remove();
   });
 
-  // The picker closes there without a pick: the form that asked stayed on "Picking..."
-  it('cancels the pick, by its start, as a click on a sensitive site closes the picker', () => {
+  // The picker closes there without a pick: the form that asked stayed on "Picking...". Whatever the click is
+  // on: an element that came under the pointer since, or a field the picker refuses on any site
+  it.each([
+    ['the element highlighted', undefined],
+    ['another one, the page having changed under the pointer', 'button'],
+    ['a password field', 'input']
+  ])('cancels the pick, by its start, as a click on a sensitive site closes the picker: on %s', (_name, clicked) => {
     const button = document.body.appendChild(document.createElement('button'));
     const address = vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, hostname: 'www.example.gov', href: 'https://www.example.gov/' } as Location);
     const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
@@ -131,9 +136,17 @@ describe('ElementPicker: the page unloading', () => {
     newPicker().activate('first');
 
     button.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    if (clicked) {
+      const other = Object.assign(document.createElement(clicked), clicked === 'input' ? { type: 'password' } : {});
+      elementFromPoint.mockReturnValue(button.appendChild(other));
+    }
+    if (clicked === 'input') { button.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })); }
+    const trusted = <E extends Event>(event: E): E => Object.defineProperty(event, 'isTrusted', { value: true });
+    button.dispatchEvent(trusted(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true })));
+    button.dispatchEvent(trusted(new MouseEvent('click', { detail: 1, bubbles: true, cancelable: true })));
 
     expect(document.getElementById('mpm-element-picker-overlay')).toBeNull();
+    expect(document.getElementById('mpm-security-warning')?.textContent).toContain('You are on a sensitive website');
     expect(chrome.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith({ type: 'PICKER_CANCELLED', attempt: 'first' });
   });
 
@@ -505,30 +518,154 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     .filter((message) => message.type === 'ELEMENT_SELECTED')
     .map((message) => message.data?.selector);
 
-  // A container in a shadow root scrolls, or the page changes: no event tells the picker
-  it('a mouse click on another element than the highlighted one picks nothing, and moves the highlight there; the next one picks it', () => {
-    const { element } = at(30, 200, 'send');
-    const other = at(30, 190, 'stop').element;
-    elementFromPoint.mockReturnValue(element);
+  /** A button of the pointer pressed on the page, which the browser says before the click, when there is one */
+  const press = ({ pointerType = 'mouse', button = 0, trusted = true } = {}) => {
+    const down = new PointerEvent('pointerdown', { pointerType, button, bubbles: true, cancelable: true });
+    if (trusted) { Object.defineProperty(down, 'isTrusted', { value: true }); }
+    document.body.dispatchEvent(down);
+  };
+  /** The pointer on Send, highlighted, then Stop drawn in front of it: no event tells the picker */
+  const stopComesOverSend = () => {
+    const send = at(30, 200, 'send').element;
+    const stop = at(30, 190, 'stop').element;
+    elementFromPoint.mockReturnValue(send);
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+    elementFromPoint.mockReturnValue(stop);
+    return { send, stop };
+  };
+  const STOP_BOX = ['30px', '190px', '120px', '40px'];
 
-    elementFromPoint.mockReturnValue(other);
-    other.dispatchEvent(clickOf('mouse'));
+  it('a mouse click on another element than the highlighted one picks nothing, and moves the highlight there; the next one picks it', () => {
+    const { stop } = stopComesOverSend();
+
+    press();
+    expect(box()).toEqual(STOP_BOX);
+    stop.dispatchEvent(clickOf('mouse'));
 
     expect(picks()).toEqual([]);
-    expect(box()).toEqual(['30px', '190px', '120px', '40px']);
-    other.dispatchEvent(clickOf('mouse'));
+    expect(box()).toEqual(STOP_BOX);
+    press();
+    stop.dispatchEvent(clickOf('mouse'));
     expect(picks()).toEqual(['#stop']);
   });
 
-  it.each(['key', 'script'] as const)('a click made by a %s, which has no place of its own, picks the highlighted element', (from) => {
-    const { element } = at(30, 200, 'send');
-    const other = at(30, 190, 'stop').element;
-    elementFromPoint.mockReturnValue(element);
+  it('a click after a change the page made as the mouse was pressed picks the highlighted element', () => {
+    const send = at(30, 200, 'send').element;
+    const backdrop = at(0, 0, 'backdrop').element;
+    elementFromPoint.mockReturnValue(send);
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
+    // The page's own handler, which hears the press after the picker's
+    document.body.addEventListener('pointerdown', () => { elementFromPoint.mockReturnValue(backdrop); }, { once: true });
 
-    elementFromPoint.mockReturnValue(other);
-    other.dispatchEvent(clickOf(from));
+    press();
+    backdrop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#send']);
+  });
+
+  it.each([
+    ['a press with no click, dragged off the page say', {}],
+    ['a right button, which makes no click', { button: 2 }]
+  ])('%s moves the highlight, and the next click picks what it is on', (_name, first) => {
+    const { stop } = stopComesOverSend();
+
+    press(first);
+    expect(box()).toEqual(STOP_BOX);
+    press();
+    stop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#stop']);
+  });
+
+  it('a tap picks the element it moves the pointer to: neither a press with no click before it, nor what is where the mouse was, counts', () => {
+    const { send, stop } = stopComesOverSend();
+    press({ button: 2 });
+
+    // The browser moves the pointer to the finger after its press, before the click
+    elementFromPoint.mockReturnValue(send);
+    press({ pointerType: 'touch' });
+    elementFromPoint.mockReturnValue(stop);
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 210 }));
+    stop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#stop']);
+  });
+
+  it('a click whose press came before the picker picks the highlighted element, whatever the picker before it heard', () => {
+    const earlier = stopComesOverSend();
+    press();
+    picker.deactivate();
+    earlier.send.remove();
+    earlier.stop.remove();
+    picker.activate();
+    const { send } = stopComesOverSend();
+
+    send.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#send']);
+  });
+
+  it("a press the page's script makes says nothing of the user's click", () => {
+    const { send } = stopComesOverSend();
+
+    press({ trusted: false });
+    send.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#send']);
+  });
+
+  it('a button the page drew again on the same place is the one highlighted: the first click picks it', () => {
+    const { send, stop } = stopComesOverSend();
+    send.remove();
+    stop.getBoundingClientRect = () => new DOMRect(30, 200, 120, 40);
+
+    press();
+    stop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#stop']);
+  });
+
+  it('a click whose press the picker did not hear picks the highlighted element, though the press before was on another', () => {
+    const { stop } = stopComesOverSend();
+    press();
+    stop.dispatchEvent(clickOf('mouse'));
+    expect(picks()).toEqual([]);
+
+    stop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual(['#stop']);
+  });
+
+  it('another button on the very place of the highlighted one, which is still on the page: the click picks nothing', () => {
+    const { stop } = stopComesOverSend();
+    stop.getBoundingClientRect = () => new DOMRect(30, 200, 120, 40);
+
+    press();
+    stop.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual([]);
+  });
+
+  it.each([
+    ['gone, another drawn beside its place', 'button', [30, 190, 120, 40]],
+    ['gone, an element of another kind on its place', 'a', [30, 200, 120, 40]]
+  ] as const)('the highlighted element %s: the click picks nothing', (_name, tag, [left, top, width, height]) => {
+    const { send } = stopComesOverSend();
+    send.remove();
+    const beneath = document.body.appendChild(document.createElement(tag));
+    beneath.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+    elementFromPoint.mockReturnValue(beneath);
+
+    press();
+    beneath.dispatchEvent(clickOf('mouse'));
+
+    expect(picks()).toEqual([]);
+  });
+
+  it.each(['key', 'script'] as const)('a click made by a %s, which has no place of its own, picks the highlighted element', (from) => {
+    const { stop } = stopComesOverSend();
+
+    stop.dispatchEvent(clickOf(from));
 
     expect(picks()).toEqual(['#send']);
   });
@@ -552,11 +689,14 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
 
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 210 }));
     const removed = vi.spyOn(document, 'removeEventListener');
+    const removedFromWindow = vi.spyOn(window, 'removeEventListener');
     picker.deactivate();
     elementFromPoint.mockClear();
     document.dispatchEvent(new Event('scroll'));
     expect(elementFromPoint).not.toHaveBeenCalled();
     expect(removed.mock.calls.map(([type]) => type)).toContain('scroll');
+    expect(removedFromWindow.mock.calls.map(([type]) => type)).toContain('pointerdown');
     removed.mockRestore();
+    removedFromWindow.mockRestore();
   });
 });

@@ -11,7 +11,8 @@
  * its own colors, the page's color scheme changes what is behind it).
  *
  * A container that scrolls inside a shadow root tells the page nothing: the highlight stays, and the user's
- * click moves it to what is under the pointer rather than pick what has scrolled away.
+ * click moves it to what is under the pointer rather than pick what has scrolled away. What the page changes
+ * as the mouse is pressed, a menu it opens say, is no such change: the element highlighted is picked.
  */
 import type { BrowserContext, Page, Worker } from '@playwright/test';
 
@@ -52,6 +53,26 @@ const SCALED = {
 
 /** The blocks scroll in a shadow root of the site's own element, which holds them */
 const IN_A_SHADOW_ROOT = { css: RESET, body: `<block-list><template shadowrootmode="open"><div style="position: absolute; inset: 40px; overflow: auto"><slot></slot></div></template>${content}</block-list>` };
+
+/**
+ * A button, highlighted, whose page puts something else under the pointer as the mouse is pressed: each as
+ * a common library does it
+ */
+const PLUS = '#plus { position: absolute; left: 300px; top: 200px; width: 60px; height: 40px; }';
+const onPress = (event: 'pointerdown' | 'mousedown', change: string) => `<script>{
+  const plus = document.getElementById('plus');
+  plus.addEventListener('${event}', () => { ${change} });
+}</script>`;
+const covering = "const cover = document.createElement('div'); cover.style.cssText = 'position: absolute; inset: 0'";
+const CHANGED_ON_PRESS = {
+  // Radix DropdownMenu: its menu opens on pointerdown, and the page takes no pointer while it is open
+  'opens a menu that takes the pointer from it': { css: '', body: `<button id="plus">+</button>${onPress('pointerdown', "document.body.style.pointerEvents = document.body.style.pointerEvents ? '' : 'none';")}` },
+  // MUI Select: a backdrop over the window
+  'puts a backdrop over itself': { css: '', body: `<div id="plus" role="combobox">Model</div>${onPress('mousedown', `${covering}; document.body.append(cover);`)}` },
+  'draws a ripple in the button': { css: '', body: `<button id="plus">+</button>${onPress('mousedown', `${covering}; plus.append(cover); setTimeout(() => { cover.remove(); }, 600);`)}` },
+  // Under the pointer at its edge no more, until some time after the release
+  'shrinks the button': { css: '#plus { transition: transform 0.2s; } #plus:active { transform: scale(0.8); }', body: '<button id="plus">+</button>' },
+};
 
 const servedPage = ({ css, body }: { css: string; body: string }) => `<!DOCTYPE html><html><head><title>Chat</title><style>
   :root { color-scheme: light dark; } body { margin: 0; } ${css} .block { position: absolute; left: 700px; width: 300px; height: 90px; }
@@ -202,6 +223,55 @@ test.describe("Element picker: its highlight", () => {
     await site.mouse.down();
     await site.mouse.up();
     await expect(site.locator(await picked)).toHaveText(under);
+  });
+
+  for (const button of ['right', 'middle'] as const) {
+    test(`a ${button} button pressed after a scroll in a shadow root moves the highlight too, and the next click picks that`, async ({ context, page, background, extensionId }) => {
+      const { site, form } = await openWithPicker(context, page, background, extensionId, IN_A_SHADOW_ROOT);
+      const { under } = await scrolledInAShadowRoot(site);
+      const picked = pickReceived(form);
+
+      await site.mouse.down({ button });
+      await site.mouse.up({ button });
+      await expect.poll(async () => (await highlightAt(site, POINTER)).off).toBeLessThanOrEqual(1);
+      await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1);
+      await site.mouse.down();
+      await site.mouse.up();
+
+      await expect(site.locator(await picked)).toHaveText(under);
+    });
+  }
+
+  const underAt = (site: Page, at: { x: number; y: number }) => site.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, at);
+
+  for (const [name, served] of Object.entries(CHANGED_ON_PRESS)) {
+    test(`the first click picks the element highlighted, though the page ${name} as it is pressed`, async ({ context, page, background, extensionId }) => {
+      const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS} ${served.css}`, body: served.body });
+      const at = { x: 302, y: 220 };
+      const picked = pickReceived(form);
+      await site.mouse.move(at.x, at.y);
+      expect(await underAt(site, at)).toBe('plus');
+
+      await site.mouse.down();
+      await expect.poll(() => underAt(site, at), { message: 'what the page puts under the pointer' }).not.toBe('plus');
+      await site.mouse.up();
+
+      await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(0);
+      expect(await picked).toBe('#plus');
+    });
+  }
+
+  test('the first click picks a button the page has drawn again, with a new node, under the pointer', async ({ context, page, background, extensionId }) => {
+    const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS}`, body: '<div id="row"><button id="plus">+</button></div>' });
+    const picked = pickReceived(form);
+    await site.mouse.move(330, 220);
+    await site.locator('#row').evaluate((row) => { row.innerHTML = '<button id="plus">+</button>'; });
+
+    await site.mouse.down();
+    await site.mouse.up();
+
+    await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(0);
+    expect(await picked).toBe('#plus');
   });
 
   // It has no place of its own: it picks the element highlighted, as it did (My-Prompt-Manager-2hxy)

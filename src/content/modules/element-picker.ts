@@ -85,6 +85,7 @@ const SENSITIVE_DOMAINS = [
 type ElementPickerMessage = { source?: string; type?: string; attempt?: string; pickId?: string };
 
 interface ElementPickerListeners {
+  pointerdown?: EventListener;
   mousemove?: EventListener;
   scroll?: EventListener;
   click?: EventListener;
@@ -108,6 +109,8 @@ export class ElementPicker {
   private currentElement: Element | null = null;
   /** Where the pointer last moved to, in the window */
   private pointer: { x: number; y: number } | null = null;
+  /** Whether the user's last press was on another element than the highlighted one (handlePress) */
+  private pressedElsewhere = false;
   private originalCursor: string = '';
   private listeners: ElementPickerListeners = {};
   private auditLog: Array<{
@@ -448,6 +451,7 @@ export class ElementPicker {
     // Clear current element
     this.currentElement = null;
     this.pointer = null;
+    this.pressedElsewhere = false;
   }
 
   /**
@@ -605,6 +609,9 @@ export class ElementPicker {
     const boundHandleScroll: EventListener = () => {
       this.pointAt({ glide: false });
     };
+    const boundHandlePress: EventListener = (event: Event) => {
+      this.handlePress(event as PointerEvent);
+    };
     const boundHandleClick: EventListener = (event: Event) => {
       this.handleClick(event as MouseEvent);
     };
@@ -618,8 +625,10 @@ export class ElementPicker {
     
     document.addEventListener('mousemove', boundHandleMouseMove, true);
     // Captured on the document, it hears the window scroll and every container of the page, but for those
-    // in a shadow root, whose scroll events stay in it (clickedElsewhere)
+    // in a shadow root, whose scroll events stay in it (handlePress)
     document.addEventListener('scroll', boundHandleScroll, { capture: true, passive: true });
+    // On the window, before the page's own handlers on the document: what they change on the press comes after
+    window.addEventListener('pointerdown', boundHandlePress, true);
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
     window.addEventListener('pagehide', boundHandlePageHide);
@@ -627,6 +636,7 @@ export class ElementPicker {
     // Store listeners for cleanup
     this.listeners.mousemove = boundHandleMouseMove;
     this.listeners.scroll = boundHandleScroll;
+    this.listeners.pointerdown = boundHandlePress;
     this.listeners.click = boundHandleClick;
     this.listeners.keydown = boundHandleKeyDown;
     this.listeners.pagehide = boundHandlePageHide;
@@ -636,13 +646,16 @@ export class ElementPicker {
    * Detach event listeners
    */
   private detachEventListeners(): void {
-    const { mousemove, scroll, click, keydown, pagehide } = this.listeners;
+    const { mousemove, scroll, pointerdown, click, keydown, pagehide } = this.listeners;
 
     if (mousemove) {
       document.removeEventListener('mousemove', mousemove, true);
     }
     if (scroll) {
       document.removeEventListener('scroll', scroll, true);
+    }
+    if (pointerdown) {
+      window.removeEventListener('pointerdown', pointerdown, true);
     }
     if (click) {
       document.removeEventListener('click', click, true);
@@ -695,17 +708,36 @@ export class ElementPicker {
   }
 
   /**
-   * Whether the user's mouse clicks on another element than the highlighted one: the page has changed
+   * Whether the user presses the mouse on another element than the highlighted one: the page has changed
    * under a pointer that stayed still, with no event the picker hears, a container scrolled in a shadow
-   * root say. The highlight then goes to that element. A click of a key (no `detail`) or of the page's
-   * script (not trusted) has no place of the pointer's: it is on the highlighted element
-   * (My-Prompt-Manager-2hxy)
+   * root say. The highlight then goes to that element, and the click of this press picks nothing. Looked
+   * for at the press, before the page hears it, never at the click: the page changes on the press too, a
+   * menu that opens or a button that shrinks, and the user meant the element they saw highlighted. An
+   * element the page has drawn again on its place, a new node of the same tag, is the one they saw. A
+   * finger has no place before its press: the browser moves the pointer there after it, before the click
+   */
+  private handlePress(event: PointerEvent): void {
+    if (!event.isTrusted) {return;}
+    this.pressedElsewhere = false;
+    if (event.pointerType === 'touch') {return;}
+    const highlighted = this.currentElement;
+    const place = this.highlightPlace();
+    this.pointAt({ glide: false });
+    const drawnAgain = highlighted?.isConnected === false
+      && highlighted.localName === this.currentElement?.localName && place === this.highlightPlace();
+    this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
+  }
+
+  /**
+   * Whether this click is of a press on another element than the highlighted one (handlePress). A click of
+   * a key (no `detail`) or of the page's script (not trusted) has no press: it is on the highlighted
+   * element (My-Prompt-Manager-2hxy)
    */
   private clickedElsewhere(event: MouseEvent): boolean {
     if (!event.isTrusted || event.detail === 0) {return false;}
-    const highlighted = this.currentElement;
-    this.pointAt({ glide: false });
-    return this.currentElement !== highlighted;
+    const elsewhere = this.pressedElsewhere;
+    this.pressedElsewhere = false;
+    return elsewhere;
   }
 
   /**
@@ -724,6 +756,19 @@ export class ElementPicker {
     event.stopPropagation();
     event.stopImmediatePropagation();
     
+    // The site first: a click on a sensitive one ends the picker, whatever it is on
+    const domainCheck = this.isDomainSensitive();
+    if (this.currentElement && domainCheck.sensitive) {
+      this.showWarning(
+        'Warning: You are on a sensitive website. ' +
+        'Element picker has been disabled for security reasons.',
+        this.currentElement
+      );
+      // No pick comes from this site: the form that asked is told, as on Escape
+      this.cancel();
+      return;
+    }
+
     // The user picks what they saw highlighted, so the next click is the one that picks
     if (this.clickedElsewhere(event)) {return;}
     
@@ -736,19 +781,6 @@ export class ElementPicker {
           `For security reasons, sensitive fields cannot be selected.`,
           this.currentElement
         );
-        return;
-      }
-
-      // Check if domain requires special handling
-      const domainCheck = this.isDomainSensitive();
-      if (domainCheck.sensitive) {
-        this.showWarning(
-          'Warning: You are on a sensitive website. ' +
-          'Element picker has been disabled for security reasons.',
-          this.currentElement
-        );
-        // No pick comes from this site: the form that asked is told, as on Escape
-        this.cancel();
         return;
       }
 
@@ -782,7 +814,7 @@ export class ElementPicker {
         selector,
         elementType: this.currentElement.tagName.toLowerCase(),
         domain: window.location.hostname,
-        secure: !domainCheck.requiresConfirmation && !domainCheck.sensitive,
+        secure: !domainCheck.requiresConfirmation,
         hasFingerprintId: !!fingerprint.primary.id,
         fingerprintConfidence: fingerprint.meta.confidence
       });
@@ -840,6 +872,12 @@ export class ElementPicker {
     this.highlightBox.style.top = `${String((rect.top - origin.top) / scale)}px`;
     this.highlightBox.style.width = `${String(rect.width / scale)}px`;
     this.highlightBox.style.height = `${String(rect.height / scale)}px`;
+  }
+
+  /** Where the highlight is drawn, or on its way to */
+  private highlightPlace(): string {
+    const { left, top, width, height } = this.highlightBox?.style ?? {};
+    return [left, top, width, height].join(' ');
   }
 
   /**

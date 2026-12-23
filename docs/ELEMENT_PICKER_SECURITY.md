@@ -6,7 +6,7 @@ What a pick keeps (section 3) is tested: `src/content/modules/__tests__/element-
 
 ## 1. Blocked elements
 
-`isElementBlocked(element)` runs on each element that the pointer moves onto, or that comes under it as the page scrolls or as the user clicks, which colors the highlight red instead of purple, and again on the click. A blocked click shows a warning and picks nothing. The checks run in this order, and the first match blocks:
+`isElementBlocked(element)` runs on each element that the pointer moves onto, or that comes under it as the page scrolls or as the user presses the mouse, which colors the highlight red instead of purple, and again on the click, unless the site ends the picker first (section 2). A blocked click shows a warning and picks nothing. The checks run in this order, and the first match blocks:
 
 1. **`BLOCKED_SELECTORS`**: the element matches one of them. They cover password, hidden, tel, email and ssn inputs, inputs marked `data-sensitive` or `data-private`, `autocomplete` values of cards, passwords, payments and one-time codes, the `.sensitive` class, a `data-testid` or an `aria-label` holding `password`, an `id` holding `cvv` or `pin`, a `name` holding `creditcard` or `ssn`, and every `iframe`. Reason: `Sensitive field detected: <selector>`. Step 3 catches the other spellings, such as `id="password"`.
 2. **A blocked ancestor**: `element.closest()` finds a match among the element's ancestors, so everything inside a sensitive field or container is blocked. A wrapper that only contains a sensitive field is not: nothing looks at descendants.
@@ -20,7 +20,7 @@ To block another kind of field, add a selector to `BLOCKED_SELECTORS`.
 
 `isDomainSensitive()` tests the patterns of `SENSITIVE_DOMAINS` (banks, `.gov`, health, insurance, tax, payment processors, crypto exchanges, brokers) against the hostname and the full URL. The patterns are unanchored substrings: `/\.tax/` matches `x.taxi.com`, `/chase\./` matches `purchase.example.com`, and `/medical/` matches a URL with "medical" anywhere in it.
 
-The check runs on a click on an element that is not blocked, never at activation: on a sensitive page the picker opens and highlights as on any other.
+The check runs on each click, never at activation: on a sensitive page the picker opens and highlights as on any other. A High match comes before everything else a click does: the first click ends the picker, on a blocked element too, and on one that came under the pointer since the last move. The Medium warning shows only for a pick that is sent.
 
 - **High** (a `SENSITIVE_DOMAINS` match): the warning "Warning: You are on a sensitive website. Element picker has been disabled for security reasons." shows, and the picker deactivates without a pick. It sends `PICKER_CANCELLED`, as Escape does, so the form that asked leaves "Picking..." (My-Prompt-Manager-nzbl).
 - **Medium** (an `https:` URL matching `/login|signin|checkout|payment|account|profile|banking|financial/i`): the warning "Caution: This appears to be a sensitive page. Please ensure you are not selecting private information." shows, and the pick is sent in the same click. Nothing asks for a confirmation.
