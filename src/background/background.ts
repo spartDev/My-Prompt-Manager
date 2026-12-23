@@ -1017,30 +1017,40 @@ function hostnameOf(url: string | undefined): string | null {
   }
 }
 
-/** Tells the content script of a tab whether its host is granted; a tab with no content script hears nothing */
-function tellHostGrant(tabId: number, granted: boolean): Promise<unknown> {
+/**
+ * Tells the content script of a tab whether its host is granted, and waits until it heard it, at most
+ * PAGE_PROBE_TIMEOUT_MS: a page held by a dialog (`alert()`) or frozen answers nothing until it is
+ * free. It then hears every message sent meanwhile, in the order they were sent, and so ends on the
+ * last one. A tab with no content script hears nothing.
+ */
+async function tellHostGrant(tabId: number, granted: boolean): Promise<void> {
   const message: HostGrantChangedMessage = { type: "HOST_GRANT_CHANGED", granted };
-  return chrome.tabs.sendMessage(tabId, message).catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    chrome.tabs.sendMessage(tabId, message).catch(() => undefined),
+    new Promise((resolve) => { timer = setTimeout(resolve, PAGE_PROBE_TIMEOUT_MS); }),
+  ]);
+  clearTimeout(timer);
 }
 
 /**
  * Brings each open tab at a host to grant (copilot.com, copilot.cloud.microsoft) in line with its
- * grant as Chrome holds it now, read for each tab as its turn comes. Its content script hears it
- * first (`granted: false` stops it, `granted: true` starts again one a revoke stopped), so a revoke
- * reaches the page whatever an injection does next: Chrome may never settle a script run in a tab
- * at a host the user withheld (site access "On click", or the toggle in chrome://extensions), even
- * once the host is granted again. Granted: the tab then gets the content script if it has none and
- * the Site settings have its site on; the pass does not wait for that injection, which runs on its
- * own (one at a time per tab, `injectIfNeeded`), so no tab holds back the next one or the next
- * pass. An injection that starts its content script later asks for the grant itself
+ * grant as Chrome holds it now, the tabs side by side: one that does not answer holds back no other.
+ * Its content script hears it first (`granted: false` stops it, `granted: true` starts again one a
+ * revoke stopped), so a revoke reaches the page whatever an injection does next: Chrome may never
+ * settle a script run in a tab at a host the user withheld (site access "On click", or the toggle in
+ * chrome://extensions), even once the host is granted again. Granted: the tab then gets the content
+ * script if it has none and the Site settings have its site on; the pass does not wait for that
+ * injection, which runs on its own (one at a time per tab, `injectIfNeeded`), so it does not hold
+ * back the next pass. An injection that starts its content script later asks for the grant itself
  * (`GET_HOST_GRANT`). Not granted: the tab is forgotten, so the next grant injects or starts it again.
  */
 async function applyHostGrantsToOpenTabs(): Promise<void> {
   const tabs = await chrome.tabs.query({});
-  for (const tab of tabs) {
+  await Promise.all(tabs.map(async (tab) => {
     const hostname = hostnameOf(tab.url);
     if (tab.id === undefined || hostname === null || !isHostToGrant(hostname)) {
-      continue;
+      return;
     }
     try {
       const granted = await isHostGranted(hostname);
@@ -1051,7 +1061,7 @@ async function applyHostGrantsToOpenTabs(): Promise<void> {
         injector.cleanup(tab.id);
       }
     } catch (error) {
-      // The next tab still follows its grant
+      // The other tabs still follow their grant
       Logger.warn("Could not follow the grant of a host to grant in a tab", {
         component: "Background",
         tabId: tab.id,
@@ -1059,11 +1069,12 @@ async function applyHostGrantsToOpenTabs(): Promise<void> {
         error: getErrorMessage(error),
       });
     }
-  }
+  }));
 }
 
 // The passes run one after the other, each reading the permissions when it starts: the last one
-// follows the last change, so a tab never ends on a grant older than the one Chrome holds
+// follows the last change, so a tab never ends on a grant older than the one Chrome holds. A page
+// that does not answer holds back the next pass for PAGE_PROBE_TIMEOUT_MS at most (`tellHostGrant`)
 let hostGrantPasses: Promise<void> = Promise.resolve();
 
 /** Runs a pass over the open tabs at hosts to grant after the ones before it; a failure is logged */

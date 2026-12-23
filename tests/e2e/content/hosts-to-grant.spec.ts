@@ -23,6 +23,9 @@
  * - Granted while Copilot is off: the page open there gets the Prompts button and // as the Microsoft
  *   Copilot switch is turned on, with no reload, and one button still after off and on again
  *   (My-Prompt-Manager-ot6c).
+ * - Granted, revoked, while a dialog (alert()) holds one tab there, which then answers nothing: the
+ *   other host's tab and a second tab at the same host follow within seconds, and the held tab ends,
+ *   once its dialog closes, on the grant Chrome holds then.
  * - Held by a dialog as Pick Element starts there: once Chrome has granted the page, the switches that ask
  *   Chrome wait for it no longer, and Settings left frees every control at once, not after 15 s.
  *
@@ -94,6 +97,13 @@ async function expectSlashesStay(page: Page, host: HostToGrant, before: string):
   await page.waitForTimeout(400);
   await expect.poll(() => composerText(page, host), { message: 'the // stays where it was typed' }).toBe(`${before}//`);
   await expect(page.locator('#mpm-prompt-selector')).toHaveCount(0);
+}
+
+/** Opens an alert() in a page: until it closes, the page runs no script and answers no message */
+async function holdWithDialog(page: Page): Promise<Dialog> {
+  const opened = page.waitForEvent('dialog');
+  await page.evaluate(() => { setTimeout(() => { alert('Still there?'); }, 0); });
+  return opened;
 }
 
 /** Dark screenshots are of a dark page, beside the extension's dark theme */
@@ -204,6 +214,91 @@ test.describe('Withheld while its page is open', () => {
   }
 });
 
+test.describe('Held by a dialog', () => {
+  test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
+
+  /** The service worker waits 2 s for a page (PAGE_PROBE_TIMEOUT_MS); the dialog stays open far longer */
+  const FOLLOWED = { timeout: 10_000 };
+  const [personal, work] = HOSTS;
+
+  /** A tab at copilot.com with the content script, its page held */
+  const openHeld = async (context: BrowserContext): Promise<{ held: Page; dialog: Dialog }> => {
+    const held = await openAt(context, personal, personal.hostname);
+    await expect(promptsButton(held)).toHaveCount(1, { timeout: 30_000 });
+    return { held, dialog: await holdWithDialog(held) };
+  };
+
+  /** // typed in the empty composer opens the Prompt selector, once */
+  const expectSlashesOpen = async (page: Page, host: HostToGrant): Promise<void> => {
+    await page.locator(PLATFORM_FIELD[host.composer]).click();
+    await page.keyboard.type('//');
+    await expect(promptSelector(page)).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('#mpm-prompt-selector')).toHaveCount(1);
+  };
+
+  test('copilot.com held, copilot.cloud.microsoft revoked: its open tab loses the Prompts button and //', async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage, { prompts: [REVIEW] });
+    const { dialog } = await openHeld(context);
+    const other = await openAt(context, work, work.hostname);
+    await expect(promptsButton(other)).toHaveCount(1, { timeout: 30_000 });
+
+    // Two passes: the second waits for the first, held by the tab at copilot.com
+    await setHostGrant(context, extensionId, personal.hostname, false);
+    await setHostGrant(context, extensionId, work.hostname, false);
+
+    await expect(promptsButton(other)).toHaveCount(0, FOLLOWED);
+    await expectSlashesStay(other, work, '');
+    await dialog.accept();
+  });
+
+  test('copilot.com held, copilot.cloud.microsoft granted: its open tab gets the Prompts button and //', async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage, { prompts: [REVIEW] });
+    await setHostGrant(context, extensionId, work.hostname, false);
+    const { dialog } = await openHeld(context);
+    const other = await openAt(context, work, work.hostname);
+    await other.waitForLoadState('load');
+    await expectNothingRuns(context, work, other);
+
+    await setHostGrant(context, extensionId, work.hostname, true);
+
+    await expect(promptsButton(other)).toHaveCount(1, FOLLOWED);
+    await expectSlashesOpen(other, work);
+    await dialog.accept();
+  });
+
+  for (const { changes, ends } of [
+    { changes: [false, true], ends: 'granted' },
+    { changes: [false, true, false], ends: 'revoked' },
+  ]) {
+    test(`one tab at copilot.com held, its host revoked and granted in turn, ${ends} last: a second tab there follows each, and the held one ends ${ends} once its dialog closes`, async ({ context, storage, extensionId }) => {
+      test.setTimeout(120_000);
+      await seedLibrary(storage, { prompts: [REVIEW] });
+      const { held, dialog } = await openHeld(context);
+      const second = await openAt(context, personal, personal.hostname);
+      await expect(promptsButton(second)).toHaveCount(1, { timeout: 30_000 });
+
+      for (const granted of changes) {
+        await setHostGrant(context, extensionId, personal.hostname, granted);
+        await expect(promptsButton(second)).toHaveCount(granted ? 1 : 0, FOLLOWED);
+      }
+
+      // The held page heard nothing yet: it hears each change now, in turn
+      await dialog.accept();
+      if (ends === 'granted') {
+        await held.waitForTimeout(1_000);
+        await expect(promptsButton(held)).toHaveCount(1, FOLLOWED);
+        await expectSlashesOpen(held, personal);
+      } else {
+        await expect(promptsButton(held)).toHaveCount(0, FOLLOWED);
+        await expectSlashesStay(held, personal, '');
+        await held.waitForTimeout(1_000);
+        await expect(promptsButton(held)).toHaveCount(0);
+        await expectSlashesStay(second, personal, '');
+      }
+    });
+  }
+});
+
 test.describe('Granted, from Settings in the side panel', () => {
   test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
 
@@ -276,9 +371,7 @@ test.describe('Granted, from Settings in the side panel', () => {
     await openForm();
     const chat = await openAt(context, host, host.hostname);
     await expect(promptsButton(chat)).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 30_000 });
-    const opened: Promise<Dialog> = chat.waitForEvent('dialog');
-    await chat.evaluate(() => { setTimeout(() => { alert('Still there?'); }, 0); });
-    const dialog = await opened;
+    const dialog = await holdWithDialog(chat);
 
     await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
     await expect(section.getByRole('button', { name: 'Picking...', exact: true })).toBeVisible();
