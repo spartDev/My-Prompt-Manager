@@ -8,6 +8,10 @@ Use the domain terms of `CONTEXT.md` (Prompt, Library, Category, Admission, Verb
 
 Building, restyling or reviewing anything the user sees in the popup, side panel or Analytics page starts with the `design-system` skill (`.claude/skills/design-system/SKILL.md`). It routes into `docs/DESIGN_GUIDELINES.md` section by section and says where the Atelier 1C mockups are, so load it before grepping the code for a token, a focus class or an animation rule.
 
+## A feature starts from an outcome
+
+An idea, an outcome or a mockup with no ticket goes through the `shape-feature` skill (`.claude/skills/shape-feature/SKILL.md`) before any code: it ends on an epic the owner said yes to. `docs/PRODUCT.md` says who the product is for, the moment that counts, what it promises and what it refuses: read it before you propose or judge a feature.
+
 ## Done means green
 
 After a code change, `npm test && npm run lint && npm run lint:changed && npm run typecheck` passes before you call the work done. `npm run lint` tolerates the warnings `main` already has; `lint:changed` fails on any warning in a file the branch changes, old ones included, so fix those in the files you touch.
