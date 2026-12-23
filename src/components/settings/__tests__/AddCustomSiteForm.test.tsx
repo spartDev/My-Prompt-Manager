@@ -1975,6 +1975,44 @@ describe('AddCustomSiteForm', () => {
       expectForm('https://wiki.example.com/start', 'Wiki');
       expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
     });
+
+    // CodeRabbit on PR #934: the note waited until the user came back to the site's tab
+    describe('its own site added or removed from another surface while the user is on another tab', () => {
+      const WIKI_SITE: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+      it('the note comes and goes with the site, and the fields stay', () => {
+        const { change } = renderOn(WIKI);
+        change({ currentTabState: NOTES });
+
+        change({ currentTabState: NOTES, customSites: [WIKI_SITE] });
+        expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (wiki.example.com) is already integrated');
+        expectForm('https://wiki.example.com/start', 'Wiki');
+
+        change({ currentTabState: NO_ADDRESS, customSites: [] });
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+        expectForm('https://wiki.example.com/start', 'Wiki');
+      });
+
+      it('not while a pick runs: the note comes once it has ended', () => {
+        const { change } = renderOn(WIKI);
+        change({ currentTabState: NOTES });
+
+        change({ currentTabState: NOTES, customSites: [WIKI_SITE], pickerState: { ...defaultPickerState, pickingElement: true } });
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+
+        change({ currentTabState: NOTES, customSites: [WIKI_SITE] });
+        expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
+      });
+
+      it('another site added changes nothing', () => {
+        const { change } = renderOn(WIKI);
+
+        change({ currentTabState: { ...NOTES, isCurrentSiteIntegrated: true }, customSites: [{ ...WIKI_SITE, hostname: 'notes.example.com' }] });
+
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+        expectForm('https://wiki.example.com/start', 'Wiki');
+      });
+    });
   });
 
   describe('Current Tab Indicators', () => {

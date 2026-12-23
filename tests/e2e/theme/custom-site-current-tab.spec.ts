@@ -10,9 +10,10 @@
  * The side panel stays open as the user goes from tab to tab. Settings read the current tab once per visit;
  * it follows the active tab now: "Add a custom site" turns on or off, with the reason of the tab the user
  * is on, without leaving Settings, and the form is filled from that tab as it opens. Filled, or used, it is
- * for that site: no tab changes it. Filled while the page loads, it is not named after the address Chrome
- * shows in place of a title, but after the site, then after the page once its title comes. Turned off with the keyboard on it, the row hands it to the switch
- * above, never to the document (My-Prompt-Manager-uhbg).
+ * for that site: no tab changes it, and its note follows the sites, whatever the tab. Filled while the page
+ * loads, it is not named after the address Chrome shows in place of a title, but after the site, then after
+ * the page once its title comes. Turned off with the keyboard on it, the row hands it to the switch above,
+ * never to the document (My-Prompt-Manager-uhbg).
  *
  * The label of Pick Element sits on one line, in a row no wider than its card: at 320 px it was cut in two
  * (My-Prompt-Manager-5w61).
@@ -20,7 +21,8 @@
  * In the popup (popup.html, 400 x 500) and a side panel 320 x 700, light and dark. Screenshots in
  * CUSTOM_SITE_CURRENT_TAB_SCREENSHOTS (test-results/custom-site-current-tab when unset):
  * nothing-to-offer-<surface>-<theme>.png, filled-<surface>-<theme>.png, pick-element-<surface>-<theme>.png,
- * integrated-sidepanel-<theme>.png, tab-switched-sidepanel-<theme>.png and turned-off-sidepanel-<theme>.png.
+ * integrated-sidepanel-<theme>.png, tab-switched-sidepanel-<theme>.png, added-elsewhere-sidepanel-<theme>.png
+ * and turned-off-sidepanel-<theme>.png.
  */
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -217,6 +219,32 @@ test.describe('The side panel as the user goes from tab to tab', () => {
       await notes.bringToFront();
       await expect(addRow(section)).toBeEnabled();
       await expectTheForm(section, NOTES);
+    });
+
+    // The other surface's write is one of the service worker's here: the popup, or another window's side panel
+    test(`the form's own site added, then removed, elsewhere: its note says so at once, the user on another tab (${theme})`, async ({ context, page, storage, extensionId }) => {
+      await serveTheSites(context);
+      await openTab(context, CHAT.url);
+      const section = await openSettings(page, storage, extensionId, 'sidepanel', theme);
+      await openTheForm(section);
+      await expectTheForm(section, CHAT);
+      await openTab(context, NOTES.url);
+      await expect.poll(() => activeTabUrl(page)).toBe(NOTES.url);
+      const note = section.getByText(/The current website/);
+      await expect(note).toHaveCount(0);
+
+      const added: CustomSite = { hostname: new URL(CHAT.url).hostname, displayName: CHAT.title, enabled: true, dateAdded: 1_760_000_000_001 };
+      await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [WIKI, added] } });
+      await expect(section.getByRole('switch', { name: CHAT.title })).toBeVisible();
+      await expect(note).toHaveText(`Note: The current website (${added.hostname}) is already integrated`);
+      await expectTheForm(section, CHAT);
+      await note.scrollIntoViewIfNeeded();
+      await screenshot(page, `added-elsewhere-sidepanel-${theme}`);
+
+      await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [WIKI] } });
+      await expect(section.getByRole('switch', { name: CHAT.title })).toHaveCount(0);
+      await expect(note).toHaveCount(0);
+      await expectTheForm(section, CHAT);
     });
 
     test(`turned off with the keyboard on it, "Add a custom site" hands it to the switch above (${theme})`, async ({ context, page, storage, extensionId }) => {
