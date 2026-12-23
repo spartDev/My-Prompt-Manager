@@ -157,11 +157,12 @@ const unescapeCss = (value: string): string =>
 /**
  * An attribute selector, `[name]` or `[name<op>value]`, its name with CSS escapes, its value quoted or
  * not. Neither the name nor a value without quotes holds a `[` that is not escaped, so that a run of `[`
- * is read once. A hex escape in the name is read one way only: whole with the space that ends it, or its
+ * is read once. A value without quotes holds no escape either: an escaped `]` would close the attribute
+ * before its value ends, and the rest of the value would not be checked. A hex escape in the name is read one way only: whole with the space that ends it, or its
  * first digit, the others as plain characters. With several ways to split its digits, each escape
  * multiplied by six the time to refuse a name with no `]`
  */
-const ATTRIBUTE_SELECTOR = /\[\s*((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]|\\[^\r\n\f]|[^\s~|^$*!=[\]\\])+)\s*(?:[~|^$*]?=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s[\]"']+))\s*(?:[iIsS]\s*)?)?\]/g;
+const ATTRIBUTE_SELECTOR = /\[\s*((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]|\\[^\r\n\f]|[^\s~|^$*!=[\]\\])+)\s*(?:[~|^$*]?=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s[\]"'\\]+))\s*(?:[iIsS]\s*)?)?\]/g;
 
 /** An id selector, `#name`, its name with CSS escapes */
 const ID_SELECTOR = /#((?:\\[0-9a-fA-F]{1,6}[ \t\n\r\f]?|\\[^\r\n\f0-9a-fA-F]|[^\s>+~.#:[\](),*'"\\])+)/g;
