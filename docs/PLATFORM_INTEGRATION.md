@@ -234,8 +234,13 @@ export class YourPlatformStrategy extends PlatformStrategy {
    */
   async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
-      // A <textarea> or an <input>: through the native value setter, then input and change
+      // A <textarea> or an <input>: through the native value setter, then input and change.
+      // One that takes no Prompt (a button, a password, a disabled field) fails, left as it was.
+      // So does one the page's own focus handler locks: focusForInsertion() gives the focus
       if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+        if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
+          return { success: false, error: 'The input field holds no editable text' };
+        }
         return this.insertIntoTextControl(element, content)
           ? { success: true, method: 'your-platform-textarea' }
           : { success: false, error: 'The input field did not keep the text' };
@@ -316,10 +321,18 @@ export class YourPlatformStrategy extends ReactPlatformStrategy {
         });
       }
 
+      // canHandle() takes a textarea alone. One that is disabled or read-only, or that the page's
+      // own focus handler locks, takes no Prompt. CopilotStrategy does not ask yet (ticket
+      // My-Prompt-Manager-guts)
+      const textarea = element as HTMLTextAreaElement;
+      if (!ReactPlatformStrategy.takesPrompt(textarea) || !ReactPlatformStrategy.focusForInsertion(textarea)) {
+        return { success: false, error: 'The input field holds no editable text' };
+      }
+
       // Insert the content exactly as given, where the caret is, in place of the text
       // selected there, using base class React-compatible method
       return await this.insertIntoReactTextarea(
-        element as HTMLTextAreaElement,
+        textarea,
         content,
         'YourReactPlatform',
         'yourplatform-textarea'
@@ -417,7 +430,7 @@ The API also has `reinitialize()`, `cleanup()` and `getLogger()` (`src/content/i
 
 ## Platform Strategy Patterns
 
-**The rule every pattern follows:** an Insertion puts the Prompt where the caret of the input field is, in place of the text selected there. The text before and after stays, and a field with no caret takes the Prompt at its end (see `CONTEXT.md`, Insertion). A strategy never sets the whole value of the field and never clears it: it calls `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, or `insertIntoReactTextarea()` in a `ReactPlatformStrategy`. Some strategies first take the editor's own path, at the editor's selection, and fall back on those helpers: `LexicalStrategy` pastes, `GeminiStrategy` goes through its Quill instance, and `ClaudeStrategy` through ProseMirror. The selector controller selects the caret again right before it calls the strategy, so a strategy inserts at the field's current selection and does not look for the caret itself. Only `restore()`, which Undo calls, replaces the whole field. When you add a Platform, add it to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and to the stand-in pages that `tests/e2e/content/caret-insertion.spec.ts` runs on (`tests/e2e/fixtures/platform-pages.ts`).
+**The rule every pattern follows:** an Insertion puts the Prompt where the caret of the input field is, in place of the text selected there. The text before and after stays, and a field with no caret takes the Prompt at its end (see `CONTEXT.md`, Insertion). A strategy never sets the whole value of the field and never clears it: it calls `insertIntoTextControl()` for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, or `insertIntoReactTextarea()` in a `ReactPlatformStrategy`. A strategy that can be handed an `<input>` asks `PlatformStrategy.takesPrompt()` first, before it moves the focus, as `DefaultStrategy`, `LexicalStrategy` and the templates of this guide do. It fails the Insertion, leaving the field as it was, on an `<input>` the user types no text in (a button, a checkbox), on a password field, whose value is masked and a credential, and on a field the user cannot type in, disabled or read-only. The strategy then gives the field the focus through `focusForInsertion()`, which `insertEditableText()` calls itself for a contenteditable editor: when the page's own focus handler selects everything or moves the caret, it puts the user's caret or selection back, and when that handler locks the field, it returns false and the Insertion fails. Call it in place of `focus()`: after a `focus()` of the strategy's own, the Prompt goes where the page's handler left the caret. `insertIntoTextControl()` writes nothing and returns false when an `<input>` would not keep the text as it is: the browser drops the line breaks of its value and, for url and email, the spaces around it. Some strategies first take the editor's own path, at the editor's selection, and fall back on those helpers: `LexicalStrategy` pastes, `GeminiStrategy` goes through its Quill instance, and `ClaudeStrategy` through ProseMirror. The selector controller selects the caret again right before it calls the strategy, so a strategy inserts at the field's current selection and does not look for the caret itself. Only `restore()`, which Undo calls, replaces the whole field. When you add a Platform, add it to `PLATFORMS` in `src/content/platforms/__tests__/caret-insertion.test.ts` and to the stand-in pages that `tests/e2e/content/caret-insertion.spec.ts` runs on (`tests/e2e/fixtures/platform-pages.ts`).
 
 ### Pattern 1: Simple Textarea Platform
 
@@ -426,6 +439,10 @@ For platforms with standard textarea inputs:
 ```typescript
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
   if (element instanceof HTMLTextAreaElement) {
+    // A disabled or read-only one, or one the page locks as it takes the focus, takes no Prompt
+    if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
+    }
     // At the caret, through the native value setter, then input and change
     return this.insertIntoTextControl(element, content)
       ? { success: true, method: 'textarea' }
@@ -586,8 +603,11 @@ Handle timing issues properly:
 
 ```typescript
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
-  // Focus and wait for initialization
-  element.focus();
+  // Focus and wait for initialization. Not element.focus(): the page's own focus handler can
+  // move the caret, which this puts back, or lock the field, which then takes no Prompt
+  if (!PlatformStrategy.focusForInsertion(element)) {
+    return { success: false, error: 'The input field holds no editable text' };
+  }
   element.click();
   await new Promise(resolve => setTimeout(resolve, 50));
 
@@ -694,8 +714,13 @@ Until a release fixes the chain, a user can repair it: the Platform's row in Set
 ```typescript
 // Call the base helper that matches the field. Both insert where the caret is:
 async insert(element: HTMLElement, content: string): Promise<InsertionResult> {
-  // A <textarea> or an <input>: native value setter, then input and change
+  // A <textarea> or an <input>: native value setter, then input and change. One that takes no
+  // Prompt (a button, a password, a disabled field) fails, left as it was. So does one the
+  // page's own focus handler locks: focusForInsertion() gives the focus
   if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
+    if (!PlatformStrategy.takesPrompt(element) || !PlatformStrategy.focusForInsertion(element)) {
+      return { success: false, error: 'The input field holds no editable text' };
+    }
     return this.insertIntoTextControl(element, content)
       ? { success: true, method: 'your-platform-textarea' }
       : { success: false, error: 'The input field did not keep the text' };
