@@ -174,10 +174,11 @@ describe('ElementPicker: the service worker cannot be told', () => {
     onTestFinished(() => { address.mockRestore(); });
     click();
   };
+  // The refused send is a plain function: a mock handles the rejections it returns, so none is ever unhandled
   const ways = [
     ['the send throws', () => { vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => { throw new Error('Extension context invalidated.'); }) as never); }],
     ['chrome.runtime is gone', () => { vi.stubGlobal('chrome', { ...chrome, runtime: undefined }); }],
-    ['the send is refused', () => { vi.mocked(chrome.runtime.sendMessage).mockRejectedValue(new Error('Could not establish connection.') as never); }]
+    ['the send is refused', () => { vi.stubGlobal('chrome', { ...chrome, runtime: { ...chrome.runtime, sendMessage: () => Promise.reject(new Error('Could not establish connection.')) } }); }]
   ] as const;
   const endings = [
     ['Escape', press('Escape')],

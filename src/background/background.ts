@@ -968,9 +968,18 @@ const pickerWindow = {
       originalTabId: typeof originalTabId === "number" ? originalTabId : null,
     };
   },
-  /** Changes some of its fields; the changes run one after the other, so none is lost or undone */
-  async update(change: Partial<PickerWindow>): Promise<void> {
-    await changePickerWindow(() => change);
+  /** Records a window just opened as the picker window; returns the one it replaces */
+  async replace(opened: PickerWindow): Promise<PickerWindow> {
+    let replaced = NO_PICKER_WINDOW;
+    await changePickerWindow((current) => {
+      replaced = current;
+      return opened;
+    });
+    return replaced;
+  },
+  /** Puts back the picker window that window `windowId` replaced; a window opened since keeps its record */
+  async putBack(windowId: number | null, replaced: PickerWindow): Promise<void> {
+    await changePickerWindow((current) => (current.windowId === windowId ? replaced : null));
   },
   /** Forgets the tab it picks in if it is this one: a picker window opened since for another tab keeps its own */
   async forgetTabIf(tabId: number): Promise<void> {
@@ -990,7 +999,7 @@ const pickerWindow = {
   },
 };
 
-/** Runs a change of the picker window after the ones before it; a change that returns null writes nothing */
+/** Runs a change of the picker window after the ones before it, so none is lost or undone; one that returns null writes nothing */
 function changePickerWindow(change: (current: PickerWindow) => Partial<PickerWindow> | null): Promise<void> {
   const run = pickerWindowUpdates.then(async () => {
     const current = await pickerWindow.read();
@@ -1563,11 +1572,31 @@ async function handleGetInterfaceMode(
   sendResponse({ mode });
 }
 
+/** A picker window an action popup asked for: the name the popup gave its pick, and the window once recorded */
+interface PickerWindowOpening {
+  pickId: string | undefined;
+  givenUp: boolean;
+  opened: { windowId: number | null; replaced: PickerWindow } | null;
+}
+
 /**
- * The picker windows under way for an action popup, from its ask to the answer, by the name it gave its
- * pick: its form given up meanwhile (handleEndPick), there is none to pick for (My-Prompt-Manager-nzbl)
+ * The picker windows under way, and the last one opened: the popup whose form is given up before it has its
+ * answer says so (handleEndPick) in a message that comes as the window is recorded, or just after the answer
+ * (My-Prompt-Manager-nzbl)
  */
-const pickerWindowOpenings = new Set<{ pickId: string | undefined; givenUp: boolean }>();
+const pickerWindowOpenings = new Set<PickerWindowOpening>();
+
+/**
+ * Closes a picker window whose form was given up, there being none to pick for. The window it replaced is
+ * the picker window again first: the closing of the picker window stops every pick
+ */
+async function closeGivenUpPickerWindow({ windowId, replaced }: NonNullable<PickerWindowOpening["opened"]>): Promise<void> {
+  await pickerWindow.putBack(windowId, replaced);
+  if (windowId !== null) {
+    // Refused when the user has closed it already
+    await chrome.windows.remove(windowId).catch(() => undefined);
+  }
+}
 
 /**
  * Open picker in a new window to prevent popup from closing
@@ -1577,7 +1606,12 @@ async function handleOpenPickerWindow(
   pickId: string | undefined,
   sendResponse: (response?: { success: boolean; error?: string }) => void,
 ) {
-  const opening = { pickId, givenUp: false };
+  for (const earlier of pickerWindowOpenings) {
+    if (earlier.opened) {
+      pickerWindowOpenings.delete(earlier);
+    }
+  }
+  const opening: PickerWindowOpening = { pickId, givenUp: false, opened: null };
   pickerWindowOpenings.add(opening);
   try {
     // Store the original tab that we're picking from
@@ -1640,16 +1674,17 @@ async function handleOpenPickerWindow(
       top: 100,
     });
 
-    // Given up as Chrome opened it: closed before it is recorded, so its closing ends no other pick
+    const windowId = window?.id ?? null;
+    const opened = { windowId, replaced: await pickerWindow.replace({ windowId, originalTabId }) };
+    // Read once the window is recorded: Chrome hands over the popup's stop after the window it has opened
     if (opening.givenUp) {
-      if (window?.id !== undefined) {
-        await chrome.windows.remove(window.id);
-      }
+      await closeGivenUpPickerWindow(opened);
       sendResponse({ success: false, error: PICKER_STOPPED });
       return;
     }
 
-    await pickerWindow.update({ windowId: window?.id ?? null, originalTabId });
+    // A stop that comes from here on closes it (handleEndPick)
+    opening.opened = opened;
     sendResponse({ success: true });
   } catch (error) {
     Logger.error("Error opening picker window", toError(error), {
@@ -1658,7 +1693,9 @@ async function handleOpenPickerWindow(
     });
     sendResponse({ success: false, error: getErrorMessage(error) });
   } finally {
-    pickerWindowOpenings.delete(opening);
+    if (!opening.opened) {
+      pickerWindowOpenings.delete(opening);
+    }
   }
 }
 
@@ -2095,13 +2132,18 @@ async function handlePickerCancelled(
  * Ends the pick an extension page named `pickId`, given up by its form (cancelled, or gone with Settings;
  * STOP_ELEMENT_PICKER naming it, My-Prompt-Manager-nzbl), and that pick alone. Its start sends no activation if it has sent
  * none; past that it ends first, as the page may hold its picker and the pick it replaced is told then.
- * The page that asked is told nothing: it waits on that pick no more. The picker window under way for the
- * action popup's pick opens no more, or closes again if Chrome was opening it
+ * The page that asked is told nothing: it waits on that pick no more. The picker window the action popup
+ * asked for is not opened if Chrome was not asked for it yet, and closes again if it was
  */
 async function handleEndPick(pickId: unknown, sendResponse: (response?: { success: boolean; error?: string }) => void) {
   try {
-    for (const opening of pickerWindowOpenings) {
-      opening.givenUp ||= opening.pickId === pickId;
+    const opening = [...pickerWindowOpenings].find((candidate) => candidate.pickId === pickId);
+    if (opening) {
+      opening.givenUp = true;
+      if (opening.opened) {
+        pickerWindowOpenings.delete(opening);
+        await closeGivenUpPickerWindow(opening.opened);
+      }
     }
     const start = [...pickerStarts].find((candidate) => candidate.pickId === pickId);
     if (start?.activation === 0) {
