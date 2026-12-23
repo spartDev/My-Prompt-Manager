@@ -417,6 +417,25 @@ describe('ConfigurationPreview', () => {
       expect(mockOnConfirm).toHaveBeenCalledTimes(1);
     });
 
+    // Refused while the button waits, a Space makes no click: noted as a press begun on Import Configuration,
+    // it cost the user the next Enter (review round 2)
+    it.each([
+      ['Chrome asks for the import', { isProcessing: true }],
+      ['another request waits', { waiting: true }]
+    ])('a Space pressed while %s, then a site added: the first Enter confirms', async (_case, waits) => {
+      const user = userEvent.setup();
+      const { rerender } = render(<ConfigurationPreview {...defaultProps} {...waits} />);
+      const button = screen.getByRole('button', { name: /^Import/ });
+      act(() => { button.focus(); });
+      await user.keyboard('[Space]');
+      expect(mockOnConfirm).not.toHaveBeenCalled();
+
+      rerender(<ConfigurationPreview {...added} />);
+      await user.keyboard('{Enter}');
+
+      expect(mockOnConfirm).toHaveBeenCalledTimes(1);
+    });
+
     // A click with no key and no pointer before it, as assistive technology presses a button: whatever the
     // button heard earlier, a press that made no click has ended, and this one is made on Replace & Import
     it.each([

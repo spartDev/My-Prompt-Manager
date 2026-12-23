@@ -1498,6 +1498,8 @@ test.describe('Site integration Settings on the tokens', () => {
         await watchTheKeyboard(page);
         await page.keyboard.press('Enter');
         await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+        // Refused while Chrome asks: it takes nothing from the Enter below (review round 2)
+        await page.keyboard.press(' ');
 
         await addTheirSiteElsewhere(storage);
         const warning = dialog.getByRole('alert').filter({ hasText: 'Existing Configuration' });
@@ -1951,6 +1953,49 @@ test.describe('Site integration Settings on the tokens', () => {
       await answerPermission(page, false);
       await expect(dialog.getByRole('alert')).toHaveText('Permission denied. Please allow access to the site and try again.');
     });
+  }
+
+  // My-Prompt-Manager-uml4, review round 2: with Add Site's form gone, swapped for the import drawer, its refusal
+  // is a Notification. The form's words, cut at 400 px to "A custom site for this ...", named no site there
+  for (const [surface, width] of [['popup', 400], ['sidepanel', 400], ['sidepanel', 320]] as const) {
+    for (const theme of ['light', 'dark'] as const) {
+      test(`a site of the same hostname added while Chrome asks for Add Site, its form gone: one Notification says so and names the site, whole (${surface}, ${width} px, ${theme})`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Failed to copy text to clipboard', 'the test refuses the clipboard, so the export swaps the form for the import drawer');
+        await holdPermissionRequests(page);
+        await refuseTheClipboard(page);
+        await allowTheServiceWorkersRequest(context, extensionId);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, { customSites: customSites.slice(0, 1) }, surface);
+        await page.setViewportSize({ width, height: SURFACES[surface].height });
+        await (await openAddMethod(section, 'Manual Configuration')).click();
+        await fillAddress(section.getByLabel('Website URL *'), 'chat.example.com');
+        await section.getByLabel('Display Name').fill('Mine');
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+        await expect.poll(() => permissionRequests(page)).toHaveLength(1);
+        const { dialog } = await openThePreview(section, 'Replace & Import');
+        await page.keyboard.press('Escape');
+        await expect(dialog).toHaveCount(0);
+        // The refused export's own Notification, gone first
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('toast')).toHaveCount(0);
+
+        const stored = [customSites[0], { hostname: 'chat.example.com', displayName: 'Added meanwhile', enabled: true, dateAdded: 1_760_000_000_000 }];
+        await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: stored } });
+        await answerPermission(page, true);
+
+        const notification = page.getByRole('alert');
+        await expect(notification).toHaveCount(1);
+        await expect(notification.getByTestId('toast-message')).toHaveText('Site already added');
+        await expect(notification.getByTestId('toast-sub')).toHaveText('chat.example.com');
+        await animationsDone(page);
+        for (const part of ['toast-message', 'toast-sub']) {
+          const { needs, has } = await notification.getByTestId(part).evaluate((element) => ({ needs: element.scrollWidth, has: element.clientWidth }));
+          expect(needs, `${part} cut`).toBeLessThanOrEqual(has);
+        }
+        expect(await seenOnScreen(notification), 'the Notification').toEqual({ onTop: true, inView: true });
+        expect((await storage.get<{ promptLibrarySettings: { customSites: unknown[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).toEqual(stored);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/add-site-added-meanwhile-form-gone-${surface}-${width}-${theme}.png` });
+      });
+    }
   }
 
   // My-Prompt-Manager-uml4, review round 1: a press that ended with no click was taken for the one a later

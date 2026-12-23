@@ -120,8 +120,8 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
   // be added before it comes up: the click then lands on Replace & Import, a replacement the user was not
   // warned of, and does nothing. The next one does (My-Prompt-Manager-uml4). An Enter clicks as it goes down.
   // A press that ends with no click leaves nothing that a later click could take for its own: a pointer's
-  // click always comes after its own pointer down, and Space's record goes with the keyboard (blur) or the
-  // preview
+  // click always comes after its own pointer down, Space's record goes with the keyboard (blur) or the
+  // preview, and a Space pressed while the button waits, which makes no click, is not noted
   const unwarnedPress = useRef<'pointer' | 'Space' | null>(null);
   useLayoutEffect(() => {
     if (!isOpen) {
@@ -309,7 +309,7 @@ const ConfigurationPreview: FC<ConfigurationPreviewProps> = ({
               onKeyDown={(event) => {
                 // A Space held goes on with the press it began
                 if (event.key === ' ' && !event.repeat) {
-                  unwarnedPress.current = duplicate ? null : 'Space';
+                  unwarnedPress.current = duplicate || confirmWaits ? null : 'Space';
                 }
                 ignoreKeysHeldThroughWait(event, confirmWaits);
               }}

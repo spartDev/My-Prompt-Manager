@@ -1367,9 +1367,9 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
 
   // My-Prompt-Manager-2vqm: the form says a failed save beside Add Site, alone. Gone, it can say nothing
   it.each([
-    ['storage refuses it', new Error('QUOTA_BYTES quota exceeded'), undefined],
-    ['the other surface added one of its hostname', new CustomSiteExistsError('chat.example.com'), CUSTOM_SITE_ADDED_MEANWHILE]
-  ])('Add Site\'s site cannot be saved, %s, its form gone: a Notification says so, once, and the preview says nothing', async (_case, reason, sub) => {
+    ['storage refuses it', new Error('QUOTA_BYTES quota exceeded'), "Couldn't save the setting", undefined],
+    ['the other surface added one of its hostname', new CustomSiteExistsError('chat.example.com'), 'Site already added', 'chat.example.com']
+  ])('Add Site\'s site cannot be saved, %s, its form gone: a Notification says so, once, and the preview says nothing', async (_case, reason, message, sub) => {
     const onShowToast = vi.fn();
     const { answer, preview, replace } = await previewAnExportWhileAddSiteWaits({
       onAddCustomSite: () => Promise.reject(reason),
@@ -1380,7 +1380,7 @@ describe('SiteIntegrationSection - the import drawer an export opens while Add S
     act(() => { answer(true); });
 
     await waitFor(() => { expect(replace).not.toHaveAttribute('aria-disabled'); });
-    expect(onShowToast.mock.calls).toEqual([["Couldn't save the setting", 'error', { sub }]]);
+    expect(onShowToast.mock.calls).toEqual([[message, 'error', { sub }]]);
     expect(within(preview).queryByRole('alert')).not.toBeInTheDocument();
   });
 });

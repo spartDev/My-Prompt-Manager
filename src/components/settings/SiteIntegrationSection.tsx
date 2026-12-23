@@ -364,13 +364,18 @@ const SiteIntegrationSection: FC<SiteIntegrationSectionProps> = ({
 
   // Saves the site of the form, or of the import's preview, which opens over the import drawer. A save that
   // fails is said once, by the view that asked, beside its button; the Notification says it only when that
-  // view has gone while Chrome asked (My-Prompt-Manager-2vqm)
+  // view has gone while Chrome asked (My-Prompt-Manager-2vqm). A site added meanwhile is named there: the
+  // view's words, which name none, are cut on the one line of a Notification (My-Prompt-Manager-uml4)
   const saveSiteFor = useCallback(async (view: ViewMode, siteData: Omit<CustomSite, 'dateAdded'>, replace: boolean) => {
     try {
       await onAddCustomSite?.(siteData, { replace });
     } catch (error) {
       if (viewMode.current !== view) {
-        notify("Couldn't save the setting", 'error', error instanceof CustomSiteExistsError ? CUSTOM_SITE_ADDED_MEANWHILE : undefined);
+        if (error instanceof CustomSiteExistsError) {
+          notify('Site already added', 'error', siteData.hostname);
+        } else {
+          notify("Couldn't save the setting", 'error');
+        }
       }
       throw error;
     }
