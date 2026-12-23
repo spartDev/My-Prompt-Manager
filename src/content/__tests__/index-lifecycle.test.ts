@@ -1,8 +1,9 @@
 /**
  * The content script's entry (src/content/index.ts) on a page left while it starts, then shown again
  * from the back/forward cache (My-Prompt-Manager-1cwo and 3zqx). The start reads storage, and Chrome
- * can fire `pagehide` (or `beforeunload`) meanwhile: the entry then cleans up the injector that is
- * still starting. That injector stops there, and the page shown again gets a new one, alone.
+ * can fire `pagehide` meanwhile: the entry then cleans up the injector that is still starting. That
+ * injector stops there, and the page shown again gets a new one, alone. `beforeunload` alone is not the
+ * page left: Chrome fires it for a link that starts a download too (My-Prompt-Manager-xiz2).
  *
  * The real entry and injector, on the storage fake of src/test/setup.ts, on Claude's page.
  */
@@ -118,13 +119,13 @@ describe('The content script on a page left while it starts', () => {
     document.body.innerHTML = '';
   });
 
-  it.each(['pagehide', 'beforeunload'])('%s cleans up an injector whose start still reads storage, and nothing of it is left', async (type) => {
+  it('pagehide cleans up an injector whose start still reads storage, and nothing of it is left', async () => {
     const reads = holdReads();
     await import('../index');
     await settle();
     expect(reads.waiting()).toBeGreaterThan(0);
 
-    window.dispatchEvent(new Event(type));
+    window.dispatchEvent(new Event('pagehide'));
     // The probe of 1cwo: the entry's cleanup() comes between the start's call and its end
     expect(lifecycle.map(({ event }) => event)).toEqual(['initialize', 'cleanup']);
     reads.putBack();
@@ -209,6 +210,55 @@ describe('The content script on a page left while it starts', () => {
     expect(script().getInstance()).toBe(instance);
     expect(script().isInitialized()).toBe(true);
     expect(buttons()).toBe(1);
+  });
+
+  it('beforeunload with no pagehide, as for a link that starts a download, leaves the injector running', async () => {
+    await import('../index');
+    await vi.advanceTimersByTimeAsync(5000);
+    const instance = script().getInstance();
+
+    window.dispatchEvent(new Event('beforeunload'));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(buttons()).toBe(1);
+    expect(script().getInstance()).toBe(instance);
+    expect(lifecycle.map(({ event }) => event)).toEqual(['initialize', 'settled']);
+  });
+
+  it('beforeunload while it starts leaves the start to end', async () => {
+    const reads = holdReads();
+    await import('../index');
+    await settle();
+    window.dispatchEvent(new Event('beforeunload'));
+    reads.putBack();
+    reads.resume();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(buttons()).toBe(1);
+    expect(script().isInitialized()).toBe(true);
+  });
+
+  // My-Prompt-Manager-j2vd
+  it('left, then shown again once its extension is gone, it starts nothing and logs no error', async () => {
+    await import('../index');
+    await vi.advanceTimersByTimeAsync(5000);
+    hidden = true;
+    leave();
+    const { error } = await import('../utils/logger');
+    const { runtime, storage } = chrome;
+    try {
+      // As Chrome does it when the extension is updated or removed
+      Object.assign(chrome, { runtime: undefined, storage: undefined });
+      hidden = false;
+      await comeBack();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(buttons()).toBe(0);
+      expect(lifecycle.filter(({ event }) => event === 'initialize')).toHaveLength(1);
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(chrome, { runtime, storage });
+    }
   });
 
   it('left while a Prompt waits to be written, then shown again with the site turned off meanwhile, it writes nothing', async () => {
