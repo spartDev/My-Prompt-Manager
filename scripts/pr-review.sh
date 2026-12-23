@@ -91,8 +91,8 @@ list() {
     }' | jq -r --arg threads "$2" '
     # The text a reader sees, line by line, outside code blocks, HTML comments and folded <details>
     # blocks (CodeRabbit folds its analysis and its prompt for agents). Each rule below is what
-    # GitHub renders, checked through its Markdown API (POST /markdown, mode gfm) on 2026-12-08 and
-    # 2026-12-14:
+    # GitHub renders, checked through its Markdown API (POST /markdown, mode gfm) between 2026-12-08
+    # and 2026-12-22:
     # - <details> and </details>, in ASCII letters of any case, fold wherever they stand on a line, not
     #   only at its start: the text before an opening tag shows, and so does the text after a closing
     #   one. <details open> shows what it holds, unless a folded block holds it. The tag ends at its
@@ -126,14 +126,22 @@ list() {
     #   blank lines included, or to the end. One that opens inside a paragraph hides only when its
     #   --> comes before the paragraph ends; otherwise its <!-- is text.
     # - A line that opens with a block tag (<details>, <SUMMARY>, <div>...: a name of BLOCK_TAGS, in
-    #   ASCII letters of any case), or that holds one tag and nothing else outside a paragraph,
-    #   starts an HTML block that runs to the next blank line: there a backtick, a backslash or a
-    #   fence is text, so a tag between backticks folds.
+    #   ASCII letters of any case, then whitespace, a >, a /> or the end of the line), or that holds
+    #   one tag and nothing else outside a paragraph, starts an HTML block that runs to the next blank
+    #   line: there a backtick, a backslash or a fence is text, so a tag between backticks folds.
+    # - That one tag spells its attributes as GitHub reads them (LONE_TAG_ATTRIBUTE), or it is text
+    #   and starts no HTML block: <picture 1>, or <picture x y> with a Unicode space between x and y.
+    # - A / after the name of a tag, and no > after that /, as in <details/open> or <div/x>, starts no
+    #   HTML block. In a paragraph GitHub shows such a <details/open> or </details/x> as text; in an
+    #   HTML block it reads the / as a space, so <details/open> is a <details open>.
     # - A Unicode space (U+00A0, U+3000...), which the \s of jq matches, is no whitespace to GitHub:
     #   it is text before a fence, a tag or a comment, inside a tag, after a fence, and alone on a
     #   line, which it does not make blank. The whitespace read here is ASCII whitespace (SPACE).
     # Not modeled, each checked against POST /markdown too:
-    # - indented code blocks, a code span over two lines, <pre> or <script> blocks;
+    # - indented code blocks, a code span over two lines, <pre>, <script>, <style> or <textarea>
+    #   blocks, and the HTML blocks that <?, <! and a capital letter, or <![CDATA[ open, whose lines
+    #   are read here as a paragraph: "<?x?> <details/x>" opens a fold on GitHub, and its <details/x>
+    #   is text here;
     # - a fold left open when its quote or list ends;
     # - a fence opened on the first line of a list item ("- ```"), and a fence GitHub closes where
     #   its quote ends;
@@ -149,23 +157,37 @@ list() {
     #   block ends: a --> past that end still closes a <!-- opened in the paragraph, as in
     #   "![x](u) <!-- a", then "- item", "> quote" or "<div>", then "-->";
     # - a heading underlined by = or by one or two -, whose underline is read here as text;
-    # - the line after a # heading, a heading underlined by = or by one or two -, or a line where an
-    #   HTML comment that opens a line ends, with nothing after it: it is read as under a line of a
-    #   paragraph, so a lone tag on it starts no HTML block, and a list marker alone on it is text,
-    #   as in "# ![x](u)", then "*" or "- <div>", or "<!-- c -->" (or "<!-- c", "d -->"), then "-";
+    # - the line after a # heading, a heading underlined by = or by one or two -, a row of a table
+    #   under its delimiter row, or a line where an HTML comment that opens a line closes: it is read
+    #   as under a line of a paragraph, so a lone tag on it starts no HTML block, where a
+    #   </details/x> would close a fold, and a list marker alone on it is text, as in "# ![x](u)",
+    #   then "*" or "- <div>", or "<!-- c -->" (or "<!-- c", "d -->"), then "-";
+    # - a lone tag under a line of a paragraph of another quote or list item than its own, as in "- a"
+    #   or "> a", then "<picture>", or "a", then "> <picture>": GitHub ends the paragraph and starts
+    #   an HTML block, and the tag is read here as text of that paragraph;
+    # - the end of the line where an HTML comment that opens a line closes, after its -->, as in
+    #   "<!-- a --> </details/x>", or "<!-- a" then "b --> <details/x>": GitHub reads it as in an HTML
+    #   block, where a backtick is text, </details/x> closes a fold and <details/x> opens one, and it
+    #   is read here as in a paragraph, where both are text;
+    # - an HTML block opened on the first line of a list item, as in "- <div>" then "  <details/x>":
+    #   a line of it that starts no HTML block of its own is read here as in a paragraph, where a
+    #   backtick masks a tag and <details/x> is text;
     # - a list item with no text that follows a line of a list item or of a quote ("- ![x](u)",
     #   then "-"; "1. ![x](u)", then "2."; "> ![x](u)", then "*" or "- <div>"), that interrupts a
     #   paragraph ("- <div>" under an image), that a quote opens under a paragraph ("![x](u)", then
-    #   "> *"), or that a list marker holds ("- -", "1. - <div>"): its marker is read here as text;
-    #   so is a list item holding a rule that a quote opens under a paragraph ("![x](u)", then
-    #   "> 2. ***", which GitHub draws as <blockquote><ol start="2"><li><hr>);
+    #   "> *"), that a list marker holds ("- -", "1. - <div>"), or that a folded block holds: its
+    #   marker is read here as text, and a lone tag on the next line starts no HTML block; so is a
+    #   list item holding a rule that a quote opens under a paragraph ("![x](u)", then "> 2. ***",
+    #   which GitHub draws as <blockquote><ol start="2"><li><hr>);
     # - a rule indented by 4 or more inside a list item ("- ![x](u)", then "    ***"), or after a
     #   tab that follows the space after a > ("> \t***") or after a list marker ("- \t***"):
-    #   GitHub draws a rule, and it is read here as text;
+    #   GitHub draws a rule, and it is read here as text, after which a lone tag starts no HTML
+    #   block;
     # - a <details> opened mid-line in a heading or a table cell, which GitHub closes where that
     #   heading or cell ends;
-    # - a <details> opened mid-line with attributes GitHub does not read, such as <details 1> or one
-    #   with a Unicode space between two attributes: GitHub shows it as text;
+    # - a <details> or </details> mid-line with attributes GitHub does not read, such as <details 1>,
+    #   </details x> or </details/>, or one with a Unicode space between two attributes: GitHub
+    #   shows it as text;
     # - a form feed or a vertical tab, read here as a space wherever a space counts: GitHub reads a
     #   form feed as one only in or after a tag, and shows a vertical tab as U+FFFD.
     # The whitespace of the Markdown and of its tags, as the members of a bracket class: the ASCII
@@ -179,15 +201,19 @@ list() {
     # The tag a line opens with, and the block tags among them: a name looked up in a list rather
     # than matched by one pattern of every name, since jq compiles a pattern at each use and that
     # one took more time than all the others together.
-    def OPENING_TAG: "^[\(SPACE)>]*</?(?<name>[A-Za-z][A-Za-z0-9]*)(?:[\(SPACE)/>]|$)";
+    def OPENING_TAG: "^[\(SPACE)>]*</?(?<name>[A-Za-z][A-Za-z0-9]*)(?:[\(SPACE)>]|/>|$)";
     def BLOCK_TAGS: " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param section source summary table tbody td tfoot th thead title tr track ul ";
     def block_tag: (capture(OPENING_TAG).name // "" | ascii_downcase) as $name | $name != "" and (BLOCK_TAGS | contains(" \($name) "));
-    def LONE_TAG: "^[\(SPACE)>]*(?:<(?!(?i:pre|script|style|textarea)(?:[\(SPACE)/>]|$))[A-Za-z][A-Za-z0-9-]*(?:[\(SPACE)][^>]*)?/?>|</[A-Za-z][A-Za-z0-9-]*[\(SPACE)]*>)[\(SPACE)]*$";
+    # An attribute of a tag alone on its line, as the Markdown of GitHub reads one: whitespace, a
+    # name, then maybe an = and a value, unquoted or in quotes. \x27 is the single quote, which would
+    # end the quotes of this program.
+    def LONE_TAG_ATTRIBUTE: "[\(SPACE)]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[\(SPACE)]*=[\(SPACE)]*(?:[^\(SPACE)\"\\x27=<>`]+|\"[^\"]*\"|\\x27[^\\x27]*\\x27))?";
+    def LONE_TAG: "^[\(SPACE)>]*(?:<(?!(?i:pre|script|style|textarea)(?:[\(SPACE)/>]|$))[A-Za-z][A-Za-z0-9-]*(?:\(LONE_TAG_ATTRIBUTE))*[\(SPACE)]*/?>|</[A-Za-z][A-Za-z0-9-]*[\(SPACE)]*>)[\(SPACE)]*$";
     # An attribute of a <details> tag, read as HTML reads one: a name, which may start with an =,
     # then maybe an = and a value, in quotes or unquoted. A quote opens a value only after the = that
     # follows a name: in <details x==">" open>, the value is =" and the tag ends at the > after it. A
-    # quote left open on the line is read as an unquoted value, up to its >. \x27 is the single
-    # quote, which would end the quotes of this program. Each run is kept once taken (*+, ?+, ++).
+    # quote left open on the line is read as an unquoted value, up to its >. Each run is kept once
+    # taken (*+, ?+, ++).
     def ATTRIBUTE: "[^\(SPACE)/>][^\(SPACE)/>=]*+(?:[\(SPACE)]*+=[\(SPACE)]*+(?:\"[^\"]*\"|\\x27[^\\x27]*\\x27|[^\(SPACE)>]*+))?+";
     # The attributes, apart by whitespace or a /, or by nothing after quotes.
     def ATTRIBUTES: "(?:[\(SPACE)/]++|\(ATTRIBUTE))*+";
@@ -203,16 +229,20 @@ list() {
     # Where a comment or a <details> tag may start: no other < starts a match of FOLD_OR_COMMENT.
     def FOLD_OR_COMMENT_START: "\\A<(?:!--|/?[Dd][Ee][Tt][Aa][Ii][Ll][Ss](?:[\(SPACE)/>]|$))";
     # The same test, without a regex, of what follows a < up to the next one, which ends the line
-    # when $last: a regex is compiled at each use, and this one ran once per < of a line.
-    def fold_or_comment_start($last):
+    # when $last: a regex is compiled at each use, and this one ran once per < of a line. Outside an
+    # HTML block ($html false), a / after the name of a <details> tag starts one only before a >:
+    # GitHub shows <details/open> there as text.
+    def fold_or_comment_start($html; $last):
       startswith("!--")
       or (ltrimstr("/") | (.[:7] | ascii_downcase) == "details"
-        and (.[7:8] as $next | if $next == "" then $last else "\t\n\u000b\f\r />" | contains($next) end));
+        and (.[7:8] as $next | if $next == "" then $last elif $next == "/" then $html or .[8:9] == ">" else "\t\n\u000b\f\r >" | contains($next) end));
     # An attribute named open, in ASCII letters of any case, among the attributes of a <details>
     # tag, or of the part of one on a line, read as ATTRIBUTES reads them: an open in a value, as in
-    # <details x= open> or <details title="x open/y">, is none.
+    # <details x= open> or <details title="x open/y">, is none. The name of the tag is kept once taken
+    # (?+): given back, the <details of <details == open> would read as an attribute, whose value is
+    # the second =.
     def OPEN: "[Oo][Pp][Ee][Nn](?:[\(SPACE)/>=]|$)";
-    def OPEN_ATTRIBUTE: "\\A(?:<[Dd][Ee][Tt][Aa][Ii][Ll][Ss])?(?:[\(SPACE)/]++|(?!\(OPEN))\(ATTRIBUTE))*+\(OPEN)";
+    def OPEN_ATTRIBUTE: "\\A(?:<[Dd][Ee][Tt][Aa][Ii][Ll][Ss])?+(?:[\(SPACE)/]++|(?!\(OPEN))\(ATTRIBUTE))*+\(OPEN)";
     # A thematic break (***, - - -, ___), which GitHub draws as a rule, or the --- under a
     # paragraph that makes it a heading: a line that shows no text. Up to 3 spaces before it and
     # before each >; 4 make it code, or the text of a paragraph, outside a list item (Not modeled:
@@ -287,7 +317,7 @@ list() {
               [.[0] or ($pieces[$i] | contains(">")), .[1] or ($pieces[$i] | contains("-->"))])] | reverse) as $later
           | .pos = ($pieces[0] | length) | .past = 0 | .found = null
           | reduce range(1; $count) as $i (.;
-              (if $i <= .past or ($pieces[$i] | fold_or_comment_start($i + 1 == $count) | not) then
+              (if $i <= .past or ($pieces[$i] | fold_or_comment_start($html; $i + 1 == $count) | not) then
                  # Inside a match, or a < where none starts.
                  .
                else
@@ -352,6 +382,12 @@ list() {
         end
       | (if .text | test("\\S") then .out += [.text] else . end);
 
+    # Every match of <[^>]*> removed, without a regex: jq counts the offset of each match from the start
+    # of its string, so that a line of thousands of tags shown as text, as a paragraph of
+    # <details/x> is, cost its length once per tag.
+    def without_tags:
+      split(">") as $parts
+      | ([$parts[:-1][] | split("<") | if length > 1 then .[0] else (.[0] // "") + ">" end] | add // "") + ($parts[-1] // "");
     # Tags, images, ** and a leading # or > removed, but not from a code span; an escaped character
     # shown as GitHub shows it. A run of stars with whitespace or the end of the line on both sides,
     # as in "a ** b" or "- **", is text on GitHub, and kept; a run of 3 that a run of 3 closes on the
@@ -359,8 +395,10 @@ list() {
     # trailing whitespace is matched from its first character only ((?<!\s)): from each of its
     # characters, a run of spaces before a last character was read to its end once per space.
     def plain:
-      gsub("(?<span>" + CODE_SPAN + ")|" + ESCAPE + "|(?<stars>(?<!\\S)\\*{2,}(?!\\S))|(?<![*\\\\])\\*\\*\\*(?<both>[^\\s*`\\\\](?:[^*`\\\\]*[^\\s*`\\\\])?)\\*\\*\\*(?!\\*)|<[^>]*>|!\\[[^]]*\\]\\([^)]*\\)|\\*\\*";
+      # A line with no code span, escape, ** or image has only tags to remove.
+      if contains("`") or contains("\\") or contains("**") or contains("![") then gsub("(?<span>" + CODE_SPAN + ")|" + ESCAPE + "|(?<stars>(?<!\\S)\\*{2,}(?!\\S))|(?<![*\\\\])\\*\\*\\*(?<both>[^\\s*`\\\\](?:[^*`\\\\]*[^\\s*`\\\\])?)\\*\\*\\*(?!\\*)|<[^>]*>|!\\[[^]]*\\]\\([^)]*\\)|\\*\\*";
         .span // .char // .stars // (.both // "" | gsub("<[^>]*>|!\\[[^]]*\\]\\([^)]*\\)"; "")))
+      else without_tags end
       | gsub("^[#>\\s]+|(?<!\\s)\\s+$"; "");
 
     # The lines of text a reader sees, by the rules above. .fence holds the run of the open fence;

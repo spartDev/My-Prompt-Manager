@@ -41,12 +41,19 @@
  *
  * My-Prompt-Manager-f39l, in the popup (400 x 500) and a side panel of 320 x 500, light and dark: Back,
  * then ArrowLeft, pressed after the add is refused and before React renders its failure Notification
- * (by the page, as the refusal is logged: pressAsTheRefusalIsLogged), move back a step and leave no
- * Notification, there nor at the last step again. Four screenshots, f39l-<surface>-<w>x<h>-<theme>.png,
- * the step after Back.
+ * (by the page, as the refusal is logged: pressAsTheRefusalIsLogged), do nothing: it shows on the last
+ * step, and the same press then moves back a step and hides it, there and at the last step again. Four
+ * screenshots, f39l-<surface>-<w>x<h>-<theme>.png, the last step after that Back.
  *
- * 27 screenshots in all, in WELCOME_FAILURE_SCREENSHOTS: 6 error-*, 4 toggled-*, the one of 5lf AC3,
- * 12 o9ro-* and 4 f39l-*.
+ * My-Prompt-Manager-0sip, on the same surfaces: Back, a dot and ArrowLeft pressed while the Packs are
+ * being added (the page holds the quota check of the add: holdTheNextAdd) do nothing. Back and the dots
+ * wait, aria-disabled at full strength with the busy cursor, Back keeping the keyboard and its ring. The
+ * add then refused, the failure Notification shows on the last step, where its Try again belongs; Back
+ * then moves back a step and hides it. Four screenshots, 0sip-<surface>-<w>x<h>-<theme>.png, the step
+ * during the add.
+ *
+ * 31 screenshots in all, in WELCOME_FAILURE_SCREENSHOTS: 6 error-*, 4 toggled-*, the one of 5lf AC3,
+ * 12 o9ro-*, 4 f39l-* and 4 0sip-*.
  */
 import fs from 'node:fs/promises';
 
@@ -181,6 +188,32 @@ const pressAsTheRefusalIsLogged = (page: Page, press: 'Back' | 'ArrowLeft'): Pro
 /** Whether an alert was in the document as the press armed by pressAsTheRefusalIsLogged came; null before it came */
 const pressedWithAlert = (page: Page): Promise<boolean | null> =>
   page.evaluate(() => (window as Window & { __refusalPress?: { alertAtPress: boolean | null } }).__refusalPress?.alertAtPress ?? null);
+
+/** What the patch of holdTheNextAdd records: whether the add waits, and the way to let it go */
+interface HeldAdd {
+  held: boolean;
+  release?: () => void;
+}
+
+/** In the page, from now on: the next add of the Packs waits for the test at its quota check, the read of the bytes in use */
+const holdTheNextAdd = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const state: HeldAdd = { held: false };
+    (window as Window & { __heldAdd?: HeldAdd }).__heldAdd = state;
+    const local = chrome.storage.local as unknown as { getBytesInUse: () => Promise<number> };
+    const read = local.getBytesInUse.bind(chrome.storage.local);
+    local.getBytesInUse = () => {
+      local.getBytesInUse = read;
+      state.held = true;
+      return new Promise((resolve, reject) => {
+        state.release = () => { read().then(resolve, reject); };
+      });
+    };
+  });
+
+const addHeld = (page: Page): Promise<boolean | undefined> => page.evaluate(() => (window as Window & { __heldAdd?: HeldAdd }).__heldAdd?.held);
+
+const releaseTheAdd = (page: Page): Promise<void> => page.evaluate(() => { (window as Window & { __heldAdd?: HeldAdd }).__heldAdd?.release?.(); });
 
 /** The pixels a pill and the step's title must keep between them (the guidelines' mb-2, "between related elements") */
 const TITLE_GAP_PX = 8;
@@ -445,10 +478,11 @@ test.describe('The failure Notification of a refused add', () => {
   }
 
   // My-Prompt-Manager-f39l: a step change pressed after the add is refused, before React renders the
-  // failure Notification, hid nothing, and React then rendered it over the step the Welcome moved to
+  // failure Notification, hid nothing, and React then rendered it over the step the Welcome moved to. The
+  // step stays locked until that render (My-Prompt-Manager-0sip)
   for (const { surface, file, width, height } of SURFACES.filter((candidate) => candidate.height === 500)) {
     for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
-      test(`f39l: Back, then ArrowLeft, pressed after the add is refused and before its failure Notification renders, move back a step with no Notification, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+      test(`f39l: Back, then ArrowLeft, pressed after the add is refused and before its failure Notification renders, do nothing: it shows on the last step, and the same press then moves back a step and hides it, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
         extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
         await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
         await atLastStepWithStoreFull(page, extensionId, file, width, height);
@@ -462,21 +496,89 @@ test.describe('The failure Notification of a refused add', () => {
 
           await expect.poll(() => pressedWithAlert(page), `${press} queued as the exit logs the refusal`).not.toBeNull();
           expect(await pressedWithAlert(page), `${press} landed after React rendered the failure Notification: this test no longer presses in the window it guards`).toBe(false);
-          await expect(welcome(page)).toHaveAttribute('data-welcome-step', '1');
+          await expect(page.getByRole('alert')).toContainText(MESSAGE);
+          await expect(tryAgain(page)).toBeVisible();
           await animationsDone(page);
-          await expect(notification(page)).toHaveCount(0);
-          await expect(page.getByRole('alert')).toHaveCount(0);
+          await expect(welcome(page)).toHaveAttribute('data-welcome-step', '2');
           if (press === 'Back') {
             await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
             await page.mouse.move(2, height - 2);
             await page.screenshot({ path: `${SCREENSHOTS_DIR}/f39l-${combination}.png` });
+            await page.getByRole('button', { name: 'Back', exact: true }).click();
+          } else {
+            await page.keyboard.press('ArrowLeft');
           }
+
+          // Once it shows, the same press moves back a step and hides it
+          await expect(welcome(page)).toHaveAttribute('data-welcome-step', '1');
+          await expect(notification(page)).toHaveCount(0);
 
           // Next: the last step again, with no Notification
           await primary(page).click();
           await expect(welcome(page)).toHaveAttribute('data-welcome-step', '2');
           await expect(notification(page)).toHaveCount(0);
         }
+      });
+    }
+  }
+
+  // My-Prompt-Manager-0sip: the step changed during the add, and its refusal then showed the failure
+  // Notification over the step the Welcome had moved to
+  for (const { surface, file, width, height } of SURFACES.filter((candidate) => candidate.height === 500)) {
+    for (const theme of ['light', 'dark'] as const satisfies readonly Theme[]) {
+      test(`0sip: Back, a dot and ArrowLeft pressed while the Packs are being added do nothing, Back and the dots waiting; the add refused, its failure Notification shows on the last step, and Back then hides it, ${theme}, ${surface} ${String(width)} x ${String(height)}`, async ({ context, page, storage, extensionId, extensionErrors }) => {
+        extensionErrors.allow('Could not add the Packs at the end of the Welcome', 'the test fills the store, so the quota check refuses the add of the Packs');
+        await storage.seed({ [WELCOME_KEY]: { status: 'pending', step: 2 }, settings: { ...DEFAULT_SETTINGS, theme } });
+        await atLastStepWithStoreFull(page, extensionId, file, width, height);
+        await fillStorage(await backgroundWorker(context));
+        await holdTheNextAdd(page);
+        const back = page.getByRole('button', { name: 'Back', exact: true });
+        const dots = page.getByRole('group', { name: 'Steps' }).getByRole('button');
+
+        await primary(page).click();
+        await expect.poll(() => addHeld(page), 'the add waits at its quota check').toBe(true);
+
+        // Forced: Playwright waits for a control to be enabled, which aria-disabled says it is not. Each press
+        // is followed long enough for a step change to show
+        const presses: readonly [string, () => Promise<void>][] = [
+          ['the first dot', () => dots.first().click({ force: true })],
+          ['Back', () => back.click({ force: true })],
+          ['Enter on Back', () => page.keyboard.press('Enter')],
+          ['ArrowLeft', () => page.keyboard.press('ArrowLeft')]
+        ];
+        for (const [name, press] of presses) {
+          await press();
+          await page.waitForTimeout(200);
+          expect(await welcome(page).getAttribute('data-welcome-step'), `the step after ${name}, pressed during the add`).toBe('2');
+        }
+        // They wait as the Loading State says: the keyboard kept, at full strength, the busy cursor, no hover
+        // fill on Back, which the pointer is on
+        await expect(back).toBeFocused();
+        for (const control of [back, ...(await dots.all())]) {
+          await expect(control).toHaveAttribute('aria-disabled', 'true');
+          await expect(control).toBeVisible();
+          await expect(control).toHaveCSS('cursor', 'wait');
+          await expect(control).toHaveCSS('opacity', '1');
+        }
+        await expect(back).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOTS_DIR}/0sip-${surface}-${String(width)}x${String(height)}-${theme}.png` });
+
+        await releaseTheAdd(page);
+
+        await expect(page.getByRole('alert')).toContainText(MESSAGE);
+        await expect(tryAgain(page)).toBeVisible();
+        await expect(welcome(page)).toHaveAttribute('data-welcome-step', '2');
+        await expect(back).toBeFocused();
+        for (const control of [back, ...(await dots.all())]) {
+          await expect(control).not.toHaveAttribute('aria-disabled');
+        }
+        expect((await storage.get<Record<string, unknown>>(WELCOME_KEY))[WELCOME_KEY]).toEqual({ status: 'pending', step: 2 });
+
+        await back.click();
+        await expect(welcome(page)).toHaveAttribute('data-welcome-step', '1');
+        await expect(notification(page)).toHaveCount(0);
       });
     }
   }

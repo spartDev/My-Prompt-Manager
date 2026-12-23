@@ -728,7 +728,7 @@ The Library search (`src/components/SearchBar.tsx`, Atelier 1C) is a pill on `bg
 
 - **Focus** shows on the pill, not on the field: the border turns `border-focus` and the pill takes `shadow-search-focus`, a 4px halo of the accent at 12% (`--shadow-tint-accent`, lighter violet in dark). The two stand for the outline of the field, so neither may be removed. In forced colors, which drop the halo and force the border's color, the pill draws a 2px outline in `Highlight` in their place (`forced-colors:has-[input:focus]:outline-2 forced-colors:has-[input:focus]:outline-[Highlight]`, [Forced Colors](#forced-colors)).
 - **Exception to `border-input`:** at rest the pill takes `border-default`, 1.09:1 on `bg-app`, as the mockup draws it. The field is found by its magnifier and its placeholder (`text-tertiary`, 5.3:1 on `bg-card`), not by its border. Other fields keep `border-input`.
-- **Escape** in the field clears it when filled and keeps the keyboard there; in an empty field it lets go of the keyboard. Held in a filled field, its repeats reach nothing until the key is let go (`ignoreHeldEscape`, My-Prompt-Manager-yvip): the field stays empty with the keyboard, and a Notification showing stays. The repeats would otherwise find the field emptied, let go of the keyboard, and go on to the window, where the Notification closes on Escape ([Notification](#notification)).
+- **Escape** in the field clears it when filled and keeps the keyboard there; in an empty field it lets go of the keyboard. Either way the field keeps it from the window, where the Notification closes on Escape: a Notification showing stays, its Undo with it, and the next Escape closes it (My-Prompt-Manager-rwsc, [Notification](#notification)). In an empty field its default is not prevented, so the browser still closes the popup. Held, its repeats reach nothing until the key is let go (`ignoreHeldEscape`, My-Prompt-Manager-yvip): in a filled field they would find it emptied and let go of the keyboard, and from there reach the window.
 - **New** ends the row of the pill, 8px after it (`src/components/NewPromptButton.tsx`): a round button as high as the pill, `size-11 rounded-full bg-accent hover:bg-accent-hover text-on-accent shadow-sm focus-primary`, a 20px plus, named "Add new prompt". It is the main action of the Library and opens the editor on a new Prompt. It is not in the Section header, where it sat against the close button of the side panel and broke the title onto two lines. The keyboard reaches the field, then New, then the Library filter. The `role="search"` landmark ("Search prompts") wraps the pill alone: New creates a Prompt, so it stays outside it, and the Library filter is a `radiogroup` with its own name.
 
 #### Search results
@@ -1031,13 +1031,25 @@ keeps an Escape from inside it: the dialog closes alone, or does nothing while i
 while it clears, the import's preview while it imports), and the Notification stays, its Undo with it.
 Held, the Escape's repeats reach nothing until the key is let go, as those of Escape on Undo: from the
 control the dialog gives the keyboard back to, they would close the Notification, or, in the editor, ask
-"Discard changes?" again or close it. The next Escape, the keyboard outside every dialog, closes the
-Notification. Outside any dialog, three parts keep their own Escape the same way, its repeats held back
-until the key is let go (My-Prompt-Manager-yvip): the Prompt editor, whose Escape asks "Discard
-changes?", which then stays open with the keyboard on Keep editing, or closes the editor, the keyboard
-back on the control that opened it; its new Category row, whose Escape closes the row; and a filled
-search field, whose Escape clears it and leaves it the keyboard ([Search Input](#search-input)). Escape
-on Undo itself is the Notification's, from outside the dialog under it, which closes with it (see
+"Discard changes?" again or close it. Outside any dialog, four parts keep their own Escape, its repeats
+held back until the key is let go:
+
+- the Prompt editor (My-Prompt-Manager-yvip), whose Escape asks "Discard changes?", which then stays open
+  with the keyboard on Keep editing, or closes the editor, the keyboard back on the control that opened
+  it, or does nothing while the editor saves;
+- the editor's new Category row (My-Prompt-Manager-oaa2), whose Escape closes the row, or does nothing
+  while the row creates its Category or the editor saves;
+- the search field, whose Escape clears it when filled and leaves it the keyboard
+  (My-Prompt-Manager-yvip), and lets go of the keyboard when empty (My-Prompt-Manager-rwsc,
+  [Search Input](#search-input));
+- an open menu (`useDropdownClose`: a custom site's ⋯ menu), whose Escape closes it, the keyboard back on
+  its button (My-Prompt-Manager-rwsc).
+
+The Notification closes on the next Escape that none of these keeps: once a dialog has closed over the
+editor, the keyboard is back in the editor, whose own Escape comes first. A dialog and each of these parts
+also prevent the default of the Escape they keep, so the popup stays open, the Notification and its Undo
+with it; the empty search field alone does not, and the browser closes the popup. Escape on Undo itself
+is the Notification's, from outside the dialog under it, which closes with it (see
 [When the control with the keyboard leaves](#when-the-control-with-the-keyboard-leaves)).
 Its time stops while the pointer or the focus is on it, so its action (the 6s Undo of a deleted
 Category) can be reached and read; it runs out the rest once neither is. Pressed, Undo leaves with its
@@ -1282,7 +1294,7 @@ A menu of actions is the `Dropdown` of `src/components/Dropdown.tsx`, given its 
 />
 ```
 
-It draws the menu in a portal, placed beside its button, with no backdrop: a click outside it or Escape closes it. The menu and its items, as it renders them:
+It draws the menu in a portal, placed beside its button, with no backdrop: a click outside it or Escape closes it, that Escape going no further ([Notification](#notification)). The menu and its items, as it renders them:
 
 ```tsx
 <div role="menu" tabIndex={-1} className="absolute z-50 min-w-32 overflow-hidden rounded-xl border border-default bg-card shadow-lg focus:outline-none animate-in fade-in-0 zoom-in-95">
@@ -1620,11 +1632,17 @@ the editor opens.
 A refused add keeps the Welcome at its last step with the failure Notification "Couldn't add the
 prompts" (see Notification, On the Welcome). Its action is Try again, the same add with the same Packs;
 the primary button also tries again, and with every Pack unselected it reads Start empty. The keyboard
-stays on the primary button, so Enter tries again. A Pack toggled hides the Notification, the keyboard
-staying on that Pack, and moves nothing: the Notification's room stays while the step does. While the
-Packs are being added, a Pack toggle does nothing, so the selection on screen is the one a refusal's Try
-again adds. Try again, pressed or closed by Escape, gives the keyboard to the primary button as it leaves,
-where Enter tries again; refused again, the new Notification's Try again takes it back from there, and
+stays on the primary button, so Enter tries again: a fresh one, as an Enter held on the button presses it
+once (`ignoreRepeatedEnter`, My-Prompt-Manager-0sip), its repeats leaving the Notification on screen. A
+Pack toggled hides the Notification, the keyboard staying on that Pack, and moves nothing: the
+Notification's room stays while the step does. While the Packs are being added, a Pack toggle or a step
+change does nothing: the selection on screen is the one a refusal's Try again adds, and the refusal shows
+on the last step (My-Prompt-Manager-0sip). Back and the dots wait as the [Loading State](#loading-state)
+says, `aria-disabled` at full strength with the busy cursor and no hover change, keeping the keyboard;
+ArrowLeft does nothing.
+
+Try again, pressed or closed by Escape, gives the keyboard to the primary button as it leaves, where
+Enter tries again; refused again, the new Notification's Try again takes it back from there, and
 done, the first card's Copy takes it as the cards show (My-Prompt-Manager-o9ro).
 
 The Welcome exit departs from a still step in two known ways (review of My-Prompt-Manager-5lf):
@@ -1891,7 +1909,7 @@ A place asked ahead of time (the first card's Copy after the Welcome, a Notifica
 | The control that leaves | The keyboard goes to |
 |---|---|
 | What opened the editor, gone as the editor closes: a card whose Prompt was deleted or edited out of the active Library filter, a Most used row whose Prompt was deleted, the empty Library's main action once the first Prompt is written; or no element, the keyboard on none as the editor opened, after the Welcome's Start empty | In the commit that closes the editor, as its sheet starts to leave (My-Prompt-Manager-dfai). In the Library, the active Library filter's pill, or with no Prompt "Write your first prompt", the main action of the empty Library; the last Prompt deleted, the pill while the deletion is written, then "Write your first prompt" in the commit that shows it. In Analytics, the first Most used row left, or the Section's content |
-| A Most used row that opened the editor on an id another Prompt bore too, as the editor closes, whatever closes it (My-Prompt-Manager-2jk9): a read that gives the later ones ids of their own, as the editor closes after a save refused because the id names another Prompt since, or while it is open (the Undo of a deleted Category), can give the row, keyed by that id, to the other Prompt, the same element, which Enter then opened (Copilot 4956454321 and 4957046389 on PR #887) | The Analytics content (`tabIndex={-1}`, out of the Tab order), in the commit that closes the editor, never a row, which such a read can change: its ring a 2px `outline-accent` drawn inside it, its edges being the Section's (`focus-visible:-outline-offset-2`), 6.36:1 on `bg-app` in light, 3.87:1 in dark, and drawn only at a keyboard focus (`:focus-visible`), so a click in the content draws none; it is the same ring the content shows where it takes the keyboard for want of a Most used row (above). Enter there opens nothing, and Tab reaches the Most used rows as the read shows them. In the Library, the card's Edit takes it back: the first of two cards that share an id keeps its key, so its card, and the later one's card leaves as the read lands, the active Library filter's pill taking the keyboard from it (below) |
+| A Most used row that opened the editor on an id another Prompt bore too, as the editor closes, whatever closes it, Delete prompt included (My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm): a read that gives the later ones ids of their own, as the editor closes after a save refused because the id names another Prompt since, or while it is open (the Undo of a deleted Category), or Delete prompt on the later Prompt under the id, while storage still refuses it an id of its own, can give the row, keyed by that id, to the other Prompt, the same element, which Enter then opened (Copilot 4956454321 and 4957046389 on PR #887) | The Analytics content (`tabIndex={-1}`, out of the Tab order), in the commit that closes the editor, never a row, which such a read can change: its ring a 2px `outline-accent` drawn inside it, its edges being the Section's (`focus-visible:-outline-offset-2`), 6.36:1 on `bg-app` in light, 3.87:1 in dark, and drawn only at a keyboard focus (`:focus-visible`), so a click in the content draws none; it is the same ring the content shows where it takes the keyboard for want of a Most used row (above). Enter there opens nothing, and Tab reaches the Most used rows as the read shows them. In the Library, the card's Edit takes it back: the first of two cards that share an id keeps its key, so its card, and the later one's card leaves as the read lands, the active Library filter's pill taking the keyboard from it (below) |
 | Clearing..., in Analytics' Clear history dialog, as the clear ends (My-Prompt-Manager-dwg7): done, the dialog closes and Clear history, which opened it and which the dialog gives the keyboard back to (`useModalFocus`), has gone with the history; failed, the dialog closes as the error screen takes the place of the data, a screen with no control | The Analytics content (`tabIndex={-1}`, out of the Tab order), in the commit that closes the dialog (a `useLayoutEffect` of `AnalyticsTab`), with its ring as in the row above, drawn at a keyboard focus alone. It takes the keyboard from the dialog, or from no element: a click of the backdrop while the history is cleared leaves the keyboard on the document, as Chrome does for a click on what takes no focus. The error screen is that same content, one element with the error or the data, so a later read that clears the error leaves the keyboard on it. Cancel, Escape and a click of the backdrop, the history kept, give it back to Clear history, as before |
 | Review in Analytics' Tidy up, "Go to the library" of the empty Analytics, "Show all prompts" of an emptied review filter | The active Library filter's pill: after Review, the review filter's, in the commit that shows the Library, while the read Review starts runs (My-Prompt-Manager-xhtx); after "Show all prompts", All; after "Go to the library", whichever filter is active, a Category or Pinned among them, as the Library filter lasts across Sections |
 | A pill of the Library filter, or the x of a review filter, that has the keyboard as a change of the filter takes it away: a Category's pill when a read that lands while the pill has the keyboard leaves its Category with no Prompt, as the Undo of a deleted Category's, which takes its Prompts back out of the Default Category, the Library on it (not the deletion of its last Prompt from the editor, whose pill leaves as the editor closes: My-Prompt-Manager-y1k1); the x with the review filter it clears | All, the active pill once the filter is back on it, in the commit that removes the one that had it (My-Prompt-Manager-xhtx) |
