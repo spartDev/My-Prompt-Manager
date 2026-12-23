@@ -131,7 +131,8 @@ test.describe('A Library stored before 1.8.0, storage full (My-Prompt-Manager-om
         expect(await storage.get(['prompts', 'categories'])).toEqual(before);
         await shoot(page, height, `refused-${surface}-${theme}.png`);
 
-        // 10 bytes for each Prompt, 120 at most with the time of the deletion, which can be 5 longer
+        // Room to spare: 80 bytes for the eight Prompts, less the 44 the Category frees with its comma. The time of
+        // the deletion takes none, the one it replaces being as long as Chrome writes a time, 18 bytes
         await page.keyboard.press('Escape');
         await expect(page.getByRole('dialog', { name: 'Edit category', exact: true })).toHaveCount(0);
         expect(await leaveRoom(worker, 15 * IN_JOB)).toBe(15 * IN_JOB);

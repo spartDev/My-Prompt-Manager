@@ -113,7 +113,7 @@ describe('StorageManager: a Library stored before 1.8.0, storage full (My-Prompt
       expect(await everything()).toEqual(before);
     });
 
-    // The Category's entry is 53 bytes with its comma, and each of its Prompts takes 10 more
+    // The Category's entry is 46 bytes with its comma, and each of its Prompts takes 10 more
     it('of a Category with a shorter name takes the room its own Prompts take, and is refused without it, nothing changed', async () => {
       const inShort = Array.from({ length: 6 }, (_, i) => old(`in-short-${String(i)}`, { category: short.name }));
       const others = Array.from({ length: 20 }, (_, i) => old(`other-${String(i)}`));
@@ -225,7 +225,7 @@ describe('StorageManager: a Library stored before 1.8.0, storage full (My-Prompt
     });
   });
 
-  // 5,000 Prompts, as the My-Prompt-Manager-omo9 report: 235 KB of usage fields, of which none was counted
+  // 5,000 Prompts, as the My-Prompt-Manager-omo9 report: 235 KB of usage fields, which the cap did not count
   describe('at the Library cap, 8 MB', () => {
     const OLD_PROMPTS = 5000;
     /** 5,000 Prompts stored before 1.8.0 and `edited`, which take `under` bytes less than the cap */

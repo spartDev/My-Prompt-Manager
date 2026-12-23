@@ -18,7 +18,7 @@ const seed = async (): Promise<Record<string, unknown>> => {
   window.location.search = '';
   await chrome.storage.local.set({
     categories: [{ id: 'default', name: DEFAULT_CATEGORY }, { id: 'job', name: 'Job', color: '#DB2777' }],
-    // 10 bytes more each in Uncategorized, for the 53 the Category frees
+    // 10 bytes more each in Uncategorized, for the 44 the Category frees with its comma
     prompts: Array.from({ length: 8 }, (_, i) => buildPrompt({ id: `job-${String(i)}`, title: `Job ${String(i)}`, category: 'Job' }))
   });
   return chrome.storage.local.get(['categories', 'prompts']);

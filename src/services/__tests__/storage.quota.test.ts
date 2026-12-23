@@ -619,7 +619,7 @@ describe('StorageManager: the quota each writer of the Prompts and the Categorie
       });
     });
 
-    // Named in docs/SERVICES_AND_HOOKS.md (quota): a deletion is not checked. On these eleven it added 291 bytes
+    // Named in docs/SERVICES_AND_HOOKS.md (quota): a deletion is not checked. On these eleven it added 281 bytes
     // more than it freed, the ten Prompts taking their usage fields (My-Prompt-Manager-omo9)
     it('deletes a Prompt next to ten Prompts stored before 1.8.0 with Chrome storage past the threshold, freeing its bytes and its comma', async () => {
       const deleted = buildPrompt({ id: 'deleted' });
