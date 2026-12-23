@@ -33,8 +33,10 @@ import TidyUpCard from './TidyUpCard';
 
 /**
  * Where App asks Analytics to put the keyboard (`takeFocus`): `mostUsed`, the first Most used row left, or the
- * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, as the Library
- * read when the editor closes can give the row that opened it to another Prompt
+ * content when none is, as the Prompt opened from Most used has gone; `content`, the content itself, whatever closes
+ * the editor, Delete prompt included, when it was opened on an id another Prompt bore too: a read while it was open
+ * or as it closes, or the deletion of the later Prompt under that id, can give the row that opened it to another
+ * Prompt
  */
 export type AnalyticsLanding = 'mostUsed' | 'content';
 
@@ -89,12 +91,16 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
   const category = useMemo(() => topCategory(history, prompts), [history, prompts]);
   const allRanked = useMemo(() => rankByUses(history, prompts, Number.POSITIVE_INFINITY), [history, prompts]);
   const ranked = allRanked.slice(0, MOST_USED_ROWS);
+  // A row opens the Library's own Prompt, not its copy with the latest usage (withLatestUsage, one for each, in their
+  // order): App finds by the object which of two Prompts that share an id it is (promptIdAsRead, My-Prompt-Manager-4vkx)
+  const openPrompt = (prompt: Prompt): void => { onEditPrompt?.(livePrompts?.[prompts.indexOf(prompt)] ?? prompt); };
   const usedCount = allRanked.length;
   const neverUsed = useMemo(() => countNeverUsed(prompts), [prompts]);
 
-  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the read
-  // that follows can change what a row opens (AnalyticsLanding). In the commit that asks for it, the one that
-  // closes the editor, so the keyboard is never on the document in between (My-Prompt-Manager-dfai)
+  // The first Most used row left gets the keyboard, or the content when none is; the content alone when the editor
+  // was opened on an id another Prompt bore too, as that row can open another Prompt since, or once the read that
+  // follows lands (AnalyticsLanding). In the commit that asks for it, the one that closes the editor, so the
+  // keyboard is never on the document in between (My-Prompt-Manager-dfai)
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (takeFocus === null || loading) { return; }
@@ -228,7 +234,7 @@ const AnalyticsTab: FC<AnalyticsTabProps> = ({
               <MostUsedCard
                 ranked={ranked}
                 usedCount={usedCount}
-                onOpenPrompt={onEditPrompt}
+                onOpenPrompt={openPrompt}
                 onViewAll={onExpandDashboard}
               />
             )}
