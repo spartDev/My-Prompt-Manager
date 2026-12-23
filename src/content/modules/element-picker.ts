@@ -97,14 +97,12 @@ const SENSITIVE_DOMAINS = [
 
 /** `attempt` names the start of the service worker an activation came from; a deactivation that names one ends only that activation */
 type ElementPickerMessage = { source?: string; type?: string; attempt?: string };
-type RuntimeMessageListener = Parameters<typeof chrome.runtime.onMessage.addListener>[0];
 
 interface ElementPickerListeners {
   mousemove?: EventListener;
   click?: EventListener;
   keydown?: EventListener;
   pagehide?: EventListener;
-  message?: RuntimeMessageListener;
 }
 
 export class ElementPicker {
@@ -127,7 +125,6 @@ export class ElementPicker {
     this.handleMouseMove = this.handleMouseMove.bind(this);
     this.handleClick = this.handleClick.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
-    this.handleMessage = this.handleMessage.bind(this);
   }
 
   /**
@@ -453,6 +450,30 @@ export class ElementPicker {
   }
 
   /**
+   * Ends the pick with no element: Escape, the page left or a sensitive site. The service worker forgets
+   * the pick and tells the page that asked, by the start it names: it may have stored a later one's since
+   */
+  private cancel(): void {
+    this.deactivate();
+    this.tell({ type: 'PICKER_CANCELLED', attempt: this.attempt });
+  }
+
+  /**
+   * Tells the service worker how the pick ended, once the picker has left the page: the extension updated,
+   * turned off or removed under the page leaves this script with no chrome.runtime, or one that throws, and
+   * nothing to tell. The picker told it first, and kept every click (My-Prompt-Manager-nzbl)
+   */
+  private tell(message: object): void {
+    try {
+      chrome.runtime.sendMessage(message).catch((error: unknown) => {
+        debug('[ElementPicker] The service worker was not told:', { error: String(error) });
+      });
+    } catch (error) {
+      debug('[ElementPicker] The extension is gone:', { error: String(error) });
+    }
+  }
+
+  /**
    * Create overlay for visual feedback
    */
   private createOverlay(): void {
@@ -555,35 +576,28 @@ export class ElementPicker {
     const boundHandleKeyDown: EventListener = (event: Event) => {
       this.handleKeyDown(event as KeyboardEvent);
     };
-    // The page unloads (a reload, a navigation): the pick can no longer come, so the service
-    // worker forgets the session, as for Escape
+    // The page unloads (a reload, a navigation): the pick can no longer come
     const boundHandlePageHide: EventListener = () => {
-      void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt }).catch(() => undefined);
-      this.deactivate();
-    };
-    const boundHandleMessage: RuntimeMessageListener = (message, sender, sendResponse) => {
-      this.handleMessage(message as ElementPickerMessage, sender, sendResponse);
+      this.cancel();
     };
     
     document.addEventListener('mousemove', boundHandleMouseMove, true);
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
     window.addEventListener('pagehide', boundHandlePageHide);
-    chrome.runtime.onMessage.addListener(boundHandleMessage);
     
     // Store listeners for cleanup
     this.listeners.mousemove = boundHandleMouseMove;
     this.listeners.click = boundHandleClick;
     this.listeners.keydown = boundHandleKeyDown;
     this.listeners.pagehide = boundHandlePageHide;
-    this.listeners.message = boundHandleMessage;
   }
 
   /**
    * Detach event listeners
    */
   private detachEventListeners(): void {
-    const { mousemove, click, keydown, pagehide, message } = this.listeners;
+    const { mousemove, click, keydown, pagehide } = this.listeners;
 
     if (mousemove) {
       document.removeEventListener('mousemove', mousemove, true);
@@ -596,9 +610,6 @@ export class ElementPicker {
     }
     if (pagehide) {
       window.removeEventListener('pagehide', pagehide);
-    }
-    if (message) {
-      chrome.runtime.onMessage.removeListener(message);
     }
 
     this.listeners = {};
@@ -657,7 +668,8 @@ export class ElementPicker {
           'Element picker has been disabled for security reasons.',
           this.currentElement
         );
-        this.deactivate();
+        // No pick comes from this site: the form that asked is told, as on Escape
+        this.cancel();
         return;
       }
 
@@ -696,9 +708,11 @@ export class ElementPicker {
         fingerprintConfidence: fingerprint.meta.confidence
       });
       
-      // Send selection to background script with both fingerprint and fallback selector
-      void chrome.runtime.sendMessage({
+      // The selection for the background script, with both fingerprint and fallback selector. Names the start
+      // whose picker it comes from, as a cancel does: the service worker gives it to that start's pick alone
+      const selected = {
         type: 'ELEMENT_SELECTED',
+        attempt: this.attempt,
         data: {
           fingerprint, // NEW: Robust fingerprint
           selector, // Legacy fallback
@@ -706,10 +720,11 @@ export class ElementPicker {
           elementInfo,
           hostname: window.location.hostname
         }
-      });
+      };
       
-      // Deactivate picker
+      // Deactivate picker, then send
       this.deactivate();
+      this.tell(selected);
     }
   }
 
@@ -724,25 +739,7 @@ export class ElementPicker {
       event.preventDefault();
       event.stopPropagation();
       
-      // Names the start whose picker it cancels: the service worker may have stored a later one's since
-      void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt });
-      this.deactivate();
-    }
-  }
-
-  /**
-   * Handle messages from background script
-   */
-  private handleMessage(message: ElementPickerMessage, _sender: chrome.runtime.MessageSender, _sendResponse: (response?: unknown) => void): void {
-    if (message.source !== 'background') {return;}
-    
-    switch (message.type) {
-      case 'ACTIVATE_ELEMENT_PICKER':
-        this.activate(message.attempt);
-        break;
-      case 'DEACTIVATE_ELEMENT_PICKER':
-        this.deactivate(message.attempt);
-        break;
+      this.cancel();
     }
   }
 

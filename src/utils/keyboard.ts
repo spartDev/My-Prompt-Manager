@@ -122,6 +122,21 @@ export const ignoreRepeatedEnter = (event: Pick<KeyboardEvent, 'key' | 'repeat' 
 };
 
 /**
+ * The keydown of a button that waits, busy or behind another control's work, and keeps the keyboard
+ * meanwhile (`waits`: aria-disabled, never disabled): a key held through the wait presses nothing once it
+ * ends, a press it refused (My-Prompt-Manager-nzbl). An Enter's repeats are ignored (`ignoreRepeatedEnter`);
+ * a Space pressed while it waits is prevented, its repeats too until it is let go (`ignoreHeldSpace`), as
+ * Space presses a button on its keyup, which can come after the wait. A fresh press of either goes through
+ */
+export const ignoreKeysHeldThroughWait = (event: Pick<KeyboardEvent, 'key' | 'repeat' | 'preventDefault'>, waits: boolean): void => {
+  ignoreRepeatedEnter(event);
+  if (waits && event.key === ' ') {
+    event.preventDefault();
+    ignoreHeldSpace();
+  }
+};
+
+/**
  * Ignores the auto-repeat of an Escape held down, from now until it is let go, as `ignoreHeldEnter`
  * does for Enter. The Prompt editor's new Category row takes Escape to itself: it closes the row,
  * handing the keyboard to "New category", or does nothing while the row creates its Category, which

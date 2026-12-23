@@ -1,15 +1,21 @@
 import { type FC, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { getPlatformByHostname } from '../../config/platforms';
+import { CUSTOM_SITE_ADDED_MEANWHILE } from '../../constants/ui';
 import type { BusyButton, BusyResult } from '../../hooks/useBusyButton';
+import { permissionRequestUnderWay, runPermissionRequest, usePermissionRequestUnderWay } from '../../hooks/usePermissionRequest';
 import { originPatternOf, useSitePermissions } from '../../hooks/useSitePermissions';
+import { CustomSiteExistsError } from '../../services/siteSettings';
 import type { CustomSite, ElementFingerprint } from '../../types';
+import { ignoreKeysHeldThroughWait } from '../../utils/keyboard';
 
 interface AddCustomSiteFormProps {
   siteConfigs: Record<string, unknown>;
   customSites: CustomSite[];
-  /** Saves the site; rejects when it cannot be saved */
-  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'> & { positioning?: CustomSite['positioning'] }) => Promise<void> | void;
+  /** Saves the site; rejects when it cannot be saved, with CustomSiteExistsError when storage holds one of its hostname by then */
+  onAddCustomSite?: (siteData: Omit<CustomSite, 'dateAdded'>) => Promise<void> | void;
+  /** Called as the form shows why the site was not saved, for the caller to say it if the form has gone; `error` is onAddCustomSite's */
+  onNotSaved?: (hostname: string, error: unknown) => void;
   /** The site is saved: the form is done, and the keyboard it has goes to the site's row */
   onAdded: (hostname: string) => void;
   onCancel: () => void;
@@ -20,6 +26,8 @@ interface AddCustomSiteFormProps {
   addSite: BusyButton;
   // Picker state from parent
   pickerState: {
+    /** From the press of Pick Element until the picker has started: Add Site and Cancel wait meanwhile */
+    startingPicker: boolean;
     pickingElement: boolean;
     pickerError: string | null;
     customSelector: string;
@@ -73,17 +81,23 @@ const OTHER_SCHEME_NAMES = new Set(['ftp', 'ws', 'wss', 'file']);
  */
 const HOSTNAME_CHARACTERS = /^(?:[a-z\d._-]+|\[[\da-f:.]+\])$/;
 
+/** Whether the extension already has the site of `hostname`: a built-in Platform, or a Custom site */
+const isAlreadyAdded = (hostname: string, { siteConfigs, customSites }: Pick<AddCustomSiteFormProps, 'siteConfigs' | 'customSites'>) =>
+  getPlatformByHostname(hostname) !== undefined
+  || Object.keys(siteConfigs).includes(hostname)
+  || customSites.some((site) => site.hostname === hostname);
+
 /**
- * Why Add Site was refused. `address`: the form refuses the address before Chrome is asked, and says so
- * under it. `permission`, Chrome refusing the site, and `save`, the site not saved, come back from Add
- * Site's wait: they show beside Add Site, which keeps the keyboard, so they are in view with it (in the
- * popup the address is scrolled out of view, My-Prompt-Manager-rifi). `pickedElsewhere`, an element
- * picked on another site's page, is refused before Chrome is asked, and shows beside Add Site too: the
- * positioning fields of the pick stand between it and the address (My-Prompt-Manager-79c8). The address
- * is marked invalid for its own refusal and for Chrome's, the site Chrome refuses (My-Prompt-Manager-phat
- * asks the owner whether it should be for Chrome's), never for a save that fails, which says nothing
- * against it (My-Prompt-Manager-0qbx), nor for a pick made elsewhere: the address and the pick are each
- * valid, and either can change
+ * Why Add Site was refused. Every refusal shows beside Add Site, which keeps the keyboard, so it is in
+ * view with it: in the popup the address is scrolled out of view (My-Prompt-Manager-rifi). `address`: the
+ * form refuses the address before Chrome is asked (My-Prompt-Manager-nzbl). `permission`, Chrome refusing
+ * the site, and `save`, the site not saved, come back from Add Site's wait. `pickedElsewhere`, an element
+ * picked on another site's page, is refused before Chrome is asked: the positioning fields of the pick
+ * stand between Add Site and the address (My-Prompt-Manager-79c8). The address is marked invalid, and
+ * described by the refusal, for its own refusal and for Chrome's, the site Chrome refuses
+ * (My-Prompt-Manager-phat asks the owner whether it should be for Chrome's), never for a save that fails,
+ * which says nothing against it (My-Prompt-Manager-0qbx), nor for a pick made elsewhere: the address and
+ * the pick are each valid, and either can change
  */
 type RefusalKind = 'address' | 'permission' | 'save' | 'pickedElsewhere';
 
@@ -96,6 +110,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   siteConfigs,
   customSites,
   onAddCustomSite,
+  onNotSaved,
   onAdded,
   onCancel,
   addSite,
@@ -130,27 +145,69 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
   }, []);
 
   const marksAddress = refusal !== null && (refusal.kind === 'address' || refusal.kind === 'permission');
-  const besideAddSite = refusal !== null && refusal.kind !== 'address';
 
-  // What comes back from Add Site's wait, or an element picked on another site's page, shows beside it
-  // and is scrolled into view with it, in the commit that shows it: in the popup, Add Site can be at the
-  // bottom edge of the view
+  // A refusal shows beside Add Site and is scrolled into view with it, in the commit that shows it: in the
+  // popup, Add Site can be at the bottom edge of the view
   const actionsRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (refusal !== null && refusal.kind !== 'address') {
+    if (refusal !== null) {
       actionsRef.current?.scrollIntoView({ block: 'nearest' });
     }
   }, [refusal]);
 
-  const { requestPermissionForOrigin } = useSitePermissions();
+  const { requestPermissionForOrigin, injectIntoOpenTabs } = useSitePermissions();
 
   const { isPickerWindow, originalUrl, originalHostname } = pickerWindowState;
-  const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = currentTabState;
-  const { pickingElement, pickerError, customSelector, elementFingerprint, pickedHostname } = pickerState;
+  const { startingPicker, pickingElement, pickerError, customSelector, elementFingerprint, pickedHostname } = pickerState;
+
+  // One request for a site's permission at a time in this page (usePermissionRequest): while another
+  // control's is under way, or Pick Element starts, Add Site waits, with no spinner, and asks Chrome
+  // nothing; Cancel waits while the form's own work runs (My-Prompt-Manager-nzbl)
+  const requestUnderWay = usePermissionRequestUnderWay();
+  const addSiteWaits = adding || startingPicker || requestUnderWay;
+  const cancelWaits = adding || startingPicker;
+  const pickWaits = adding || pickingElement || requestUnderWay;
+
+  // The address and the name are filled in once, from the page the form is for, as soon as it is known:
+  // the picker window's original page, or the current tab. Not once the user has used the form (typed in
+  // the address or the name, pressed Pick Element or Add Site): an address emptied to type another stayed
+  // empty only for a moment, the fill putting the current tab's back, and the name with it
+  // (My-Prompt-Manager-nzbl)
+  const [used, setUsed] = useState(false);
+  const filled = useRef(false);
+  // Filled before the tab's page had a title: named after the site, until that title comes
+  const awaitsTitle = useRef(false);
+
+  // The current tab as the form knows it. In the side panel the user goes from tab to tab with the form
+  // open (usePickerWindow): opened on a page with no site to add, the form follows the tab until one fills
+  // it in; filled or used, it is for that site, and a tab activated since, or another address of the tab,
+  // changes nothing in it, its note included. What its own tab says goes on being read, its page's title;
+  // and its site added or removed meanwhile from another surface shows or hides the note, whatever the tab
+  // the user is on. A change that comes while a pick, Add Site or another control's request to Chrome runs,
+  // its own tab's too, waits for its end (My-Prompt-Manager-uhbg)
+  const [formTab, setFormTab] = useState(currentTabState);
+  const keepsItsTab = used || newSiteUrl !== '';
+  if (!pickWaits) {
+    if (!keepsItsTab || formTab.currentTabUrl === currentTabState.currentTabUrl) {
+      if (formTab !== currentTabState) {
+        setFormTab(currentTabState);
+      }
+    } else if (formTab.currentTabUrl !== null) {
+      const integrated = isAlreadyAdded(new URL(formTab.currentTabUrl).hostname, { siteConfigs, customSites });
+      if (formTab.isCurrentSiteIntegrated !== integrated) {
+        setFormTab({ ...formTab, isCurrentSiteIntegrated: integrated });
+      }
+    }
+  }
+  const { currentTabUrl, currentTabTitle, isCurrentSiteIntegrated } = formTab;
 
   // Auto-populate URL field in picker window mode
   useEffect(() => {
-    if (isPickerWindow && originalUrl && !newSiteUrl) {
+    if (filled.current || used) {
+      return;
+    }
+    if (isPickerWindow && originalUrl) {
+      filled.current = true;
       setNewSiteUrl(originalUrl);
 
       if (originalHostname) {
@@ -165,11 +222,24 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         }
       }
     }
-  }, [isPickerWindow, originalUrl, originalHostname, newSiteUrl]);
+  }, [isPickerWindow, originalUrl, originalHostname, used]);
 
   // Auto-populate URL and title fields with current tab when available
   useEffect(() => {
-    if (currentTabUrl && !isCurrentSiteIntegrated && !newSiteUrl) {
+    if (used) {
+      return;
+    }
+    if (filled.current) {
+      // The first title alone: a page that goes on changing its own would change the name under the user's eyes
+      if (awaitsTitle.current && currentTabTitle) {
+        awaitsTitle.current = false;
+        setNewSiteName(currentTabTitle);
+      }
+      return;
+    }
+    if (currentTabUrl && !isCurrentSiteIntegrated) {
+      filled.current = true;
+      awaitsTitle.current = !currentTabTitle;
       setNewSiteUrl(currentTabUrl);
 
       if (currentTabTitle) {
@@ -188,7 +258,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
         }
       }
     }
-  }, [currentTabUrl, currentTabTitle, isCurrentSiteIntegrated, newSiteUrl]);
+  }, [currentTabUrl, currentTabTitle, isCurrentSiteIntegrated, used]);
 
   /**
    * Validates input, requests site permission, and adds a new custom site.
@@ -232,7 +302,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     }
 
     // Check if already exists
-    if (getPlatformByHostname(hostname) || Object.keys(siteConfigs).includes(hostname) || customSites.some((s) => s.hostname === hostname)) {
+    if (isAlreadyAdded(hostname, { siteConfigs, customSites })) {
       refuse('address', 'This site is already added');
       return;
     }
@@ -255,8 +325,8 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     const origin = originPatternOf(url);
 
     // Busy from here, while Chrome asks and the site is saved: a refusal above, made before Chrome is
-    // asked, shows at once
-    await runAdd(async (): Promise<BusyResult> => {
+    // asked, shows at once. This page's request for a site's permission until then (usePermissionRequest)
+    await runAdd(() => runPermissionRequest(async (): Promise<BusyResult> => {
       // useSitePermissions answers false for a request that fails
       if (!(await requestPermissionForOrigin(origin))) {
         return () => { refuse('permission', 'Permission denied. Cannot add custom site without permission.'); };
@@ -280,35 +350,29 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
       };
 
       // A save that fails says so and keeps the address, which is not at fault (My-Prompt-Manager-0qbx).
-      // The caller logs it and shows its own Notification
+      // The caller logs it; said here alone, beside Add Site (My-Prompt-Manager-2vqm)
       try {
         if (onAddCustomSite) {
           await Promise.resolve(onAddCustomSite(siteData));
         }
-      } catch {
-        return () => { refuse('save', "Couldn't save the site. Please try again."); };
+      } catch (error) {
+        // The other surface added a site of this hostname while Chrome asked: that one is kept, its picked
+        // place included, and the address is at fault, as for a site already added (My-Prompt-Manager-uml4)
+        return () => {
+          if (error instanceof CustomSiteExistsError) {
+            refuse('address', CUSTOM_SITE_ADDED_MEANWHILE);
+          } else {
+            refuse('save', "Couldn't save the site. Please try again.");
+          }
+          onNotSaved?.(hostname, error);
+        };
       }
 
-      // Inject content script immediately if tabs are open with this hostname
-      try {
-        const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
-        await Promise.allSettled(
-          tabs
-            .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
-            .map((tab) =>
-              chrome.runtime.sendMessage({
-                type: 'REQUEST_INJECTION',
-                data: { tabId: tab.id },
-              })
-            )
-        );
-      } catch {
-        // Failed to inject content script into existing tabs - not critical
-      }
+      await injectIntoOpenTabs(hostname);
 
       onAdded(hostname);
       return undefined;
-    });
+    }));
   }, [
     newSiteUrl,
     newSiteName,
@@ -323,8 +387,10 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
     zIndex,
     positioningDescription,
     onAddCustomSite,
+    onNotSaved,
     onAdded,
     requestPermissionForOrigin,
+    injectIntoOpenTabs,
     refuse,
     runAdd,
   ]);
@@ -357,6 +423,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 value={newSiteUrl}
                 onChange={(e) => {
                   setNewSiteUrl(e.target.value);
+                  setUsed(true);
                   setRefusal(null);
                 }}
                 // The press holds the address while Chrome asks: an edit now would show, then be lost
@@ -368,14 +435,9 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                   marksAddress ? 'border-error' : 'border-input'
                 }`}
               />
-              {refusal?.kind === 'address' && (
-                <p key={refusals} id={refusalId} role="alert" className="mt-1.5 text-xs text-danger">
-                  {refusal.message}
-                </p>
-              )}
 
-              {/* Auto-fill indicator */}
-              {!isPickerWindow && currentTabUrl && !isCurrentSiteIntegrated && !newSiteUrl && (
+              {/* Auto-fill indicator: never once the user has used the form, which no fill then replaces */}
+              {!isPickerWindow && currentTabUrl && !isCurrentSiteIntegrated && !newSiteUrl && !used && (
                 <div className="mt-2 p-2 bg-accent-subtle border border-accent rounded-lg">
                   <div className="flex items-center gap-2">
                     <svg
@@ -442,6 +504,7 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
                 value={newSiteName}
                 onChange={(e) => {
                   setNewSiteName(e.target.value);
+                  setUsed(true);
                 }}
                 readOnly={adding}
                 placeholder="My Website (optional)"
@@ -453,28 +516,32 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
         {/* Element Picker Section */}
         <div className="bg-card border border-default rounded-lg p-4">
-          <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center justify-between gap-2 mb-3">
             <h5 className="text-xs font-semibold text-secondary uppercase tracking-wide">
               Custom Positioning
             </h5>
             {/* Busy while it picks, in the Loading State as Add Site is: aria-disabled, never disabled, so
-                Enter on it keeps the keyboard (My-Prompt-Manager-hwzy). It waits while Add Site is busy too.
-                Either way a press does nothing, at full strength with no hover change */}
+                Enter on it keeps the keyboard (My-Prompt-Manager-hwzy). It waits while Add Site is busy too,
+                and while another control asks Chrome for a site's permission (My-Prompt-Manager-nzbl).
+                Either way a press does nothing, at full strength with no hover change; an Enter or a Space
+                held through the wait presses nothing once it ends (ignoreKeysHeldThroughWait): a fresh press does */}
             <button
               type="button"
+              onKeyDown={(event) => { ignoreKeysHeldThroughWait(event, pickWaits); }}
               onClick={() => {
-                if (adding || pickingElement) {
+                if (pickWaits || permissionRequestUnderWay()) {
                   return;
                 }
                 // Picking again is a way past an element picked on another site's page: its reason goes,
                 // as it goes when the address is edited
                 setRefusal((current) => (current?.kind === 'pickedElsewhere' ? null : current));
+                setUsed(true);
                 void onStartElementPicker();
               }}
-              aria-disabled={adding || pickingElement ? true : undefined}
+              aria-disabled={pickWaits ? true : undefined}
               aria-describedby={pickerError ? pickerErrorId : undefined}
-              className={`flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors ${
-                adding || pickingElement ? 'cursor-wait' : 'hover:bg-muted'
+              className={`shrink-0 whitespace-nowrap flex items-center gap-1.5 px-3 py-1.5 bg-card text-secondary border border-strong text-xs font-medium rounded-lg focus-secondary transition-colors ${
+                pickWaits ? 'cursor-wait' : 'hover:bg-muted'
               }`}
             >
               {/* The spinner of the Loading State in place of the icon, in the label's color and not read out */}
@@ -647,26 +714,31 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
         {/* Action Buttons */}
         <div ref={actionsRef} className="flex flex-col gap-3 pt-2">
-          {/* Chrome's refusal, a save that failed or an element picked on another site's page: an alert
-              beside Add Site, which it describes and which keeps the keyboard (My-Prompt-Manager-rifi). A
-              hostname with no break point wraps where it must */}
-          {refusal !== null && refusal.kind !== 'address' && (
+          {/* Every refusal: an alert beside Add Site, which it describes and which keeps the keyboard
+              (My-Prompt-Manager-rifi, My-Prompt-Manager-nzbl). A hostname with no break point wraps where
+              it must */}
+          {refusal !== null && (
             <div key={refusals} id={refusalId} role="alert" className="p-3 bg-danger-subtle border border-danger rounded-lg">
               <p className="text-sm text-danger break-words">{refusal.message}</p>
             </div>
           )}
-          {/* Busy, it keeps the keyboard at full strength, with no hover change, and a press does nothing */}
+          {/* Busy, or waiting for another control's request to Chrome or for Pick Element's start, it keeps
+              the keyboard at full strength, with no hover change, and a press does nothing. Busy alone
+              shows the spinner. It and Cancel ignore an Enter or a Space held through the wait
+              (ignoreKeysHeldThroughWait), which would press them once it ends, Cancel taking the fields typed */}
           <button
+            onKeyDown={(event) => { ignoreKeysHeldThroughWait(event, addSiteWaits); }}
             onClick={() => {
-              if (adding) {
+              if (addSiteWaits || permissionRequestUnderWay()) {
                 return;
               }
+              setUsed(true);
               void handleAddSite();
             }}
-            aria-disabled={adding ? true : undefined}
-            aria-describedby={besideAddSite ? refusalId : undefined}
+            aria-disabled={addSiteWaits ? true : undefined}
+            aria-describedby={refusal !== null ? refusalId : undefined}
             className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-on-accent text-sm font-medium rounded-lg transition-colors focus-primary ${
-              adding ? 'cursor-wait' : 'hover:bg-accent-hover'
+              addSiteWaits ? 'cursor-wait' : 'hover:bg-accent-hover'
             }`}
           >
             {/* The spinner of the Loading State, in the label's color and not read out */}
@@ -676,15 +748,16 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
             {adding ? 'Adding Site...' : 'Add Site'}
           </button>
           <button
+            onKeyDown={(event) => { ignoreKeysHeldThroughWait(event, cancelWaits); }}
             onClick={() => {
-              // Waits while Add Site is busy: a press does nothing
-              if (adding) {
+              // Waits while Add Site is busy or Pick Element starts: a press does nothing
+              if (cancelWaits) {
                 return;
               }
               onCancel();
             }}
-            aria-disabled={adding ? true : undefined}
-            className={`text-sm text-secondary underline transition-colors focus-interactive ${adding ? 'cursor-wait' : 'hover:text-primary'}`}
+            aria-disabled={cancelWaits ? true : undefined}
+            className={`text-sm text-secondary underline transition-colors focus-interactive ${cancelWaits ? 'cursor-wait' : 'hover:text-primary'}`}
           >
             Cancel
           </button>

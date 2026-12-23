@@ -12,6 +12,8 @@
 
 Only the owner can run it: it needs the owner's Google account, publisher and repository admin rights. The path the workflow then follows is in [`RELEASE_WORKFLOW.md`](RELEASE_WORKFLOW.md).
 
+One more repository setting protects a Release, outside these steps: **Enable release immutability** (**Settings**, **General**, **Releases**), which locks a published GitHub Release's zip and tag. What it changes is in [`RELEASE_WORKFLOW.md`, Immutable releases](RELEASE_WORKFLOW.md#immutable-releases).
+
 **Before you start**
 
 - [gcloud](https://cloud.google.com/sdk/docs/install), signed in as the owner: `gcloud auth login`.
