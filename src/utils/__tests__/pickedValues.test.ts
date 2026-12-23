@@ -207,6 +207,28 @@ describe('selectorKeepsOnlyKeptValues', () => {
     expect(selectorKeepsOnlyKeptValues('.w\\\\[*|data-draft="hello"]')).toBe(false);
   });
 
+  // Copilot on PR #639 (pickedValues.ts:168): the browser reads U+00A0, and any space of Unicode but its own
+  // five, as a character of a name, where `\s` ended the name there and the rest was not checked
+  it.each([
+    ['an id', '#composer\u00A0session-send'],
+    ['an id whose words alone would each be kept', '#composer\u00A0send'],
+    ['an id, U+3000', '#composer\u3000session-send'],
+    ['the end of an attribute name', '[data-testid\u00A0="merger"]'],
+    ['the start of an attribute name', '[\u00A0data-testid="merger"]'],
+    ['a value without quotes, before an s', '[data-testid=merger\u00A0s]'],
+    ['the ids an attribute names', '[aria-describedby="merger\u00A0closes"]'],
+    ['the end of the ids an attribute names', '[aria-describedby="merger\u00A0"]']
+  ])('refuses %s, with a space the browser reads as part of it', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  it.each([' ', '\t', '\n', '\r', '\f'])('reads %j between names, as the browser does', (space) => {
+    expect(selectorKeepsOnlyKeptValues(`#composer${space}textarea[${space}data-testid${space}=${space}"chat-input"${space}i${space}]`)).toBe(true);
+    expect(selectorKeepsOnlyKeptValues(`textarea[aria-describedby="${space}composer-hint${space}composer-count${space}"]`)).toBe(true);
+    expect(selectorKeepsOnlyKeptValues(`#composer${space}#session-send`)).toBe(false);
+    expect(selectorKeepsOnlyKeptValues(`textarea[${space}data-draft${space}=${space}"hello"${space}]`)).toBe(false);
+  });
+
   // Copilot on PR #639 (pickedValues.ts:217): an escaped `#` of a class was read as an id. Tailwind writes
   // such classes
   it.each([

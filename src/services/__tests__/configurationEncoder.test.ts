@@ -267,6 +267,15 @@ describe('ConfigurationEncoder', () => {
     expect((await ConfigurationEncoder.decode(encoded)).positioning?.selector).toBe(selector);
   });
 
+  // Copilot on PR #639: `\s` ended the name at a U+00A0, which the browser reads as part of it
+  it.each(['#composer\u00A0session-send', 'textarea[data-testid\u00A0="merger"]'])('leaves %j out of the configuration code', async (selector) => {
+    const positioning = { mode: 'custom' as const, selector, placement: 'inside-end' as const, fingerprint: sampleFingerprint };
+    const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode({ ...baseCustomSite, positioning }));
+
+    expect(decoded.positioning?.selector).toBe('');
+    await expect(ConfigurationEncoder.encode({ ...baseCustomSite, positioning: { ...positioning, fingerprint: undefined } })).rejects.toBeInstanceOf(ConfigurationEncoderError);
+  });
+
   it('reports validation issues for incomplete payloads', () => {
     const config: CustomSiteConfiguration = {
       hostname: '',
