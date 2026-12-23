@@ -17,7 +17,7 @@ import { ThemeManager } from '../utils/theme-manager';
 
 import { loadSelectorFont } from './font';
 import type { FieldBox } from './InsertionFeedback';
-import { focusAtEnd, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint } from './inputText';
+import { focusAtEnd, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt } from './inputText';
 import { DURATION, prefersReducedMotion } from './motion';
 import { type AnchorRect, chooseSide, computePlacement, type Side } from './position';
 import type { SelectorRoot } from './render';
@@ -52,8 +52,16 @@ interface OpenSession {
   target: HTMLElement;
   trigger: HTMLElement | null;
   side: Side;
-  /** Whether the focus goes back to the input field once the selector has closed. */
+  /**
+   * Whether the focus still goes back, as the selector closes or after its Prompt: to the input
+   * field, or, when the field takes no Prompt, to another control (focusInstead).
+   */
   restoreFocus: boolean;
+  /**
+   * What had the focus when the selector opened: the Prompts button that opened it, or the input
+   * field where `//` was typed. It takes the focus back in place of a field that takes no Prompt.
+   */
+  focusBefore: HTMLElement | null;
   /** Where the caret of the input field was when the selector opened: where an Insertion goes. */
   point: InsertionPoint;
   /** Where the input field was when the selector was last placed: it may be gone when the selector has closed. */
@@ -85,6 +93,15 @@ const boxOf = (target: HTMLElement): FieldBox => {
   return { top: rect.top, left: rect.left, width: rect.width, height: rect.height, radius: window.getComputedStyle(target).borderRadius };
 };
 
+/** The element that has the focus, inside the open shadow roots of the page too, or null for none. */
+const focusedElement = (): HTMLElement | null => {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active instanceof HTMLElement && active !== document.body ? active : null;
+};
+
 export class PromptSelectorController {
   private readonly store: SelectorStore = createSelectorStore();
   private host: HTMLElement | null = null;
@@ -94,6 +111,10 @@ export class PromptSelectorController {
   private feedbacks = 0;
   /** Counts the destructions, so an Insertion still being written when the controller is removed ends silently. */
   private destructions = 0;
+  /** The Insertions and the Undos the Platform is still taking */
+  private writing = 0;
+  /** Take away the listeners of the Insertions still being written: destroy() calls them */
+  private readonly insertionListeners = new Set<() => void>();
   private closeTimer: number | null = null;
   /** Counts the openings, so one still loading when another starts (or when it is closed) is dropped. */
   private openings = 0;
@@ -143,9 +164,35 @@ export class PromptSelectorController {
     this.stopFollowingFocus = () => { document.removeEventListener('focusin', onFocus, true); };
   }
 
-  /** True from the opening until the closing animation has run. */
+  /**
+   * True from the opening until the selector closes. While the closing animation runs it is still open
+   * when it has a Prompt to insert; with none, it is over for the user, and a `//` opens another
+   * (My-Prompt-Manager-kedx).
+   */
   get isOpen(): boolean {
-    return this.session !== null;
+    const { phase, pending } = this.store.getState();
+    return this.session !== null && (phase !== 'closing' || pending !== null);
+  }
+
+  /**
+   * True while the user is in the middle of something here: the selector opens or is open, a Prompt
+   * chosen or an Undo is on its way to the field, or the confirmation shows. Not over an input field
+   * the page took away or hid (it navigated to another one), nor once the page took the host.
+   */
+  get isInUse(): boolean {
+    if (this.loading !== null || this.writing > 0 || this.store.getState().pending !== null) {
+      return true;
+    }
+    const shown = this.session ?? this.feedback;
+    if (!shown || !this.host?.isConnected) {
+      return false;
+    }
+    // "Couldn't insert", said of a field that is gone
+    if (!shown.target) {
+      return true;
+    }
+    const { width, height } = boxOf(shown.target);
+    return width > 0 && height > 0 && window.getComputedStyle(shown.target).visibility !== 'hidden';
   }
 
   /** Opens the selector over `target`, or closes it when it is open: a second click on the button. */
@@ -174,6 +221,7 @@ export class PromptSelectorController {
     this.loadingTrigger = trigger;
     // Read now: once the selector shows, the focus and the page's selection are in it
     const point = this.insertionPoint(target);
+    const focusBefore = focusedElement();
     try {
       this.finishClose();
       // The user moved on: the confirmation of the last Insertion goes, and with it its Undo
@@ -190,7 +238,7 @@ export class PromptSelectorController {
 
       const current = this.loadingTrigger;
       const side = chooseSide(this.anchor({ target, trigger: current }), this.viewport());
-      this.session = { target, trigger: current, side, restoreFocus: true, point, field: boxOf(target), teardown: this.listen(target) };
+      this.session = { target, trigger: current, side, restoreFocus: true, focusBefore, point, field: boxOf(target), teardown: this.listen(target) };
       this.store.dispatch({ type: 'open', library });
       this.render();
       this.callbacks.onOpenChange?.(true, current);
@@ -240,7 +288,8 @@ export class PromptSelectorController {
     if (!this.session) {
       return;
     }
-    this.session.restoreFocus = restoreFocus;
+    // Closed again while it closes: a focus already given back, or left to the user, is not taken back
+    this.session.restoreFocus &&= restoreFocus;
     this.store.dispatch({ type: 'close' });
   }
 
@@ -267,6 +316,9 @@ export class PromptSelectorController {
     }
     // Nothing is inserted from a selector that is being removed (the site was disabled)
     this.finishClose(true);
+    for (const stopListening of this.insertionListeners) {
+      stopListening();
+    }
     this.clearFeedback();
     this.root?.unmount();
     this.root = null;
@@ -321,6 +373,16 @@ export class PromptSelectorController {
     for (const type of CONTAINED_EVENTS) {
       host.addEventListener(type, (event) => { event.stopPropagation(); });
     }
+
+    // The popover still takes the pointer while it leaves. With no Prompt to insert, the focus has gone
+    // back by then (returnFocus), or is where the user clicked: a press on the popover, like the second one
+    // of a double click on Close, does not take it. A pen and a finger make a mousedown too
+    // (My-Prompt-Manager-kedx)
+    host.addEventListener('mousedown', (event) => {
+      if (this.session && !this.isOpen) {
+        event.preventDefault();
+      }
+    });
 
     document.body.appendChild(host);
     this.host = host;
@@ -426,13 +488,90 @@ export class PromptSelectorController {
     };
   }
 
-  /** When the state turns to closing, waits for the closing animation, once, before the selector is removed. */
+  /**
+   * When the state turns to closing, waits for the closing animation, once, before the selector is
+   * removed. With no Prompt to insert, the focus goes back at once (returnFocus): what the user types
+   * during the animation, a `//` among others, goes in the input field, not in the search field that
+   * is leaving.
+   */
   private onStateChange(): void {
-    if (this.store.getState().phase !== 'closing' || this.closeTimer !== null) {
+    const { phase, pending } = this.store.getState();
+    if (!this.session || phase !== 'closing' || this.closeTimer !== null) {
       return;
     }
     // Unmount once the closing animation has run
     this.closeTimer = window.setTimeout(() => { this.finishClose(); }, prefersReducedMotion() ? 0 : DURATION.close);
+    if (pending === null) {
+      this.returnFocus(this.session);
+    }
+  }
+
+  /**
+   * Gives the focus back, once: to the input field, with the caret it had when the selector opened,
+   * or to another control when the field takes no Prompt (focusField).
+   */
+  private returnFocus(session: OpenSession): void {
+    if (!session.restoreFocus || !session.target.isConnected) {
+      return;
+    }
+    session.restoreFocus = false;
+    // The caret comes back with the focus: a contenteditable focused again takes it at its start
+    if (this.focusField(session) && session.point !== null) {
+      selectInsertionPoint(session.target, session.point);
+    }
+  }
+
+  /** The control of the page other than the input field that has the focus; null when it is in the selector, or nowhere */
+  private focusElsewhere(target: HTMLElement): HTMLElement | null {
+    const active = focusedElement();
+    return active !== null && document.activeElement !== this.host && !target.contains(active) ? active : null;
+  }
+
+  /**
+   * Gives the input field the focus when it takes a Prompt, and another control when it does not
+   * (focusInstead). Asked again once the field has the focus: the page's own focus handler can lock
+   * it. When that handler then gives the focus to another field the user types in, such as the page's
+   * full editor, it stays there; not on any other control, such as a Send button, which the next Enter
+   * would press. After a refused Insertion the strategy has run the handler already. A control the
+   * user went to is not asked about: the callers leave the focus there. Returns whether the field has
+   * the focus.
+   */
+  private focusField(session: OpenSession): boolean {
+    const { target } = session;
+    if (takesPrompt(target)) {
+      target.focus({ preventScroll: true });
+      if (takesPrompt(target)) {
+        return true;
+      }
+    }
+    const elsewhere = this.focusElsewhere(target);
+    if (elsewhere === null || !takesPrompt(elsewhere)) {
+      this.focusInstead(session);
+    }
+    return false;
+  }
+
+  /**
+   * The keyboard goes back somewhere other than `session.target`, a field that takes no Prompt,
+   * such as a Send button a Custom site's selector names, where the next Enter or Space would press
+   * it and send the page's form: to what had the focus when the selector opened, or else to the
+   * Prompts button. When neither is in the page or can take the focus, no control of the page gets
+   * it: it leaves with the closing selector, and a field the page locked as it took it, or a control
+   * the page gave it to then, loses it.
+   */
+  private focusInstead(session: Pick<OpenSession, 'target' | 'focusBefore' | 'trigger'>): void {
+    for (const control of [session.focusBefore, session.trigger]) {
+      if (!control?.isConnected || control === session.target) {
+        continue;
+      }
+      control.focus({ preventScroll: true });
+      if (focusedElement() === control) {
+        return;
+      }
+    }
+    if (document.activeElement !== this.host) {
+      focusedElement()?.blur();
+    }
   }
 
   /**
@@ -451,9 +590,7 @@ export class PromptSelectorController {
 
     // Read before the selector leaves the page: while it is open the focus is inside its host. On
     // another control of the page, the user took it there (Tab or Shift+Tab while it was closing)
-    const active = document.activeElement;
-    const focusLeft = active instanceof HTMLElement && active !== document.body && active !== this.host
-      && active !== session.target && !session.target.contains(active);
+    const focusLeft = this.focusElsewhere(session.target) !== null;
 
     const state = this.store.getState();
     const pending = state.pending;
@@ -472,16 +609,12 @@ export class PromptSelectorController {
     if (pending && prompt && session.target.isConnected) {
       // A click elsewhere while the selector was closing, or the focus taken to another control
       // with the keyboard, already put the focus where the user wants it
-      void this.insert(prompt, pending, session.target, session.point, !session.restoreFocus || focusLeft);
+      void this.insert(prompt, pending, session, !session.restoreFocus || focusLeft);
     } else if (pending && prompt) {
       // The Platform replaced its input field while the selector closed: the Prompt has nowhere to go
       this.showFeedback({ kind: 'failed', title: prompt.title, target: null, field: session.field, previous: '' });
-    } else if (session.restoreFocus && session.target.isConnected) {
-      // The caret comes back with the focus: a contenteditable focused again takes it at its start
-      session.target.focus({ preventScroll: true });
-      if (session.point !== null) {
-        selectInsertionPoint(session.target, session.point);
-      }
+    } else {
+      this.returnFocus(session);
     }
     this.render();
   }
@@ -490,9 +623,11 @@ export class PromptSelectorController {
    * Hands the chosen Prompt back for Insertion where the caret of the input field was when the
    * selector opened, with its Variables filled in when the user filled some, then confirms it: the
    * focus is in the input field with the caret after the Prompt, and the pill offers Undo. A
-   * failed Insertion is said, with nothing to undo. Never throws.
+   * failed Insertion is said, with nothing to undo; the focus goes back to the input field, or to
+   * another control when the field takes no Prompt (focusInstead). Never throws.
    */
-  private async insert(prompt: Prompt, pending: PendingInsertion, target: HTMLElement, point: InsertionPoint, movedOnAlready: boolean): Promise<void> {
+  private async insert(prompt: Prompt, pending: PendingInsertion, session: OpenSession, movedOnAlready: boolean): Promise<void> {
+    const { target, point } = session;
     const destructions = this.destructions;
     const previous = readInputText(target);
     // Where the field is now: the Platform may replace it while it takes the text
@@ -517,7 +652,15 @@ export class PromptSelectorController {
     for (const type of USER_ACTIONS) {
       document.addEventListener(type, onUserAction, true);
     }
+    const stopListening = (): void => {
+      for (const type of USER_ACTIONS) {
+        document.removeEventListener(type, onUserAction, true);
+      }
+      this.insertionListeners.delete(stopListening);
+    };
+    this.insertionListeners.add(stopListening);
     let inserted = false;
+    this.writing++;
     try {
       // A Prompt inserted as saved arrives Verbatim; filling its Variables in is the user's own change
       const content = pending.values === null ? prompt.content : fillVariables(prompt.content, pending.values);
@@ -527,9 +670,8 @@ export class PromptSelectorController {
     } catch (err) {
       logError('Failed to insert the chosen prompt', err instanceof Error ? err : new Error(String(err)), { promptId: prompt.id });
     } finally {
-      for (const type of USER_ACTIONS) {
-        document.removeEventListener(type, onUserAction, true);
-      }
+      this.writing--;
+      stopListening();
     }
     // The controller was removed meanwhile (the site was disabled, the page navigated): nothing
     // of it comes back, not even the focus
@@ -557,7 +699,7 @@ export class PromptSelectorController {
         }
       } else if (!movedOn) {
         // A failure is still said to a user who has gone on, but the focus stays where they put it
-        target.focus({ preventScroll: true });
+        this.focusField(session);
       }
     }
     // A field that is gone holds no Prompt, whatever the Platform's strategy reported
@@ -738,13 +880,18 @@ export class PromptSelectorController {
       return;
     }
     this.clearFeedback();
+    const destructions = this.destructions;
     let restored = false;
+    this.writing++;
     try {
       restored = await this.callbacks.restore(feedback.previous, target);
     } catch (err) {
       logError('Failed to undo the insertion', err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      this.writing--;
     }
-    if (!target.isConnected) {
+    // Destroyed meanwhile, as in insert(): not even the focus comes back
+    if (destructions !== this.destructions || !target.isConnected) {
       return;
     }
     focusAtEnd(target);

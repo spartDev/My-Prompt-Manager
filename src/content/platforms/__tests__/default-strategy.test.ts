@@ -707,3 +707,261 @@ describe('DefaultStrategy: an element that holds no editable text', () => {
     element.remove();
   });
 });
+
+// My-Prompt-Manager-ikk3: on a Custom site the input field can be the element the user picked. A
+// picked <input type="submit" value="Send"> became 'SendPROMPT', and the Insertion reported success
+// and counted a use: its value is the button's label, which the page reads back as it was set
+describe('DefaultStrategy: an <input> or a <textarea> that takes no Prompt', () => {
+  /** The field the keyboard is in before the Insertion: a refusal leaves it there */
+  let elsewhere: HTMLTextAreaElement;
+
+  beforeEach(() => {
+    elsewhere = document.createElement('textarea');
+    document.body.appendChild(elsewhere);
+    elsewhere.focus();
+  });
+
+  afterEach(() => {
+    elsewhere.remove();
+  });
+
+  /** Inserts into `field`, in the page, and checks that the Insertion failed and changed nothing */
+  const expectRefused = async (field: HTMLInputElement | HTMLTextAreaElement, value: string): Promise<void> => {
+    document.body.appendChild(field);
+    const heard: string[] = [];
+    field.addEventListener('input', () => heard.push('input'));
+    field.addEventListener('change', () => heard.push('change'));
+    expect(document.activeElement).toBe(elsewhere);
+
+    const result = await new DefaultStrategy('example.com').insert(field, 'PROMPT');
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(field.value).toBe(value);
+    // The page is told of no change, and the keyboard stays where it was: a refused Send button
+    // that took the focus would take the user's next Enter
+    expect(heard).toEqual([]);
+    expect(document.activeElement).toBe(elsewhere);
+    field.remove();
+  };
+
+  /** Each type, with a value of its own the Insertion must leave as it is */
+  const types: [type: string, value: string][] = [
+    ['submit', 'Send'],
+    ['button', 'Send'],
+    ['reset', 'Clear'],
+    ['image', 'Send'],
+    ['checkbox', 'on'],
+    ['radio', 'on'],
+    ['hidden', 'draft-42'],
+    // The user types in it, but its value is masked and a credential (PROMPT_INPUT_TYPES)
+    ['password', 'held'],
+    // The browser drops a value it cannot read as one of these: main emptied them, or reset them
+    ['number', '3'],
+    ['range', '20'],
+    ['color', '#112233'],
+    ['date', '2026-12-14'],
+    ['file', '']
+  ];
+
+  it.each(types)('reports failure on an <input type="%s">, and leaves it as it was', async (type, value) => {
+    const input = document.createElement('input');
+    input.type = type;
+    input.value = value;
+
+    await expectRefused(input, value);
+  });
+
+  /** A field of a type that takes a Prompt, which the user cannot type in */
+  const locked: [name: string, make: () => HTMLInputElement | HTMLTextAreaElement][] = [
+    ['a disabled text <input>', () => Object.assign(document.createElement('input'), { disabled: true })],
+    ['a read-only text <input>', () => Object.assign(document.createElement('input'), { readOnly: true })],
+    ['a read-only search <input>', () => Object.assign(document.createElement('input'), { type: 'search', readOnly: true })],
+    ['a disabled <textarea>', () => Object.assign(document.createElement('textarea'), { disabled: true })],
+    ['a read-only <textarea>', () => Object.assign(document.createElement('textarea'), { readOnly: true })]
+  ];
+
+  it.each(locked)('reports failure on %s, and leaves it as it was', async (_name, make) => {
+    const field = make();
+    field.value = 'held';
+
+    await expectRefused(field, 'held');
+  });
+});
+
+/** `field` in the page, holding `value`, and the names of the events the page hears from it */
+const inPage = <T extends HTMLInputElement | HTMLTextAreaElement>(field: T, value: string): { field: T; heard: string[] } => {
+  document.body.appendChild(field);
+  field.value = value;
+  const heard: string[] = [];
+  field.addEventListener('input', () => heard.push('input'));
+  field.addEventListener('change', () => heard.push('change'));
+  return { field, heard };
+};
+
+// Pull request #841, CodeRabbit: the browser dropped the line breaks of a Prompt put in an <input>.
+// The Insertion was said to have failed, and the field held the rest of the Prompt all the same
+describe('DefaultStrategy: a Prompt an <input> cannot hold as it is', () => {
+  it.each([
+    ['a line break in a text <input>', { type: 'text' }, 'First line\nSecond line'],
+    ['a line break at the end of a search <input>', { type: 'search' }, 'PROMPT\n'],
+    ['a Windows line break in a tel <input>', { type: 'tel' }, 'First line\r\nSecond line'],
+    ['a line break in a url <input>', { type: 'url' }, 'First line\nSecond line'],
+    ['a space at the end of a url <input>', { type: 'url' }, 'PROMPT '],
+    ['a space at the end of an email <input>', { type: 'email' }, 'PROMPT '],
+    ['a space after a comma in an <input type="email" multiple>', { type: 'email', multiple: true }, 'First, second']
+  ])('fails on %s, and leaves the field as it was', async (_name, kind, prompt) => {
+    const { field, heard } = inPage(Object.assign(document.createElement('input'), kind), 'held');
+
+    const result = await new DefaultStrategy('example.com').insert(field, prompt);
+
+    expect(result).toEqual({ success: false, error: 'The input field did not keep the text' });
+    expect(field.value).toBe('held');
+    expect(heard).toEqual([]);
+    field.remove();
+  });
+
+  it('still takes a Prompt of several lines in a <textarea>', async () => {
+    const { field, heard } = inPage(document.createElement('textarea'), '');
+
+    const result = await new DefaultStrategy('example.com').insert(field, MULTILINE_PROMPT);
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(field.value).toBe(MULTILINE_PROMPT);
+    expect(heard).toEqual(['input', 'change']);
+    field.remove();
+  });
+});
+
+// Pull request #841, CodeRabbit: takesPrompt was asked before the focus alone, so a field the page
+// locks as it takes the focus took the Prompt, and a use was counted
+describe('DefaultStrategy: a field the page locks when it takes the focus', () => {
+  it.each([
+    ['a text <input> made read-only', () => document.createElement('input'), { readOnly: true }],
+    ['a text <input> disabled', () => document.createElement('input'), { disabled: true }],
+    ['a <textarea> made read-only', () => document.createElement('textarea'), { readOnly: true }]
+  ])('fails on %s, and leaves its value as it was', async (_name, make: () => HTMLInputElement | HTMLTextAreaElement, lock) => {
+    const { field, heard } = inPage(make(), 'held');
+    field.addEventListener('focus', () => Object.assign(field, lock));
+
+    const result = await new DefaultStrategy('example.com').insert(field, 'PROMPT');
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(field.value).toBe('held');
+    expect(heard).toEqual([]);
+    field.remove();
+  });
+});
+
+describe('DefaultStrategy: an <input> the user types text in', () => {
+  /** A Prompt of one line: an <input> holds no line break */
+  const PROMPT = 'Review this:  “café” & <b>naïve</b>, 50%';
+
+  /** Each type by its attribute; null is none. A missing or unknown type is text to the browser */
+  const types: [name: string, attribute: string | null][] = [
+    ['text', 'text'],
+    ['search', 'search'],
+    ['url', 'url'],
+    ['tel', 'tel'],
+    ['email', 'email'],
+    ['no type', null],
+    ['an unknown type', 'composer'],
+    ['an upper-case type', 'SEARCH']
+  ];
+
+  const inputOf = (attribute: string | null): HTMLInputElement => {
+    const input = document.createElement('input');
+    if (attribute !== null) {
+      input.setAttribute('type', attribute);
+    }
+    document.body.appendChild(input);
+    return input;
+  };
+
+  it.each(types)('takes the Prompt Verbatim in an <input> of %s', async (_name, attribute) => {
+    const input = inputOf(attribute);
+
+    const result = await new DefaultStrategy('example.com').insert(input, PROMPT);
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(input.value).toBe(PROMPT);
+    input.remove();
+  });
+
+  it.each(types.filter(([name]) => name !== 'email'))('puts the Prompt where the caret is in an <input> of %s', async (_name, attribute) => {
+    const input = inputOf(attribute);
+    input.value = 'before after';
+    input.setSelectionRange(7, 7);
+
+    const result = await new DefaultStrategy('example.com').insert(input, 'PROMPT ');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before PROMPT after');
+    expect([input.selectionStart, input.selectionEnd]).toEqual([14, 14]);
+    input.remove();
+  });
+
+  it('puts the Prompt after what an email <input> holds: it has no caret to read', async () => {
+    const input = inputOf('email');
+    input.value = 'before after';
+
+    const result = await new DefaultStrategy('example.com').insert(input, ' PROMPT');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before after PROMPT');
+    input.remove();
+  });
+
+  // It has a caret once the page has made it a text field, at the start in Chromium, and never one
+  // the user put there
+  it('puts the Prompt after what an email <input> holds when the page makes it a text field on focus', async () => {
+    const input = inputOf('email');
+    input.value = 'before after';
+    input.addEventListener('focus', () => {
+      input.type = 'text';
+      input.setSelectionRange(0, 0);
+    });
+
+    const result = await new DefaultStrategy('example.com').insert(input, ' PROMPT');
+
+    expect(result.success).toBe(true);
+    expect(input.value).toBe('before after PROMPT');
+    input.remove();
+  });
+});
+
+// My-Prompt-Manager-zhye round 1: a page served as application/xhtml+xml keeps its tag names
+// lowercase ('textarea'), and its fields are HTMLTextAreaElement and HTMLInputElement all the
+// same. Told apart by tag name, its <textarea> was refused and kept no Prompt
+describe('DefaultStrategy: the fields of a page served as XHTML', () => {
+  const PROMPT = 'Summarize the thread so far in five bullet points.';
+
+  /** `field` as an XHTML page has it: happy-dom gives an uppercase tag name, as an HTML document does */
+  const asXhtml = <T extends HTMLElement>(field: T): T => {
+    Object.defineProperty(field, 'tagName', { value: field.tagName.toLowerCase() });
+    document.body.appendChild(field);
+    return field;
+  };
+
+  it.each([
+    ['a <textarea>', () => document.createElement('textarea')],
+    ['an <input type="text">', () => Object.assign(document.createElement('input'), { type: 'text' })]
+  ])('takes the Prompt Verbatim in %s', async (_name, make) => {
+    const field = asXhtml(make());
+
+    const result = await new DefaultStrategy('example.com').insert(field, PROMPT);
+
+    expect(result).toEqual({ success: true, method: 'default' });
+    expect(field.value).toBe(PROMPT);
+    field.remove();
+  });
+
+  it('still refuses its Send button, an <input type="submit">', async () => {
+    const send = asXhtml(Object.assign(document.createElement('input'), { type: 'submit', value: 'Send' }));
+
+    const result = await new DefaultStrategy('example.com').insert(send, PROMPT);
+
+    expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+    expect(send.value).toBe('Send');
+    send.remove();
+  });
+});

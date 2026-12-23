@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 
 import { USAGE_STORAGE_KEY } from '../../../src/types';
-import { expect, test } from '../fixtures/extension';
+import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createAnalyticsScenario } from '../fixtures/test-data';
 import { AnalyticsPage } from '../pages/AnalyticsPage';
 import { analyticsAssertions } from '../utils/assertions';
@@ -15,7 +15,8 @@ import { createPromptSeed, createUsageEventSeed, seedLibrary, seedUsageHistory }
  * Where the keyboard lands as the Clear history dialog closes (My-Prompt-Manager-dwg7, below). Screenshots in
  * CLEAR_HISTORY_SCREENSHOTS (test-results/clear-history when unset): clear-history-open-<surface>-<theme>.png,
  * the dialog and its border, then clear-history-cleared-<surface>-<theme>.png and
- * clear-history-failed-<surface>-<theme>.png, the Analytics content with the keyboard
+ * clear-history-failed-<surface>-<theme>.png, the Analytics content with the keyboard, and
+ * last-use-gone-sidepanel-320-<theme>.png, the same once the last use has left the 30 days (My-Prompt-Manager-tysr)
  */
 const SCREENSHOTS_DIR = process.env.CLEAR_HISTORY_SCREENSHOTS ?? 'test-results/clear-history';
 
@@ -484,6 +485,64 @@ test.describe('Analytics clear history', () => {
           expect((await storage.get<{ [USAGE_STORAGE_KEY]: unknown[] }>(USAGE_STORAGE_KEY))[USAGE_STORAGE_KEY]).toHaveLength(USES.length);
         });
       }
+    }
+  });
+
+  // My-Prompt-Manager-tysr: a side panel left open follows the local day, and the uses that leave the 30 days go, the
+  // last one with Clear history, with no press of the user's
+  test.describe('Where the keyboard goes as the last use leaves the 30 days (My-Prompt-Manager-tysr)', () => {
+    const today = new Date();
+    const dayAt = (days: number, hours: number, minutes = 0) =>
+      new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, hours, minutes).getTime();
+    /** The laptop, asleep at midnight, wakes at 14:00 the next day */
+    const sleepPastMidnight = (page: Page) => page.clock.fastForward(dayAt(1, 14) - dayAt(0, 23, 45));
+
+    for (const theme of ['light', 'dark'] as const) {
+      const where = `sidepanel-320, ${theme}`;
+
+      /** The side panel on Analytics at 23:45, over one use made on the first of the 30 days */
+      const openBeforeMidnight = async (page: Page, storage: ExtensionStorage, extensionId: string): Promise<AnalyticsPage> => {
+        await seedLibrary(storage, { prompts: PROMPTS, settings: { theme } });
+        await seedUsageHistory(storage, [createUsageEventSeed({ promptId: 'standup', timestamp: dayAt(-29, 12), platform: 'claude' })]);
+        await page.clock.install({ time: dayAt(0, 23, 45) });
+        const analytics = await openAnalytics(page, extensionId, SURFACES[1], theme);
+        await expect(analytics.getHeroTotal()).toHaveText('1');
+        return analytics;
+      };
+
+      test(`from Clear history, asleep at midnight and woken later (${where}): the Analytics content takes the keyboard, its ring drawn, never the document`, async ({ page, storage, extensionId }) => {
+        const analytics = await openBeforeMidnight(page, storage, extensionId);
+        // Reached with Tab, as a keyboard user does
+        await analytics.getClearHistoryButton().focus();
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
+        await expect(analytics.getClearHistoryButton()).toBeFocused();
+        await watchTheKeyboard(page);
+
+        await sleepPastMidnight(page);
+
+        await expect(page.getByTestId('stats-empty')).toBeVisible();
+        await expect(analytics.getClearHistoryButton()).toHaveCount(0);
+        await expectTheContentWithTheKeyboard(page, `The last use gone (${where})`);
+        await expectNeverOnTheDocument(page, `the Analytics content, the last use gone (${where})`);
+        await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `last-use-gone-sidepanel-320-${theme}.png`) });
+      });
+
+      test(`from the Clear history dialog, open meanwhile, on Cancel (${where}): the Analytics content takes the keyboard, its ring drawn, never the document`, async ({ page, storage, extensionId }) => {
+        const analytics = await openBeforeMidnight(page, storage, extensionId);
+        const { dialog } = await openTheDialogFromTheKeyboard(analytics);
+        await watchTheKeyboard(page);
+
+        await sleepPastMidnight(page);
+
+        await expect(page.getByTestId('stats-empty')).toBeAttached();
+        await expect(page.getByRole('button', { name: 'Clear history', exact: true, includeHidden: true })).toHaveCount(0);
+        await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(dialog).toBeHidden();
+        await expectTheContentWithTheKeyboard(page, `Cancel, the last use gone (${where})`);
+        await expectNeverOnTheDocument(page, `the Analytics content, Cancel with the last use gone (${where})`);
+      });
     }
   });
 });

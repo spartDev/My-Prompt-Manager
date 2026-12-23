@@ -223,20 +223,21 @@ describe('StylesManager', () => {
     });
   });
 
+  /** The block of the first rule whose selector is exactly `selector` (written `selector {`, starting a selector) */
+  const blockOf = (css: string, selector: string): string => {
+    let start = css.indexOf(`${selector} {`);
+    while (start > 0 && !/[\s}]/.test(css[start - 1])) {
+      start = css.indexOf(`${selector} {`, start + 1);
+    }
+    expect(start, `rule ${selector}`).toBeGreaterThanOrEqual(0);
+    const open = css.indexOf('{', start);
+    return css.slice(open + 1, css.indexOf('}', open));
+  };
+
   describe('color tokens (My-Prompt-Manager-el4.7)', () => {
     const TOKENS_CSS = readFileSync(path.resolve(__dirname, '../../../theme/tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const declarationsOf = (block: string): Record<string, string> =>
       Object.fromEntries([...block.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, name, value]) => [name, value.trim().replace(/\s+/g, ' ').toLowerCase()]));
-    /** The block of the first rule whose selector is exactly `selector` (written `selector {`, starting a selector) */
-    const blockOf = (css: string, selector: string): string => {
-      let start = css.indexOf(`${selector} {`);
-      while (start > 0 && !/[\s}]/.test(css[start - 1])) {
-        start = css.indexOf(`${selector} {`, start + 1);
-      }
-      expect(start, `rule ${selector}`).toBeGreaterThanOrEqual(0);
-      const open = css.indexOf('{', start);
-      return css.slice(open + 1, css.indexOf('}', open));
-    };
     /** The popup's tokens: light from @theme static, dark from the .dark override (literal values) */
     const popup = {
       light: declarationsOf(blockOf(TOKENS_CSS, '@theme static')),
@@ -276,6 +277,37 @@ describe('StylesManager', () => {
 
       expect(used.length).toBeGreaterThan(0);
       expect([...new Set(used)].filter(name => !declared.has(name)), 'tokens read but not declared').toEqual([]);
+    });
+  });
+
+  describe('forced colors (My-Prompt-Manager-te7g)', () => {
+    const FORCED = '@media (forced-colors: active)';
+    const css = getCSS().replace(/\/\*[\s\S]*?\*\//g, '');
+    /** The forced-colors block, up to the reduced-motion one after it */
+    const forced = css.slice(css.indexOf(FORCED), css.indexOf('@media (prefers-reduced-motion: reduce)'));
+
+    it('writes a system color only in its forced-colors block, so nothing changes outside forced colors', () => {
+      expect(css.indexOf(FORCED), 'the forced-colors block').toBeGreaterThan(0);
+
+      expect(css.replace(forced, '').match(/\b(?:Canvas|CanvasText|Highlight|HighlightText|ButtonFace|ButtonText|GrayText|LinkText)\b/g) ?? []).toEqual([]);
+    });
+
+    it('draws the edge of a filled button inside its box, wider under the pointer, but not over the keyboard ring', () => {
+      const rest = blockOf(forced, '.prompt-library-pill[aria-expanded]:not(:focus-visible)');
+      const hover = blockOf(forced, '.prompt-library-pill[aria-expanded]:hover:not(:focus-visible)');
+
+      expect(rest).toContain('outline: 1px solid ButtonText');
+      expect(rest).toContain('outline-offset: -1px');
+      expect(hover).toContain('outline-width: 2px');
+      expect(hover).toContain('outline-offset: -2px');
+      expect(forced.match(/outline(?:-width)?:/g), 'no other outline, so none on a button with the keyboard').toHaveLength(2);
+    });
+
+    it('fills the badge with Highlight while the Prompt selector is open', () => {
+      const badge = blockOf(forced, '.prompt-library-pill[aria-expanded="true"] .prompt-library-pill-badge');
+
+      expect(badge).toContain('background: Highlight');
+      expect(badge).toContain('color: HighlightText');
     });
   });
 });
