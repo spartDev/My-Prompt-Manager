@@ -52,7 +52,7 @@ export class PlacementRepair {
   private hasRepair = false;
   /** This host, then the hosts that redirect here (redirectSourcesOf) */
   private readonly platformHostnames: readonly string[];
-  /** How many changes of the repairs this page followed */
+  /** Counts the changes of the repairs this page followed, and the disposals: a read started before one is dropped */
   private changes = 0;
   private listening = false;
   private readonly hostname: string;
@@ -96,8 +96,9 @@ export class PlacementRepair {
     this.hasRepair = this.platformHasRepair(repairs);
   }
 
-  /** Stops following storage */
+  /** Stops following storage. A read still going on is dropped: it may be older than the next load()'s */
   dispose(): void {
+    this.changes++;
     if (this.listening) {
       chrome.storage.onChanged.removeListener(this.handleStorageChange);
       window.removeEventListener('pageshow', this.handlePageShow);

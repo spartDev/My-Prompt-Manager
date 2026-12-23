@@ -116,8 +116,12 @@ export declare abstract class PlatformStrategy {
   protected config?: PlatformConfig;
   // The hostname given (dependency injection for testing), window.location.hostname otherwise
   protected hostname: string;
+  // The site was turned off, or the page left: a strategy that waits before it writes reads it after the wait
+  protected writingStopped: boolean;
 
   constructor(name: string, priority: number, config?: PlatformConfig, hostname?: string);
+  // Called by PlatformManager.cleanup({ stopWriting: true })
+  stopWriting(): void;
 
   // Picks the strategy that inserts into the element and undoes it, not whether the Prompts button shows
   abstract canHandle(element: HTMLElement): boolean;
@@ -141,6 +145,8 @@ export declare abstract class PlatformStrategy {
 An Insertion goes where the caret is (see `CONTEXT.md`, Insertion). The focus is in the Prompt selector while the user chooses, so `PromptSelectorController` reads the caret of the field when the selector opens (`insertionPointOf()` in `src/content/selector/inputText.ts`) and selects it again right before it calls the strategy (`selectInsertionPoint()`). A strategy therefore inserts at the field's current selection, and never sets the whole value of the field: `insertIntoTextControl()` does it for a `<textarea>` or an `<input>`, `insertEditableText()` for a contenteditable editor, through the browser's editing command. An Insertion keeps the plain text around the caret, not always the field's markup: `insertEditableText()` reads the text before and after the caret first (`textAround()`), and when the editing command is refused, or the field does not read as expected afterwards, it writes the whole text of the field again as plain lines (the text before the caret, the content, the text after it). When that text cannot be read, nothing is written over it: the editing command is trusted, and a refused one is a failed Insertion (`{ success: false }`). `restore()` always replaces everything the field holds.
 
 Where the icon goes is not a strategy's business: `PlatformManager.getIconPlacement()` returns the active Platform's `iconPlacement` chain from `src/config/platforms.ts`, and the injector resolves it with `resolveIconPlacement()` and `placeAtAnchor()` of `src/content/core/icon-placement.ts`.
+
+A strategy whose `insert()` or `restore()` waits for the Platform's editor before it writes (Claude's, Gemini's and the Lexical ones) reads `writingStopped` after each wait, and fails without writing when it is set: the user turned the site off or left the page meanwhile. An edit of the Custom site does not set it, and an in-page navigation starts over only once the Insertion is done, so the Insertion the user asked for ends.
 
 **Benefits**:
 - Easy to add new platforms without modifying existing code (Open/Closed Principle)
