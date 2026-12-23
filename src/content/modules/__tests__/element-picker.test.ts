@@ -559,6 +559,20 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
     removed.mockRestore();
   });
 
+  it('leaves the port of a pick a page held alone once the extension is gone: Chrome has closed it', () => {
+    const panel = portOf('panel-pick');
+    picker.activate('first', 'panel-pick');
+    picker.holdBy(panel.port);
+    const runtime = chrome.runtime;
+    Object.assign(chrome, { runtime: undefined });
+    onTestFinished(() => { Object.assign(chrome, { runtime }); });
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(overlay()).toBeNull();
+    expect(panel.disconnect).not.toHaveBeenCalled();
+  });
+
   it.each(['click', 'keydown'] as const)('a %s before that second is up ends the picker too, and throws nothing', (type) => {
     picker.activate('first');
     const runtime = chrome.runtime;
