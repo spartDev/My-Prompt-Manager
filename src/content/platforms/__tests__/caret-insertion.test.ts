@@ -1,7 +1,8 @@
 /**
  * An Insertion puts the Prompt where the caret is (CONTEXT.md, Insertion), on every Platform:
  * the text before and after the caret stays, selected text is replaced, a field with no caret
- * takes the Prompt at its end, and Undo still puts back the text the field held.
+ * takes the Prompt at its end, and Undo still puts back the text the field held. A textarea the
+ * user cannot type in, disabled or read-only, takes no Prompt.
  *
  * Each strategy is run on the kinds of input field it handles. The rich text editor is the
  * stand-in of src/test/helpers/editor-command.ts: it takes text through the editing command,
@@ -165,6 +166,39 @@ describe.each(PLATFORMS)('$platform: an Insertion goes where the caret is', ({ s
         const result = await strategy().insert(field, 'PROMPT ');
 
         expect(result.success).toBe(false);
+      });
+
+      it('takes a Prompt of several lines Verbatim', async () => {
+        const prompt = '  <b>Review</b> &amp; "test"\n\n\t1. run `npm test`  \n';
+        field.setSelectionRange(7, 15);
+
+        const result = await strategy().insert(field, prompt);
+
+        expect(result.success).toBe(true);
+        expect(field.value).toBe(`before ${prompt} after`);
+      });
+
+      // My-Prompt-Manager-guts: on ChatGPT, Copilot and Mistral it took the Prompt, and a use was counted
+      it.each<[string, (locked: HTMLTextAreaElement) => void]>([
+        ['disabled', (locked) => { locked.disabled = true; }],
+        ['read-only', (locked) => { locked.readOnly = true; }]
+      ])('takes no Prompt when it is %s: the Insertion fails, and the field is left as it was', async (_state, lock) => {
+        const elsewhere = document.createElement('button');
+        document.body.append(elsewhere);
+        elsewhere.focus();
+        field.setSelectionRange(7, 15);
+        lock(field);
+        const heard = vi.fn();
+        field.addEventListener('input', heard);
+        field.addEventListener('change', heard);
+
+        const result = await strategy().insert(field, 'PROMPT');
+
+        expect(result).toEqual({ success: false, error: 'The input field holds no editable text' });
+        expect(field.value).toBe('before selected after');
+        expect(heard).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(elsewhere);
+        elsewhere.remove();
       });
 
       it('Undo puts back the text the field held', async () => {

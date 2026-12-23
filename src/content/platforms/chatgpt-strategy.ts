@@ -46,7 +46,8 @@ export class ChatGPTStrategy extends PlatformStrategy {
   /**
    * Inserts content where the caret is: into the editor through the browser's editing command,
    * so its paragraphs follow the Prompt's line breaks, or into the textarea through the native
-   * value setter React listens to
+   * value setter React listens to. A textarea the user cannot type in, or that the page locks as
+   * it takes the focus, is left as it was and fails the Insertion.
    */
   insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     try {
@@ -54,9 +55,15 @@ export class ChatGPTStrategy extends PlatformStrategy {
         return Promise.resolve(this.insertEditableText(element, content, 'chatgpt'));
       }
 
+      const textarea = element as HTMLTextAreaElement;
+      if (!PlatformStrategy.takesPrompt(textarea) || !PlatformStrategy.focusForInsertion(textarea)) {
+        this._warn('The input field takes no Prompt: disabled or read-only');
+        return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
+      }
+
       // Through the native value setter, which is what makes React see the change
       // A page whose own handler rewrote the value did not take the text
-      if (!this.insertIntoTextControl(element as HTMLTextAreaElement, content)) {
+      if (!this.insertIntoTextControl(textarea, content)) {
         return Promise.resolve({ success: false, error: 'The input field did not keep the text' });
       }
 

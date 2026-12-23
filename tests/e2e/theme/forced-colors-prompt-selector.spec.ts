@@ -1,12 +1,13 @@
 /**
- * E2E: the Prompt selector's dots, its active tab and its selected row in forced colors
- * (My-Prompt-Manager-qofy), on the claude.ai stand-in page, in Chrome's light and dark palettes (with the
- * extension's theme of the same name).
+ * E2E: the Prompt selector's dots, its active tab and its selected row (My-Prompt-Manager-qofy), its filled
+ * buttons and its Insertion confirmation (My-Prompt-Manager-9jrv) in forced colors, on the claude.ai stand-in
+ * page, in Chrome's light and dark palettes (with the extension's theme of the same name).
  *
  * The selector is styled by its own stylesheet, in its shadow root (src/content/selector/selectorStyles.ts),
  * which the popup's classes do not reach. Forced colors force every color there but a system color to the
  * user's palette (Forced Colors in docs/DESIGN_GUIDELINES.md): a dot, drawn by its fill alone, drew
- * nothing, and the active tab and the selected row, each told apart by its fill, were drawn as the others.
+ * nothing, the active tab and the selected row, each told apart by its fill, were drawn as the others, and
+ * a button or the confirmation, drawn by its fill alone, was a bare label.
  * Read, by computed style and from the pixels:
  *
  * - a dot in its Category's own color, in a tab and in a row, keeps it, with a 1px edge in CanvasText
@@ -19,10 +20,14 @@
  *   Research, a Category, reached with the arrows, the search field keeping the keyboard;
  * - the selected row, the one Enter inserts (aria-activedescendant), draws a solid 2px ring in Highlight
  *   2px inside its box, whole on its four sides (ringSides), and every other row none: the first row at
- *   the opening, then the second, reached with ArrowDown.
+ *   the opening, then the second, reached with ArrowDown;
+ * - the close button, the Insert button and the confirmation's Undo draw a 1px edge in ButtonText inside
+ *   their box, and the confirmation one in CanvasText around its own, whole on their four sides
+ *   (expectEdge). With the keyboard, each button draws its 2px focus ring in Highlight in place of its edge,
+ *   whole too (expectKeyboardRing): Undo's reaches the confirmation's box, and leaves its edge whole.
  *
- * Outside forced colors each dot has no edge and its color, the active tab no bar and the selected row no
- * ring: nothing changes there. Screenshots of the selector, each state outside forced colors and in them, in
+ * Outside forced colors each dot has no edge and its color, the active tab no bar, the selected row no
+ * ring, and the buttons and the confirmation no edge: nothing changes there. Screenshots of the selector, each state outside forced colors and in them, in
  * FORCED_COLORS_SELECTOR_SCREENSHOTS (test-results/forced-colors-prompt-selector when unset):
  * selector-<state>-<theme>.png and selector-<state>-forced-colors-<theme>.png.
  */
@@ -33,11 +38,13 @@ import type { Locator, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
+import { insertionPill, tabToUndo, undoButton } from '../fixtures/insertion-flow';
 import { openPlatform, openPromptSelector, promptRow, promptSelector } from '../fixtures/platform-pages';
 import { animationsDone, focusRingOf, pixelsOf, RING_TOLERANCE, ringSides } from '../utils/focusRing';
 import type { SystemColors } from '../utils/forcedColors';
-import { emulateForcedColors, holdForcedColors, longestHighlightRun, systemColors } from '../utils/forcedColors';
-import { around, computedOf, drawsNoShadow, edgeDrawn, expectColorKept, fillOf, rgbOf, SIDES } from '../utils/forcedColorsFill';
+import { edgeAsDrawn, emulateForcedColors, holdForcedColors, longestHighlightRun, systemColors } from '../utils/forcedColors';
+import { around, computedOf, drawsNoShadow, EDGE_INK, edgeDrawn, expectColorKept, fillOf, rgbOf, SIDES } from '../utils/forcedColorsFill';
+import { whileHovering } from '../utils/hover';
 import { createCategorySeed, createPromptSeed, seedLibrary } from '../utils/storage';
 
 const SCREENSHOTS_DIR = process.env.FORCED_COLORS_SELECTOR_SCREENSHOTS ?? 'test-results/forced-colors-prompt-selector';
@@ -85,11 +92,11 @@ const forcedColors = async (page: Page, theme: Theme, active: boolean): Promise<
   await atRest(page);
 };
 
-/** The selector and 12px around it */
-const shoot = async (page: Page, state: string, theme: Theme, forced: boolean): Promise<void> => {
-  const box = await promptSelector(page).boundingBox();
+/** The selector, or `shown`, and 12px around it */
+const shoot = async (page: Page, state: string, theme: Theme, forced: boolean, shown: Locator = promptSelector(page)): Promise<void> => {
+  const box = await shown.boundingBox();
   if (!box) {
-    throw new Error('The Prompt selector is not shown');
+    throw new Error(`Nothing to shoot for ${state}`);
   }
   const clip = { x: Math.max(0, box.x - 12), y: Math.max(0, box.y - 12), width: box.width + 24, height: box.height + 24 };
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, `selector-${state}${forced ? '-forced-colors' : ''}-${theme}.png`), clip });
@@ -222,6 +229,50 @@ const expectUnforced = async (page: Page, active: string, where: string): Promis
   }
 };
 
+/**
+ * The least ink of a 1px edge on a side that is all curve, read at its middle alone (a round button, the
+ * end of a pill), which Chrome antialiases; 0 with none. The others read EDGE_INK or more at each point
+ */
+const CURVE_EDGE_INK = 0.6;
+
+/** A filled button's edge, 1px inside its box, and the confirmation's, 1px around it, clear of Undo's focus ring */
+const BUTTON_EDGE_OFFSET = '-1px';
+const PILL_EDGE_OFFSET = '0px';
+
+/** In forced colors, a shape drawn by its fill alone draws a 1px edge in `color`, whole on its four sides */
+const expectEdge = async (page: Page, shape: Locator, label: string, { color, offset }: { color: string; offset: string }, palette: SystemColors): Promise<void> => {
+  await holdForcedColors(page);
+  const { fill, outline } = await shape.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { fill: style.backgroundColor, outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor} ${style.outlineOffset}` };
+  });
+  const sides = await edgeAsDrawn(page, shape, { color, surface: palette.canvas });
+  test.info().annotations.push({ type: 'edge', description: JSON.stringify({ label, fill, outline, sides }) });
+  expect.soft(outline, `${label}: its edge`).toBe(`1px solid ${color} ${offset}`);
+  for (const side of sides) {
+    expect.soft(side.least, `${label}: its edge's ${side.side} side, in ${color} on Canvas ${palette.canvas}`).toBeGreaterThanOrEqual(side.samples === 1 ? CURVE_EDGE_INK : EDGE_INK);
+  }
+};
+
+/** In forced colors, a button with the keyboard draws its 2px focus ring 2px off its box, whole in Highlight, in place of its edge */
+const expectKeyboardRing = async (page: Page, button: Locator, label: string, palette: SystemColors): Promise<void> => {
+  await expect(button).toBeFocused();
+  await holdForcedColors(page);
+  const ring = await focusRingOf(button);
+  const sides = await ringSides(page, { ...ring, color: palette.highlightOnCanvas });
+  test.info().annotations.push({ type: 'keyboard-ring', description: JSON.stringify({ label, ring, sides }) });
+  expect.soft({ style: ring.style, width: ring.width, reach: ring.reach, color: ring.color }, `${label}, with the keyboard: its ring`).toEqual({ style: 'solid', width: 2, reach: 4, color: palette.highlight });
+  for (const side of sides) {
+    expect.soft(side.worst, `${label}, with the keyboard: its ring's ${side.side} side, in Highlight over Canvas ${palette.highlightOnCanvas}`).toBeLessThanOrEqual(RING_TOLERANCE);
+  }
+};
+
+/** Outside forced colors, a shape drawn by its fill has no edge */
+const expectNoEdge = async (shape: Locator, label: string): Promise<void> => {
+  await expect(shape, `${label}: no outline`).toHaveCSS('outline-style', 'none');
+  await expect(shape, `${label}: no border`).toHaveCSS('border-top-width', '0px');
+};
+
 test.describe('Forced colors: the Prompt selector draws its dots and marks its active tab and its selected row (My-Prompt-Manager-qofy)', () => {
   test.beforeAll(async () => {
     await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
@@ -287,6 +338,72 @@ test.describe('Forced colors: the Prompt selector draws its dots and marks its a
       await forcedColors(page, theme, false);
       await expectUnforced(page, 'Research', `Research active, ${where}`);
       await shoot(page, 'research', theme, false);
+    });
+  }
+});
+
+test.describe("Forced colors: the Prompt selector's filled buttons and its Insertion confirmation keep their shape (My-Prompt-Manager-9jrv)", () => {
+  test.beforeAll(async () => {
+    await fs.mkdir(SCREENSHOTS_DIR, { recursive: true });
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`the close button, the Insert button, the confirmation and its Undo each draw an edge (${theme} palette)`, async ({ context, storage }) => {
+      await seedLibrary(storage, {
+        prompts: [createPromptSeed({ id: 'translate', title: 'Translate a text', content: 'Translate {{text}} into French.' })],
+        settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup', theme }
+      });
+      const page = await openPlatform(context, 'claude');
+      // Room above the input field, where the confirmation shows, over nothing of the page
+      await page.addStyleTag({ content: 'main { margin-top: 120px; }' });
+      await openPromptSelector(page);
+      await expect(page.locator('#mpm-prompt-selector')).toHaveAttribute('data-theme', theme);
+      const selector = promptSelector(page);
+
+      const close = selector.getByRole('button', { name: 'Close' });
+      await forcedColors(page, theme, false);
+      await expectNoEdge(close, 'The close button');
+      await shoot(page, 'close', theme, false);
+      await forcedColors(page, theme, true);
+      const palette = await systemColors(page);
+      const buttonEdge = { color: palette.buttonText, offset: BUTTON_EDGE_OFFSET };
+      await expectEdge(page, close, 'The close button', buttonEdge, palette);
+      await shoot(page, 'close', theme, true);
+      await page.keyboard.press('Tab');
+      await expectKeyboardRing(page, close, 'The close button', palette);
+
+      // The variables step, reached with the mouse, its first field with the focus
+      await promptRow(page, 'translate').click();
+      const insert = selector.getByRole('button', { name: /Insert into the chat/ });
+      await forcedColors(page, theme, false);
+      await expectNoEdge(insert, 'The Insert button');
+      await shoot(page, 'insert', theme, false);
+      await forcedColors(page, theme, true);
+      await expectEdge(page, insert, 'The Insert button', buttonEdge, palette);
+      await shoot(page, 'insert', theme, true);
+      await page.keyboard.press('Tab');
+      await expectKeyboardRing(page, insert, 'The Insert button', palette);
+
+      // The confirmation, which stays while the pointer is on it, then while Undo has the keyboard
+      await page.keyboard.press('Enter');
+      const pill = insertionPill(page);
+      const undo = undoButton(page);
+      const pillEdge = { color: palette.canvasText, offset: PILL_EDGE_OFFSET };
+      await whileHovering(pill, async () => {
+        await animationsDone(page);
+        await expectEdge(page, pill, 'The confirmation', pillEdge, palette);
+        await expectEdge(page, undo, "The confirmation's Undo", buttonEdge, palette);
+        await shoot(page, 'confirmation', theme, true, pill);
+        await page.emulateMedia({ forcedColors: 'none', colorScheme: theme });
+        await expectNoEdge(pill, 'The confirmation');
+        await expectNoEdge(undo, "The confirmation's Undo");
+        await shoot(page, 'confirmation', theme, false, pill);
+        await emulateForcedColors(page, theme);
+        await tabToUndo(page);
+      });
+      await expectKeyboardRing(page, undo, "The confirmation's Undo", palette);
+      await expectEdge(page, pill, 'The confirmation, its Undo with the keyboard', pillEdge, palette);
+      await shoot(page, 'confirmation-undo-keyboard', theme, true, pill);
     });
   }
 });

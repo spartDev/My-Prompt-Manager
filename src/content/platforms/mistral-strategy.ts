@@ -46,13 +46,21 @@ export class MistralStrategy extends PlatformStrategy {
   /**
    * Inserts content where the caret is: into Mistral's ProseMirror editor through the browser's
    * editing command, so its paragraphs follow the Prompt's line breaks, or into a textarea's value.
+   * A textarea the user cannot type in, or that the page locks as it takes the focus, is left as it
+   * was and fails the Insertion.
    */
   insert(element: HTMLElement, content: string): Promise<InsertionResult> {
     const target = this._findProseMirrorElement(element);
     try {
       if (target.tagName === 'TEXTAREA') {
+        const textarea = target as HTMLTextAreaElement;
+        if (!PlatformStrategy.takesPrompt(textarea) || !PlatformStrategy.focusForInsertion(textarea)) {
+          this._warn('The input field takes no Prompt: disabled or read-only');
+          return Promise.resolve({ success: false, error: 'The input field holds no editable text' });
+        }
+
         // A page whose own handler rewrote the value did not take the text
-        if (!this.insertIntoTextControl(target as HTMLTextAreaElement, content)) {
+        if (!this.insertIntoTextControl(textarea, content)) {
           return Promise.resolve({ success: false, error: 'The input field did not keep the text' });
         }
 

@@ -85,7 +85,9 @@ export const pillTimes = (page: Page): Promise<PillTimes[]> =>
 
 /** The plain text the input field holds: the value of a textarea, the text of a contenteditable. */
 export const fieldText = (field: Locator) =>
-  field.evaluate((element) => (element instanceof HTMLTextAreaElement ? element.value : (element.textContent ?? '')));
+  field.evaluate((element) =>
+    element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement ? element.value : (element.textContent ?? '')
+  );
 
 /** Whether the caret is in the field, after its last character, with nothing selected. */
 export const caretAtEnd = (field: Locator) =>

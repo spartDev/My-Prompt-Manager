@@ -16,6 +16,7 @@
 import { PromptLibraryInjector } from './core/injector';
 import { getElementPicker } from './modules/element-picker';
 import { debug, error, info, warn } from './utils/logger';
+import { isOrphaned } from './utils/orphan';
 import { ThemeManager } from './utils/theme-manager';
 
 // Global instance management with proper typing
@@ -29,10 +30,17 @@ window.__promptLibraryInjected = true;
  * Initialize the extension with proper error handling
  */
 async function initializeExtension(): Promise<void> {
+  let instance: PromptLibraryInjector | null = null;
   try {
     // Prevent multiple initializations
     if (isInitialized) {
       debug('Extension already initialized, skipping');
+      return;
+    }
+
+    // The extension was updated, turned off or removed since this script loaded: nothing to start
+    if (isOrphaned()) {
+      debug('The extension is gone from this page, skipping');
       return;
     }
 
@@ -55,11 +63,19 @@ async function initializeExtension(): Promise<void> {
     }
 
     // Create new injector instance
-    promptLibraryInstance = new PromptLibraryInjector();
+    instance = new PromptLibraryInjector();
+    promptLibraryInstance = instance;
     
     // Initialize with async site enablement checking
     // CSS injection now happens ONLY for enabled sites inside the injector
-    await promptLibraryInstance.initialize();
+    await instance.initialize();
+
+    // Cleaned up while it started (the page was left): nothing runs, and the page starts again when
+    // it is shown again from the back/forward cache
+    if (promptLibraryInstance !== instance) {
+      debug('Cleaned up during the initialization');
+      return;
+    }
     
     // Mark as initialized
     isInitialized = true;
@@ -71,6 +87,11 @@ async function initializeExtension(): Promise<void> {
       url: window.location.href,
       hostname: window.location.hostname
     });
+
+    // The start of an instance already cleaned up: the one that replaced it, if any, goes on
+    if (instance !== null && promptLibraryInstance !== instance) {
+      return;
+    }
 
     // Reset initialization flag on error
     isInitialized = false;
@@ -176,8 +197,8 @@ function handleUnhandledRejection(event: PromiseRejectionEvent): void {
 window.addEventListener('error', handleGlobalError);
 window.addEventListener('unhandledrejection', handleUnhandledRejection);
 
-// Set up cleanup handlers
-window.addEventListener('beforeunload', cleanupExtension);
+// Clean up when the page is left. Not on `beforeunload`: Chrome fires it too for a link that starts a
+// download, a 204 answer or a "Leave site?" the user refuses, and the page stays (My-Prompt-Manager-xiz2)
 window.addEventListener('pagehide', cleanupExtension);
 
 // Set up visibility change handler for performance optimization
