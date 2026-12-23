@@ -407,6 +407,34 @@ describe('background: the content script in the open tabs of the Platforms, on i
       expect(Logger.warn).not.toHaveBeenCalled();
     });
 
+    // Past the bound of a page probe (PAGE_PROBE_TIMEOUT_MS) its first attempt has ended as failed: the
+    // log waits for the one its late answer starts, and tells what the tab has in the end
+    it.each(LOG_CASES)("'%s' logs it as ready when it answers past the bound of a probe, within the 10 s", async (reason, details) => {
+      openTabs([CLAUDE_TAB, CHATGPT_TAB]);
+      const letItAnswer = holdTheClaudeTab();
+      const { onInstalled, Logger } = await loadBackground();
+      vi.useFakeTimers();
+      try {
+        onInstalled(details);
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id]);
+        expect(Logger.warn).not.toHaveBeenCalled();
+        letItAnswer();
+        await vi.advanceTimersByTimeAsync(100);
+
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id, CLAUDE_TAB.id]);
+        expect(Logger.info).toHaveBeenCalledWith(`Content script ready in 2 open tabs after extension ${reason}`, {
+          component: 'ContentScriptInjector',
+          totalTabs: 2
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(Logger.warn).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it.each(LOG_CASES)("'%s' logs it after 10 s, with every other tab that failed", async (reason, details) => {
       openTabs([CLAUDE_TAB, CHATGPT_TAB, { ...LOADING_CHATGPT_TAB, id: 12 }]);
       holdTheClaudeTab();

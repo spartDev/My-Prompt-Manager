@@ -976,6 +976,25 @@ describe('A script whose extension is gone from under it', () => {
     expect(listenersOf(...HEARD_ON)).toEqual([]);
   });
 
+  // My-Prompt-Manager-1c88 and j74b: there the script also listens for the grant of its host, on the
+  // extension's messages, which went with it
+  it('at copilot.com too, where it follows the grant of its host', async () => {
+    injector.cleanup();
+    setURL('https://copilot.com/chats/1');
+    await start();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(['document focusin']));
+    const failed = vi.fn();
+    window.addEventListener('error', failed);
+    orphan();
+    await vi.advanceTimersByTimeAsync(1000);
+    window.removeEventListener('error', failed);
+
+    expect(failed).not.toHaveBeenCalled();
+    expect(pageListeners()).toEqual(idle.listeners);
+    expect(running()).toMatchObject({ observers: idle.observers, timers: idle.timers, themeObservers: idle.themeObservers, buttons: 0 });
+  });
+
   it('a page left then is cleaned up all the same', () => {
     orphan();
     expect(() => { injector.cleanup(); }).not.toThrow();

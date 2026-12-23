@@ -44,10 +44,12 @@ export interface PlatformDefinition {
   /** Platform hostname (e.g., 'claude.ai'): the one its row in Settings and its Platform choice go by */
   hostname: string;
   /**
-   * Other hosts the same Platform is served on, such as the host a sign-in redirects to. Each is
-   * in the manifest beside `hostname`, and follows the Platform choice of the Platform. Icon placement
-   * repairs take `hostname` to redirect to them, never the reverse (redirectSourcesOf). None in
-   * 2.0.0: see M365_WORK_ACCOUNT_HOSTNAME.
+   * Other hosts the same Platform is served on, such as the host a sign-in redirects to: its hosts
+   * to grant (hostsToGrant). None is in the manifest, whose hosts stay those of 1.9.0
+   * (src/test/guardrails/manifestHosts.test.ts): the extension runs on one only once the user grants
+   * it, through the optional host permission (src/services/hostGrants.ts). Each follows the Platform
+   * choice of the Platform. Icon placement repairs take `hostname` to redirect to them, never the
+   * reverse (redirectSourcesOf).
    */
   otherHostnames?: string[];
   /** Human-readable platform name */
@@ -81,14 +83,20 @@ export interface PlatformDefinition {
 }
 
 /**
- * copilot.cloud.microsoft, where M365 Copilot and Copilot send a work account. No Platform's host
- * in 2.0.0, so the extension neither runs nor claims to work there: a host the manifest of 1.9.0
- * did not have disables the extension on update, for every user, until the user accepts it (ticket
- * My-Prompt-Manager-totf, src/test/guardrails/manifestHosts.test.ts). Ticket My-Prompt-Manager-j74b
- * gives it back to M365 Copilot's otherHostnames, through the optional host permission the user
- * grants. M365 Copilot's selectors and anchor chain for the composer there stay.
+ * copilot.cloud.microsoft, where M365 Copilot and Copilot send a work account: a host to grant of
+ * M365 Copilot. 2.0.0 left it out, since a host the manifest of 1.9.0 did not have disables the
+ * extension on update, for every user, until the user accepts it (ticket My-Prompt-Manager-totf,
+ * src/test/guardrails/manifestHosts.test.ts). The user grants it instead (ticket My-Prompt-Manager-j74b,
+ * owner decision of 2026-12-07).
  */
 export const M365_WORK_ACCOUNT_HOSTNAME = "copilot.cloud.microsoft";
+
+/**
+ * copilot.com, where copilot.microsoft.com now redirects (HTTP 301, seen on 2026-11-25): a host to
+ * grant of Copilot, for the same reason as M365_WORK_ACCOUNT_HOSTNAME (ticket My-Prompt-Manager-1c88,
+ * owner decision of 2026-12-07).
+ */
+export const COPILOT_REDIRECT_HOSTNAME = "copilot.com";
 
 /**
  * Centralized platform definitions
@@ -261,6 +269,7 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
       ],
     },
     strategyClass: "CopilotStrategy", // Uses dedicated CopilotStrategy for React integration
+    otherHostnames: [COPILOT_REDIRECT_HOSTNAME],
     hostnamePatterns: ["copilot.microsoft"],
     brandColors: {
       enabled: "bg-[#0e111b] text-white shadow-sm",
@@ -275,10 +284,9 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
     displayName: "Microsoft 365 Copilot",
     priority: 80,
     defaultEnabled: true,
-    // None in 2.0.0. M365_WORK_ACCOUNT_HOSTNAME, where a work account lands from
-    // m365.cloud.microsoft and from copilot.microsoft.com (seen on 2026-11-15, ticket
-    // My-Prompt-Manager-axv), comes back here with ticket My-Prompt-Manager-j74b
-    otherHostnames: [],
+    // Where a work account lands from m365.cloud.microsoft and from copilot.microsoft.com (seen on
+    // 2026-11-15, ticket My-Prompt-Manager-axv)
+    otherHostnames: [M365_WORK_ACCOUNT_HOSTNAME],
     selectors: [
       'span[id="m365-chat-editor-target-element"]', // Primary selector - specific ID
       '[data-lexical-editor][contenteditable="true"][role="textbox"]', // Lexical editor of copilot.cloud.microsoft
@@ -287,8 +295,7 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
       'div[contenteditable="true"]', // Generic contenteditable fallback
       'textarea[placeholder*="Message"]', // Legacy textarea fallback
     ],
-    // copilot.cloud.microsoft first (kept for ticket My-Prompt-Manager-j74b: see
-    // M365_WORK_ACCOUNT_HOSTNAME): the composer is the div two levels above the editor, which
+    // copilot.cloud.microsoft first (M365_WORK_ACCOUNT_HOSTNAME): the composer is the div two levels above the editor, which
     // holds it in a span beside an empty span (or the editor alone, as a capture folds a wrapper
     // that holds one element), then the plus menu and the dictation button (nesting read on the live
     // page signed in, 2026-11-15, ticket My-Prompt-Manager-axv). The plus menu is found by its
@@ -364,6 +371,25 @@ export function getDefaultEnabledPlatforms(): string[] {
 /** Every host a Platform is served on: its hostname, then its other hostnames */
 export function platformHostnames(platform: PlatformDefinition): string[] {
   return [platform.hostname, ...(platform.otherHostnames ?? [])];
+}
+
+/**
+ * The hosts of the Platform served at this hostname that the manifest does not list, so that the
+ * extension runs on each only once the user grants it (optional host permission): its other
+ * hostnames. None for a hostname that is no Platform's.
+ */
+export function hostsToGrant(hostname: string): string[] {
+  return [...(getPlatformByHostname(hostname)?.otherHostnames ?? [])];
+}
+
+/** Whether a hostname is a host to grant of a Platform: copilot.com, copilot.cloud.microsoft */
+export function isHostToGrant(hostname: string): boolean {
+  return hostsToGrant(hostname).includes(hostname);
+}
+
+/** Every host to grant, of every Platform, highest priority first */
+export function allHostsToGrant(): string[] {
+  return getPlatformsByPriority().flatMap((platform) => platform.otherHostnames ?? []);
 }
 
 /**
@@ -446,7 +472,7 @@ export function getPlatformsByPriority(): PlatformDefinition[] {
  * @example
  * ```typescript
  * getLinkedPlatformHostnames('copilot.microsoft.com')
- * // Returns: ['copilot.microsoft.com', 'm365.cloud.microsoft']
+ * // Returns: ['copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft', 'copilot.cloud.microsoft']
  *
  * getLinkedPlatformHostnames('claude.ai')
  * // Returns: ['claude.ai'] (no linked platforms)

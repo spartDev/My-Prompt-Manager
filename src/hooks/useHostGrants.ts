@@ -1,0 +1,78 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { type HostGrants, onHostGrantsChanged, readHostGrants } from '../services/hostGrants';
+import { Logger, toError } from '../utils';
+
+export interface UseHostGrantsReturn {
+  /** By host to grant, whether Chrome holds its grant now; null until Chrome is first read */
+  grants: HostGrants | null;
+  /** The last read of Chrome failed: the grants shown may be wrong */
+  readFailed: boolean;
+  /**
+   * Reads Chrome again now, as after the user's grant or revoke. Resolves with what it read, or null
+   * when the read failed. What it read is shown unless a change heard meanwhile brought a newer read.
+   */
+  readAgain: () => Promise<HostGrants | null>;
+}
+
+/**
+ * The grants of the hosts to grant (copilot.com, copilot.cloud.microsoft), as Chrome holds them:
+ * read when the component mounts, then again each time Chrome adds or removes a permission, whoever
+ * did it (Settings, chrome://extensions, Chrome's site access menu), with onHostGrantsChanged of
+ * src/services/hostGrants.ts. Nothing is stored: Chrome is the only source.
+ *
+ * Reads that end out of order never show older grants over newer ones: a change heard is always
+ * shown, and a read of the mount or of readAgain is shown only if no change was heard while it ran.
+ */
+export function useHostGrants(): UseHostGrantsReturn {
+  const [grants, setGrants] = useState<HostGrants | null>(null);
+  const [readFailed, setReadFailed] = useState(false);
+  // Counts the reads delivered by onHostGrantsChanged, and the reads started by the mount or readAgain
+  const heard = useRef(0);
+  const started = useRef(0);
+  const mounted = useRef(false);
+
+  const readAgain = useCallback(async (): Promise<HostGrants | null> => {
+    started.current += 1;
+    const read = started.current;
+    const heardBefore = heard.current;
+    const current = (): boolean => mounted.current && read === started.current && heard.current === heardBefore;
+    try {
+      const next = await readHostGrants();
+      if (current()) {
+        setGrants(next);
+        setReadFailed(false);
+      }
+      return next;
+    } catch (error) {
+      Logger.error("Couldn't read the grants of the hosts to grant", toError(error), { component: 'useHostGrants' });
+      if (current()) {
+        setReadFailed(true);
+      }
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    const stop = onHostGrantsChanged(
+      (next) => {
+        heard.current += 1;
+        setGrants(next);
+        setReadFailed(false);
+      },
+      (error) => {
+        heard.current += 1;
+        Logger.error("Couldn't read the grants of the hosts to grant", toError(error), { component: 'useHostGrants' });
+        setReadFailed(true);
+      }
+    );
+    void readAgain();
+    return () => {
+      mounted.current = false;
+      stop();
+    };
+  }, [readAgain]);
+
+  return { grants, readFailed, readAgain };
+}
