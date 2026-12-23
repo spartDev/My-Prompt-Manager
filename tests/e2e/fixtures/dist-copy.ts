@@ -1,6 +1,7 @@
 /**
- * The copy of dist/ every test-only build starts from: the custom-site build (custom-site-build.ts)
- * and the two What's new builds, at 2.0.0 and at 1.9.0 (whats-new-build.ts). Each changes its manifest only.
+ * The copy of dist/ every test-only build starts from: the custom-site build (custom-site-build.ts),
+ * the two What's new builds, at 2.0.0 and at 1.9.0 (whats-new-build.ts), and the build with 2.0.1's
+ * permissions (content/toolbar-click-injection.spec.ts). Each changes its manifest only.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import path from 'node:path';
 /** A manifest as the test builds edit it: only the fields they touch are typed */
 export interface TestBuildManifest {
   version: string;
+  permissions?: string[];
   host_permissions?: string[];
 }
 

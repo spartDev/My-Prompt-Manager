@@ -1,7 +1,7 @@
 # Privacy Policy for My Prompt Manager
 
 **Effective Date:** 24/08/2025  
-**Last Updated:** 22/12/2026
+**Last Updated:** 23/12/2026
 
 This policy describes My Prompt Manager 2.0.0 and 2.0.1: what the extension stores, where, for how long, and what can leave your device. Every statement in it can be checked in the source code (see [Check it yourself](#check-it-yourself)).
 
@@ -114,10 +114,11 @@ The extension asks for these permissions in its `manifest.json`, and uses each f
 | Permission | What the extension uses it for |
 | --- | --- |
 | `storage` | Keeps in `chrome.storage.local` what [What the extension stores on your device](#what-the-extension-stores-on-your-device) lists there, and short-lived state in `chrome.storage.session`. The copy of your theme in the extension's own pages needs no permission. The extension sends nothing it stores anywhere. |
-| `activeTab` | When you click the extension's icon in Chrome's toolbar, Chrome lets the extension act on the tab you are on until you leave it. With the extension set to open in the side panel, that click adds the Prompts button to the tab if it is missing there, and only on a site the extension already has access to through its host permissions (the Platforms below and the sites you allowed). On any other site, the click leaves the page untouched. |
 | `tabs` | Lets the extension read the address of your open tabs, to know which show a Platform or a site you added: each time a tab loads a page, to add the extension's script if the page is on one of them, to add the Prompts button to the tabs already open when the extension is installed or updated or when you add a site, to send them a theme change, to bring the right tab forward when you use the Element picker, and to remember where the button was placed in each tab until the tab leaves the site or closes. It also reads the address and title of the tab you are on, to offer that site when you add one in Settings. From the version after 2.0.1, it also reads the address of a site's open tabs when you turn on a site you added, to ask Chrome for access to those the extension cannot reach yet, and to add the Prompts button to them once you allow it. Tab addresses and titles are never sent anywhere. |
 | `sidePanel` | Opens the extension in Chrome's side panel, so your Library stays open beside the chat (Settings can switch it to a popup), and lets the Review buttons of the full-page Analytics view open the side panel on the Prompts to review. |
 | `scripting` | Adds the extension's own script, the one that shows the Prompts button and opens the Prompt selector on `//`, to a tab: to the tabs already open when the extension is installed or updated or when you add a site, to the tab where you start the Element picker, to each page you open on a Custom site (which the manifest cannot list), and to the current tab when you click the toolbar icon in side panel mode. From the version after 2.0.1, also to the open tabs of a site you added, when you turn it on and allow the access Chrome then asks you for. Only on the Platforms and the sites you allowed. The script is part of the extension's package: no code is downloaded. |
+
+2.0.0 and 2.0.1 also ask for `activeTab`: when you click the extension's icon in Chrome's toolbar, Chrome lets the extension act on the tab you are on, and in side panel mode the click adds the Prompts button to that tab, only on a Platform or a site you allowed. From the version after 2.0.1, the extension no longer asks for it, and the click adds the button only where its host permissions reach.
 
 Host permissions: each is there so that the extension can show the Prompts button in that Platform's chat box, open the Prompt selector on `//`, and insert the Prompt you pick. Microsoft Copilot is not supported in this version: Microsoft now redirects `copilot.microsoft.com` to copilot.com, and a work account from either Copilot to copilot.cloud.microsoft, two addresses this version does not run on.
 
@@ -174,7 +175,7 @@ The extension's source code is public: https://github.com/spartDev/My-Prompt-Man
 
 | Statement | Where to look |
 | --- | --- |
-| The permissions and host permissions | `manifest.json` |
+| The permissions and host permissions | `manifest.json` (for 2.0.1, at the `v2.0.1` tag; for 2.0.0, at the `v2.0.0` tag) |
 | The files any website can load, which tell it the extension is installed | `manifest.json` (`web_accessible_resources`) |
 | The Prompt selector, drawn inside the site's page | `src/content/selector/controller.ts` |
 | The Library and preferences in `chrome.storage.local` | `src/services/storage.ts` |
