@@ -461,7 +461,6 @@ export class ElementPicker {
     info('[ElementPicker] Deactivating element picker mode');
     this.isActive = false;
     clearInterval(this.lookInterval);
-    this.letGo();
     
     // Remove UI elements
     this.removeUI();
@@ -476,6 +475,9 @@ export class ElementPicker {
     this.currentElement = null;
     this.pointer = null;
     this.pressedElsewhere = false;
+    
+    // Last, as what tells the extension comes once the picker has left the page (tell)
+    this.letGo();
   }
 
   /**
@@ -528,8 +530,21 @@ export class ElementPicker {
    */
   private cancel(): void {
     this.deactivate();
-    if (!isOrphaned()) {
-      chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt }).catch(() => undefined);
+    this.tell({ type: 'PICKER_CANCELLED', attempt: this.attempt });
+  }
+
+  /**
+   * Tells the service worker how the pick ended, once the picker has left the page: the extension updated,
+   * turned off or removed under the page leaves this script with no chrome.runtime, or one that throws, and
+   * nothing to tell. The picker told it first, and kept every click (My-Prompt-Manager-nzbl)
+   */
+  private tell(message: object): void {
+    try {
+      chrome.runtime.sendMessage(message).catch((error: unknown) => {
+        debug('[ElementPicker] The service worker was not told:', { error: String(error) });
+      });
+    } catch (error) {
+      debug('[ElementPicker] The extension is gone:', { error: String(error) });
     }
   }
 
@@ -843,9 +858,9 @@ export class ElementPicker {
         fingerprintConfidence: fingerprint.meta.confidence
       });
       
-      // Send selection to background script with both fingerprint and fallback selector. Names the start
+      // The selection for the background script, with both fingerprint and fallback selector. Names the start
       // whose picker it comes from, as a cancel does: the service worker gives it to that start's pick alone
-      void chrome.runtime.sendMessage({
+      const selected = {
         type: 'ELEMENT_SELECTED',
         attempt: this.attempt,
         data: {
@@ -855,10 +870,11 @@ export class ElementPicker {
           elementInfo,
           hostname: window.location.hostname
         }
-      });
+      };
       
-      // Deactivate picker
+      // Deactivate picker, then send
       this.deactivate();
+      this.tell(selected);
     }
   }
 

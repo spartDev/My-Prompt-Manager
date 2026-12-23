@@ -705,6 +705,56 @@ describe('usePickerWindow: the pick a reset gives up (My-Prompt-Manager-nzbl)', 
     closed.mockRestore();
   });
 
+  // Copilot on PR #892: Chrome's prompt opened for a form that was gone, and the other requests waited for it
+  it.each([
+    ['the side panel', 'sidepanel'],
+    ['the action popup', 'popup']
+  ] as const)('in %s, Settings left while the site\'s permission is looked up: Chrome is asked nothing, and nothing opens', async (_surface, interfaceMode) => {
+    let found: (held: boolean) => void = () => undefined;
+    vi.mocked(chrome.permissions.contains).mockImplementation((() => new Promise<boolean>((resolve) => { found = resolve; })) as never);
+    vi.mocked(chrome.permissions.request).mockReset();
+    vi.mocked(chrome.permissions.request).mockResolvedValue(true as never);
+    const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode, siteConfigs: {}, customSites: [] }));
+    let start: Promise<void> = Promise.resolve();
+    act(() => { start = result.current.startElementPicker(); });
+    await waitFor(() => { expect(chrome.permissions.contains).toHaveBeenCalled(); });
+
+    unmount();
+    found(false);
+    await start;
+
+    expect(chrome.permissions.request).not.toHaveBeenCalled();
+    expect(opened()).toEqual([]);
+    expect(permissionRequestUnderWay()).toBe(false);
+  });
+
+  // Copilot on PR #892: the window opened, and its answer closed the popup, for a form that was gone
+  it.each([
+    ['opened', { success: true }],
+    ['given up', { success: false, error: 'The element picker was stopped' }]
+  ])('in the action popup, Settings left while the picker window opens: the service worker is told, by the name of its pick, and the window %s leaves the popup open', async (_what, response) => {
+    const closed = vi.spyOn(window, 'close').mockImplementation(() => undefined);
+    let answer: () => void = () => undefined;
+    vi.mocked(chrome.runtime.sendMessage).mockImplementation(((message: { type?: string }) => (message.type === 'OPEN_PICKER_WINDOW'
+      ? new Promise((resolve) => { answer = () => { resolve(response); }; })
+      : Promise.resolve({ success: true }))) as never);
+    const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
+    let start: Promise<void> = Promise.resolve();
+    act(() => { start = result.current.startElementPicker(); });
+    await waitFor(() => { expect(opened()).toEqual(['OPEN_PICKER_WINDOW']); });
+    const pickId = (vi.mocked(chrome.runtime.sendMessage).mock.lastCall?.[0] as { data?: { pickId?: unknown } } | undefined)?.data?.pickId;
+
+    unmount();
+    expect(pickId).toEqual(expect.any(String));
+    expect(stopsSent()).toEqual([{ pickId }]);
+    answer();
+    await start;
+
+    expect(closed).not.toHaveBeenCalled();
+    expect(permissionRequestUnderWay()).toBe(false);
+    closed.mockRestore();
+  });
+
   it('in the action popup, its form still there once Chrome has the answer: the picker window opens, and the popup closes', async () => {
     const closed = vi.spyOn(window, 'close').mockImplementation(() => undefined);
     const { grant } = await askedForTheSite('popup');

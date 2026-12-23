@@ -24,7 +24,8 @@
  * it had no selector, and the form got nothing.
  *
  * The action popup whose form is given up while Chrome asks for the site opens no picker window once Chrome
- * has the answer, and stays open.
+ * has the answer, and stays open. Given up later, the window it asked for shows a moment and closes again: a
+ * real window there, as Chrome hands over the popup's stop only once it has opened it.
  *
  * A key held on Cancel while the picker starts closes nothing once it has: Cancel waits, and a Space let go
  * then, or an Enter's repeat, would press it, the fields typed gone with the form.
@@ -254,6 +255,7 @@ test.describe('Add a custom site: a click on no element of the page', () => {
       const section = page.getByRole('region', { name: 'AI sites' });
       await section.getByRole('button', { name: /Add a custom site/ }).click();
       await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      await expect(section.getByLabel('Website URL *')).toHaveValue(siteUrl);
       const name = section.getByLabel('Display Name');
       await name.fill(SITE_NAME);
       await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
@@ -355,6 +357,169 @@ test.describe('Add a custom site: the action popup while Chrome asks for the sit
   }
 });
 
+test.describe('Add a custom site: Settings left in the action popup before the picker window opens', () => {
+  /**
+   * The popup's form with Pick Element pressed, the look at the site's permission held; what the popup asks for, and its
+   * close, noted. A window the service worker asks Chrome for is noted, and opens when `windows` is real: on a blank
+   * page, as Playwright attaches to a window as it opens, and a page of the extension it opens on has no chrome.storage
+   */
+  const pressPickElement = async (context: BrowserContext, page: Page, background: Worker, extensionId: string, windows: 'noted' | 'real' = 'noted') => {
+    await background.evaluate((real) => {
+      const opened: string[] = [];
+      const create = chrome.windows.create.bind(chrome.windows);
+      Object.assign(globalThis, { __opened: opened });
+      Object.assign(chrome.windows, { create: (options: chrome.windows.CreateData) => {
+        opened.push(String(options.url));
+        return real ? create({ ...options, url: 'about:blank' }) : Promise.resolve({ id: 1_000_000 });
+      } });
+    }, windows === 'real');
+    await openTheSite(context);
+    await page.setViewportSize(SURFACES.popup);
+    await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
+    await page.evaluate((origin) => {
+      const contains = chrome.permissions.contains.bind(chrome.permissions);
+      const request = chrome.permissions.request.bind(chrome.permissions);
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime) as (message: { type?: string }) => Promise<unknown>;
+      const noted = { looked: 0, asked: 0, opening: 0, closed: 0 };
+      const found = new Promise<void>((resolve) => { Object.assign(window, { __found: resolve, __noted: noted }); });
+      Object.assign(chrome.permissions, {
+        contains: async (permissions: chrome.permissions.Permissions) => {
+          const held = await contains(permissions);
+          if (permissions.origins?.includes(origin)) {
+            noted.looked += 1;
+            await found;
+          }
+          return held;
+        },
+        request: (permissions: chrome.permissions.Permissions) => {
+          noted.asked += 1;
+          return request(permissions);
+        }
+      });
+      Object.assign(chrome.runtime, { sendMessage: (message: { type?: string }) => {
+        noted.opening += message.type === 'OPEN_PICKER_WINDOW' ? 1 : 0;
+        return send(message);
+      } });
+      Object.assign(window, { close: () => { noted.closed += 1; } });
+    }, SITE_ORIGIN);
+    await page.getByTestId('tab-settings').click();
+    const section = page.getByRole('region', { name: 'AI sites' });
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await section.getByRole('button', { name: /Manual Configuration/ }).click();
+    await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+    await expect.poll(async () => (await popupNoted(page)).looked).toBe(1);
+  };
+  const popupNoted = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __noted: { looked: number; asked: number; opening: number; closed: number } }).__noted);
+  const permissionFound = (page: Page) => page.evaluate(() => { (window as unknown as { __found: () => void }).__found(); });
+  const windowsAskedFor = (background: Worker) => background.evaluate(() => (globalThis as unknown as { __opened: string[] }).__opened);
+  const leaveSettings = async (page: Page) => {
+    await page.getByTestId('tab-library').click();
+    await expect(page.getByRole('region', { name: 'AI sites' })).toHaveCount(0);
+  };
+
+  test("while the site's permission is looked up: Chrome is asked nothing, and no window opens", async ({ context, page, storage, extensionId }) => {
+    await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
+    await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+    const background = await resolveBackgroundWorker(context);
+    await pressPickElement(context, page, background, extensionId);
+
+    await leaveSettings(page);
+    await permissionFound(page);
+
+    // The time a prompt and a picker window take to be asked for, and more
+    await page.waitForTimeout(2_000);
+    expect(await popupNoted(page)).toEqual({ looked: 1, asked: 0, opening: 0, closed: 0 });
+    expect(await windowsAskedFor(background), 'picker windows').toEqual([]);
+  });
+
+  test('while the service worker opens the window: none opens, and the popup stays', async ({ context, page, storage, extensionId }) => {
+    await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
+    await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+    // Granted already, so nothing but the window itself waits below
+    await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
+    expect(await page.evaluate((origin) => chrome.permissions.request({ origins: [origin] }), SITE_ORIGIN), 'the site granted').toBe(true);
+    const background = await resolveBackgroundWorker(context);
+    await pressPickElement(context, page, background, extensionId);
+    // The service worker reads the site's tab before it asks Chrome for the window: held there
+    await background.evaluate(() => {
+      const get = chrome.tabs.get.bind(chrome.tabs);
+      const released = new Promise<void>((resolve) => { Object.assign(globalThis, { __openTheWindow: resolve }); });
+      Object.assign(chrome.tabs, { get: async (tabId: number) => {
+        await released;
+        return get(tabId);
+      } });
+    });
+    await permissionFound(page);
+    await expect.poll(async () => (await popupNoted(page)).opening, { message: 'the window under way' }).toBe(1);
+
+    await leaveSettings(page);
+    // The service worker has the word of the form gone, sent before this message
+    await page.evaluate(() => chrome.runtime.sendMessage({ type: 'GET_INTERFACE_MODE' }));
+    await background.evaluate(() => { (globalThis as unknown as { __openTheWindow: () => void }).__openTheWindow(); });
+
+    await page.waitForTimeout(2_000);
+    expect(await windowsAskedFor(background), 'picker windows').toEqual([]);
+    expect(await popupNoted(page)).toEqual({ looked: 1, asked: 0, opening: 1, closed: 0 });
+  });
+
+  // Chrome's own window: its order, the window opened before the popup's stop comes, is the one that left it open
+  for (const moment of ['as the service worker records the window', 'once the service worker has answered'] as const) {
+    test(`${moment}: the window closes again, and the popup stays`, async ({ context, page, storage, extensionId }) => {
+      await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'popup' } });
+      await allowSiteAccessWhenAsked(context, extensionId, [SITE_ORIGIN]);
+      await page.goto(`chrome-extension://${extensionId}/src/popup.html`);
+      expect(await page.evaluate((origin) => chrome.permissions.request({ origins: [origin] }), SITE_ORIGIN), 'the site granted').toBe(true);
+      const background = await resolveBackgroundWorker(context);
+      await pressPickElement(context, page, background, extensionId, 'real');
+      // The step the form is given up at, held there: the record in the service worker, or the answer in the popup
+      const holder = moment === 'as the service worker records the window' ? background : page;
+      if (holder === background) {
+        await background.evaluate(() => {
+          const set = chrome.storage.session.set.bind(chrome.storage.session) as (items: object) => Promise<void>;
+          const released = new Promise<void>((resolve) => { Object.assign(globalThis, { __goOn: resolve, __held: false }); });
+          Object.assign(chrome.storage.session, { set: async (items: object) => {
+            if ('pickerWindow' in items) {
+              Object.assign(globalThis, { __held: true });
+              await released;
+            }
+            await set(items);
+          } });
+        });
+      } else {
+        await page.evaluate(() => {
+          const send = chrome.runtime.sendMessage.bind(chrome.runtime) as (message: { type?: string }) => Promise<unknown>;
+          const released = new Promise<void>((resolve) => { Object.assign(globalThis, { __goOn: resolve, __held: false }); });
+          Object.assign(chrome.runtime, { sendMessage: async (message: { type?: string }) => {
+            const answer = await send(message);
+            if (message.type === 'OPEN_PICKER_WINDOW') {
+              Object.assign(globalThis, { __held: true });
+              await released;
+            }
+            return answer;
+          } });
+        });
+      }
+      const held = () => (globalThis as unknown as { __held: boolean }).__held;
+      const goOn = () => { (globalThis as unknown as { __goOn: () => void }).__goOn(); };
+      const pickerWindows = () => background.evaluate(async () => (await chrome.windows.getAll({ windowTypes: ['popup'] })).length);
+      await permissionFound(page);
+      await expect.poll(() => (holder === background ? background.evaluate(held) : page.evaluate(held)), { message: 'the step held' }).toBe(true);
+      expect(await pickerWindows(), 'the picker window, open').toBe(1);
+
+      await leaveSettings(page);
+      // The service worker has the word of the form gone, sent before this message
+      await page.evaluate(() => chrome.runtime.sendMessage({ type: 'GET_INTERFACE_MODE' }));
+      await (holder === background ? background.evaluate(goOn) : page.evaluate(goOn));
+
+      await expect.poll(pickerWindows, { message: 'the picker windows left' }).toBe(0);
+      expect(await background.evaluate(() => chrome.storage.session.get('pickerWindow'))).toEqual({});
+      expect(await windowsAskedFor(background)).toHaveLength(1);
+      expect(await popupNoted(page)).toEqual({ looked: 1, asked: 0, opening: 1, closed: 0 });
+    });
+  }
+});
+
 test.describe('Add a custom site: a key held on Cancel while the picker starts', () => {
   for (const held of [' ', 'Enter'] as const) {
     test(`${held === ' ' ? 'Space' : 'Enter'} held through the wait closes nothing, the fields kept; a fresh press closes the form`, async ({ context, page, storage, extensionId, extensionErrors }) => {
@@ -371,6 +536,7 @@ test.describe('Add a custom site: a key held on Cancel while the picker starts',
       const section = page.getByRole('region', { name: 'AI sites' });
       await section.getByRole('button', { name: /Add a custom site/ }).click();
       await section.getByRole('button', { name: /Manual Configuration/ }).click();
+      await expect(section.getByLabel('Website URL *')).toHaveValue(SITE_URL);
       const name = section.getByLabel('Display Name');
       await name.fill(SITE_NAME);
       await section.getByRole('button', { name: 'Pick Element', exact: true }).click();

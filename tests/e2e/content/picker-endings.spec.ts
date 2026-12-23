@@ -171,6 +171,42 @@ test.describe('Element picker: what started it is gone', () => {
     await panel.shows('Pick Element');
     await panel.close();
   });
+
+  // Two ways a side panel ends its pick, the form given up and its closing, and another page's pick on the same tab
+  test('the form given up, then its side panel closed: its pick ends once, and a picker window\'s on the same tab goes on', async ({ context, page, extensionId, background }) => {
+    const { site, panel } = await pickFromTheRealSidePanel(context, page, extensionId);
+    // Every ending told, to the service worker and by it: an extension page hears both
+    await page.evaluate(() => {
+      const endings: string[] = [];
+      Object.assign(window, { __endings: endings });
+      chrome.runtime.onMessage.addListener((message: { type?: string }) => {
+        if (message.type === 'PICKER_CANCELLED' || message.type === 'ELEMENT_PICKER_CANCELLED') {
+          endings.push(message.type);
+        }
+      });
+    });
+    const endings = () => page.evaluate(() => (window as unknown as { __endings: string[] }).__endings);
+
+    await panel.press('Cancel');
+    await expect(site.locator(OVERLAY)).toHaveCount(0);
+    await expect.poll(() => sessions(page)).toBe(0);
+    const pickerWindow = await openPickerWindow(background, page, SITE_URL);
+    await pressPickElement(pickerWindow);
+    await pickerIsOn(site);
+    await expect.poll(() => sessions(page)).toBe(1);
+    await panel.close();
+
+    // The time the picker takes to find that a page is gone, and more
+    await page.waitForTimeout(2_000);
+    await stillPicks(site);
+    expect(await sessions(page), 'the picker window\'s pick').toBe(1);
+    expect(await endings(), 'the pick given up, which nothing waits on').toEqual([]);
+
+    await pickerWindow.close();
+    await pickerHasLeft(site);
+    await expect.poll(() => sessions(page)).toBe(0);
+    await expect.poll(endings).toEqual(['PICKER_CANCELLED', 'ELEMENT_PICKER_CANCELLED']);
+  });
 });
 
 test.describe('Element picker: the extension is gone', () => {

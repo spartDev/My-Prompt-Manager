@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../services/iconPlacementRepairs';
 import { withoutWritten } from '../../test/helpers/icon-placement-repairs';
@@ -1870,6 +1870,30 @@ describe('background: a pick ended by the page that asked for it (My-Prompt-Mana
     expect(await heldTabs()).toEqual([`pickerSession:${SITE_TAB.id}`]);
   });
 
+  // The side panel closed as its form is given up: its port ends the pick on the page too (src/utils/holdPick.ts)
+  it.each([
+    ['the form given up first', ['form', 'page']],
+    ['the page first', ['page', 'form']]
+  ] as const)('ended by its page closing too, %s: it ends once, and a pick started since on its tab goes on', async (_name, order) => {
+    const listener = await startServiceWorker();
+    await start(listener, SITE_TAB, 'side-panel-pick');
+    const attempt = lastAttempt(SITE_TAB.id);
+    const endings = {
+      form: () => endPick(listener, 'side-panel-pick'),
+      page: () => send(listener, { type: 'PICKER_CANCELLED', attempt }, { tab: SITE_TAB })
+    };
+
+    expect(await endings[order[0]]()).toEqual({ success: true });
+    await start(listener, SITE_TAB, 'picker-window-pick');
+    vi.mocked(chrome.tabs.sendMessage).mockClear();
+    expect(await endings[order[1]]()).toEqual({ success: true });
+
+    // Told by the page alone, as the form that gave it up waits on it no more
+    expect(toldCancelled()).toEqual(order[0] === 'page' ? [pickCancelled(SITE_TAB.id, 'side-panel-pick')] : []);
+    expect(deactivations()).toEqual([]);
+    expect(await heldTabs()).toEqual([`pickerSession:${SITE_TAB.id}`]);
+  });
+
   it('leaves the pick its form starts right after on the same tab, whichever the page hears first', async () => {
     const listener = await startServiceWorker();
     await start(listener, SITE_TAB, 'given-up');
@@ -1918,6 +1942,134 @@ describe('background: a pick ended by the page that asked for it (My-Prompt-Mana
     expect(deactivations()).toEqual([{ tabId: SITE_TAB.id, attempt: held[0]?.attempt }]);
     expect(await heldTabs()).toEqual([]);
     expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'picker-window-pick')]);
+  });
+});
+
+// The action popup whose Settings is left as its picker window opens: the window came for no form (PR #892)
+describe('background: a picker window whose form is given up as it opens (My-Prompt-Manager-nzbl)', () => {
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+  const open = (listener: MessageListener, pickId?: string) => send(listener, { type: 'OPEN_PICKER_WINDOW', data: { tabId: SITE_TAB.id, pickId } });
+  const giveUp = (listener: MessageListener, pickId: string) => send(listener, { type: 'STOP_ELEMENT_PICKER', data: { pickId } });
+  const STOPPED = { success: false, error: 'The element picker was stopped' };
+
+  beforeEach(() => {
+    Object.assign(getChromeMock().tabs, { get: vi.fn().mockResolvedValue(SITE_TAB) });
+    Object.assign(getChromeMock().windows, { create: vi.fn().mockResolvedValue({ id: 42 }), remove: vi.fn().mockResolvedValue(undefined) });
+  });
+
+  it('before Chrome is asked for the window: none opens', async () => {
+    const listener = await startServiceWorker();
+    let tabRead: () => void = () => undefined;
+    Object.assign(getChromeMock().tabs, { get: vi.fn(() => new Promise((resolve) => { tabRead = () => { resolve(SITE_TAB); }; })) });
+    const opening = open(listener, 'popup-pick');
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    tabRead();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.create).not.toHaveBeenCalled();
+  });
+
+  it('while Chrome opens the window: it closes again, and is not the picker window', async () => {
+    const listener = await startServiceWorker();
+    let created: () => void = () => undefined;
+    Object.assign(getChromeMock().windows, { create: vi.fn(() => new Promise((resolve) => { created = () => { resolve({ id: 42 }); }; })) });
+    const opening = open(listener, 'popup-pick');
+    await vi.waitFor(() => { expect(chrome.windows.create).toHaveBeenCalled(); });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    created();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({});
+  });
+
+  // Chrome's real order: the popup's stop reaches the service worker once Chrome has opened the window
+  it.each([
+    ['no other one open', undefined],
+    ['an earlier one open, which is the picker window again', { windowId: 41, originalTabId: 12 }]
+  ])('once Chrome has opened it, before it is recorded, %s: it closes again', async (_name, before) => {
+    const listener = await startServiceWorker();
+    if (before) {
+      await chrome.storage.session.set({ pickerWindow: before });
+    }
+    const session = chrome.storage.session;
+    const set = session.set as (items: Record<string, unknown>) => Promise<void>;
+    let record: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { record = resolve; });
+    const recording = vi.fn(async (items: Record<string, unknown>) => {
+      if ('pickerWindow' in items) {
+        await held;
+      }
+      await set.call(session, items);
+    });
+    Object.assign(session, { set: recording });
+    onTestFinished(() => { Object.assign(session, { set }); });
+    const recordAtItsClosing: unknown[] = [];
+    Object.assign(getChromeMock().windows, { remove: vi.fn(async () => { recordAtItsClosing.push(await chrome.storage.session.get('pickerWindow')); }) });
+    const opening = open(listener, 'popup-pick');
+    await vi.waitFor(() => { expect(recording).toHaveBeenCalled(); });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+    record();
+
+    expect(await opening).toEqual(STOPPED);
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    // Out of the record before it closes: the picker window's closing forgets the record
+    expect(recordAtItsClosing).toEqual([before ? { pickerWindow: before } : {}]);
+  });
+
+  it('once the popup is answered: it closes again, an earlier one the picker window again', async () => {
+    const listener = await startServiceWorker();
+    await chrome.storage.session.set({ pickerWindow: { windowId: 41, originalTabId: 12 } });
+    expect(await open(listener, 'popup-pick')).toEqual({ success: true });
+
+    expect(await giveUp(listener, 'popup-pick')).toEqual({ success: true });
+
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({ pickerWindow: { windowId: 41, originalTabId: 12 } });
+  });
+
+  // Its closing is a picker window's too (windows.onRemoved), which ends no pick but the one it holds (My-Prompt-Manager-r8cr)
+  it("its closing ends no other page's pick, and leaves the earlier window the one a pick brings to the front", async () => {
+    const listener = await startServiceWorker();
+    const onWindowRemoved = vi.mocked(getChromeMock().windows.onRemoved.addListener).mock.calls.at(-1)?.[0];
+    Object.assign(getChromeMock().windows, { remove: vi.fn((windowId: number) => { onWindowRemoved?.(windowId); return Promise.resolve(); }) });
+    await chrome.storage.session.set({ pickerWindow: { windowId: 41, originalTabId: SITE_TAB.id } });
+    await send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: SITE_TAB.id, pickId: 'earlier-window-pick' } });
+    await open(listener, 'popup-pick');
+
+    await giveUp(listener, 'popup-pick');
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+
+    expect(chrome.tabs.sendMessage).not.toHaveBeenCalledWith(SITE_TAB.id, expect.objectContaining({ type: 'DEACTIVATE_ELEMENT_PICKER' }));
+    expect(toldCancelled()).toEqual([]);
+    vi.mocked(chrome.windows.update).mockClear();
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#notes' } }, { tab: SITE_TAB })).toEqual({ success: true });
+    expect(chrome.windows.update).toHaveBeenCalledExactlyOnceWith(41, { focused: true });
+  });
+
+  it('a window opened since keeps its record', async () => {
+    const listener = await startServiceWorker();
+    await open(listener, 'popup-pick');
+    await chrome.storage.session.set({ pickerWindow: { windowId: 43, originalTabId: 12 } });
+
+    await giveUp(listener, 'popup-pick');
+
+    expect(chrome.windows.remove).toHaveBeenCalledExactlyOnceWith(42);
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({ pickerWindow: { windowId: 43, originalTabId: 12 } });
+  });
+
+  it('another page\'s pick given up closes no window', async () => {
+    const listener = await startServiceWorker();
+    const opening = open(listener, 'popup-pick');
+    await giveUp(listener, 'side-panel-pick');
+    expect(await opening).toEqual({ success: true });
+    await giveUp(listener, 'side-panel-pick');
+
+    expect(chrome.windows.remove).not.toHaveBeenCalled();
+    expect(await chrome.storage.session.get('pickerWindow')).toEqual({ pickerWindow: { windowId: 42, originalTabId: SITE_TAB.id } });
   });
 });
 

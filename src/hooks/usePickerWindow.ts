@@ -329,6 +329,11 @@ export function usePickerWindow({
           const hasPermission = await checkPermissionForOrigin(origin);
 
           if (!hasPermission) {
+            // Its form given up during that look: Chrome's prompt would open for no form, and the other
+            // requests would wait for its answer
+            if (givenUp.current !== givenUpBefore) {
+              return undefined;
+            }
             const granted = await requestPermissionForOrigin(origin);
 
             if (!granted) {
@@ -362,11 +367,18 @@ export function usePickerWindow({
           holdPick(targetTabId, ownPick);
         }
       } else {
+        // Named too, for the service worker to open no window once its form is given up (endPick)
+        pickId.current = crypto.randomUUID();
         const response = (await chrome.runtime.sendMessage({
           type: 'OPEN_PICKER_WINDOW',
-          data: { tabId: targetTabId },
+          data: { tabId: targetTabId, pickId: pickId.current },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
+        // Whatever the answer, the popup stays: the user has gone on in it
+        if (givenUp.current !== givenUpBefore) {
+          return undefined;
+        }
+        pickId.current = null;
         if (response?.success) {
           window.close();
         } else {

@@ -240,6 +240,91 @@ describe('ElementPicker: the page unloading', () => {
   });
 });
 
+// The extension updated, turned off or removed under an open page: Chrome leaves the picker's script running
+// there, chrome.runtime gone, or its messages throwing. The picker kept every click (PR #892)
+describe('ElementPicker: the service worker cannot be told', () => {
+  const press = (key: string) => () => { document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); };
+  const click = () => {
+    const button = document.querySelector('button');
+    button?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  };
+  const clickOnASensitiveSite = () => {
+    const address = vi.spyOn(window, 'location', 'get').mockReturnValue({ ...window.location, hostname: 'www.example.gov', href: 'https://www.example.gov/' } as Location);
+    onTestFinished(() => { address.mockRestore(); });
+    click();
+  };
+  // The refused send is a plain function: a mock handles the rejections it returns, so none is ever unhandled
+  const ways = [
+    ['the send throws', () => { vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => { throw new Error('Extension context invalidated.'); }) as never); }],
+    ['chrome.runtime is gone', () => { vi.stubGlobal('chrome', { ...chrome, runtime: undefined }); }],
+    ['the send is refused', () => { vi.stubGlobal('chrome', { ...chrome, runtime: { ...chrome.runtime, sendMessage: () => Promise.reject(new Error('Could not establish connection.')) } }); }]
+  ] as const;
+  const endings = [
+    ['Escape', press('Escape')],
+    ['the page left', () => { window.dispatchEvent(new Event('pagehide')); }],
+    ['an element clicked', click],
+    ['a click on a sensitive site', clickOnASensitiveSite]
+  ] as const;
+
+  it.each(endings)('%s: the picker has left the page as the service worker is told, once', (_ending, end) => {
+    const button = document.body.appendChild(document.createElement('button'));
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+    const onPage: boolean[] = [];
+    vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => {
+      onPage.push(document.getElementById('mpm-element-picker-overlay') !== null);
+      return Promise.resolve({ success: true });
+    }) as never);
+    const picker = new ElementPicker();
+    onTestFinished(() => {
+      picker.deactivate();
+      elementFromPoint.mockRestore();
+      button.remove();
+      document.getElementById('mpm-security-warning')?.remove();
+    });
+    picker.activate('first');
+
+    end();
+
+    expect(onPage).toEqual([false]);
+  });
+
+  it.each(ways.flatMap(([way, gone]) => endings.map(([ending, end]) => [way, ending, gone, end] as const)))('%s: %s still takes the picker off the page, with no error', async (_way, _ending, gone, end) => {
+    const button = document.body.appendChild(document.createElement('button'));
+    const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(button);
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => {
+      errors.push(event.error);
+      event.preventDefault();
+    };
+    const onRejection = (reason: unknown) => { errors.push(reason); };
+    window.addEventListener('error', onError);
+    process.on('unhandledRejection', onRejection);
+    const picker = new ElementPicker();
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      picker.deactivate();
+      window.removeEventListener('error', onError);
+      process.off('unhandledRejection', onRejection);
+      elementFromPoint.mockRestore();
+      button.remove();
+      document.getElementById('mpm-security-warning')?.remove();
+    });
+    picker.activate('first');
+    gone();
+
+    end();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    expect(document.getElementById('mpm-element-picker-overlay')).toBeNull();
+    expect(document.body.style.cursor).toBe('');
+    const next = new MouseEvent('click', { bubbles: true, cancelable: true });
+    button.dispatchEvent(next);
+    expect(next.defaultPrevented, 'the next click taken').toBe(false);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe('ElementPicker: a deactivation that names a start', () => {
   const picker = new ElementPicker();
   const overlay = () => document.getElementById('mpm-element-picker-overlay');
@@ -353,7 +438,6 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
   });
 
   afterEach(() => {
-    Object.assign(chrome.runtime, { id: 'mpm-test-extension' });
     picker.deactivate();
     vi.useRealTimers();
   });
@@ -424,14 +508,19 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
     expect(cancels()).toEqual([]);
   });
 
-  it('closes the port as the pick ends', () => {
+  // The form given up ends its pick through the service worker, then its page closes: one ending, no other
+  it('closes the port once the picker has left the page, and tells nothing of the pick again as its page closes', () => {
     const panel = portOf('panel-pick');
+    const onPage: boolean[] = [];
+    panel.disconnect.mockImplementation(() => { onPage.push(overlay() !== null); });
     picker.activate('first', 'panel-pick');
     picker.holdBy(panel.port);
 
     picker.deactivate('first');
+    panel.close();
 
-    expect(panel.disconnect).toHaveBeenCalledOnce();
+    expect(onPage).toEqual([false]);
+    expect(cancels()).toEqual([]);
   });
 
   // Closed while the picker starts, or its start's answer lost with a service worker that stopped
@@ -456,15 +545,16 @@ describe('ElementPicker: what started the pick is gone (My-Prompt-Manager-r8cr)'
 
   // Copilot on PR #930: updated, turned off or removed, the extension leaves its script in the page, and
   // the picker kept its listeners and its overlay there until a click or Escape
-  it('leaves the page within a second of the extension, with no message to it, a pick no page holds', () => {
+  it('leaves the page within a second of the extension, with no error, a pick no page holds', () => {
     picker.activate('first');
     const removed = vi.spyOn(document, 'removeEventListener');
-    Object.assign(chrome.runtime, { id: undefined });
+    const runtime = chrome.runtime;
+    Object.assign(chrome, { runtime: undefined });
+    onTestFinished(() => { Object.assign(chrome, { runtime }); });
 
-    vi.advanceTimersByTime(1_000);
+    expect(() => { vi.advanceTimersByTime(1_000); }).not.toThrow();
 
     expect(overlay()).toBeNull();
-    expect(cancels()).toEqual([]);
     expect(removed.mock.calls.map(([type]) => type)).toEqual(expect.arrayContaining(['mousemove', 'click', 'keydown']));
     removed.mockRestore();
   });
