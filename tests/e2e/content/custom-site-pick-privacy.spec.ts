@@ -17,7 +17,9 @@
  * both, a pick of one of two sibling buttons that the page then swaps, which only their place told
  * apart, a pick, made with the picker, of one of two sibling buttons with the same id, and one of a
  * button whose class holds a non-breaking space, beside one whose classes are the same words: the
- * button goes by the one its selector names (CodeRabbit on PR #639).
+ * button goes by the one its selector names (CodeRabbit on PR #639). A pick of the second of
+ * two buttons with the same id, stored before the change with that id as its selector, still places the
+ * button by the second (Copilot on PR #639).
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
@@ -392,6 +394,53 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
     await expect(send()).toHaveAttribute('data-mpm-anchor-name', /.+/);
     await expect(attach()).not.toHaveAttribute('data-mpm-anchor-name');
+  });
+
+  // Copilot on PR #639 (element-fingerprint.ts:280): 2.0.1 and earlier stored the id as the selector though
+  // both buttons have it. They hold no text, so their place alone tells the pick apart, as it did then
+  test('a pick of the second of two icon buttons with the same id, stored before the change, still places the button by it', async ({ context, storage }) => {
+    const iconsBody = /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Team notes</title></head>
+  <body>
+    <main>
+      <textarea class="composer-box" placeholder="Write a note"></textarea>
+      <div class="actions">
+        <button type="button" id="action"><svg width="16" height="16"></svg></button>
+        <button type="button" id="action"><svg width="16" height="16"></svg></button>
+      </div>
+    </main>
+  </body>
+</html>
+`;
+    const pickedSecond: CustomSite = {
+      hostname: CUSTOM_SITE_HOSTNAME,
+      displayName: 'Team notes',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: {
+        mode: 'custom',
+        placement: 'after',
+        selector: '#action',
+        fingerprint: {
+          primary: { id: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingIndex: 1, siblingCount: 2, depth: 4 },
+          attributes: {},
+          meta: { generatedAt: 1_760_000_000_000, url: PAGE_URL, confidence: 'high' }
+        }
+      }
+    };
+    await seedLibrary(storage, { prompts: [note] });
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [pickedSecond] } });
+
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/49`, iconsBody);
+
+    await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
+    await expect(target.locator('#action').nth(1)).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(target.locator('#action').first()).not.toHaveAttribute('data-mpm-anchor-name');
   });
 
   // CodeRabbit on PR #639 (element-picker.ts:908): Send's class is `foo<U+00A0>bar`, one class for

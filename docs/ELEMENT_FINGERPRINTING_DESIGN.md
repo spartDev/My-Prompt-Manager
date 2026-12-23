@@ -189,7 +189,8 @@ const HIGH_CONFIDENCE_SCORE = 50; // High confidence match
    e. Score based on attributes
 3. Return element with highest score (if >= threshold), unless another element scores as high, or
    would with the place among siblings set aside: then there is no match, since the fingerprint
-   keeps no text that would tell twins apart, and a page can reorder siblings
+   keeps no text that would tell twins apart, and a page can reorder siblings. The place decides only
+   when the selector stored with the pick matches the element there
 4. If no match, try fallback selector
 5. If still no match, return null
 ```
@@ -218,7 +219,7 @@ export class ElementFingerprintGenerator {
   /**
    * Find element by fingerprint
    */
-  findElement(fingerprint: ElementFingerprint): HTMLElement | null {
+  findElement(fingerprint: ElementFingerprint, selector?: string): HTMLElement | null {
     // Implementation
   }
   
@@ -300,7 +301,7 @@ let referenceElement: HTMLElement | null = null;
 
 if (fingerprint) {
   const generator = new ElementFingerprintGenerator();
-  referenceElement = generator.findElement(fingerprint);
+  referenceElement = generator.findElement(fingerprint, fallbackSelector);
   
   if (!referenceElement && fallbackSelector) {
     debug('Fingerprint match failed, trying fallback selector');
@@ -403,10 +404,13 @@ if (referenceElement) {
   caller uses the fallback selector (`injector.ts`, `placement-repair.ts`), and with no selector the
   button is placed as on a site with no pick. Since ticket My-Prompt-Manager-je37 a fingerprint keeps
   no text, so two buttons that differ only by their text tie (35 each with the same `name` and `type`)
-- The place among siblings (`siblingIndexMatch`, 3 points) never chooses on its own: when another
+- The place among siblings (`siblingIndexMatch`, 3 points) does not choose on its own: when another
   element would score as high as the best with that place set aside, `findElement` returns `null`
   too. Two sibling buttons that differ only by their text are told apart by their place alone, and a
-  page that swaps them would give the button to the other one (CodeRabbit on PR #639)
+  page that swaps them would give the button to the other one (CodeRabbit on PR #639). It
+  chooses when the selector stored with the pick matches the element at that place. Up to 2.0.1 the
+  picker stored the ID as the selector though two elements had it (`#action`): such a selector tells
+  them apart no better, and the place decides, as it did (Copilot on PR #639)
 
 ### 4. No Matches
 

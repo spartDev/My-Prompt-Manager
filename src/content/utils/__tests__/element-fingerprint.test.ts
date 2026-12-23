@@ -373,6 +373,56 @@ describe('ElementFingerprintGenerator', () => {
       // Picked now, the same button keeps no text: its fingerprint holds neither the text nor the address
       expect(generator.generate(send).content).toEqual({});
     });
+
+    // Copilot on PR #639 (element-fingerprint.ts:280): two icon buttons with one id tie but for their
+    // place, and the selector stored with the pick, `#action`, matches the first: the second one's button
+    // went to the first
+    describe('for one of two buttons with the same id and no text, by the selector stored with it', () => {
+      const pickedAt = (siblingIndex: number): ElementFingerprint => ({
+        ...storedBefore(),
+        primary: { id: 'action' },
+        content: {},
+        context: { parentTagName: 'div', siblingIndex, siblingCount: 2, depth: 3 }
+      });
+      let buttons: HTMLElement[];
+
+      beforeEach(() => {
+        container.innerHTML = '<div><button type="button" id="action" class="toolbar-btn"></button>'
+          + '<button type="button" id="action" class="toolbar-btn send"></button></div>';
+        buttons = Array.from(container.querySelectorAll('button'));
+      });
+
+      it.each([0, 1])('finds the one at the place it was picked at (%d) when the selector matches both', (place) => {
+        expect(generator.findElement(pickedAt(place), '#action')).toBe(buttons[place]);
+      });
+
+      it('finds neither when the selector names one of them: the caller takes that one', () => {
+        expect(generator.findElement(pickedAt(0), 'button.send')).toBeNull();
+      });
+
+      it.each([
+        ['matches neither', 'button.gone'],
+        ['cannot be read', 'button['],
+        ['is empty', '']
+      ])('finds neither when the selector %s', (_case, selector) => {
+        expect(generator.findElement(pickedAt(1), selector)).toBeNull();
+      });
+
+      it('finds none when the selector matches several, but not the one at the place picked', () => {
+        container.innerHTML = '<div><button type="button" id="action" class="toolbar-btn send"></button>'
+          + '<button type="button" id="action" class="toolbar-btn"></button>'
+          + '<button type="button" id="action" class="toolbar-btn send"></button></div>';
+
+        expect(generator.findElement(pickedAt(1), 'button.send')).toBeNull();
+        expect(generator.findElement(pickedAt(1), '#action')).toBe(container.querySelectorAll('button')[1]);
+      });
+
+      it('finds neither when the place does not tell them apart either', () => {
+        container.innerHTML = '<div><button type="button" id="action"></button></div>'.repeat(2);
+
+        expect(generator.findElement(pickedAt(0), '#action')).toBeNull();
+      });
+    });
   });
 
   describe('Edge Cases', () => {

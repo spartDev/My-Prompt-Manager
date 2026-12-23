@@ -228,26 +228,28 @@ export class ElementFingerprintGenerator {
    * Only returns elements with a confidence score of at least MIN_CONFIDENCE_SCORE (30), and only
    * when no other element scores as high, with or without the points of the place among its
    * siblings: with a tie, it finds none, and the caller falls back to the pick's selector. A page can
-   * reorder siblings, so their place alone never chooses between two elements that match the
-   * fingerprint's other values as well. Performance is monitored and logged if matching takes
+   * reorder siblings, so their place alone chooses between two elements that match the fingerprint's
+   * other values as well only when the selector matches the one at the place picked. Performance is
+   * monitored and logged if matching takes
    * longer than 50ms.
    *
    * @param fingerprint - The element fingerprint to search for
+   * @param selector - The selector stored with the pick, which the caller falls back to
    * @returns The best matching HTML element if found with sufficient confidence and alone at its
-   *          score, its place set aside or not, null otherwise
+   *          score, its place set aside too unless the selector matches it, null otherwise
    *
    * @example
    * ```typescript
    * const generator = getElementFingerprintGenerator();
    * const savedFingerprint = loadFromStorage();
-   * const element = generator.findElement(savedFingerprint);
+   * const element = generator.findElement(savedFingerprint, savedSelector);
    * if (element) {
    *   // Element found with high confidence
    *   element.scrollIntoView();
    * }
    * ```
    */
-  findElement(fingerprint: ElementFingerprint): HTMLElement | null {
+  findElement(fingerprint: ElementFingerprint, selector?: string): HTMLElement | null {
     const startTime = performance.now();
     
     // Find all candidate elements with matching tag name
@@ -275,9 +277,12 @@ export class ElementFingerprintGenerator {
     // Another candidate scores as high as the best, or would with the place among siblings set
     // aside: a pick keeps no text (ticket My-Prompt-Manager-je37), so twins that differ only by their
     // text tie, and the first of them, or the one that now stands at the place picked, is no more the
-    // picked one than the others
-    const tied = best !== null && scored.some((entry) => entry !== best
-      && (entry.score === best.score || entry.score - entry.place >= best.score - best.place));
+    // picked one than the others. The place decides when the pick's selector matches that one: alone, it
+    // is the one the caller would take; with another, the first of the two is no better told (`#action`,
+    // which releases before je37 stored for one of two buttons with that id)
+    const others = scored.filter((entry) => entry !== best);
+    const tied = best !== null && (others.some((entry) => entry.score === best.score)
+      || (others.some((entry) => entry.score - entry.place >= best.score - best.place) && !this.matchesSelector(best.element, selector)));
 
     const duration = performance.now() - startTime;
 
@@ -319,6 +324,17 @@ export class ElementFingerprintGenerator {
     });
 
     return null;
+  }
+
+  private matchesSelector(element: HTMLElement, selector: string | undefined): boolean {
+    if (!selector) {
+      return false;
+    }
+    try {
+      return element.matches(selector);
+    } catch {
+      return false; // The browser cannot read it: the caller says so as it falls back to it
+    }
   }
 
   /**
