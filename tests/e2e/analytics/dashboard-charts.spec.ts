@@ -17,6 +17,11 @@ import { createCategorySeed, createPromptSeed, seedLibrary, seedUsageHistory } f
 const SCREENSHOT_DIR = 'test-results/analytics-charts';
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
+/**
+ * Noon today, the time of the seed, the page and the expected date alike: near midnight, uses a minute
+ * apart would fall on two days, and the date could change during a test (My-Prompt-Manager-yrws)
+ */
+const NOON = new Date().setHours(12, 0, 0, 0);
 const LONG_NAME = 'Customer Support Escalations';
 
 // Tall enough to show every card in one screenshot
@@ -43,7 +48,7 @@ const prompts = [
 /** Work 4 uses (3 of them today just after local midnight), Development 3, Personal 2, the long-named Category 1, Archived 1 */
 const TODAY_USES = 3;
 const usageHistory = () => {
-  const now = Date.now();
+  const now = NOON;
   const justAfterMidnight = new Date(now).setHours(0, 30, 0, 0);
   const use = (promptId: string, timestamp: number, platform = 'claude') => createUsageEventSeed({ promptId, timestamp, platform });
 
@@ -69,6 +74,7 @@ const openDashboard = async (
 ) => {
   await seedLibrary(storage, { prompts, categories, settings: { theme } });
   await seedUsageHistory(storage, usageHistory());
+  await page.clock.setFixedTime(NOON);
   await page.setViewportSize(viewport);
   await page.goto(`chrome-extension://${extensionId}/src/analytics.html`);
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);
@@ -201,7 +207,7 @@ test.describe('Full-page Analytics cards and charts', () => {
 
       const card = page.getByTestId('daily-use');
       await expect(card).toContainText('Used on 6 of the last 30 days.');
-      const today = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+      const today = new Date(NOON).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
       await expect(card.getByRole('img')).toHaveAccessibleName(
         `Prompts used per day over the last 30 days: 11 in all. The busiest day is ${today}, with ${String(TODAY_USES)}.`
       );
