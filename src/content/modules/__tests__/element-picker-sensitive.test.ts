@@ -214,9 +214,13 @@ describe('Element picker: where an ordinary word is not taken as ordinary', () =
     ['a text field by its role', '<div role="textbox" ORDINARY></div>', 'div'],
     ['a search field by its role', '<div role="searchbox" ORDINARY></div>', 'div'],
     ['a list with a field by its role', '<div role="combobox" ORDINARY></div>', 'div'],
+    ['a field by the first of its roles', '<div role="textbox combobox" ORDINARY></div>', 'div'],
+    ['a field by another of its roles, in capitals', '<div role="group TextBox" ORDINARY></div>', 'div'],
     // Its role holds "pin", which refuses it whatever its other attributes: only what is inside tells
     ['what is inside a number field by its role', '<div role="spinbutton"><span ORDINARY></span></div>', 'span'],
-    ["a site's own element, whose fields the picker cannot see", '<payment-field ORDINARY></payment-field>', 'payment-field']
+    ["a site's own element, whose fields the picker cannot see", '<payment-field ORDINARY></payment-field>', 'payment-field'],
+    ["another site's page, in an object", '<object ORDINARY></object>', 'object'],
+    ["another site's page, embedded", '<embed ORDINARY>', 'embed']
   ])('on %s', (_name, html, selector) => {
     expect(pickedWith(html, selector)).toEqual([]);
   });
@@ -225,6 +229,9 @@ describe('Element picker: where an ordinary word is not taken as ordinary', () =
     ['a password', '<input type="password">'],
     ['a card number', '<input autocomplete="cc-number">'],
     ['a card field another site fills in', '<iframe></iframe>'],
+    ['one it fills in from an object', '<p><object data="https://pay.example/card"></object></p>'],
+    ['one it fills in from an embed', '<embed src="https://pay.example/card">'],
+    ['a field a form calls sensitive, by one of its roles', '<div role="textbox combobox" aria-label="CVC"></div>'],
     ['a field whose name alone is refused', '<label><input type="text" name="accountNumber"></label>'],
     ['a field with an ordinary word', '<input type="text" class="card">'],
     ['a field a form calls sensitive by another word', '<input type="text" name="cvc">'],
@@ -238,6 +245,40 @@ describe('Element picker: where an ordinary word is not taken as ordinary', () =
     ["a field of the site's own, by another word", '<x-field data-name="cvc"></x-field>']
   ])('on what holds %s', (_name, field) => {
     expect(pickedWith(`<div ORDINARY>${field}</div>`, 'div')).toEqual([]);
+  });
+
+  // Only a field tells: the place a payment service has not filled in yet holds none (ELEMENT_PICKER_SECURITY.md, section 1)
+  it('but around a plain element with a sensitive name, each of them is', () => {
+    const card = '<div ORDINARY><div id="card-element"></div></div>';
+    expect(pickedWith(card, 'div')).toEqual(ORDINARY);
+    expect(pickedWith(card, '#card-element')).toEqual([]);
+    expect(pickedWith(card.replace('></div>', '><iframe></iframe></div>'), 'div')).toEqual([]);
+  });
+
+  describe('on the label of a field elsewhere in the page', () => {
+    /** Those of the ordinary attributes with which the label of this field is picked */
+    const labelPickedWith = (field: string) => ORDINARY.filter((attribute) => {
+      const form = document.body.appendChild(document.createElement('form'));
+      form.innerHTML = `<label for="field-1" ${attribute}>Yours</label>${field}`;
+      const label = form.querySelector('label');
+      expect(label?.control?.id).toBe('field-1');
+      const { picked } = pick(label ?? form);
+      form.remove();
+      return picked;
+    });
+
+    it.each([
+      ['a password', '<input id="field-1" type="password">'],
+      ['a field whose name alone is refused', '<input id="field-1" name="accountNumber">'],
+      ['a field a form calls sensitive by another word', '<input id="field-1" name="cvc">'],
+      ['a list a form calls so', '<select id="field-1" name="expiry"></select>']
+    ])('%s', (_name, field) => {
+      expect(labelPickedWith(field)).toEqual([]);
+    });
+
+    it('but the label of a chat box is picked with each', () => {
+      expect(labelPickedWith('<textarea id="field-1" placeholder="Ask anything"></textarea>')).toEqual(ORDINARY);
+    });
   });
 
   describe('where a shadow root keeps from the picker what an element holds', () => {

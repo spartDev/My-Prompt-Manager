@@ -57,16 +57,28 @@ const CARDS_OF_A_FIELD = {
   'a password in the closed shadow root of what it holds': `<div class="card row"><div><template shadowrootmode="closed">${PASSWORD}</template></div></div>`,
   'a security code, by its id': '<div class="card row" id="cvc"></div>',
   'a security code, by the field it labels': '<label class="card row" for="cvc"></label>',
+  'a password it labels, elsewhere in the page': '<label class="card row" for="field-1"></label>',
+  "a field of the site's own it labels, whose shadow root is closed": '<label class="card row" for="field-2"></label>',
+  "another site's page, in an object": '<div class="card row"><object type="text/html" data="about:blank"></object></div>',
+  "another site's page, embedded": '<div class="card row"><embed type="text/html" src="about:blank"></div>',
+  'a security code, by one of the roles of its field': '<div class="card row"><div role="textbox combobox" aria-label="CVC"></div></div>',
   'a security code, by its label': '<div class="card row" aria-label="Security code"></div>',
 };
 /** And cards it picks: Chrome's own fields and players have a shadow root of the browser's, which is not one of the page */
 const CARDS_OF_NONE = {
   'a chat box, a file and a list': '<div class="card row"><textarea placeholder="Ask anything"></textarea><input type="file"><select><option>Auto</option></select></div>',
+  'the label of a chat box elsewhere in the page': '<label class="card row" for="field-3"></label>',
   "a video, a sound and Chrome's own disclosure": '<div class="card row"><video controls></video><audio controls></audio><details><summary>More</summary></details></div>',
 };
 const cardsPage = `<!DOCTYPE html><html><head><title>Chat</title><style>
-  body { margin: 0; } .row { box-sizing: border-box; display: block; width: 300px; height: 40px; margin: 0 0 8px 40px; padding-left: 100px; overflow: hidden; }
-</style></head><body>${[...Object.values(CARDS_OF_A_FIELD), ...Object.values(CARDS_OF_NONE)].join('')}</body></html>`;
+  body { margin: 0; } .row { box-sizing: border-box; display: block; width: 300px; height: 24px; margin: 0 0 4px 40px; padding-left: 100px; overflow: hidden; }
+  #labelled { position: absolute; left: 500px; top: 20px; width: 200px; }
+</style></head><body>${[...Object.values(CARDS_OF_A_FIELD), ...Object.values(CARDS_OF_NONE)].join('')}
+  <form id="labelled"><input id="field-1" type="password"><x-field id="field-2"></x-field><textarea id="field-3"></textarea></form>
+  <script>customElements.define('x-field', class extends HTMLElement {
+    static formAssociated = true;
+    constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '${PASSWORD}'; }
+  });</script></body></html>`;
 
 test.describe('Element picker: ordinary elements and sensitive ones', () => {
   test.beforeEach(async ({ context, storage, extensionId }) => {
@@ -115,14 +127,14 @@ test.describe('Element picker: ordinary elements and sensitive ones', () => {
     const names = [...Object.keys(CARDS_OF_A_FIELD), ...Object.keys(CARDS_OF_NONE)];
     for (const [row, name] of names.entries()) {
       await site.mouse.move(700, 590);
-      await site.mouse.move(60, 20 + row * 48);
+      await site.mouse.move(60, 12 + row * 28);
       const { width, color } = await site.locator('#mpm-element-highlight').evaluate((box) => ({ width: box.style.width, color: box.style.borderColor }));
       expect(width, name).toBe('300px');
       if (color !== 'rgb(220, 38, 38)') { pickable.push(name); }
     }
     expect(pickable).toEqual(Object.keys(CARDS_OF_NONE));
 
-    await site.mouse.move(60, 20);
+    await site.mouse.move(60, 12);
     await site.mouse.down();
     await site.mouse.up();
     await expect(site.locator('#mpm-security-warning')).toContainText('Cannot select this element');

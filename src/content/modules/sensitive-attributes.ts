@@ -29,7 +29,10 @@ const FORM_WORDS = new RegExp([
 ].map(({ source }) => source).join('|'));
 
 /** What the user types in, whatever the page makes it of */
-const FIELDS = 'input, select, textarea, [contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]';
+const FIELDS = 'input, select, textarea, [contenteditable], [role~="textbox" i], [role~="searchbox" i], [role~="combobox" i], [role~="spinbutton" i]';
+
+/** What shows another page in this one, whose fields are out of sight, as the `iframe` that the picker refuses for itself */
+const OTHER_PAGES = 'object, embed';
 
 /** An attribute that holds one of the sensitive words, in its name or in its value */
 export interface SensitiveAttribute {
@@ -88,20 +91,30 @@ const canBeSensitive = (field: Element): boolean =>
   SENSITIVE_WORDS.test(field.localName) || FORM_WORDS.test(field.localName)
   || attributeWithAWord(field, { ordinary: false }) !== null || saysAFormField(field);
 
+/** Whether what holds this element, or is its label, is around a field that can be sensitive, seen or out of sight */
+const leavesADoubt = (held: Element, blockedSelectors: string): boolean =>
+  hasAShadowRoot(held) || held.matches(`${blockedSelectors}, ${OTHER_PAGES}`)
+  || ((isTheSitesOwn(held) || held.matches(FIELDS)) && canBeSensitive(held));
+
+/** What an element is around: all it holds, and the field a label is for, which can be elsewhere in the page */
+const heldBy = (element: Element): Element[] => {
+  const field = element instanceof HTMLLabelElement ? element.control : null;
+  return [...element.querySelectorAll('*'), ...(field ? [field] : [])];
+};
+
 /**
  * Whether an ordinary word is taken as ordinary on this element: only where nothing leaves a doubt. Not on a
- * field, nor on what is in one, nor on a site's own element, nor beside a word that a form calls a field by, nor
- * around a field, seen or in a shadow root, that can be a sensitive one. A field named `ccnum` was refused
- * for its class alone: none refused before those words were told apart is picked since
+ * field, nor on what is in one, nor on a site's own element or another page shown in this one, nor beside a
+ * word that a form calls a field by, nor around a field, seen or out of sight, that can be a sensitive one. A
+ * field named `ccnum` was refused for its class alone: none refused before those words were told apart is
+ * picked since
  */
 const takesOrdinaryWords = (element: Element, blockedSelectors: string): boolean =>
   !isTheSitesOwn(element)
-  && element.closest(FIELDS) === null
+  && element.closest(`${FIELDS}, ${OTHER_PAGES}`) === null
   && !saysAFormField(element)
   && !hasAShadowRoot(element)
-  && element.querySelector(blockedSelectors) === null
-  && !Array.from(element.querySelectorAll(FIELDS)).some(canBeSensitive)
-  && !Array.from(element.querySelectorAll('*')).some((held) => hasAShadowRoot(held) || (isTheSitesOwn(held) && canBeSensitive(held)));
+  && !heldBy(element).some((held) => leavesADoubt(held, blockedSelectors));
 
 /** The attribute the picker refuses this element for, if any. `blockedSelectors` find what it refuses for itself */
 export const sensitiveAttributeOf = (element: Element, blockedSelectors: string): SensitiveAttribute | null => {
