@@ -135,7 +135,8 @@ const withExtension = async (
           const onMessage = (event: { sessionId: string; message: string }): void => {
             const message = JSON.parse(event.message) as { id?: number; result?: T };
             if (event.sessionId === sessionId && message.id === 1) {
-              resolve(message.result as T);
+              // An error answers with no result
+              resolve(message.result ?? null);
             }
           };
           const onClosed = (event: { sessionId: string }): void => {
@@ -150,8 +151,9 @@ const withExtension = async (
             cdp.off('Target.detachedFromTarget', onClosed);
           };
         });
-        await cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: 1, method, params }) });
-        return await answer;
+        // It can close between the attach and this too: no answer comes then
+        const sent = await cdp.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({ id: 1, method, params }) }).then(() => true, () => false);
+        return sent ? await answer : null;
       } finally {
         stopListening();
         // Gone already once the side panel has closed
@@ -173,7 +175,9 @@ const withExtension = async (
       }, { timeout: 30_000 }).toBe(true);
       const at = JSON.parse(last as string) as { x: number; y: number };
       for (const type of ['mousePressed', 'mouseReleased']) {
-        await onSidePanel('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+        if ((await onSidePanel('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })) === null) {
+          throw new Error(`The side panel closed before it took the ${type} on ${element}`);
+        }
       }
     };
 
@@ -204,15 +208,18 @@ const withExtension = async (
         await cdp.send('Extensions.triggerAction', { id: extensionId, targetId: target.targetId });
       },
       inSidePanel,
-      pressInSidePanel: pressInSidePanel,
+      pressInSidePanel,
       pressSwitch: async (siteName) => {
         await pressInSidePanel(`document.querySelector('[data-testid="tab-settings"]')`);
         await pressInSidePanel(siteSwitch(siteName));
       },
       drawSidePanel: async (file) => {
         const drawn = await onSidePanel<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+        if (!drawn) {
+          throw new Error(`The side panel closed before it was drawn to ${file}`);
+        }
         await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
-        await fs.writeFile(path.join(SCREENSHOT_DIR, file), Buffer.from(drawn?.data ?? '', 'base64'));
+        await fs.writeFile(path.join(SCREENSHOT_DIR, file), Buffer.from(drawn.data, 'base64'));
       }
     });
   } finally {
@@ -237,8 +244,9 @@ const hasScript = (worker: Worker, url: string): Promise<boolean> =>
 const siteSwitch = (siteName: string): string =>
   `[...document.querySelectorAll('[role="switch"]')].find((control) => (control.getAttribute('aria-labelledby') ?? '').split(' ').some((id) => document.getElementById(id)?.textContent?.trim() === ${JSON.stringify(siteName)}))`;
 
-/** The Notification of the side panel, its text, or null when it shows none */
-const NOTIFICATION = `document.querySelector('[data-testid="toast"]')?.textContent ?? null`;
+/** The Notification of the side panel, its text, or NO_NOTIFICATION: null would be a side panel that is closed */
+const NO_NOTIFICATION = 'no notification';
+const NOTIFICATION = `document.querySelector('[data-testid="toast"]')?.textContent ?? '${NO_NOTIFICATION}'`;
 
 /** What tells that a page is the one opened first, never reloaded */
 type MarkedWindow = typeof globalThis & { openedFirst?: boolean };
@@ -270,7 +278,7 @@ for (const where of ['the tab in front', 'a tab of another window'] as const) {
         if (page === custom) {
           expect(await hasScript(worker, HTTPS_URL), 'the click added none').toBe(false);
         }
-        expect(await inSidePanel(NOTIFICATION), 'and said nothing').toBeNull();
+        expect(await inSidePanel(NOTIFICATION), 'and said nothing').toBe(NO_NOTIFICATION);
 
         if (where === 'a tab of another window') {
           // The side panel of the window clicked in closes, and the switch is pressed in another window's
@@ -333,7 +341,7 @@ for (const theme of ['light', 'dark'] as const) {
       await clickIcon(other);
       await expect.poll(() => inSidePanel(`document.querySelector('[data-testid="tab-settings"]') !== null`), { timeout: 30_000 }).toBe(true);
       await other.waitForTimeout(1000);
-      expect(await inSidePanel(NOTIFICATION)).toBeNull();
+      expect(await inSidePanel(NOTIFICATION)).toBe(NO_NOTIFICATION);
 
       // The http page, the side panel open
       await clickIcon(page);
