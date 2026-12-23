@@ -19,8 +19,9 @@
  * opened again picks afresh. Before, the picker stayed on the page, and the element clicked was dropped
  * with no word.
  *
- * A click that gives the form no element ends "Picking..." as well: any click on a sensitive site, where the
- * picker closes with its own warning, and one on the page's bare body, which has no selector.
+ * A click on a sensitive site gives the form no element, the picker closing with its own warning, and ends
+ * "Picking..." as well. One on the page's bare body gives the form `body` (My-Prompt-Manager-je37): before,
+ * it had no selector, and the form got nothing.
  *
  * The action popup whose form is given up while Chrome asks for the site opens no picker window once Chrome
  * has the answer, and stays open. Given up later, the window it asked for shows a moment and closes again: a
@@ -232,9 +233,12 @@ test.describe('Add a custom site: the form given up while the picker is on the p
   }
 });
 
-test.describe('Add a custom site: a click that gives the form no element', () => {
-  for (const [where, siteUrl] of [['on a sensitive site', 'https://chat.example.gov/'], ["on the page's bare body", SITE_URL]] as const) {
-    test(`${where} ends Picking..., with no error, the fields typed kept`, async ({ context, page, storage, extensionId }) => {
+test.describe('Add a custom site: a click on no element of the page', () => {
+  for (const [where, siteUrl, outcome] of [
+    ['on a sensitive site', 'https://chat.example.gov/', 'gives the form no element'],
+    ["on the page's bare body", SITE_URL, 'gives the form the body']
+  ] as const) {
+    test(`${where} ${outcome} and ends Picking..., with no error, the fields typed kept`, async ({ context, page, storage, extensionId }) => {
       await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme: 'light', interfaceMode: 'sidepanel' } });
       await allowSiteAccessWhenAsked(context, extensionId, [`${siteUrl}*`]);
       const background = await resolveBackgroundWorker(context);
@@ -260,7 +264,8 @@ test.describe('Add a custom site: a click that gives the form no element', () =>
       await expect.poll(() => pickerSessionKeys(background), { message: 'the pick held by the service worker' }).toHaveLength(1);
 
       await site.bringToFront();
-      const at = siteUrl === SITE_URL ? { x: 600, y: 400 } : { x: 60, y: 40 };
+      const onBody = siteUrl === SITE_URL;
+      const at = onBody ? { x: 600, y: 400 } : { x: 60, y: 40 };
       await site.mouse.move(at.x, at.y);
       await site.mouse.click(at.x, at.y);
       await expect(overlay).toHaveCount(0);
@@ -269,9 +274,15 @@ test.describe('Add a custom site: a click that gives the form no element', () =>
       await expect(section.getByRole('button', { name: 'Picking...', exact: true })).toHaveCount(0);
       await expect(section.getByRole('button', { name: 'Pick Element', exact: true })).toBeVisible();
       await expect(section.getByRole('alert')).toHaveCount(0);
-      await expect(section.getByRole('combobox', { name: 'Placement' })).toHaveCount(0);
+      await expect(section.getByRole('combobox', { name: 'Placement' })).toHaveCount(onBody ? 1 : 0);
       await expect(name).toHaveValue(SITE_NAME);
       expect(await pickerSessionKeys(background), 'no pick left in the service worker').toEqual([]);
+
+      if (onBody) {
+        await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+        await expect.poll(async () => (await storage.get<{ promptLibrarySettings?: { customSites?: Array<{ positioning?: { selector?: string } }> } }>('promptLibrarySettings'))
+          .promptLibrarySettings?.customSites?.[0]?.positioning?.selector).toBe('body');
+      }
     });
   }
 });
