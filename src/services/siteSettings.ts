@@ -26,6 +26,8 @@ import { getLinkedPlatformHostnames, getPlatformByHostname, getPlatformsByPriori
 import type { CustomSite } from '../types';
 import { AsyncMutex } from '../utils/asyncMutex';
 
+import { cleanLabel } from './promptAdmission';
+
 /** The `chrome.storage.local` key the Site settings are stored under */
 export const SITE_SETTINGS_KEY = 'promptLibrarySettings';
 
@@ -337,6 +339,23 @@ export type SiteSettingsChange =
   /** Back to the defaults: nothing is left stored */
   | { type: 'reset' };
 
+/**
+ * A Custom site as it is added, by hand or from a configuration code: its name and its description cleaned of
+ * Hidden characters and trimmed, as Admission cleans a label (ADR-001, "Custom site names",
+ * My-Prompt-Manager-w52f), since either can be pasted or come from someone else. A name that this empties is
+ * the hostname, as when Add Site's field is left empty: a stored site with no name is left out at the read
+ * (isCustomSite). A description that it empties is none. A site already stored is never cleaned.
+ */
+function withCleanLabels(site: Omit<CustomSite, 'dateAdded'>): Omit<CustomSite, 'dateAdded'> {
+  const named = { ...site, displayName: cleanLabel(site.displayName) || site.hostname };
+  if (named.positioning?.description === undefined) {
+    return named;
+  }
+  const { description, ...positioning } = named.positioning;
+  const cleaned = cleanLabel(description);
+  return { ...named, positioning: cleaned === '' ? positioning : { ...positioning, description: cleaned } };
+}
+
 /** The Site settings once a change is applied to them. `now` dates a Custom site that is added. */
 export function applySiteSettingsChange(settings: SiteSettings, change: SiteSettingsChange, now: number): SiteSettings {
   switch (change.type) {
@@ -358,7 +377,7 @@ export function applySiteSettingsChange(settings: SiteSettings, change: SiteSett
         ...settings,
         customSites: [
           ...settings.customSites.filter((site) => site.hostname !== change.site.hostname),
-          { ...change.site, dateAdded: now }
+          { ...withCleanLabels(change.site), dateAdded: now }
         ]
       };
     case 'removeCustomSite': {

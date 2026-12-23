@@ -657,6 +657,63 @@ describe('ConfigurationEncoder', () => {
     });
   });
 
+  // My-Prompt-Manager-w52f, ADR-001 "Custom site names": a code from someone else could show a name reversed
+  // (U+202E) or hide text in it
+  describe('a display name and a description hold no Hidden character', () => {
+    const siteNamed = (displayName: string, description: string): CustomSite => ({
+      ...baseCustomSite,
+      displayName,
+      positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description }
+    });
+    const exported = async (site: CustomSite): Promise<EncodedCustomSitePayloadV1> =>
+      JSON.parse(decompressFromEncodedURIComponent(await ConfigurationEncoder.encode(site)) ?? '') as EncodedCustomSitePayloadV1;
+
+    it('exported from a site stored with some: the code holds none', async () => {
+      const payload = await exported(siteNamed('\u202EExample\u200B site ', '\uFEFFBy the\u2066 composer'));
+
+      expect(payload.n).toBe('Example site');
+      expect(payload.p?.d).toBe('By the composer');
+    });
+
+    it('the characters Admission keeps stay: joiners, direction marks and the flags made of tag characters', () => {
+      const kept = '\u{1F469}\u200D\u{1F4BB} \u200Fא \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+
+      expect(ConfigurationEncoder.validate(siteNamed(kept, kept)).sanitizedConfig).toMatchObject({
+        displayName: kept,
+        positioning: { description: kept }
+      });
+    });
+
+    it('a name that holds nothing else is none, and refused as such; a description, none', () => {
+      const { isValid, issues, sanitizedConfig } = ConfigurationEncoder.validate(siteNamed('\u200B \u202E', '\u200B'));
+
+      expect(isValid).toBe(false);
+      expect(issues).toEqual([expect.objectContaining({ field: 'displayName' })]);
+      expect(sanitizedConfig.positioning?.description).toBeUndefined();
+    });
+
+    // The flag of England is a black flag and six tag characters: cut among them, those left are Hidden
+    // characters, which the decoding removed, giving back another name than the code carried
+    it.each([1, 3, 13])('a flag made of tag characters, %i of its 14 units past the cut: the tag characters left are removed too', async (past) => {
+      const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+      const text = (length: number) => `${'x'.repeat(length - england.length + past)}${england}`;
+      const site = siteNamed(text(80), text(160));
+      const carried = ConfigurationEncoder.validate(site).sanitizedConfig;
+
+      // Past the cut by 13 units, half of the black flag is too, and it is left out whole
+      expect(carried.displayName).toMatch(past === 13 ? /^x+$/ : /^x+\u{1F3F4}$/u);
+      expect(carried.positioning?.description).toMatch(past === 13 ? /^x+$/ : /^x+\u{1F3F4}$/u);
+      expect(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).toEqual(carried);
+    });
+
+    // Removed before the cut, so a run of them takes no room from the name
+    it('Hidden characters do not count toward the length the name is cut at', () => {
+      const { sanitizedConfig } = ConfigurationEncoder.validate(siteNamed(`${'\u200B'.repeat(80)}Example`, 'x'));
+
+      expect(sanitizedConfig.displayName).toBe('Example');
+    });
+  });
+
   // My-Prompt-Manager-13zv: the cleaning gave back DOMPurify's HTML, so text holding a "<" came back
   // with its tags removed and its "&", "<" and ">" as entities ("Tom &amp; Jerry &lt;3"). The popup
   // showed and stored it so; the content script compared the fingerprint's text with the page's and

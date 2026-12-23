@@ -1,3 +1,4 @@
+import { cleanLabel } from '../services/promptAdmission';
 import type {
   CustomSiteConfiguration,
   CustomSitePositioning,
@@ -191,6 +192,15 @@ const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
  */
 const sanitizeText = (value: unknown, maxLength = Number.POSITIVE_INFINITY): string =>
   typeof value === 'string' ? cutWithoutSplittingPairs(value.trim(), maxLength).trimEnd() : '';
+
+/**
+ * The display name or the description of a Custom site: cleaned of Hidden characters and trimmed as Admission
+ * cleans a label (ADR-001, "Custom site names", My-Prompt-Manager-w52f), since a code can come from someone
+ * else, and U+202E shows a name reversed; then cut as `sanitizeText` cuts. Cleaned again after the cut, which
+ * can leave the first tag characters of the flag of England, Scotland or Wales, Hidden characters outside it.
+ */
+const sanitizeLabel = (value: unknown, maxLength: number): string =>
+  typeof value === 'string' ? cleanLabel(cutWithoutSplittingPairs(cleanLabel(value), maxLength)) : '';
 
 /** The whitespace of CSS: a space, a tab, a line feed, a carriage return or a form feed */
 const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
@@ -481,7 +491,7 @@ const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePosi
     } : undefined,
     zIndex: positioning.zIndex !== undefined ? clampNumber(positioning.zIndex, 0, MAX_Z_INDEX) : undefined,
     // A description cleaned to nothing is none, as a configuration code carries it (configToPayload)
-    description: sanitizeText(positioning.description, 160) || undefined
+    description: sanitizeLabel(positioning.description, 160) || undefined
   };
 
   const fingerprint = sanitizeFingerprint(positioning.fingerprint);
@@ -651,7 +661,7 @@ export const isSelectorSafe = (selector: string): boolean => {
 
 export const sanitizeConfiguration = (config: CustomSiteConfiguration): CustomSiteConfiguration => {
   const hostname = sanitizeText(config.hostname).toLowerCase();
-  const displayName = sanitizeText(config.displayName, 80);
+  const displayName = sanitizeLabel(config.displayName, 80);
 
   const sanitizedConfig: CustomSiteConfiguration = {
     hostname,

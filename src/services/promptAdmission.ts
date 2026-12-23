@@ -357,8 +357,12 @@ export function readPrompt(raw: unknown): StoredPrompt | null {
 
 const NO_RENAMES: ReadonlyMap<string, string> = new Map();
 
-/** A label (a Category name, a Prompt's category, the default Category) is cleaned and trimmed, as Admission does. */
-function cleanLabel(name: string): string {
+/**
+ * A label is cleaned and trimmed, as Admission does: a Category name, a Prompt's category and the default
+ * Category in the upgrade pass, and the name and the description of a Custom site as it is added or shared
+ * (My-Prompt-Manager-w52f). It refuses nothing: its callers say what becomes of a label it empties.
+ */
+export function cleanLabel(name: string): string {
   return removeHiddenCharacters(name).trim();
 }
 

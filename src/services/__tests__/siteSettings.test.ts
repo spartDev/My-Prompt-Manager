@@ -507,6 +507,50 @@ describe('applySiteSettingsChange', () => {
     expect(after.customSites).toEqual([{ ...site, dateAdded: 42 }]);
   });
 
+  // My-Prompt-Manager-w52f, ADR-001 "Custom site names": the one write both ways of adding a site go through
+  it('cleans the name and the description of a Custom site it adds of Hidden characters and of the spaces around them', () => {
+    const site = {
+      hostname: 'new.example.com',
+      displayName: ' \u202ENew\u200B site ',
+      enabled: true,
+      positioning: { mode: 'custom' as const, selector: '#composer', placement: 'after' as const, description: '\uFEFFBy the\u2066 composer ' }
+    };
+
+    const added = applySiteSettingsChange(settings, { type: 'addCustomSite', site }, 42).customSites.at(-1);
+
+    expect(added).toEqual({
+      ...site,
+      displayName: 'New site',
+      positioning: { ...site.positioning, description: 'By the composer' },
+      dateAdded: 42
+    });
+  });
+
+  it('a name that the cleaning empties is the hostname, since a stored site with no name is left out at the read; a description it empties is none', () => {
+    const site = {
+      hostname: 'new.example.com',
+      displayName: '\u200B \u202E',
+      enabled: true,
+      positioning: { mode: 'custom' as const, selector: '#composer', placement: 'after' as const, description: '\u200B' }
+    };
+
+    const after = applySiteSettingsChange(settings, { type: 'addCustomSite', site }, 42);
+
+    expect(after.customSites.at(-1)).toMatchObject({ displayName: 'new.example.com' });
+    expect(after.customSites.at(-1)?.positioning).toEqual({ mode: 'custom', selector: '#composer', placement: 'after' });
+    expect(parseSiteSettings(after).customSites).toHaveLength(after.customSites.length);
+  });
+
+  it('leaves the name of a Custom site already stored as it is, whatever is changed', () => {
+    const stored = { ...settings, customSites: [customSite({ hostname: 'on.example.com', displayName: 'On\u200B' })] };
+    const { dateAdded: _dateAdded, ...site } = customSite({ hostname: 'new.example.com' });
+
+    expect(applySiteSettingsChange(stored, { type: 'addCustomSite', site }, 42).customSites[0].displayName).toBe('On\u200B');
+    expect(
+      applySiteSettingsChange(stored, { type: 'setCustomSiteEnabled', hostname: 'on.example.com', enabled: false }, 0).customSites[0].displayName
+    ).toBe('On\u200B');
+  });
+
   it('turns a Custom site off, and removes one', () => {
     const off = applySiteSettingsChange(settings, { type: 'setCustomSiteEnabled', hostname: 'on.example.com', enabled: false }, 0);
     const removed = applySiteSettingsChange(settings, { type: 'removeCustomSite', hostname: 'on.example.com' }, 0);
