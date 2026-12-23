@@ -94,6 +94,10 @@ export class PromptSelectorController {
   private feedbacks = 0;
   /** Counts the destructions, so an Insertion still being written when the controller is removed ends silently. */
   private destructions = 0;
+  /** The Insertions and the Undos the Platform is still taking */
+  private writing = 0;
+  /** Take away the listeners of the Insertions still being written: destroy() calls them */
+  private readonly insertionListeners = new Set<() => void>();
   private closeTimer: number | null = null;
   /** Counts the openings, so one still loading when another starts (or when it is closed) is dropped. */
   private openings = 0;
@@ -146,6 +150,27 @@ export class PromptSelectorController {
   /** True from the opening until the closing animation has run. */
   get isOpen(): boolean {
     return this.session !== null;
+  }
+
+  /**
+   * True while the user is in the middle of something here: the selector opens or is open, a Prompt
+   * chosen or an Undo is on its way to the field, or the confirmation shows. Not over an input field
+   * the page took away or hid (it navigated to another one), nor once the page took the host.
+   */
+  get isInUse(): boolean {
+    if (this.loading !== null || this.writing > 0 || this.store.getState().pending !== null) {
+      return true;
+    }
+    const shown = this.session ?? this.feedback;
+    if (!shown || !this.host?.isConnected) {
+      return false;
+    }
+    // "Couldn't insert", said of a field that is gone
+    if (!shown.target) {
+      return true;
+    }
+    const { width, height } = boxOf(shown.target);
+    return width > 0 && height > 0 && window.getComputedStyle(shown.target).visibility !== 'hidden';
   }
 
   /** Opens the selector over `target`, or closes it when it is open: a second click on the button. */
@@ -267,6 +292,9 @@ export class PromptSelectorController {
     }
     // Nothing is inserted from a selector that is being removed (the site was disabled)
     this.finishClose(true);
+    for (const stopListening of this.insertionListeners) {
+      stopListening();
+    }
     this.clearFeedback();
     this.root?.unmount();
     this.root = null;
@@ -517,7 +545,15 @@ export class PromptSelectorController {
     for (const type of USER_ACTIONS) {
       document.addEventListener(type, onUserAction, true);
     }
+    const stopListening = (): void => {
+      for (const type of USER_ACTIONS) {
+        document.removeEventListener(type, onUserAction, true);
+      }
+      this.insertionListeners.delete(stopListening);
+    };
+    this.insertionListeners.add(stopListening);
     let inserted = false;
+    this.writing++;
     try {
       // A Prompt inserted as saved arrives Verbatim; filling its Variables in is the user's own change
       const content = pending.values === null ? prompt.content : fillVariables(prompt.content, pending.values);
@@ -527,9 +563,8 @@ export class PromptSelectorController {
     } catch (err) {
       logError('Failed to insert the chosen prompt', err instanceof Error ? err : new Error(String(err)), { promptId: prompt.id });
     } finally {
-      for (const type of USER_ACTIONS) {
-        document.removeEventListener(type, onUserAction, true);
-      }
+      this.writing--;
+      stopListening();
     }
     // The controller was removed meanwhile (the site was disabled, the page navigated): nothing
     // of it comes back, not even the focus
@@ -738,13 +773,18 @@ export class PromptSelectorController {
       return;
     }
     this.clearFeedback();
+    const destructions = this.destructions;
     let restored = false;
+    this.writing++;
     try {
       restored = await this.callbacks.restore(feedback.previous, target);
     } catch (err) {
       logError('Failed to undo the insertion', err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      this.writing--;
     }
-    if (!target.isConnected) {
+    // Destroyed meanwhile, as in insert(): not even the focus comes back
+    if (destructions !== this.destructions || !target.isConnected) {
       return;
     }
     focusAtEnd(target);

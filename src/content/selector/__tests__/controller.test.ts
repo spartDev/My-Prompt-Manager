@@ -893,6 +893,24 @@ describe('PromptSelectorController', () => {
       expect(document.activeElement).toBe(elsewhere);
     });
 
+    it('leaves the focus alone when the controller is destroyed while the Platform puts the text back (Undo)', async () => {
+      const elsewhere = document.createElement('input');
+      document.body.append(elsewhere);
+      let restored: () => void = () => { /* set below */ };
+      callbacks.restore.mockImplementation(() => new Promise<boolean>((resolve) => { restored = () => { resolve(true); }; }));
+      await inserted();
+      undoButton()?.click();
+      await vi.waitFor(() => { expect(callbacks.restore).toHaveBeenCalledTimes(1); });
+
+      // The site is turned off before the Platform's editor has answered
+      controller.destroy();
+      elsewhere.focus();
+      restored();
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+
+      expect(document.activeElement).toBe(elsewhere);
+    });
+
     it('says a failure to a user who clicked elsewhere meanwhile, without taking the focus back', async () => {
       const elsewhere = document.createElement('input');
       document.body.append(elsewhere);

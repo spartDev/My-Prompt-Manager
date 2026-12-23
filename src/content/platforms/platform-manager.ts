@@ -53,6 +53,8 @@ export class PlatformManager {
   private isInitialized: boolean;
   private customSiteConfig: CustomSite | null;
   private initializationLock: Promise<void> | null;
+  /** Counts the cleanups: an initialization that started before one loads nothing after it */
+  private cleanups = 0;
   private cachedSelectors: string[] | null;
 
   constructor(options: PlatformManagerOptions = {}) {
@@ -94,10 +96,17 @@ export class PlatformManager {
     }
 
     // Create and store initialization promise to prevent concurrent initializations
+    const cleanups = this.cleanups;
     this.initializationLock = (async () => {
       try {
         // Load custom site configuration if available
-        await this._loadCustomSiteConfig();
+        const customSite = await this._readCustomSite();
+        // Cleaned up during the read: the strategies stay unloaded, and the next initialization
+        // reads the configuration again
+        if (cleanups !== this.cleanups) {
+          return;
+        }
+        this.customSiteConfig = customSite;
 
         this._initializeStrategies();
         this.isInitialized = true;
@@ -107,7 +116,9 @@ export class PlatformManager {
         });
       } finally {
         // Clear lock after initialization completes (success or failure)
-        this.initializationLock = null;
+        if (cleanups === this.cleanups) {
+          this.initializationLock = null;
+        }
       }
     })();
 
@@ -115,25 +126,27 @@ export class PlatformManager {
   }
 
   /**
-   * Loads custom site configuration for the current hostname
+   * Reads the custom site configuration for the current hostname
+   * @returns The configuration of a custom site that is on, or null
    * @private
    */
-  private async _loadCustomSiteConfig(): Promise<void> {
+  private async _readCustomSite(): Promise<CustomSite | null> {
     try {
       const settings = await getSettings();
       const customSite = settings.customSites.find(site => site.hostname === this.hostname);
       
       if (customSite && customSite.enabled) {
-        this.customSiteConfig = customSite;
         debug('Custom site configuration loaded', { 
           hostname: this.hostname,
           hasPositioning: !!customSite.positioning,
           mode: customSite.positioning?.mode
         });
+        return customSite;
       }
     } catch (error) {
       warn('Failed to load custom site configuration', { error, hostname: this.hostname });
     }
+    return null;
   }
 
   /**
@@ -502,12 +515,19 @@ export class PlatformManager {
 
   /**
    * Cleans up all strategies
+   * @param stopWriting - An Insertion or an Undo still waiting for the Platform's editor writes
+   *   nothing: the site was turned off, or the page was left
    */
-  cleanup(): void {
+  cleanup({ stopWriting = false }: { stopWriting?: boolean } = {}): void {
     debug('Starting cleanup');
+    this.cleanups++;
+    this.initializationLock = null;
 
     for (const strategy of this.strategies) {
       try {
+        if (stopWriting) {
+          strategy.stopWriting();
+        }
         strategy.cleanup?.();
       } catch (error) {
         warn(`Failed to cleanup strategy ${strategy.name}`, { error });
