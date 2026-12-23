@@ -9,9 +9,8 @@ import type { Category, DeletedCategory } from '../../types';
  *
  * @param category - The Category deleted
  * @param overrides - Its place among the stored entries (1, after the default Category), the Prompts the
- * deletion moved (none), the ids of those a Prompt it did not move bore too, each with which Prompts under it
- * it moved (none), the other Categories that held its name (none) and the Prompts it gave an id of their own
- * (none)
+ * deletion moved (none), every Prompt that bore the id of one of those, when two or more did (none), the other
+ * Categories that held its name (none) and the Prompts it gave an id of their own (none)
  * @returns A DeletedCategory with those fields
  *
  * @example
@@ -22,13 +21,13 @@ import type { Category, DeletedCategory } from '../../types';
  */
 export function buildDeletedCategory(
   category: Category,
-  overrides: Partial<Pick<DeletedCategory, 'index' | 'movedPrompts' | 'sharedWithUnmoved' | 'namesakes' | 'renewedIds'>> = {}
+  overrides: Partial<Pick<DeletedCategory, 'index' | 'movedPrompts' | 'sharedBearers' | 'namesakes' | 'renewedIds'>> = {}
 ): DeletedCategory {
   return {
     category,
     index: overrides.index ?? 1,
     movedPrompts: overrides.movedPrompts ?? [],
-    sharedWithUnmoved: overrides.sharedWithUnmoved ?? [],
+    sharedBearers: overrides.sharedBearers ?? [],
     namesakes: overrides.namesakes ?? [],
     renewedIds: overrides.renewedIds ?? []
   } as unknown as DeletedCategory;

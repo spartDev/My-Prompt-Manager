@@ -2,8 +2,10 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
+import { leaveRoom } from '../../test/helpers/full-storage';
 import { getMockStorageManager } from '../../test/mocks';
-import type { Prompt } from '../../types';
+import type { Prompt, PromptIdAsRead } from '../../types';
+import { promptIdAsRead } from '../../utils/promptIdAsRead';
 import { usePrompts } from '../usePrompts';
 
 describe('usePrompts', () => {
@@ -736,6 +738,119 @@ describe('usePrompts', () => {
       expect(result.current.loading).toBe(false);
       // Neither read's Prompts landed: the pin stays shown
       expect(result.current.prompts.find(prompt => prompt.id === '1')?.pinned).toBe(true);
+    });
+
+    // A read that started before a write and ends after it can hold the Prompts as they were before it: shown, they
+    // took the write back off the screen, and the next edit, opened from the card, wrote what it replaced back over it
+    // (Copilot 4957046348 on PR #887). Each writer counts the write it shows (writesShown), so that read's Prompts are
+    // not shown and the Prompts are read again; a writer that did not count its write left that read's Prompts on
+    // screen (My-Prompt-Manager-idcm)
+    it.each([
+      {
+        write: 'createPrompt',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.createPrompt({ title: 'New Prompt', content: 'New content', category: 'General' }),
+        shows: (prompts: Prompt[]) => prompts.some(prompt => prompt.title === 'New Prompt')
+      },
+      {
+        write: 'updatePrompt',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.updatePrompt('1', { title: 'React Hooks, edited' }),
+        shows: (prompts: Prompt[]) => prompts.find(prompt => prompt.id === '1')?.title === 'React Hooks, edited'
+      },
+      {
+        write: 'deletePrompt',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.deletePrompt('2'),
+        shows: (prompts: Prompt[]) => prompts.length === 2 && !prompts.some(prompt => prompt.id === '2')
+      },
+      {
+        write: 'togglePin',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.togglePin('3'),
+        shows: (prompts: Prompt[]) => prompts.find(prompt => prompt.id === '3')?.pinned === true
+      }
+    ])('a read that started before $write and ends after it: its Prompts are not shown, and the Prompts are read again', async ({ run, shows }) => {
+      const { result } = await loaded();
+      const before = holdTheNextRead();
+      let outcome: Promise<boolean> = Promise.resolve(false);
+      act(() => { outcome = result.current.refreshPrompts(); });
+      await act(async () => { await run(result.current); });
+      expect(shows(result.current.prompts)).toBe(true);
+      const reads = getMockStorageManager().getPrompts;
+      const readsBefore = reads.mock.calls.length;
+      const readAgain = holdTheNextRead();
+
+      // The read that started before the write ends, with the Prompts as they were before it
+      await act(async () => {
+        before.succeed(mockPrompts);
+        await new Promise(resolve => { setTimeout(resolve, 0); });
+      });
+
+      expect(shows(result.current.prompts)).toBe(true);
+      expect(reads.mock.calls.length).toBe(readsBefore + 1);
+      await act(async () => {
+        readAgain.succeed((await chrome.storage.local.get('prompts')).prompts as Prompt[]);
+        await outcome;
+      });
+      await expect(outcome).resolves.toBe(true);
+      expect(shows(result.current.prompts)).toBe(true);
+      expect(result.current.loading).toBe(false);
+    });
+  });
+
+  // Two Prompts stored under one id, storage too full for the read to give the later one an id of its own: the hook
+  // shows the write on the card it came from, found by its rank under the id, as StorageManager finds the Prompt. By
+  // the id alone, the second card's write was shown on both cards, one Prompt shown twice until the next read
+  // (My-Prompt-Manager-idcm)
+  describe('two Prompts under one id: the write is shown on the card it came from', () => {
+    // Standup notes pinned: unpinning it takes one byte more, `false` for `true`
+    const shared = [
+      buildPrompt({ id: 'shared', title: 'Weekly report', content: 'Summarize my week.', createdAt: 1_700_000_000_000 }),
+      buildPrompt({ id: 'shared', title: 'Standup notes', content: 'What I did yesterday.', createdAt: 1_700_000_010_000, pinned: true }),
+      buildPrompt({ id: 'other', title: 'Code review', content: 'Review this diff.' })
+    ];
+
+    /**
+     * The hook over storage 20 bytes from the quota, too full for the read's new id, 30 bytes more: both cards keep the
+     * shared one. And what the second passes on
+     */
+    const loadedAtTheQuota = async () => {
+      await chrome.storage.local.set({ prompts: shared });
+      await leaveRoom(20);
+      const hook = renderHook(() => usePrompts());
+      await waitFor(() => { expect(hook.result.current.loading).toBe(false); });
+      const read = hook.result.current.prompts;
+      expect(read.map(prompt => prompt.id)).toEqual(['shared', 'shared', 'other']);
+      return { result: hook.result, read, second: promptIdAsRead(read, read[1]) };
+    };
+
+    it.each([
+      {
+        write: 'updatePrompt',
+        run: (hook: ReturnType<typeof usePrompts>, asRead: PromptIdAsRead) => hook.updatePrompt('shared', { title: 'Standup' }, asRead),
+        second: { title: 'Standup', content: 'What I did yesterday.' }
+      },
+      {
+        write: 'togglePin',
+        run: (hook: ReturnType<typeof usePrompts>, asRead: PromptIdAsRead) => hook.togglePin('shared', asRead),
+        second: { title: 'Standup notes', pinned: false }
+      }
+    ])('$write of the second card: shown on the second card alone, the first as read', async ({ run, second }) => {
+      const { result, read, second: card } = await loadedAtTheQuota();
+
+      await act(async () => { await run(result.current, card); });
+
+      const [first, after, other] = result.current.prompts;
+      expect(first).toBe(read[0]);
+      expect(after).toMatchObject(second);
+      expect(other).toBe(read[2]);
+      expect((await chrome.storage.local.get('prompts')).prompts).toMatchObject([{ title: 'Weekly report' }, second, { title: 'Code review' }]);
+    });
+
+    it('deletePrompt of the second card: the second card leaves, the first stays', async () => {
+      const { result, read, second } = await loadedAtTheQuota();
+
+      await act(async () => { await result.current.deletePrompt('shared', second); });
+
+      expect(result.current.prompts).toEqual([read[0], read[2]]);
+      expect(((await chrome.storage.local.get('prompts')).prompts as Prompt[]).map(prompt => prompt.title)).toEqual(['Weekly report', 'Code review']);
     });
   });
 });

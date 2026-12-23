@@ -412,7 +412,7 @@ describe('StorageManager', () => {
           category: work,
           index: 1,
           movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-          sharedWithUnmoved: [],
+          sharedBearers: [],
           namesakes: [],
           renewedIds: []
         });
@@ -1080,7 +1080,7 @@ describe('StorageManager', () => {
             category: work,
             index: 2,
             movedPrompts: [{ id: 'in-work', updatedAt: EARLIER, movedAt: FIXED_TIME.getTime() }],
-            sharedWithUnmoved: [],
+            sharedBearers: [],
             namesakes: [],
             renewedIds: []
           });
