@@ -33,47 +33,53 @@ import type { AppError, Category, DeletedCategory, LibraryFilter, Prompt, Prompt
 import { Logger, toError } from './utils';
 import { cn } from './utils/cn';
 import { ignoreHeldEnter, ignoreHeldEscape, ignoreRepeatedEnter, keyboardOnAnElement } from './utils/keyboard';
+import { findAsRead, promptIdAsRead } from './utils/promptIdAsRead';
 import type { WhatsNewDestination } from './whatsNew/types';
 
-/** The editor, open over the Library: writing a new Prompt, or editing one */
 /**
- * A new Prompt can open with a title and a Category: Create it, from a search that found nothing. A Prompt edited
- * comes with what the Library read that showed its card said of its id (`asRead`), for its Save and its Delete
- * (My-Prompt-Manager-2jk9), and with whether that id names it in every read while the editor is open
- * (`namedByItsId`, editorOn)
+ * The editor, open over the Library: writing a new Prompt, or editing one. A new Prompt can open with a title and a
+ * Category: Create it, from a search that found nothing. A Prompt edited comes with what the Library read that showed
+ * its card said of its id (`asRead`, promptIdAsRead), taken as Edit opens it, for its Save and its Delete, and to
+ * follow it through the reads that land while it is open (followedPrompt): while two Prompts share the id, the rank
+ * of the card among them (My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm)
  */
 type EditorState =
   | { mode: 'add'; title?: string; category?: string }
-  | { mode: 'edit'; prompt: Prompt; asRead: PromptIdAsRead; namedByItsId: boolean };
-
-/** What the Library read says of a Prompt's id: whether another Prompt of it bore the id too (My-Prompt-Manager-2jk9) */
-const idAsRead = (prompts: readonly Prompt[], id: string): PromptIdAsRead => ({
-  sharedWhenRead: prompts.filter(prompt => prompt.id === id).length > 1
-});
+  | { mode: 'edit'; prompt: Prompt; asRead: PromptIdAsRead };
 
 /**
- * The editor on `prompt`, as Edit opens it from the Library read (`prompts`), whose own object it is. Its id names it
- * in every read while the editor is open when the id was its own in that read, or when it was the first of the
- * Prompts that bore it: no route reorders the Prompts, a read that gives ids of their own gives them to the later
- * ones, the first keeping the id (renewSharedIds), and a deletion by the id takes every Prompt under it. The first
- * Prompt under the id in a later read is then the one opened, and every writer finds that one by it. A later one the
- * id names in no read: the writers find the first (My-Prompt-Manager-2jk9, Copilot 4956454300 on PR #887)
+ * The Prompt of the Library read `prompts` that the editor opened on `asRead` edits: the one its id and `asRead` name
+ * (findAsRead), as every writer finds it. A read since that gave the later Prompts under the id ids of their own
+ * leaves the id to the first: the editor opened on the first card follows it by the id, as long as it is the Prompt
+ * that card showed (created when it was), and the later one's follows nothing, no read naming it by the id
+ * (My-Prompt-Manager-2jk9, Copilot 4956454300 on PR #887)
  */
-const editorOn = (prompts: readonly Prompt[], prompt: Prompt): EditorState => {
-  const bearers = prompts.filter(candidate => candidate.id === prompt.id);
-  return {
-    mode: 'edit',
-    prompt,
-    asRead: { sharedWhenRead: bearers.length > 1 },
-    namedByItsId: bearers.length < 2 || bearers[0] === prompt
-  };
+const followedPrompt = (prompts: readonly Prompt[], id: string, asRead: PromptIdAsRead): Prompt | undefined => {
+  const found = findAsRead(prompts, id, asRead);
+  if (found.kind === 'found') {
+    return prompts[found.index];
+  }
+  const first = found.kind === 'changed' && asRead.rank === 0 ? prompts.find(candidate => candidate.id === id) : undefined;
+  return first?.createdAt === asRead.createdAt ? first : undefined;
 };
+
+/** A deletion being written: the id given to it, and what the read Delete came from said of it */
+interface Deleting {
+  readonly id: string;
+  readonly asRead: PromptIdAsRead;
+}
 
 /** What the Notification says once the editor has closed after a save */
 interface SavedNotice {
   message: string;
   sub: string;
 }
+
+/**
+ * What the editor says of a Save refused because the Library was updated since Edit read it (PromptChangedError):
+ * what to do next, Cancel discarding what was typed (My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm)
+ */
+const SAVE_REFUSED_LIBRARY_UPDATED = 'Prompt not saved: the Library was updated. Copy your changes, then Cancel and edit it again.';
 
 /** How long the Notification of a deleted Category stays, so its Undo can be reached */
 const UNDO_DURATION_MS = 6000;
@@ -120,13 +126,17 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // A save refused as its Prompt's id was given to another since the Library was read: the Library is read again
   // as the editor closes (handleFormSubmit, My-Prompt-Manager-2jk9)
   const readAgainOnCloseRef = useRef(false);
+  // How many reads of the Library after a write refused as the card's read was out of date are running
+  // (readAgainAfterRefusal): until they land, the cards still show the read the write was refused for
+  const recoveryReadsRef = useRef(0);
   // The Library filter lasts while the popup or side panel stays open, across Sections
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>(ALL_PROMPTS);
   // Ask the Library to focus its active filter pill: after Review, or when the card that opened the
   // editor has left the list
   const [focusLibraryFilter, setFocusLibraryFilter] = useState(false);
   // The same in Analytics: its first Most used row left, when the Prompt opened from Most used has gone; its
-  // content, when the Library read as the editor closes can give that row to another Prompt (closeEditor)
+  // content, whatever closes the editor, when it was opened on an id another Prompt bore too, as a read while it
+  // was open or as it closes can give that row to another Prompt (closeEditor)
   const [focusAnalytics, setFocusAnalytics] = useState<AnalyticsLanding | null>(null);
   const handleAnalyticsFocused = useCallback(() => { setFocusAnalytics(null); }, []);
   // Undo of a deleted Category, pressed: the id of the Category it brings back, until the keyboard Undo
@@ -183,12 +193,26 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // from the commit that closes the editor until the write ends, and a write that fails brings them back
   // with its Notification (My-Prompt-Manager-y1k1). Not useOptimistic: in a synchronous transition its
   // update ends a commit later, and the Prompt came back until the write landed; in an async action it
-  // would hold every other transition until then, the editor's and the Category sheet's actions among them
-  const [deletingIds, setDeletingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const shownPrompts = useMemo(
-    () => (deletingIds.size === 0 ? prompts : prompts.filter(prompt => !deletingIds.has(prompt.id))),
-    [prompts, deletingIds]
-  );
+  // would hold every other transition until then, the editor's and the Category sheet's actions among them.
+  // Each is found as its writer finds it, by its id and what Delete's read said of it (findAsRead): while two
+  // Prompts share the id, the other stays shown (My-Prompt-Manager-idcm)
+  const [deleting, setDeleting] = useState<readonly Deleting[]>([]);
+  const shownPrompts = useMemo(() => {
+    if (deleting.length === 0) {
+      return prompts;
+    }
+    const leaving = new Set(deleting.flatMap(({ id, asRead }) => {
+      const found = findAsRead(prompts, id, asRead);
+      return found.kind === 'found' ? [found.index] : [];
+    }));
+    return prompts.filter((_prompt, index) => !leaving.has(index));
+  }, [prompts, deleting]);
+  // The Library read the cards on screen show, for what a card's Pin passes on of its id (handleTogglePin): set in
+  // the commit that shows them, before any press on them
+  const shownReadRef = useRef<readonly Prompt[]>(prompts);
+  useLayoutEffect(() => {
+    shownReadRef.current = prompts;
+  }, [prompts]);
 
   const {
     categories,
@@ -224,10 +248,21 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
 
   const handleCreateFromSearch = (title: string, category?: string) => { openEditor({ mode: 'add', title, category }); };
 
-  // Whether another Prompt of the Library read bore its id too, noted as Edit opens the editor: a read made while
-  // the editor is open can give the later ones ids of their own, and the id then names the first alone
-  // (PromptIdAsRead, My-Prompt-Manager-2jk9)
-  const handleEditPrompt = (prompt: Prompt) => { openEditor(editorOn(prompts, prompt)); };
+  // What the Library read says of the Prompt's id, noted as Edit opens the editor: how many of its Prompts bore it,
+  // and the card's rank among them. A read made while the editor is open can give the later ones ids of their own,
+  // and the id then names the first alone (PromptIdAsRead, My-Prompt-Manager-2jk9). A card of an id another Prompt
+  // bears too opens nothing while the Library is read again after a write refused as its read was out of date
+  // (readAgainAfterRefusal): it shows that read still, its editor's Save would be refused again, and the read,
+  // landing under it, gave the Prompt the id of its own the editor did not know, so that "This looks familiar"
+  // pointed at the Prompt itself, 100% like it (Copilot on PR #887, My-Prompt-Manager-idcm). Once the read has
+  // landed, its card opens the editor on the Prompt as stored
+  const handleEditPrompt = (prompt: Prompt) => {
+    const asRead = promptIdAsRead(prompts, prompt);
+    if (recoveryReadsRef.current > 0 && asRead.bearers > 1) {
+      return;
+    }
+    openEditor({ mode: 'edit', prompt, asRead });
+  };
 
   // The Prompt the editor edits, as Edit opened it, with the Category and the time of its last edit the
   // Library holds now. A read that moves it while the editor is open (the Undo of its deleted Category,
@@ -235,13 +270,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // chip with it unless the user picked one, so Save does not store it back in the Category the Undo took
   // it out of (My-Prompt-Manager-nvfi), but for a Save pressed during the restore's own write
   // (My-Prompt-Manager-s4jk). Its title and text stay as Edit opened them; the time is only shown
-  // ("Edited"), as Save stamps its own. It is found by its id when that id names it in every read (editorOn): its
-  // own, or one another card bore too after it, while storage refused their new ids or after a read gave the
-  // later ones theirs (Copilot 4956454300 on PR #887). An id it bore after another card names that first Prompt
-  // only: the editor follows nothing by it, so it never takes another's Category (My-Prompt-Manager-2jk9)
+  // ("Edited"), as Save stamps its own. It is found as its writers find it, by its id and the rank of its card
+  // among the Prompts that bore it (followedPrompt), while storage refuses their new ids (My-Prompt-Manager-idcm);
+  // once a read gave the later ones theirs, by the id for the first (Copilot 4956454300 on PR #887), and not at
+  // all for a later one, which the id no longer names: it never takes another's Category (My-Prompt-Manager-2jk9)
   const editing = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.prompt : undefined;
-  const followed = editorSheet.shown?.mode === 'edit' && editorSheet.shown.namedByItsId ? editing : undefined;
-  const storedPrompt = followed === undefined ? undefined : prompts.find(candidate => candidate.id === followed.id);
+  const editingAsRead = editorSheet.shown?.mode === 'edit' ? editorSheet.shown.asRead : undefined;
+  const storedPrompt = editing === undefined || editingAsRead === undefined ? undefined : followedPrompt(prompts, editing.id, editingAsRead);
   const storedCategory = storedPrompt?.category;
   const storedUpdatedAt = storedPrompt?.updatedAt;
   const editedPrompt = useMemo(
@@ -278,6 +313,17 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       setFocusAnalytics('mostUsed');
     }
   }, [currentView]);
+  // The Library read again after a write refused as the read its card came from was out of date
+  // (PromptChangedError): the cards show each Prompt as stored once it lands, and until then a card of an id another
+  // Prompt bears too opens no editor (handleEditPrompt). Resolves as refreshPrompts does
+  const readAgainAfterRefusal = useCallback(async (): Promise<boolean> => {
+    recoveryReadsRef.current += 1;
+    try {
+      return await refreshPrompts();
+    } finally {
+      recoveryReadsRef.current -= 1;
+    }
+  }, [refreshPrompts]);
   // `openerLeaves`: the commit that closes the editor removes what opened it, as Delete prompt's removes
   // the Prompt's card or Most used row
   const closeEditor = (openerLeaves = false): void => {
@@ -285,18 +331,19 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // as the editor closes
     if (readAgainOnCloseRef.current) {
       readAgainOnCloseRef.current = false;
-      void refreshPrompts();
+      void readAgainAfterRefusal();
     }
     // Opened from Analytics on an id another Prompt bore too, the Most used row that opened the editor may name
-    // another Prompt by the time it closes: a row is keyed by its Prompt's id, one row to an id, which shows the
-    // last Prompt that bears it, and once a read gives the later ones ids of their own (that one, as the editor
-    // closes, or any landing while it is open: the Undo of a deleted Category), the row of that id, the same
-    // element, shows the first. Given back the keyboard, the row then opened a Prompt the user did not choose at
-    // the next Enter (Copilot 4956454321 and 4957046389 on PR #887): the Analytics content takes it, which no read
-    // changes. A Library card keeps the keyboard: keyed by its id and its rank among those that bear it
-    // (listKeys), the first stays its own card, and a later one's card leaves as the read lands, the active
-    // Library filter's pill taking the keyboard from it (My-Prompt-Manager-21d9)
-    const rowMayNameAnother = currentView === 'analytics' && editor?.mode === 'edit' && editor.asRead.sharedWhenRead;
+    // another Prompt by the time it closes, whatever closes it: a row is keyed by its Prompt's id, one row to an
+    // id, which shows the last Prompt that bears it, and once a read gives the later ones ids of their own (that
+    // one, as the editor closes, or any landing while it is open: the Undo of a deleted Category), or Delete prompt
+    // deletes the later one (My-Prompt-Manager-idcm), the row of that id, the same element, shows the first. Given
+    // back the keyboard, the row then opened a Prompt the user did not choose at the next Enter (Copilot 4956454321
+    // and 4957046389 on PR #887): the Analytics content takes it, which no read changes, rather than the first Most
+    // used row left, which is that row. A Library card keeps the keyboard: keyed by its id and its rank among those
+    // that bear it (listKeys), the first stays its own card, and a later one's card leaves as the read lands, the
+    // active Library filter's pill taking the keyboard from it (My-Prompt-Manager-21d9)
+    const rowMayNameAnother = currentView === 'analytics' && editor?.mode === 'edit' && editor.asRead.bearers > 1;
     const opener = editorTriggerRef.current;
     editorTriggerRef.current = null;
     setEditor(null);
@@ -328,10 +375,12 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     }
   }, [editorOpen, askTheSectionForTheKeyboard]);
 
-  const handleDeletePrompt = async (id: string, asRead: PromptIdAsRead) => {
-    const title = prompts.find(p => p.id === id)?.title;
+  // `title`: the Prompt's, as its card showed it, which the Notification names. The first Prompt under its id named
+  // the other Prompt of two that share one, the one the deletion left (My-Prompt-Manager-idcm)
+  const handleDeletePrompt = async (id: string, asRead: PromptIdAsRead, title: string) => {
     // Left out of the Prompts shown at once, in the render that closes the editor, until the write ends
-    setDeletingIds(ids => new Set(ids).add(id));
+    const entry: Deleting = { id, asRead };
+    setDeleting(entries => [...entries, entry]);
 
     try {
       await deletePrompt(id, asRead);
@@ -343,8 +392,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       showToast('Prompt deleted', 'success', { sub: title });
     } catch (err) {
       // Refused, not failed: the id named two Prompts until the deletion's own read, or one before it, gave each
-      // its own, so which one was meant cannot be told, and nothing was deleted (My-Prompt-Manager-ejjq,
-      // My-Prompt-Manager-2jk9)
+      // its own, or the Prompts under it changed since, so which one was meant cannot be told, and nothing was
+      // deleted (My-Prompt-Manager-ejjq, My-Prompt-Manager-2jk9, My-Prompt-Manager-idcm)
       const changed = err instanceof PromptChangedError;
       if (changed) {
         Logger.info('Prompt not deleted: it changed since the list was shown', {
@@ -364,7 +413,7 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       // read failed too, and Error Loading Data took the Library's place
       let readAgain = false;
       try {
-        readAgain = await refreshPrompts();
+        readAgain = changed ? await readAgainAfterRefusal() : await refreshPrompts();
         Logger.info('Prompts refreshed after delete failure', {
           component: 'App',
           operation: 'deletePrompt-recovery'
@@ -392,33 +441,50 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     } finally {
       // Once deleted, the Prompt is no longer in `prompts`, which deletePrompt updated before it
       // resolved; refused, it comes back in the render of the Notification, never before it
-      setDeletingIds(ids => {
-        const left = new Set(ids);
-        left.delete(id);
-        return left;
-      });
+      setDeleting(entries => entries.filter(other => other !== entry));
     }
   };
 
   // The Prompt's card or Most used row leaves in the commit that closes the editor: the deletion takes it
-  // out of the Prompts shown at once (deletingIds), and the Library shows the Prompts left meanwhile, or its
-  // loading state when none is left (LibraryView, My-Prompt-Manager-21d9)
+  // out of the Prompts shown at once (deleting), and the Library shows the Prompts left meanwhile, or its
+  // loading state when none is left (LibraryView, My-Prompt-Manager-21d9). What Edit noted of the id is what the
+  // deletion passes on (My-Prompt-Manager-2jk9): the editor's, or, as it leaves, the sheet's, which offers Delete
+  // prompt as long as it shows a Prompt edited
   const handleDeleteFromEdit = (id: string) => {
-    const asRead = editor?.mode === 'edit' ? editor.asRead : idAsRead(prompts, id);
+    const shown = editor ?? editorSheet.shown;
+    if (shown?.mode !== 'edit') {
+      return;
+    }
+    const { asRead, prompt } = shown;
     closeEditor(true);
-    void handleDeletePrompt(id, asRead);
+    void handleDeletePrompt(id, asRead, prompt.title);
   };
 
-  const handleTogglePin = useCallback((id: string) => {
-    togglePin(id).catch((err: unknown) => {
+  // Pin on a card: the Prompt of its rank among those that share its id, in the Library read the card shows, never
+  // the first for the second's card (My-Prompt-Manager-idcm). Refused as that read is out of date, the Library is
+  // read again, as for a deletion. Stable, so the cards (memo) do not render again at each read
+  const handleTogglePin = useCallback((prompt: Prompt) => {
+    const wasPinned = prompt.pinned === true;
+    togglePin(prompt.id, promptIdAsRead(shownReadRef.current, prompt)).catch(async (err: unknown) => {
+      if (err instanceof PromptChangedError) {
+        Logger.info('Pin not changed: the Prompt changed since the list was shown', {
+          component: 'App',
+          promptId: prompt.id,
+          operation: 'togglePin'
+        });
+        const readAgain = await readAgainAfterRefusal();
+        // A warning, as for a deletion refused so (handleDeletePrompt): short enough to show whole on one line
+        showToast(wasPinned ? 'Prompt not unpinned' : 'Prompt not pinned', 'warning', readAgain ? { sub: 'Library updated, try again' } : {});
+        return;
+      }
       Logger.error('Failed to toggle pin', toError(err), {
         component: 'App',
-        promptId: id,
+        promptId: prompt.id,
         operation: 'togglePin'
       });
       showToast("Couldn't update pin", 'error');
     });
-  }, [togglePin, showToast]);
+  }, [togglePin, showToast, readAgainAfterRefusal]);
 
   const handleCopyPrompt = async (prompt: Prompt) => {
     const success = await copyToClipboard(prompt.content);
@@ -435,13 +501,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     try {
       if (editor?.mode === 'edit') {
-        // A Prompt that bore its id after another card's, as Edit opened it: no read names it by that id, which
-        // names the first in every read, so its Save would write over the first, while storage still refuses the
-        // later one an id of its own (Copilot 4957573483 on PR #887, My-Prompt-Manager-idcm), or be refused once a
-        // read gave it one. Refused here either way, as one whose id names another Prompt
-        if (!editor.namedByItsId) {
-          throw new PromptChangedError(editor.prompt.id);
-        }
+        // What Edit noted of the id: while two Prompts share it, storage refusing their new ids, the rank of the card
+        // among them, so the Save of the second writes the second, never the first (My-Prompt-Manager-idcm)
         await updatePrompt(editor.prompt.id, data, editor.asRead);
         Logger.info('Prompt updated successfully', {
           component: 'App',
@@ -462,19 +523,21 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
       // The editor shows "Saved", then closes itself (onClose), and the Notification comes with the close
     } catch (error: unknown) {
       if (error instanceof PromptChangedError) {
-        // Refused, not failed: the id another card bore too when Edit opened the editor names another Prompt
-        // now, and nothing was written (My-Prompt-Manager-2jk9). The editor keeps what was typed and says why;
-        // its Save stays refused, the id naming the other Prompt still. The Library is read again as it closes,
-        // not now: read under the editor, the Prompt edited came back under an id of its own, which the editor
-        // took for another Prompt of the Library ("This looks familiar", 100% like itself). Its card, read
-        // again, edits the Prompt chosen
+        // Refused, not failed: the Prompts under the id another card bore too when Edit opened the editor are no
+        // longer those of the Library it read, the id naming another Prompt now, and nothing was written
+        // (My-Prompt-Manager-2jk9). The Library was updated, so the words are true whenever they show, and once
+        // shown each Save of this editor is refused the same way. The editor keeps what was typed and says what
+        // to do: Cancel discards it, so copy it first (Copilot on PR #887, My-Prompt-Manager-idcm). The Library is
+        // read again as it closes, not now: read under the editor, the Prompt edited came back under an id of its
+        // own, which the editor took for another Prompt of the Library ("This looks familiar", 100% like itself).
+        // Its card, read again, edits the Prompt chosen
         Logger.info('Prompt not saved: it changed since the list was shown', {
           component: 'App',
           promptId: editor?.mode === 'edit' ? editor.prompt.id : undefined,
           operation: 'updatePrompt'
         });
         readAgainOnCloseRef.current = true;
-        throw new Error('Prompt not saved: the Library was updated. Cancel, then edit it again.');
+        throw new Error(SAVE_REFUSED_LIBRARY_UPDATED);
       }
       const appError = error as AppError;
       Logger.error('Failed to save prompt', toError(appError), {
@@ -616,6 +679,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     // The keyboard of an Undo lands on the Section it was pressed on: another one has its own way in
     setUndoLanding(null);
     setEscapeLanding(false);
+    // Import takes it on the visit "Import a backup" opens alone, not on the next when that one was left first
+    setFocusImport(false);
   }, [currentView, refreshPrompts, refreshCategories]);
 
   // Cmd/Ctrl+K, from any Section: back to the Library if need be, and the keyboard goes into its search
@@ -679,8 +744,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The way out of the Welcome's last step: the Packs selected added, then the Welcome finished, then
   // the Library on All with the Notification of the add; with none, the Library, then the editor
   const addPacksToLibrary = useAddPacks({ refreshPrompts, refreshCategories });
-  // While the Packs are being added, a Pack toggle does nothing: the selection on screen stays the one
-  // being added, so a refusal's Try again is about the Packs on screen (My-Prompt-Manager-5lf, R3)
+  // While the Packs are being added, a Pack toggle or a step change does nothing: the selection on screen
+  // stays the one being added, so a refusal's Try again is about the Packs on screen (My-Prompt-Manager-5lf,
+  // R3), and its Notification shows on the last step, not over the one moved to (My-Prompt-Manager-0sip)
   const [addingPacks, setAddingPacks] = useState(false);
   const addPacks = useCallback(async (packs: Parameters<typeof addPacksToLibrary>[0]) => {
     setAddingPacks(true);
@@ -722,9 +788,9 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // The failure Notification of a refused add goes as the step changes, as it belongs to the last step
   // (My-Prompt-Manager-ojz.20), and as a Pack is toggled, its Try again being about the Packs refused;
   // the primary button, which follows the selection, is the way on. Only that Notification: a toggle
-  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render: a step
-  // change pressed after the refusal, before React renders its Notification, hides it all the same
-  // (My-Prompt-Manager-f39l)
+  // hides no other (My-Prompt-Manager-5lf). Read from useToast at once, not from the render, for a step
+  // change between the refusal and the render of its Notification (My-Prompt-Manager-f39l), which the lock
+  // above, held until that render, refuses too (My-Prompt-Manager-0sip)
   const hideAddFailure = useCallback(() => {
     const shown = latestToast();
     if (isAddFailure(shown)) {
@@ -746,11 +812,13 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   }, [context, handleReviewPrompts]);
 
   // "Import a backup" of the empty Library: Settings opens with the keyboard on its Import button,
-  // where the import's report and the storage warning already show
+  // where the import's report and the storage warning already show. The button leaves with the Library, so
+  // the tab of Settings holds the keyboard while Settings is read (My-Prompt-Manager-brkf)
   const [focusImport, setFocusImport] = useState(false);
   const handleImportFocused = useCallback(() => { setFocusImport(false); }, []);
   const handleImportBackup = useCallback(() => {
     handleSelectSection('settings');
+    setFocusSectionTab(true);
     setFocusImport(true);
   }, [handleSelectSection]);
 
@@ -982,8 +1050,8 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   // behind it. Its Notification shows in it: a refused add of the Packs keeps the Welcome on screen.
   // That one is read whole (wrapped where the room is short) and takes room under the header, so it
   // covers neither the brand, the close button nor the step's title, at 320px wide too
-  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it, even one pressed
-  // before React has rendered it (My-Prompt-Manager-ojz.20, My-Prompt-Manager-f39l), and so does a Pack toggled
+  // (My-Prompt-Manager-5lf); it belongs to the last step, so a step change hides it
+  // (My-Prompt-Manager-ojz.20), and so does a Pack toggled; neither happens while the add runs
   if (launch.screen.kind === 'welcome') {
     return (
       <ThemeProvider>

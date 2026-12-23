@@ -47,6 +47,7 @@ const selector: fc.Arbitrary<string> = fc.oneof(
       'main [data-testid="composer"]',
       'textarea[data-placeholder="/api/*"]',
       '#curl\\(1\\)',
+      '#curl\\(1\\)\u00A0',
       'div[data-content="composer"]',
       '   '
     )
@@ -134,6 +135,28 @@ const cleaned = (text: unknown, maxLength = Number.POSITIVE_INFINITY): string | 
   return kept === '' ? undefined : kept;
 };
 
+/** The whitespace of CSS: a space, a tab, a line feed, a carriage return and a form feed. Not U+00A0, which a name can hold */
+const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
+
+/**
+ * The selector as the encoder must clean it (My-Prompt-Manager-t917): trimmed of the whitespace of CSS only,
+ * so a U+00A0 at an end, part of an id for the browser, stays; empty when it holds spaces alone, of any kind
+ */
+const cleanedSelector = (selector: string | undefined): string => {
+  if (selector === undefined || selector.trim() === '') {
+    return '';
+  }
+  let start = 0;
+  let end = selector.length;
+  while (CSS_WHITESPACE.has(selector[start])) {
+    start += 1;
+  }
+  while (CSS_WHITESPACE.has(selector[end - 1])) {
+    end -= 1;
+  }
+  return selector.slice(start, end);
+};
+
 /** The fields of `source` named in `lengths`, each cleaned to its length, the empty ones left out */
 const cleanedFields = (source: object | undefined, lengths: Record<string, number>): Record<string, string> =>
   Object.fromEntries(
@@ -205,8 +228,8 @@ const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): Eleme
  * The configuration a code must give back for a Custom site the encoder accepts, from a model of its own
  * (docs/ARCHITECTURE.md, Configuration security), not from the encoder: the hostname trimmed and in
  * lowercase; the display name cut to 80 characters and the description to 160 (none when empty); the
- * selector trimmed; the offset within 500 pixels each way, none when it is 0, 0; the z-index from 0 to
- * its maximum, none when it is 0
+ * selector trimmed of the whitespace of CSS only; the offset within 500 pixels each way, none when it is
+ * 0, 0; the z-index from 0 to its maximum, none when it is 0
  */
 const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
   const expected: CustomSiteConfiguration = {
@@ -223,7 +246,7 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
     expected.positioning = {
       mode: 'custom',
       placement: placed.placement,
-      selector: cleaned(placed.selector) ?? '',
+      selector: cleanedSelector(placed.selector),
       ...(offset !== undefined && (offset.x !== 0 || offset.y !== 0) && { offset }),
       ...(zIndex !== 0 && { zIndex }),
       ...(description !== undefined && { description }),
@@ -238,7 +261,9 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
  * Selectors the encoder takes: no script, no event handler, no control character, no "<" but in a quoted
  * value, a comment or a url(), or escaped, 300 characters at most. A comment, a url(), an attribute
  * whose name holds "on", "on…=" with no "<" before it, an id holding a script word, its punctuation
- * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb)
+ * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb); nor are
+ * "behavior:" at the end of a longer name or before a pseudo-class, "on…=" inside a word after a "<", and
+ * an id that ends with U+00A0, which the encoder keeps (My-Prompt-Manager-t917)
  */
 const SAFE_SELECTORS = [
   '#prompt-textarea',
@@ -256,7 +281,11 @@ const SAFE_SELECTORS = [
   'main /* the composer */ textarea',
   '#javascript\\:void\\(0\\)',
   'div[data-href="/c?conversation=1"]',
-  'textarea[data-placeholder="Expected behavior: it works"]'
+  'textarea[data-placeholder="Expected behavior: it works"]',
+  'x-behavior:nth-of-type(2) > textarea',
+  '.behavior:hover',
+  'textarea[data-placeholder="Use < 1 and month=12"]',
+  '#curl\\(1\\)\u00A0'
 ];
 
 /** Selectors the encoder refuses as unsafe, a bare "<" included: it refuses them, never rewrites them */
@@ -280,13 +309,19 @@ const UNSAFE_SELECTORS = [
   'p url(a")<img src=x>"',
   // Script where the browser reads it: an event handler however compared, or after a "<" in a value not
   // quoted or anywhere in the selector as typed; a scheme spelled with an escape, or split by a tab an
-  // escape writes; behavior: outside a quoted value
+  // escape writes; behavior: outside a quoted value, spelled with an escape or split by a comment too, as
+  // -ms-behavior: or _behavior: too, or before a pseudo-class with a url after it
   'div[onclick~=run]',
   'div[title=\\<img\\ src\\=x\\ onerror\\=alert\\(1\\)\\>]',
   '[title="<details "] /* open ontoggle=alert(1) */ > p',
   'a[href="java\\73 cript:alert(1)"]',
   'a[href="java\\9 script:alert(1)"]',
-  'div behavior: url(a.htc)'
+  'div behavior: url(a.htc)',
+  'div behaviou\\72:x',
+  'behaviour/**/:',
+  'div{-ms-behavior:url(a.htc)}',
+  'div{_behavior:url(a.htc)}',
+  'behavior:hover url(a.htc)'
 ];
 
 /** Hostnames that are not a public domain */
@@ -326,7 +361,7 @@ const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
         },
         { requiredKeys: ['mode', 'placement'] }
       )
-      .filter((placed) => cleaned(placed.selector) !== undefined || expectedFingerprint(placed.fingerprint) !== undefined)
+      .filter((placed) => cleanedSelector(placed.selector) !== '' || expectedFingerprint(placed.fingerprint) !== undefined)
   },
   { requiredKeys: ['hostname', 'displayName', 'enabled', 'dateAdded'] }
 );

@@ -31,6 +31,11 @@ interface Refusal {
 /** No Library given: one array, so the Lookalike search is not restarted at each render */
 const NO_PROMPTS: readonly Prompt[] = [];
 
+// What the browser's fields hold of the text they are given: an input removes every line break, a textarea
+// reads each one, \r\n and \r too, as \n
+const asTitleField = (text: string): string => text.replace(/[\r\n]/g, '');
+const asContentField = (text: string): string => text.replace(/\r\n?/g, '\n');
+
 /** Share of a limit from which the counter shows the limit too */
 const NEAR_LIMIT = 0.9;
 
@@ -85,11 +90,21 @@ const PromptEditor: FC<PromptEditorProps> = ({
   useEffect(() => { titleRef.current?.focus({ preventScroll: true }); }, []);
 
   const [mode, setMode] = useState<EditorMode>('write');
-  // The text as typed, kept as the fields' defaultValue: React 19 resets a form's uncontrolled
+  const openedTitle = prompt?.title ?? initialTitle;
+  const openedContent = prompt?.content ?? '';
+  // The text the fields hold, kept as their defaultValue: React 19 resets a form's uncontrolled
   // fields once its action completes, and the reset restores the defaultValue, so a refused save
   // keeps exactly what the user typed
-  const [title, setTitle] = useState(prompt?.title ?? initialTitle);
-  const [content, setContent] = useState(prompt?.content ?? '');
+  const [heldTitle, setHeldTitle] = useState(asTitleField(openedTitle));
+  const [heldContent, setHeldContent] = useState(asContentField(openedContent));
+  // The text Save writes for what a field holds: a field that holds what it showed as the editor opened was
+  // not edited, and its text is the one stored, with the line breaks the field cannot hold (Verbatim,
+  // ADR-001); an edited one is what its field holds. Everything here but the fields reads this text, so the
+  // counters, the Lookalike and "Discard changes?" say what Save does (My-Prompt-Manager-9ss1)
+  const titleToSave = (held: string): string => held === asTitleField(openedTitle) ? openedTitle : held;
+  const contentToSave = (held: string): string => held === asContentField(openedContent) ? openedContent : held;
+  const title = titleToSave(heldTitle);
+  const content = contentToSave(heldContent);
   const [category, setCategory] = useState(prompt?.category ?? initialCategory);
   // A chip the user picked, or a Category they created here: the chip is theirs from then on, and a read
   // that moves the Prompt edited to another Category leaves it as it is (below)
@@ -143,7 +158,7 @@ const PromptEditor: FC<PromptEditorProps> = ({
       : title !== initialTitle || content !== '' || category !== initialCategory;
 
   const [refusal, submitAction, isPending] = useActionState(
-    async (previous: Refusal | null, formData: FormData): Promise<Refusal | null> => {
+    async (previous: Refusal | null): Promise<Refusal | null> => {
       const refuse = (errors: FieldErrors): Refusal => {
         // An Enter still held is this refusal, not one more at each repeat, each read out again
         // (My-Prompt-Manager-tsvu). An Enter pressed afterwards, in the Content too, repeats as usual
@@ -159,9 +174,12 @@ const PromptEditor: FC<PromptEditorProps> = ({
         }
         data = { title: shareCode.decoded.title, content: shareCode.decoded.content, category: importCategory };
       } else {
+        // The fields' own text, not the form's FormData, in which the browser writes each lone surrogate as
+        // U+FFFD: an emoji split by a Hidden character, which Admission joins, came as two of them
+        // (My-Prompt-Manager-imoy). Both fields are there whenever this runs; the text as typed otherwise
         data = {
-          title: formData.get('title') as string,
-          content: formData.get('content') as string,
+          title: titleToSave(titleRef.current?.value ?? heldTitle),
+          content: contentToSave(contentRef.current?.value ?? heldContent),
           category
         };
         const fieldErrors = validatePromptFields(data.title, data.content, {
@@ -433,8 +451,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
                 ref={titleRef}
                 type="text"
                 name="title"
-                defaultValue={title}
-                onChange={(event) => { setTitle(event.target.value); }}
+                defaultValue={heldTitle}
+                onChange={(event) => { setHeldTitle(event.target.value); }}
                 placeholder={isEdit ? 'Name your prompt' : 'Name your prompt (optional)'}
                 // The save that runs holds the text: an edit now would show, then be lost
                 readOnly={locked}
@@ -534,8 +552,8 @@ const PromptEditor: FC<PromptEditorProps> = ({
                   id={contentId}
                   name="content"
                   ariaLabel="Content"
-                  value={content}
-                  onChange={setContent}
+                  value={heldContent}
+                  onChange={setHeldContent}
                   placeholder="Write your prompt here."
                   readOnly={locked}
                   invalid={!!errors?.content}

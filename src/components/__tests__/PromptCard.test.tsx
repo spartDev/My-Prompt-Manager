@@ -48,7 +48,7 @@ describe('PromptCard - Basic Rendering', () => {
     const onTogglePin = vi.fn();
     render(<PromptCard {...mockProps} onTogglePin={onTogglePin} />);
     await userEvent.click(screen.getByRole('button', { name: 'Pin Test Prompt' }));
-    expect(onTogglePin).toHaveBeenCalledWith('1');
+    expect(onTogglePin).toHaveBeenCalledWith(mockPrompt);
   });
 
   it('should open the prompt for editing from the card', async () => {
@@ -531,7 +531,7 @@ describe('PromptCard - Share Button', () => {
     await waitFor(() => {
       expect(mockShowToast).toHaveBeenCalledTimes(1);
     });
-    expect(mockShowToast).toHaveBeenCalledWith('Prompt too large to share', 'error', { sub: 'Shorten it.' });
+    expect(mockShowToast).toHaveBeenCalledWith('Too large to share', 'error', { sub: 'Shorten it.' });
     const [message, , options] = mockShowToast.mock.calls[0];
     expect(`${message} ${options?.sub ?? ''}`).not.toMatch(/try again/i);
     expect(mockWriteText).not.toHaveBeenCalled();
@@ -765,7 +765,7 @@ describe('PromptCard - Share busy while its Share code is written', () => {
     expect(clipboard.writeText).toHaveBeenCalledTimes(2);
   });
 
-  it('a Prompt too large to share is refused before the write: never busy, "Prompt too large to share" at once, the keyboard on Share', async () => {
+  it('a Prompt too large to share is refused before the write: never busy, "Too large to share" at once, the keyboard on Share', async () => {
     encode.mockRestore();
     const clipboard = holdTheClipboard();
     // 20,000 CJK characters, the most content Admission admits: the real encoder refuses their Share code
@@ -786,7 +786,7 @@ describe('PromptCard - Share busy while its Share code is written', () => {
 
     // At once, with no wait
     expect(showToast).toHaveBeenCalledTimes(1);
-    expect(showToast).toHaveBeenCalledWith('Prompt too large to share', 'error', { sub: 'Shorten it.' });
+    expect(showToast).toHaveBeenCalledWith('Too large to share', 'error', { sub: 'Shorten it.' });
     await act(async () => { await Promise.resolve(); });
     changes.push(...observer.takeRecords().map(record => record.attributeName ?? ''));
     observer.disconnect();
