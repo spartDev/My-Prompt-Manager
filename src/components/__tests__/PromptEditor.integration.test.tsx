@@ -1,9 +1,3 @@
-/**
- * @vitest-environment jsdom
- *
- * jsdom, not happy-dom: happy-dom keeps <script> text when DOMPurify >=3.4.12
- * strips tags, so XSS assertions would fail although real browsers strip it.
- */
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 import LZString from 'lz-string';

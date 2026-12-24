@@ -14,32 +14,20 @@ Basic security measures for prompt sharing. Since this is the first shared data 
 ## Core Security Principles
 
 1. **Input validation** - Enforce size limits
-2. **Basic sanitization** - Strip HTML tags (prompts are plain text)
+2. **No sanitization** - Prompt text is Verbatim: shown as React text, never through an HTML sink
 3. **Data integrity** - Checksum to detect corruption
 4. **Simple = Secure** - Less code = fewer vulnerabilities
 
-## DOMPurify Configuration
+## Text Handling
 
-```typescript
-import DOMPurify from 'isomorphic-dompurify';
-
-const SANITIZATION_CONFIG = {
-  ALLOWED_TAGS: [],      // Strip all HTML
-  ALLOWED_ATTR: [],      // Strip all attributes
-  KEEP_CONTENT: true,    // Keep text content
-} as const;
-
-function sanitizeText(text: string): string {
-  return DOMPurify.sanitize(text.trim(), SANITIZATION_CONFIG);
-}
-```
+No text field is sanitized or escaped: Prompt text is Verbatim (`docs/adr/ADR-001-store-and-deliver-prompts-verbatim.md`). Encoding carries the title, content and category exactly as given, and decoding only parses. Admission (`src/services/promptAdmission.ts`) removes Hidden characters, trims the title and the Category name and checks the lengths when the decoded Prompt is saved.
 
 ## Size Limits
 
 ```typescript
 export const SIZE_LIMITS = {
   TITLE_MAX: 100,
-  CONTENT_MAX: 10_000,    // ~2-3 pages of text
+  CONTENT_MAX: 20_000,    // PROMPT_LIMITS.content
   CATEGORY_MAX: 50,
   ENCODED_MAX: 50_000,    // ~50KB (clipboard limit safety)
 } as const;
@@ -102,29 +90,19 @@ interface EncodedPromptPayload {
 }
 
 export function encode(prompt: Prompt): string {
-  // 1. Sanitize
-  const sanitized = {
-    title: sanitizeText(prompt.title),
-    content: sanitizeText(prompt.content),
-    category: sanitizeText(prompt.category),
-  };
-
-  // 2. Validate
-  validatePrompt(sanitized);
-
-  // 3. Create payload
+  // 1. Create payload, text as given: Admission already checked it, or checks it when the Prompt is saved
   const payload: EncodedPromptPayload = {
     v: '1.0',
-    t: sanitized.title,
-    c: sanitized.content,
-    cat: sanitized.category,
-    cs: calculateChecksum(`${sanitized.title}|${sanitized.content}|${sanitized.category}`)
+    t: prompt.title,
+    c: prompt.content,
+    cat: prompt.category,
+    cs: calculateChecksum(`${prompt.title}|${prompt.content}|${prompt.category}`)
   };
 
-  // 4. Compress
+  // 2. Compress
   const encoded = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
 
-  // 5. Check size
+  // 3. Check size
   if (encoded.length > SIZE_LIMITS.ENCODED_MAX) {
     throw new Error('Prompt too large to share');
   }
@@ -148,11 +126,11 @@ export function decode(encoded: string): SharedPromptData {
   // 4. Verify checksum
   verifyChecksum(`${payload.t}|${payload.c}|${payload.cat}`, payload.cs);
 
-  // 5. Return sanitized data
+  // 5. Return the text as encoded; Admission checks it when the Prompt is saved
   return {
-    title: sanitizeText(payload.t),
-    content: sanitizeText(payload.c),
-    category: sanitizeText(payload.cat),
+    title: payload.t,
+    content: payload.c,
+    category: payload.cat,
   };
 }
 ```
@@ -161,15 +139,15 @@ export function decode(encoded: string): SharedPromptData {
 
 ```typescript
 describe('PromptEncoder Security', () => {
-  it('should strip HTML tags', () => {
+  it('should keep HTML as text', () => {
     const prompt = { title: '<script>bad</script>Good', content: 'Test', category: 'Cat' };
     const encoded = encode(prompt);
     const decoded = decode(encoded);
-    expect(decoded.title).toBe('badGood');  // Tags stripped, content kept
+    expect(decoded.title).toBe('<script>bad</script>Good');  // Verbatim
   });
 
   it('should reject oversized prompts', () => {
-    const huge = { title: 'A', content: 'x'.repeat(20_000), category: 'Cat' };
+    const huge = { title: 'A', content: 'x'.repeat(20_001), category: 'Cat' };
     expect(() => encode(huge)).toThrow('too long');
   });
 
