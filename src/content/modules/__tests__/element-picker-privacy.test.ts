@@ -533,6 +533,17 @@ describe('Element picker: the path of an element whose twin differs only further
     expect(pick(document.querySelectorAll('button')[0]).selector).toBe(selector);
   });
 
+  // The section is the 50th level of the path, the button the first
+  it.each([
+    ['49 levels up, the last the path reaches, names the section', 48, /^section:nth-of-type\(2\) > .* > button$/],
+    ['50 levels up stays five levels long', 49, /^div > div > div > div > button$/],
+    ['200 levels up stays five levels long', 199, /^div > div > div > div > button$/]
+  ])('of a twin told apart %s', (_case, levels, selector) => {
+    document.body.innerHTML = `<main><section>${nested(levels, button())}</section><section>${nested(levels, button())}</section></main>`;
+
+    expect(pick(document.querySelectorAll('button')[1]).selector).toMatch(selector);
+  });
+
   it('stays five levels long when no path matches the element, taken out of the page before the click', () => {
     document.body.innerHTML = `<main>${nested(8, button())}</main>`;
     const element = document.querySelector('button') as HTMLElement;

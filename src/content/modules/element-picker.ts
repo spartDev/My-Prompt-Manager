@@ -7,6 +7,7 @@ import { repairablePlatformHostname } from '../../services/iconPlacementRepairs'
 import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
+import { own } from '../utils/own';
 
 // Interface for audit log details
 interface AuditDetails {
@@ -43,7 +44,7 @@ const WHOLE_PAGE: BlockCheck = {
 const MAX_DOM_DEPTH = 50; // Maximum depth to prevent infinite loops when traversing DOM
 const MAX_AUDIT_ENTRIES = 50; // Maximum audit log entries to store in memory
 const WARNING_DISMISS_TIMEOUT = 3000; // Auto-dismiss timeout for warning messages (ms)
-const SELECTOR_PATH_DEPTH = 5; // Levels of a CSS selector path that names the element; one that does not goes further up
+const SELECTOR_PATH_DEPTH = 5; // Levels of a CSS selector path that names the element; one that does not goes further up, to MAX_DOM_DEPTH
 const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
 
 // Sensitive field selectors that should be blocked
@@ -957,7 +958,8 @@ export class ElementPicker {
    * or a draft it copies into `data-draft`, goes into the selector only in a shape those rules keep
    * (a token such as `deadbeef123`, a draft that is only `true` or `false`). An id is used only when
    * no other element of the page has it, the element's and an ancestor's alike. With none of them, it is
-   * a path of tags and places, five levels long, or longer until it matches the element alone
+   * a path of tags and places, five levels long, or longer, up to MAX_DOM_DEPTH, until it matches the
+   * element alone
    */
   private generateSelector(element: Element): string {
     // Try ID first
@@ -996,13 +998,16 @@ export class ElementPicker {
     
     // Generate path-based selector with nth-child, further up than its five levels while it matches
     // another element too: the fingerprints of two such elements tie, and the content script then places
-    // the button by the first element the selector matches (Codex on PR #639)
+    // the button by the first element the selector matches (Codex on PR #639). No page makes the climb
+    // endless: it reads the real parent, not a form's field of that name, and it stops at MAX_DOM_DEPTH,
+    // since each level more is a search of the whole page as the pointer moves
     const path: string[] = [];
     let current: Element | null = element;
     
-    while (current && current !== document.body
+    while (current && current !== document.body && path.length < MAX_DOM_DEPTH
       && (path.length < SELECTOR_PATH_DEPTH || !this.matchesOnlyOne(path.join(' > '), element))) {
-      let selector = current.tagName.toLowerCase();
+      const tagName = own(current, 'tagName');
+      let selector = tagName.toLowerCase();
       
       // Only an id the fingerprint would keep, and that no other element has; none further up than the
       // five levels, which is what privacy-policy.md says a selector can hold
@@ -1013,9 +1018,9 @@ export class ElementPicker {
       }
       
       // Add nth-child for specificity
-      const parent = current.parentElement;
+      const parent: Element | null = own(current, 'parentElement');
       if (parent) {
-        const siblings = Array.from(parent.children).filter(el => el.tagName === current?.tagName);
+        const siblings = Array.from(own(parent, 'children')).filter(el => own(el, 'tagName') === tagName);
         if (siblings.length > 1) {
           const index = siblings.indexOf(current) + 1;
           selector += `:nth-of-type(${String(index)})`;
@@ -1023,7 +1028,7 @@ export class ElementPicker {
       }
       
       path.unshift(selector);
-      current = current.parentElement;
+      current = parent;
     }
     
     // If path is too generic, add more specificity
@@ -1037,20 +1042,20 @@ export class ElementPicker {
     }
     
     // The path stops below the body: the body itself has none, and is named by its tag
-    return path.length > 0 ? this.uniquePath(path, element) : element.tagName.toLowerCase();
+    return path.length > 0 ? this.uniquePath(path, element, { toTheBody: current === document.body }) : element.tagName.toLowerCase();
   }
 
   /**
-   * The selector of this path, which starts at the body when the path alone matches another element
-   * too (a button right under the body, and one in a section). In one longer than a configuration code
-   * takes, `*` stands for each level above the five lowest that it can do without, from the top; only a
-   * page some fifty levels deep leaves it too long, and Export then refuses it. When neither names the
-   * element (it left the page before the click, or a tag above it is no CSS name), it is the path's five
-   * lowest levels
+   * The selector of this path, which starts at the body when the path goes up to it and alone matches
+   * another element too (a button right under the body, and one in a section). In one longer than a
+   * configuration code takes, `*` stands for each level above the five lowest that it can do without, from
+   * the top; one that needs the places of many levels stays too long, and Export then refuses it. When
+   * neither names the element (it left the page before the click, a tag above it is no CSS name, or what
+   * tells it from another is above the path's last level), it is the path's five lowest levels
    */
-  private uniquePath(path: string[], element: Element): string {
+  private uniquePath(path: string[], element: Element, { toTheBody }: { toTheBody: boolean }): string {
     const names = (candidate: string[]): boolean => this.matchesOnlyOne(candidate.join(' > '), element);
-    const unique = [path, ['body', ...path]].find(names);
+    const unique = [path, ...(toTheBody ? [['body', ...path]] : [])].find(names);
     if (!unique) {
       return path.slice(-SELECTOR_PATH_DEPTH).join(' > ');
     }
