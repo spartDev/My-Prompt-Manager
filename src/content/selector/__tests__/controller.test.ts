@@ -173,17 +173,82 @@ describe('PromptSelectorController', () => {
     expect([...(shadow()?.querySelectorAll('[role="option"]') ?? [])].map((option) => option.getAttribute('data-prompt-id'))).toEqual(['p4']);
   });
 
-  it('has the focus as soon as it is in the page: no key typed as it opens goes to the input field', async () => {
+  it('has the focus once it has opened, not in a later task: no key typed as it opens goes to the input field', async () => {
     field.focus();
-    const focused = new Promise<Element | null>((resolve) => {
-      new MutationObserver((_records, observer) => {
-        observer.disconnect();
-        resolve(shadow()?.activeElement ?? document.activeElement);
-      }).observe(document.body, { childList: true });
-    });
     await controller.open(field, button);
 
-    expect(await focused).toBe(shadow()?.querySelector('.mpm-search'));
+    expect(shadow()?.activeElement?.className).toBe('mpm-search');
+  });
+
+  describe('over a page that reacts as it opens', () => {
+    const watchPage = (react: () => void): void => {
+      new MutationObserver((_records, observer) => { observer.disconnect(); react(); })
+        .observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-expanded'] });
+    };
+
+    beforeEach(() => {
+      field.focus();
+      callbacks.onOpenChange.mockImplementation((open: boolean) => { button.setAttribute('aria-expanded', String(open)); });
+    });
+
+    // Its host stays in the page: the first opening adds it, a later one only turns the button on
+    it.each(['enter the page', 'turn the Prompts button on'])('keeps the focus when the page gives it to its own field as it sees the selector %s', async (sees) => {
+      if (sees === 'turn the Prompts button on') {
+        await controller.open(field, button);
+        controller.close();
+        await closed();
+        expect(document.activeElement).toBe(field);
+      }
+      const reacted = vi.fn(() => { field.focus(); });
+      watchPage(reacted);
+      await controller.open(field, button);
+
+      expect(reacted).toHaveBeenCalledOnce();
+      expect(shadow()?.activeElement?.className).toBe('mpm-search');
+    });
+
+    it('leaves the focus in the input field when the page removes the selector as it sees it enter', async () => {
+      watchPage(() => { document.getElementById(SELECTOR_HOST_ID)?.remove(); });
+      await controller.open(field, button);
+
+      expect(document.activeElement).toBe(field);
+    });
+
+    it('shows nothing when the page closes it as it sees it enter', async () => {
+      watchPage(() => { controller.toggle(field, button); });
+      await controller.open(field, button);
+
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(field);
+      await vi.waitFor(() => { expect(button.getAttribute('aria-expanded')).toBe('false'); });
+    });
+
+    it('closes when the page clicks the Prompts button as its field loses the focus', async () => {
+      field.addEventListener('blur', () => { controller.toggle(field, button); }, { once: true });
+      await controller.open(field, button);
+
+      expect(controller.isOpen).toBe(false);
+      await closed();
+    });
+
+    it('takes the focus back, once, when the page gives it to its field in a task just after', async () => {
+      const reacted = vi.fn(() => { field.focus(); });
+      watchPage(() => { setTimeout(reacted, 0); });
+      await controller.open(field, button);
+      await vi.waitFor(() => { expect(reacted).toHaveBeenCalledOnce(); });
+      await vi.waitFor(() => { expect(shadow()?.activeElement?.className).toBe('mpm-search'); });
+
+      field.focus();
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      expect(document.activeElement).toBe(field);
+    });
+
+    it('leaves the focus in the input field when Escape closes it at once', async () => {
+      await controller.open(field, button);
+      press('Escape');
+      await new Promise((resolve) => { setTimeout(resolve, 50); });
+      expect(document.activeElement).toBe(field);
+    });
   });
 
   it('follows the extension theme, when it opens and when the theme changes', async () => {

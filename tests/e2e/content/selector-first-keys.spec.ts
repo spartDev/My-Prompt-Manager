@@ -19,6 +19,8 @@ import { type EditorFixture, enterKeys, openPlatform, PLATFORM_FIELD, type Platf
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
 const prompt = createPromptSeed({ id: 'summary', title: 'Summarize', content: 'Summarize this thread.', category: DEFAULT_CATEGORY });
+/** First in the list, and the one the last letter of 'summar' finds */
+const other = createPromptSeed({ id: 'review', title: 'Review', content: 'Review this diff.', category: DEFAULT_CATEGORY });
 
 /** Where the page is held: as the Prompts button says the selector is open, or as the selector takes the focus */
 const INSTANTS = ['opens', 'takes the focus'] as const;
@@ -30,7 +32,7 @@ const HOLD_MS = 100;
 
 /** Opens the Platform's page with 'Hi ' in its field */
 const openDraft = async (context: BrowserContext, storage: ExtensionStorage, platform: PlatformFixture | EditorFixture) => {
-  await seedLibrary(storage, { prompts: [prompt], settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
+  await seedLibrary(storage, { prompts: [other, prompt], settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
   const page = await openPlatform(context, platform);
   await expect(promptsButton(page)).toHaveCount(1);
   await page.locator(PLATFORM_FIELD[platform]).click();
@@ -155,5 +157,66 @@ test.describe('Typing in the instant the Prompt selector shows', () => {
       await page.keyboard.press('Escape');
       await expect(promptSelector(page)).toBeHidden();
     }
+  });
+});
+
+/** What a page's own script does as it sees the selector enter; each gave the selector the focus last in 2.0.1 */
+const REACTIONS = ['at once', 'in a promise', 'in a task'] as const;
+
+test.describe('A page that reacts as the Prompt selector opens', () => {
+  for (const when of REACTIONS) {
+    test(`gives its field the focus ${when}: the letters are the search, and Enter does not reach it`, async ({ context, storage }) => {
+      const { page } = await openDraft(context, storage, 'claude');
+      await page.evaluate(([selector, moment]) => {
+        const focusField = (): void => { document.querySelector<HTMLElement>(selector)?.focus(); };
+        new MutationObserver((_records, observer) => {
+          if (!document.getElementById('mpm-prompt-selector')) { return; }
+          observer.disconnect();
+          if (moment === 'at once') { focusField(); }
+          if (moment === 'in a promise') { void Promise.resolve().then(focusField); }
+          if (moment === 'in a task') { setTimeout(focusField, 0); }
+        }).observe(document.body, { childList: true });
+      }, [PLATFORM_FIELD.claude, when] as const);
+      await page.keyboard.type('//');
+      await expect(search(page)).toBeFocused();
+      await page.keyboard.type('summar');
+      await expect(search(page)).toHaveValue('summar');
+      await page.keyboard.press('Enter');
+      await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
+      expect(await draft(page, 'claude')).toBe(`Hi ${prompt.content}`);
+      expect(await enterKeys(page)).toBe(0);
+    });
+  }
+
+  test('removes the selector: its field keeps the focus, and takes the letters', async ({ context, storage }) => {
+    const { page } = await openDraft(context, storage, 'claude');
+    const removed = page.evaluate(() => new Promise<void>((resolve) => {
+      new MutationObserver((_records, observer) => {
+        const host = document.getElementById('mpm-prompt-selector');
+        if (!host) { return; }
+        observer.disconnect();
+        host.remove();
+        resolve();
+      }).observe(document.body, { childList: true });
+    }));
+    await page.keyboard.type('//');
+    await removed;
+    await page.keyboard.type('you');
+    expect(await draft(page, 'claude')).toBe('Hi you');
+  });
+
+  test('clicks the Prompts button as its field loses the focus: the selector closes, and the field takes the letters', async ({ context, storage }) => {
+    const { page } = await openDraft(context, storage, 'claude');
+    const clicked = page.evaluate((selector) => new Promise<void>((resolve) => {
+      document.querySelector(selector)?.addEventListener('blur', () => {
+        document.querySelector<HTMLElement>('.prompt-library-pill')?.click();
+        resolve();
+      }, { once: true });
+    }), PLATFORM_FIELD.claude);
+    await page.keyboard.type('//');
+    await clicked;
+    await expect(promptSelector(page)).toBeHidden();
+    await page.keyboard.type('you');
+    expect(await draft(page, 'claude')).toBe('Hi you');
   });
 });
