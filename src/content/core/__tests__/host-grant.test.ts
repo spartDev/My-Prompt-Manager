@@ -1,7 +1,8 @@
 /**
  * Unit tests for HostGrant: the content script's side of the grant of a host to grant (copilot.com,
- * copilot.cloud.microsoft), tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b. The service
- * worker's side is in src/background/__tests__/background.hostGrants.test.ts.
+ * copilot.cloud.microsoft), tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b, and of a Custom
+ * site (My-Prompt-Manager-1k9a). The service worker's side is in
+ * src/background/__tests__/background.hostGrants.test.ts.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,7 +64,7 @@ describe('HostGrant', () => {
     grant.stop();
   });
 
-  describe.each(['claude.ai', 'copilot.microsoft.com', 'm365.cloud.microsoft', 'custom-site.example'])('at %s, which is no host to grant', (hostname) => {
+  describe.each(['claude.ai', 'copilot.microsoft.com', 'm365.cloud.microsoft'])('at %s, a host the manifest lists', (hostname) => {
     it('is granted, listens for nothing and asks nothing', async () => {
       grant = new HostGrant(hostname);
       grant.follow(onChange);
@@ -75,7 +76,7 @@ describe('HostGrant', () => {
     });
   });
 
-  describe.each(['copilot.com', 'copilot.cloud.microsoft'])('at %s, a host to grant', (hostname) => {
+  describe.each(['copilot.com', 'copilot.cloud.microsoft', 'custom-site.example', 'localhost'])('at %s, a host the user grants', (hostname) => {
     beforeEach(() => {
       grant = new HostGrant(hostname);
     });

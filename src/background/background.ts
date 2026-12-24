@@ -3,12 +3,12 @@
  * Handles message passing, content script injection, and coordination between popup and content scripts
  */
 
-import { isHostToGrant } from "../config/platforms";
+import { isHostToGrant, isManifestHost } from "../config/platforms";
 import {
   type HostGrantAnswer,
   type HostGrantChangedMessage,
   type HostGrantQuestion,
-  isHostGranted,
+  isPageGranted,
   reachableHostnames,
 } from "../services/hostGrants";
 import {
@@ -34,7 +34,6 @@ import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
 import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
-import { originPatternOf } from "../utils/originPattern";
 import { showsAPageThatStays } from "../utils/pageOfTab";
 import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
@@ -261,7 +260,8 @@ const pickerSessions = {
 };
 
 /**
- * Ends the picks of a tab as it closes, as a cancel naming no attempt does (endPicksInTab): its session
+ * Ends the picks of a tab as it closes, or as Chrome takes the access to its page back
+ * (applyHostGrantsToOpenTabs), as a cancel naming no attempt does (endPicksInTab): its session
  * and the starts still activating there, whose answer may come back once the tab is gone. The page that
  * asked for each is told (ELEMENT_PICKER_CANCELLED, My-Prompt-Manager-nzbl): the tab's page may send no
  * cancel (a crash, a discard), or one the service worker handles after this. Whichever comes first
@@ -537,19 +537,14 @@ export class ContentScriptInjector {
     }
   }
 
-  /**
-   * Whether Chrome granted the page's own origin, scheme included, on every port: a grant of
-   * https://<host>/* lets no script into http://<host>/ (My-Prompt-Manager-qsy6)
-   */
+  /** Whether Chrome granted the page's own origin (isPageGranted); a grant that cannot be read counts as none */
   private async hasPermissionForPage(url: URL): Promise<boolean> {
     // The schemes a site can be granted over: Chrome refuses the pattern of some others
     if (url.protocol !== "https:" && url.protocol !== "http:") {
       return false;
     }
     try {
-      return await chrome.permissions.contains({
-        origins: [originPatternOf(url)],
-      });
+      return await isPageGranted(url);
     } catch (error) {
       Logger.error(
         `[ContentScriptInjector] Error checking permissions for ${url.hostname}`,
@@ -1004,23 +999,26 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 // ===============================
-// HOSTS TO GRANT
+// PAGES THE USER GRANTS
 // ===============================
 
-/** The host of a tab's URL, or null for a tab with none or with a URL that does not parse */
-function hostnameOf(url: string | undefined): string | null {
-  if (!url) {
-    return null;
-  }
+/**
+ * The page of a tab, when only a grant of the user lets the extension in: a host to grant, a Custom site, a
+ * page the Element picker is on. Null for a Platform's page the manifest lists, whose access nothing here
+ * follows, and for a page of another scheme than http and https, which no site is granted over
+ */
+function pageToGrant(url: string | undefined): URL | null {
   try {
-    return new URL(url).hostname;
+    const page = new URL(url ?? "");
+    return (page.protocol === "https:" || page.protocol === "http:") && !isManifestHost(page.hostname) ? page : null;
   } catch {
+    // No address yet, or none that parses
     return null;
   }
 }
 
 /**
- * Tells the content script of a tab whether its host is granted, and waits until it heard it, at most
+ * Tells the content script of a tab whether its page is granted, and waits until it heard it, at most
  * PAGE_PROBE_TIMEOUT_MS: a page held by a dialog (`alert()`) or frozen answers nothing until it is
  * free. It then hears every message sent meanwhile, in the order they were sent, and so ends on the
  * last one. A tab with no content script hears nothing.
@@ -1036,8 +1034,10 @@ async function tellHostGrant(tabId: number, granted: boolean): Promise<void> {
 }
 
 /**
- * Brings each open tab at a host to grant (copilot.com, copilot.cloud.microsoft) in line with its
- * grant as Chrome holds it now, the tabs side by side: one that does not answer holds back no other.
+ * Brings each open tab at a page to grant (pageToGrant) in line with the grant of its own origin as
+ * Chrome holds it now, the tabs side by side: one that does not answer holds back no other. Not the tabs
+ * of the Custom sites of the Site settings alone: a site being added is not there yet, and one removed can
+ * be added again, its content script still in its page (My-Prompt-Manager-1k9a).
  * Its content script hears it first (`granted: false` stops it, `granted: true` starts again one a
  * revoke stopped), so a revoke reaches the page whatever an injection does next: Chrome may never
  * settle a script run in a tab at a host the user withheld (site access "On click", or the toggle in
@@ -1047,31 +1047,41 @@ async function tellHostGrant(tabId: number, granted: boolean): Promise<void> {
  * back the next pass. An injection that starts its content script later asks for the grant itself
  * (`GET_HOST_GRANT`). Not granted: the tab is forgotten first, so the next grant injects or starts it
  * again, and a tab that moves to a granted host while its old page is waited for gets the content
- * script there.
+ * script there. The Element picker open there closes, and its pick ends as when the tab closes, told to
+ * the page that asked (My-Prompt-Manager-u2e2).
  */
 async function applyHostGrantsToOpenTabs(): Promise<void> {
   const tabs = await chrome.tabs.query({});
-  await Promise.all(tabs.map(async (tab) => {
-    const hostname = hostnameOf(tab.url);
-    if (tab.id === undefined || hostname === null || !isHostToGrant(hostname)) {
+  await Promise.all(tabs.map(async ({ id: tabId, url }) => {
+    const page = pageToGrant(url);
+    if (tabId === undefined || page === null) {
       return;
     }
     try {
-      const granted = await isHostGranted(hostname);
+      const granted = await isPageGranted(page);
+      // A tab that went to another site, or closed, as Chrome answered: that page has its own grant, which it
+      // reads as it loads. Nothing is awaited from here to the message, so it reaches the page it is for
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (!tab || pageToGrant(tab.url)?.origin !== page.origin) {
+        return;
+      }
       if (!granted) {
         // Before the wait for its page: a tab that moves meanwhile keeps the injection its new page started
-        injector.cleanup(tab.id);
+        injector.cleanup(tabId);
+        forgetPickerSession(tabId);
+        void deactivatePicker(tabId, undefined);
       }
-      await tellHostGrant(tab.id, granted);
-      if (granted) {
-        void injector.injectIfNeeded(tab.id);
+      await tellHostGrant(tabId, granted);
+      // One discarded, or leaving for another page, gets its script as its next page loads
+      if (granted && showsAPageThatStays(tab)) {
+        void injector.injectIfNeeded(tabId);
       }
     } catch (error) {
       // The other tabs still follow their grant
-      Logger.warn("Could not follow the grant of a host to grant in a tab", {
+      Logger.warn("Could not follow the grant of the page in a tab", {
         component: "Background",
-        tabId: tab.id,
-        hostname,
+        tabId,
+        hostname: page.hostname,
         error: getErrorMessage(error),
       });
     }
@@ -1083,10 +1093,10 @@ async function applyHostGrantsToOpenTabs(): Promise<void> {
 // that does not answer holds back the next pass for PAGE_PROBE_TIMEOUT_MS at most (`tellHostGrant`)
 let hostGrantPasses: Promise<void> = Promise.resolve();
 
-/** Runs a pass over the open tabs at hosts to grant after the ones before it; a failure is logged */
+/** Runs a pass over the open tabs at pages to grant after the ones before it; a failure is logged */
 function followHostGrants(): Promise<void> {
   const run = hostGrantPasses.then(applyHostGrantsToOpenTabs).catch((error: unknown) => {
-    Logger.error("Could not follow the grants of the hosts to grant in the open tabs", toError(error), {
+    Logger.error("Could not follow the grants of the user in the open tabs", toError(error), {
       component: "Background",
     });
   });
@@ -1094,8 +1104,8 @@ function followHostGrants(): Promise<void> {
   return run;
 }
 
-// The user grants or revokes a host from Settings, chrome://extensions or Chrome's site access menu:
-// every grant goes through Chrome, which tells the service worker
+// The user grants or revokes a host from Settings, chrome://extensions or Chrome's site access menu, one
+// by one or all sites at once: every grant goes through Chrome, which tells the service worker
 chrome.permissions.onAdded.addListener(() => {
   void followHostGrants();
 });
@@ -1103,18 +1113,18 @@ chrome.permissions.onRemoved.addListener(() => {
   void followHostGrants();
 });
 
-/** Answers a content script that asks, as it starts, whether its tab's host is granted */
+/** Answers a content script that asks, as it starts, whether its tab's page is granted */
 async function handleGetHostGrant(
   sender: chrome.runtime.MessageSender,
   sendResponse: (response: HostGrantAnswer) => void,
 ): Promise<void> {
-  const hostname = hostnameOf(sender.tab?.url);
-  if (hostname === null || !isHostToGrant(hostname)) {
-    sendResponse({ error: "Not a tab at a host to grant" });
+  const page = pageToGrant(sender.tab?.url);
+  if (page === null) {
+    sendResponse({ error: "Not a tab at a page to grant" });
     return;
   }
   try {
-    sendResponse({ granted: await isHostGranted(hostname) });
+    sendResponse({ granted: await isPageGranted(page) });
   } catch (error) {
     sendResponse({ error: getErrorMessage(error) });
   }

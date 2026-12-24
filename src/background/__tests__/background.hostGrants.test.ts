@@ -3,7 +3,9 @@
  * for Copilot and copilot.cloud.microsoft for M365 Copilot, which the manifest does not list. The
  * service worker injects the content script there only while Chrome holds the grant, follows every
  * grant and revoke Chrome tells it of (chrome.permissions.onAdded and onRemoved), and tells the
- * content script of the open tabs there (HOST_GRANT_CHANGED).
+ * content script of the open tabs there (HOST_GRANT_CHANGED). The same at a Custom site
+ * (My-Prompt-Manager-1k9a), each page by its own origin. The Element picker open on such a page is in
+ * background.placement.test.ts.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -32,9 +34,13 @@ const WORK_TAB = { id: 22, url: 'https://copilot.cloud.microsoft/chat', status: 
 const CLAUDE_TAB = { id: 23, url: 'https://claude.ai/new', status: 'complete' } as chrome.tabs.Tab;
 const OTHER_SITE_TAB = { id: 24, url: 'https://example.com/', status: 'complete' } as chrome.tabs.Tab;
 
+/** What the user grants when Chrome's site access is "On all sites" */
+const ALL_SITES = '*://*/*';
+
 /**
- * The browser as the service worker sees it: the open tabs, the hosts Chrome holds a grant for (the
- * manifest's are always held), and the pages: a tab holds the content script once it was injected
+ * The browser as the service worker sees it: the open tabs, the grants Chrome holds (a hostname, over
+ * https; an origin pattern, such as http://custom-site.example/*; or ALL_SITES; the manifest's hosts are
+ * always held), and the pages: a tab holds the content script once it was injected
  * there, until it reloads. Chrome refuses to run a script where the extension has no host permission.
  * A tab at a host the user withheld (Chrome's site access "On click", or the toggle in
  * chrome://extensions) runs no script of the extension and never settles one, even once the host is
@@ -47,8 +53,11 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
   const withScript = new Set<number>();
   const stuck = new Set<number>();
   const busyUntil = new Map<number, Promise<void>>();
-  const hostOf = (tabId: number): string => new URL(tabs.find((tab) => tab.id === tabId)?.url ?? 'about:blank').hostname;
-  const holds = (hostname: string): boolean => MANIFEST_HOSTS.includes(hostname) || granted.has(hostname);
+  const pageOf = (tabId: number): URL => new URL(tabs.find((tab) => tab.id === tabId)?.url ?? 'about:blank');
+  const holds = ({ protocol, hostname }: URL): boolean =>
+    (protocol === 'https:' && (MANIFEST_HOSTS.includes(hostname) || granted.has(hostname)))
+    || granted.has(`${protocol}//${hostname}/*`)
+    || granted.has(ALL_SITES);
   const injections: number[] = [];
   const messages: Array<{ tabId: number; message: HostGrantChangedMessage }> = [];
 
@@ -61,8 +70,7 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
     return tab;
   }) as never);
   vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) => {
-    const origin = origins?.[0] ?? '';
-    return origin.startsWith('https://') && holds(new URL(origin.replace('/*', '/')).hostname);
+    return holds(new URL((origins?.[0] ?? '').replace('/*', '/')));
   }) as never);
   vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number }; files?: string[]; func?: () => unknown }) => {
     const { tabId } = injection.target;
@@ -70,7 +78,7 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
     if (stuck.has(tabId)) {
       return new Promise(() => undefined);
     }
-    if (!holds(hostOf(tabId))) {
+    if (!holds(pageOf(tabId))) {
       throw new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.');
     }
     if (injection.files) {
@@ -88,7 +96,9 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
       throw new Error('Could not establish connection. Receiving end does not exist.');
     }
     await busyUntil.get(tabId);
-    messages.push({ tabId, message });
+    if (message.type === 'HOST_GRANT_CHANGED') {
+      messages.push({ tabId, message });
+    }
   }) as never);
 
   return {
@@ -449,6 +459,254 @@ describe('background: the hosts the user grants', () => {
 
       expect(worker.Logger.warn).not.toHaveBeenCalled();
       expect(worker.Logger.error).not.toHaveBeenCalled();
+    });
+  });
+
+  /** My-Prompt-Manager-1k9a: up to then the service worker followed the grants of the hosts to grant alone */
+  describe('when the user grants or revokes a Custom site', () => {
+    const SITE = 'custom-site.example';
+    const HTTPS_TAB = { id: 31, url: `https://${SITE}/chat`, status: 'complete' } as chrome.tabs.Tab;
+    const HTTP_TAB = { id: 32, url: `http://${SITE}:3000/chat`, status: 'complete' } as chrome.tabs.Tab;
+    const HTTPS_ORIGIN = `https://${SITE}/*`;
+    const HTTP_ORIGIN = `http://${SITE}/*`;
+    /** With the element picked for its Prompts button */
+    const STORED_SITE = { hostname: SITE, displayName: 'Team notes', enabled: true, dateAdded: 1, positioning: { mode: 'custom', selector: '#send', placement: 'before' } };
+    const storeSite = async (site: Record<string, unknown> = STORED_SITE) => {
+      const settings = { platformChoices: {}, customSites: [site], debugMode: false };
+      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: settings });
+      return settings;
+    };
+    const storedSettings = async () => (await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY];
+    const heardBy = (page: ReturnType<typeof browser>, tab: chrome.tabs.Tab) =>
+      page.messages.filter(({ tabId }) => tabId === tab.id).map(({ message }) => message);
+
+    /** How Chrome answers chrome.permissions.contains, for a test that answers late or not at all */
+    const readsGrants = () => vi.mocked(chrome.permissions.contains).getMockImplementation() as unknown as (permissions: chrome.permissions.Permissions) => Promise<boolean>;
+
+    /** The service worker, the site in the Site settings, and a content script in each tab */
+    const withScriptIn = async (tabs: chrome.tabs.Tab[], grants: string[]) => {
+      const granted = new Set(grants);
+      const page = browser(tabs, granted);
+      const worker = await startServiceWorker();
+      tabs.forEach((tab) => { worker.loaded(tab); });
+      await vi.waitFor(() => { expect(page.injections).toHaveLength(tabs.length); });
+      return { granted, page, worker };
+    };
+
+    it('tells each open tab there to stop, and injects nothing in a page loaded there since', async () => {
+      await storeSite();
+      const second = { ...HTTPS_TAB, id: 33 };
+      const { granted, page, worker } = await withScriptIn([HTTPS_TAB, second], [HTTPS_ORIGIN]);
+
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      await vi.waitFor(() => {
+        expect(page.messages).toEqual([
+          { tabId: HTTPS_TAB.id, message: grantMessage(false) },
+          { tabId: second.id, message: grantMessage(false) }
+        ]);
+      });
+
+      page.reload(HTTPS_TAB.id as number);
+      worker.loaded(HTTPS_TAB);
+      await settle();
+      expect(page.injections).toEqual([HTTPS_TAB.id, second.id]);
+    });
+
+    it('granted again, starts the content script a page kept, and injects one in a page loaded meanwhile, with no reload', async () => {
+      await storeSite();
+      const second = { ...HTTPS_TAB, id: 33 };
+      const { granted, page, worker } = await withScriptIn([HTTPS_TAB, second], [HTTPS_ORIGIN]);
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      page.reload(second.id);
+      worker.loaded(second);
+      await settle();
+
+      granted.add(HTTPS_ORIGIN);
+      worker.granted();
+
+      await vi.waitFor(() => {
+        expect(heardBy(page, HTTPS_TAB)).toEqual([grantMessage(false), grantMessage(true)]);
+        expect(page.injections).toEqual([HTTPS_TAB.id, second.id, second.id]);
+      });
+    });
+
+    it('follows a revoke the service worker, stopped since the page loaded, is started for', async () => {
+      await storeSite();
+      const { granted, page } = await withScriptIn([HTTPS_TAB], [HTTPS_ORIGIN]);
+
+      granted.delete(HTTPS_ORIGIN);
+      (await startServiceWorker()).revoked();
+
+      await vi.waitFor(() => { expect(page.messages).toEqual([{ tabId: HTTPS_TAB.id, message: grantMessage(false) }]); });
+    });
+
+    it.each([
+      ['http', HTTP_ORIGIN, [grantMessage(true)], [grantMessage(false)]],
+      ['https', HTTPS_ORIGIN, [grantMessage(false)], [grantMessage(true)]]
+    ])('granted over both schemes, then revoked over %s alone, stops its pages of that scheme and no other', async (_scheme, origin, toHttps, toHttp) => {
+      await storeSite();
+      const { granted, page, worker } = await withScriptIn([HTTPS_TAB, HTTP_TAB], [HTTPS_ORIGIN, HTTP_ORIGIN]);
+
+      granted.delete(origin);
+      worker.revoked();
+
+      await vi.waitFor(() => { expect(page.messages).toHaveLength(2); });
+      expect(heardBy(page, HTTPS_TAB)).toEqual(toHttps);
+      expect(heardBy(page, HTTP_TAB)).toEqual(toHttp);
+    });
+
+    it('"On all sites" taken back at once: every page that ran by it stops, one granted on its own and a Platform\'s go on', async () => {
+      await storeSite();
+      const { granted, page, worker } = await withScriptIn([HTTPS_TAB, HTTP_TAB, COPILOT_COM_TAB, WORK_TAB, CLAUDE_TAB], [ALL_SITES, 'copilot.cloud.microsoft']);
+
+      granted.delete(ALL_SITES);
+      worker.revoked();
+
+      await vi.waitFor(() => { expect(page.messages).toHaveLength(4); });
+      for (const tab of [HTTPS_TAB, HTTP_TAB, COPILOT_COM_TAB]) {
+        expect(heardBy(page, tab)).toEqual([grantMessage(false)]);
+      }
+      expect(heardBy(page, WORK_TAB)).toEqual([grantMessage(true)]);
+      expect(heardBy(page, CLAUDE_TAB)).toEqual([]);
+    });
+
+    it.each([true, false])('leaves the site as stored, its switch (on: %s) and the element picked for its Prompts button, through a revoke and a grant', async (enabled) => {
+      const settings = await storeSite({ ...STORED_SITE, enabled });
+      const granted = new Set([HTTPS_ORIGIN]);
+      browser([HTTPS_TAB], granted);
+      const worker = await startServiceWorker();
+
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      await settle();
+      granted.add(HTTPS_ORIGIN);
+      worker.granted();
+      await settle();
+
+      expect(await storedSettings()).toEqual(settings);
+    });
+
+    it('injects nothing as the site is granted again while its switch is off', async () => {
+      await storeSite({ ...STORED_SITE, enabled: false });
+      const granted = new Set<string>();
+      const page = browser([HTTPS_TAB], granted);
+      const worker = await startServiceWorker();
+
+      granted.add(HTTPS_ORIGIN);
+      worker.granted();
+      await settle();
+
+      expect(page.injections).toEqual([]);
+    });
+
+    // Removed from Settings with its page open, then added again: Chrome grants it before it is saved, and
+    // the content script the revoke stopped would have stayed off
+    it('granted while Memory Saver has a tab of the site discarded: logs nothing, and the page gets its content script as it loads', async () => {
+      await storeSite();
+      const tab: chrome.tabs.Tab = { ...HTTPS_TAB, status: 'unloaded', discarded: true };
+      const page = browser([tab], new Set([HTTPS_ORIGIN]));
+      const worker = await startServiceWorker();
+      // Past the time a tab the extension cannot reach is taken for one an update left
+      const started = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(started + 60_000);
+      try {
+        worker.granted();
+        await settle();
+        expect(worker.Logger.warn).not.toHaveBeenCalled();
+        expect(page.injections).toEqual([]);
+
+        tab.status = 'complete';
+        worker.loaded(tab);
+        await vi.waitFor(() => { expect(page.injections).toEqual([tab.id]); });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('tells the page of a site removed from the Site settings too: its content script waits there for the site to be added again', async () => {
+      await storeSite();
+      const { granted, page, worker } = await withScriptIn([HTTPS_TAB], [HTTPS_ORIGIN]);
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      await settle();
+      await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { platformChoices: {}, customSites: [], debugMode: false } });
+
+      granted.add(HTTPS_ORIGIN);
+      worker.granted();
+
+      await vi.waitFor(() => { expect(heardBy(page, HTTPS_TAB)).toEqual([grantMessage(false), grantMessage(true)]); });
+    });
+
+    it('adds nothing to a page whose load was under way as the site is revoked', async () => {
+      await storeSite();
+      const granted = new Set([HTTPS_ORIGIN]);
+      const page = browser([HTTPS_TAB], granted);
+      const worker = await startServiceWorker();
+      const done = page.busy(HTTPS_TAB.id as number);
+      worker.loaded(HTTPS_TAB);
+      await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
+
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      done();
+      await settle();
+
+      expect(page.injections).toEqual([]);
+    });
+
+    it('leaves alone a tab that went to another site while Chrome answered: that page keeps its content script', async () => {
+      await storeSite();
+      const tab = { ...HTTPS_TAB };
+      const { granted, page, worker } = await withScriptIn([tab], [HTTPS_ORIGIN, 'copilot.com']);
+      const answer = readsGrants();
+      vi.mocked(chrome.permissions.contains).mockImplementationOnce((async (permissions: chrome.permissions.Permissions) => {
+        // Chrome answers for the page the tab leaves: the next one has loaded, and got its content script, by then
+        const revoked = await answer(permissions);
+        tab.url = COPILOT_COM_TAB.url;
+        worker.loading(tab);
+        return revoked;
+      }) as never);
+
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      await settle();
+
+      expect(page.messages).toEqual([]);
+    });
+
+    it('tells nothing to a tab whose grant Chrome could not read, and logs it: the other tabs follow', async () => {
+      await storeSite();
+      const { granted, page, worker } = await withScriptIn([HTTPS_TAB, COPILOT_COM_TAB], [HTTPS_ORIGIN, 'copilot.com']);
+      const answer = readsGrants();
+      vi.mocked(chrome.permissions.contains).mockImplementation((async (permissions: chrome.permissions.Permissions) => {
+        if (permissions.origins?.[0] === HTTPS_ORIGIN) {
+          throw new Error('unavailable');
+        }
+        return answer(permissions);
+      }) as never);
+
+      granted.clear();
+      worker.revoked();
+
+      await vi.waitFor(() => { expect(page.messages).toEqual([{ tabId: COPILOT_COM_TAB.id, message: grantMessage(false) }]); });
+      expect(worker.Logger.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks Chrome nothing of the tab of a Platform\'s own host, nor of a page no site has, and tells them nothing', async () => {
+      const others = ['https://claude.ai/new', 'https://copilot.microsoft.com/', 'https://m365.cloud.microsoft/chat', 'chrome://extensions/', 'file:///notes.html', undefined]
+        .map((url, index) => ({ id: 40 + index, url, status: 'complete' }) as chrome.tabs.Tab);
+      browser(others, new Set());
+      const worker = await startServiceWorker();
+
+      worker.granted();
+      worker.revoked();
+      await settle();
+
+      expect(chrome.permissions.contains).not.toHaveBeenCalled();
+      expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+      expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
     });
   });
 
@@ -878,6 +1136,18 @@ describe('background: the hosts the user grants', () => {
       const worker = await startServiceWorker();
 
       expect(await worker.ask({ type: 'GET_HOST_GRANT' }, { tab: COPILOT_COM_TAB })).toEqual({ granted });
+    });
+
+    // My-Prompt-Manager-1k9a: by the page's own scheme, as the service worker injects (My-Prompt-Manager-qsy6)
+    it.each([
+      ['https://custom-site.example/chat', true],
+      ['http://custom-site.example:3000/chat', false]
+    ])('is answered at %s, a Custom site granted over https alone: %s', async (url, granted) => {
+      const tab = { id: 31, url } as chrome.tabs.Tab;
+      browser([tab], new Set(['https://custom-site.example/*']));
+      const worker = await startServiceWorker();
+
+      expect(await worker.ask({ type: 'GET_HOST_GRANT' }, { tab })).toEqual({ granted });
     });
 
     it('is answered for its tab, never for a host the message names', async () => {

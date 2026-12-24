@@ -148,7 +148,9 @@ vi.mock('../../utils/element-fingerprint', () => {
 
 vi.mock('../../../config/platforms', () => ({
   getPlatformByHostname: moduleMocks.fn(() => null),
-  isHostToGrant: moduleMocks.fn(() => false)
+  isHostToGrant: moduleMocks.fn(() => false),
+  // localhost is a Custom site here
+  isManifestHost: moduleMocks.fn(() => false)
 }));
 
 // Mock DOM methods
@@ -1131,7 +1133,8 @@ describe('PromptLibraryInjector', () => {
       failingInjector.cleanup();
       await starting;
       expect((failingInjector as any).state).toMatchObject({ isInitialized: false, icon: null, mutationObserver: null, spaMonitoringInterval: null });
-      expect(chrome.runtime.onMessage.addListener).not.toHaveBeenCalled();
+      // It listened for the grant of the page alone, and no more
+      expect(vi.mocked(chrome.runtime.onMessage.removeListener).mock.calls).toEqual(vi.mocked(chrome.runtime.onMessage.addListener).mock.calls);
       expect((ThemeManager.getInstance() as any).observers.size).toBe(0);
     });
 
@@ -1234,7 +1237,8 @@ describe('PromptLibraryInjector', () => {
     beforeEach(async () => {
       await injector.initialize();
       // Capture the message listener callback
-      messageCallback = vi.mocked(chrome.runtime.onMessage.addListener).mock.calls[0][0] as any;
+      // After the one of the grant of the page (host-grant.ts)
+      messageCallback = vi.mocked(chrome.runtime.onMessage.addListener).mock.calls.at(-1)?.[0] as any;
     });
 
     it('should respond to testSelector messages with no matching elements', () => {
@@ -1442,7 +1446,7 @@ describe('PromptLibraryInjector', () => {
       await injector.initialize();
       await settle(150);
     };
-    const messageListener = () => vi.mocked(chrome.runtime.onMessage.addListener).mock.calls[0][0] as any;
+    const messageListener = () => vi.mocked(chrome.runtime.onMessage.addListener).mock.calls.at(-1)?.[0] as any;
 
     it('a change that turns this site off cleans the Prompts button up, with no message sent', async () => {
       await startOn(true);
@@ -1566,7 +1570,8 @@ describe('PromptLibraryInjector', () => {
 
   // Tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b: at copilot.com and copilot.cloud.microsoft the
   // extension runs once the user grants the host, and the service worker tells the content script each change
-  describe('at a host to grant, following the grant of its host', () => {
+  // A host to grant of a Platform, or a Custom site, as here (My-Prompt-Manager-1k9a)
+  describe('at a host the manifest does not list, following the grant of its page', () => {
     const LOCAL_SITE = { hostname: 'localhost', displayName: 'Local', enabled: true, dateAdded: 1 };
     const storeSiteSettings = (customSites: unknown[]) =>
       chrome.storage.local.set({ promptLibrarySettings: { platformChoices: {}, customSites, debugMode: false } });
@@ -1600,16 +1605,6 @@ describe('PromptLibraryInjector', () => {
       await injector.initialize();
       await settle(150);
     };
-
-    beforeEach(async () => {
-      const { isHostToGrant } = await import('../../../config/platforms');
-      vi.mocked(isHostToGrant).mockReturnValue(true);
-    });
-
-    afterEach(async () => {
-      const { isHostToGrant } = await import('../../../config/platforms');
-      vi.mocked(isHostToGrant).mockReturnValue(false);
-    });
 
     it('asks the service worker whether the host is granted once it listens, and starts meanwhile', async () => {
       await startOn(true);
@@ -1765,11 +1760,13 @@ describe('PromptLibraryInjector', () => {
       expect((injector as any).state.icon).toBeNull();
     });
 
-    it('asks nothing at a host that is no host to grant', async () => {
-      const { isHostToGrant } = await import('../../../config/platforms');
-      vi.mocked(isHostToGrant).mockReturnValue(false);
+    it('asks nothing at a host the manifest lists, and a word of a revoke changes nothing there', async () => {
+      const { isManifestHost } = await import('../../../config/platforms');
+      vi.mocked(isManifestHost).mockReturnValueOnce(true);
 
       await startOn(true);
+      tellGrant(false);
+      await settle();
 
       expect(questions()).toHaveLength(0);
       expect((injector as any).state.icon).not.toBeNull();
@@ -2018,7 +2015,8 @@ describe('PromptLibraryInjector', () => {
 
     beforeEach(async () => {
       await injector.initialize();
-      messageCallback = vi.mocked(chrome.runtime.onMessage.addListener).mock.calls[0][0] as any;
+      // After the one of the grant of the page (host-grant.ts)
+      messageCallback = vi.mocked(chrome.runtime.onMessage.addListener).mock.calls.at(-1)?.[0] as any;
     });
 
     it('should clean up test element after 3 seconds', async () => {

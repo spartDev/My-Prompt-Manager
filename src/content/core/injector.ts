@@ -80,7 +80,7 @@ export class PromptLibraryInjector {
   private readonly placement: IconPlacementController;
   /** The element the user picked for a built-in Platform whose chain's first anchor is not found, and the placement reports */
   private readonly repair: PlacementRepair;
-  /** Whether Chrome holds the grant of this host, at a host to grant of a Platform (copilot.com, copilot.cloud.microsoft) */
+  /** Whether Chrome holds the grant of this page, at a host the manifest does not list: a host to grant of a Platform, a Custom site */
   private readonly hostGrant: HostGrant;
   /** The picked element showed in the wait just read: the placement that follows was asked for by the pick (pickShowsBeside) */
   private pickShowed = false;
@@ -181,7 +181,7 @@ export class PromptLibraryInjector {
   async initialize(): Promise<void> {
     if (this.state.isInitialized) {return;}
 
-    // Follows the Site settings, and the grant of a host to grant, before reading them: a change
+    // Follows the Site settings, and the grant of this page, before reading them: a change
     // made during the read is handled once the start is done, in the order it was made
     this.followSiteSettings();
     this.followHostGrant();
@@ -601,8 +601,8 @@ export class PromptLibraryInjector {
   }
 
   /**
-   * Follows the grant of this host, at a host to grant of a Platform (copilot.com,
-   * copilot.cloud.microsoft), which the service worker tells: a revoke stops the site as when the
+   * Follows the grant of this page, at a host the manifest does not list (a host to grant of a
+   * Platform, a Custom site), which the service worker tells: a revoke stops the site as when the
    * Site settings turn it off, and nothing starts until the host is granted again, whatever the Site
    * settings say meanwhile; a grant starts it if they have it on. Each change is handled after the
    * ones before it, those of the Site settings included.
@@ -623,8 +623,8 @@ export class PromptLibraryInjector {
   /**
    * Starts on the site when a change turns it on, stops when one turns it off, and starts over when
    * the Custom site of this hostname changes while it is on. A change that leaves both as they were,
-   * like the upgrade of stored data, only updates the settings. A host to grant whose grant was
-   * revoked stays off.
+   * like the upgrade of stored data, only updates the settings. A host whose grant was revoked
+   * stays off.
    */
   private async handleSiteSettingsChange(newSettings: SiteSettings): Promise<void> {
     debug('Site settings changed', { hostname: this.state.hostname });

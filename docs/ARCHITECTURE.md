@@ -414,8 +414,9 @@ onSiteSettingsChanged((settings) => {
   // start on the site, stop, or start over when its Custom site changed
 });
 
-// Host grants → Service worker: Chrome tells it of every grant and revoke of a host to grant
-// (copilot.com, copilot.cloud.microsoft); it injects into the open tabs there, or tells them to stop
+// Host grants → Service worker: Chrome tells it of every grant and revoke of a host the manifest does not
+// list (a Custom site, copilot.com, copilot.cloud.microsoft); it injects into the open tabs there, or tells
+// them to stop, and ends the picks of the Element picker there
 chrome.permissions.onAdded.addListener(() => void followHostGrants());
 chrome.permissions.onRemoved.addListener(() => void followHostGrants());
 ```
@@ -423,8 +424,8 @@ chrome.permissions.onRemoved.addListener(() => void followHostGrants());
 **Event Types**:
 - `cleanup`: Remove all injected UI elements
 - `testSelector`: Preview custom positioning
-- `HOST_GRANT_CHANGED` (service worker → content script at a host to grant): `{ granted }`, sent after every grant or revoke; `granted: false` stops the content script until `granted: true` (`src/services/hostGrants.ts`)
-- `GET_HOST_GRANT` (content script → service worker, as it starts at a host to grant): answered `{ granted }` for the sender's tab, or `{ error }`
+- `HOST_GRANT_CHANGED` (service worker → content script on a Custom site or at a host to grant): `{ granted }`, sent after every grant or revoke; `granted: false` stops the content script until `granted: true` (`src/services/hostGrants.ts`)
+- `GET_HOST_GRANT` (content script → service worker, as it starts on a Custom site or at a host to grant): answered `{ granted }` for the sender's tab, or `{ error }`
 
 ---
 

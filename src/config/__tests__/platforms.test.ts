@@ -16,6 +16,7 @@ import {
   hostsToGrant,
   isHostnameSupported,
   isHostToGrant,
+  isManifestHost,
   M365_WORK_ACCOUNT_HOSTNAME,
   SUPPORTED_PLATFORMS
 } from '../platforms';
@@ -279,6 +280,15 @@ describe('the other hosts of a Platform: the hosts the user grants', () => {
     }
     for (const hostname of ['copilot.microsoft.com', 'm365.cloud.microsoft', 'claude.ai', 'chat.example.com', 'www.copilot.com']) {
       expect(isHostToGrant(hostname)).toBe(false);
+    }
+  });
+
+  it('tells a host the manifest lists from every other, which the user grants: a host to grant, a Custom site', () => {
+    for (const hostname of ['copilot.microsoft.com', 'm365.cloud.microsoft', 'claude.ai']) {
+      expect(isManifestHost(hostname)).toBe(true);
+    }
+    for (const hostname of [...allHostsToGrant(), 'chat.example.com', 'localhost', 'www.claude.ai']) {
+      expect(isManifestHost(hostname)).toBe(false);
     }
   });
 

@@ -27,7 +27,7 @@
  * The module imports neither `StorageManager` nor React, so the content script can load it.
  */
 
-import { getLinkedPlatformHostnames, getPlatformByHostname, getPlatformsByPriority, isHostToGrant, platformHostnames } from '../config/platforms';
+import { getLinkedPlatformHostnames, getPlatformByHostname, getPlatformsByPriority, isHostToGrant, isManifestHost, platformHostnames } from '../config/platforms';
 import type { CustomSite } from '../types';
 import { AsyncMutex } from '../utils/asyncMutex';
 
@@ -137,7 +137,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * decides there. A Custom site at a host to grant does not: see `keptCustomSite`.
  */
 function givesWayToItsPlatform(hostname: string): boolean {
-  return getPlatformByHostname(hostname) !== undefined && !isHostToGrant(hostname);
+  return isManifestHost(hostname);
 }
 
 /** A Custom site entry is kept when it has a hostname, a display name, its switch and its date */

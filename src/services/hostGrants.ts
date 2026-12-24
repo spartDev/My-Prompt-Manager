@@ -12,8 +12,10 @@
  *
  * The service worker follows the grants itself (src/background/background.ts): once a host is
  * granted, it gives the content script to its open tabs and to every page loaded there after; once
- * the grant is revoked, it tells the content script of those tabs to stop (`HostGrantChangedMessage`)
- * and injects nothing more there. A surface that grants or revokes sends it no message.
+ * the grant is revoked, it tells the content script of those tabs to stop (`HostGrantChangedMessage`),
+ * closes the Element picker open there and injects nothing more there. A surface that grants or revokes
+ * sends it no message. It follows the grant of a Custom site in the same way (My-Prompt-Manager-1k9a),
+ * each page by its own origin (`isPageGranted`).
  *
  * The extension works at a host to grant when Chrome holds its grant and the Site settings say so
  * (`isHostnameEnabled` of src/services/siteSettings.ts).
@@ -23,13 +25,15 @@
  */
 
 import { allHostsToGrant, isHostToGrant } from '../config/platforms';
+import { originPatternOf } from '../utils/originPattern';
 
 /** By host to grant, whether Chrome holds its grant */
 export type HostGrants = Record<string, boolean>;
 
 /**
- * Sent by the service worker to the content script of each open tab at a host to grant when Chrome
- * adds or removes a permission: whether Chrome holds the grant of the tab's host now. `granted: false`:
+ * Sent by the service worker to the content script of each open tab at a host the manifest does not list
+ * (a host to grant, a Custom site) when Chrome adds or removes a permission: whether Chrome holds the
+ * grant of the tab's page now. `granted: false`:
  * the content script stops, as when the Site settings turn its site off, and starts nothing until
  * `granted: true`, whatever the Site settings say meanwhile. `granted: true`: it starts again if the
  * Site settings have its site on, and changes nothing if it runs already. Sent after every change of
@@ -41,17 +45,17 @@ export interface HostGrantChangedMessage {
 }
 
 /**
- * Sent by the content script to the service worker as it starts at a host to grant, after it listens
- * for `HostGrantChangedMessage`: a revoke that came between its injection and its listener reached
- * no one. Answered with `HostGrantAnswer`, for the host of the tab that sent it, never one the
- * message names.
+ * Sent by the content script to the service worker as it starts at a host the manifest does not list,
+ * after it listens for `HostGrantChangedMessage`: a revoke that came between its injection and its
+ * listener reached no one. Answered with `HostGrantAnswer`, for the page of the tab that sent it, never
+ * one the message names.
  */
 export interface HostGrantQuestion {
   type: 'GET_HOST_GRANT';
 }
 
 /**
- * Whether Chrome holds the host permission of the asking tab's host. No `granted` when the service
+ * Whether Chrome holds the host permission of the asking tab's page. No `granted` when the service
  * worker could not tell: the content script then keeps the state it has. A `HostGrantChangedMessage`
  * that arrives after the question was sent is newer than the answer: the answer then changes nothing.
  */
@@ -65,6 +69,15 @@ export function grantOrigin(hostname: string): string {
 /** Whether Chrome holds the grant of a host: its own origin, or a wider one the user allowed (every site) */
 export function isHostGranted(hostname: string): Promise<boolean> {
   return chrome.permissions.contains({ origins: [grantOrigin(hostname)] });
+}
+
+/**
+ * Whether Chrome granted the page's own origin, scheme included, on every port: a grant of
+ * https://<host>/* lets no script into http://<host>/ (My-Prompt-Manager-qsy6). Rejects when Chrome
+ * cannot be read
+ */
+export function isPageGranted(url: URL): Promise<boolean> {
+  return chrome.permissions.contains({ origins: [originPatternOf(url)] });
 }
 
 /**

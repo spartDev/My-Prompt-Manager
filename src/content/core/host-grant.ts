@@ -1,9 +1,10 @@
 /**
- * Whether Chrome holds the grant of this page's host, at a host to grant of a Platform: copilot.com
- * for Copilot, copilot.cloud.microsoft for Microsoft 365 Copilot (hostsToGrant of
- * src/config/platforms.ts). The user grants each from the Site settings, through the optional host
- * permission, and the service worker gives this content script to those hosts only once granted
- * (src/services/hostGrants.ts, tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b).
+ * Whether Chrome holds the grant of this page, at a host the manifest does not list: a host to grant of a
+ * Platform (copilot.com for Copilot, copilot.cloud.microsoft for Microsoft 365 Copilot: hostsToGrant of
+ * src/config/platforms.ts) or a Custom site. The user grants each through the optional host permission,
+ * and the service worker gives this content script to those pages only once granted
+ * (src/services/hostGrants.ts, tickets My-Prompt-Manager-1c88, My-Prompt-Manager-j74b and
+ * My-Prompt-Manager-1k9a).
  *
  * Chrome leaves the content script in a page when the grant is revoked, so the service worker tells
  * it (HostGrantChangedMessage) after every change of the permissions, and it stops as when the Site
@@ -11,15 +12,14 @@
  * injection and the listener reached no one: the content script asks once it listens
  * (HostGrantQuestion).
  *
- * At any other host the grant is held: the manifest's host_permissions, or the grant of a Custom
- * site, which its own switch follows.
+ * At a Platform's host that the manifest lists, the grant is held, and nothing is asked.
  *
  * Types only from services/hostGrants: a value imported from it would add a chunk to the content
  * script that `web_accessible_resources` does not list, and the content script would load on no
  * Custom site.
  */
 
-import { isHostToGrant } from '../../config/platforms';
+import { isManifestHost } from '../../config/platforms';
 import type { HostGrantAnswer, HostGrantChangedMessage, HostGrantQuestion } from '../../services/hostGrants';
 import { debug, warn } from '../utils/logger';
 import { isOrphaned } from '../utils/orphan';
@@ -56,14 +56,14 @@ export class HostGrant {
   }
 
   /**
-   * At a host to grant, listens for HostGrantChangedMessage, then asks the service worker whether
-   * the host is granted (HostGrantQuestion). `onChange` is called each time the grant heard turns,
+   * Listens for HostGrantChangedMessage, then asks the service worker whether the page is granted
+   * (HostGrantQuestion). `onChange` is called each time the grant heard turns,
    * after `granted` has changed. A message heard after the question was asked is newer than its
    * answer, which then changes nothing; an error, or no answer, keeps the grant as it is. Nothing at
-   * another host, and nothing more while it follows already.
+   * a host the manifest lists, and nothing more while it follows already.
    */
   follow(onChange: () => void): void {
-    if (this.listener || !isHostToGrant(this.hostname)) {
+    if (this.listener || isManifestHost(this.hostname)) {
       return;
     }
     const listener = (message: unknown): undefined => {
