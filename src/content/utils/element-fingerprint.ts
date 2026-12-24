@@ -7,7 +7,7 @@
  */
 
 import type { ElementFingerprint } from '../../types';
-import { keepsAttribute, keepsIdentifier, keepsLabel } from '../../utils/pickedValues';
+import { holdsAddressOrCardNumber, isHashClass, keepsAttribute, keepsIdentifier, keepsLabel } from '../../utils/pickedValues';
 
 import { debug, warn } from './logger';
 import { own } from './own';
@@ -181,7 +181,8 @@ export class ElementFingerprintGenerator {
    * data attributes, and structural context. This multi-attribute approach provides
    * robustness against DOM changes and A/B testing. It keeps only what the rules of
    * src/utils/pickedValues.ts keep: it records neither the page's address nor the element's
-   * text, which can be what the user typed, and keeps an identifier only when it is shaped as one.
+   * text, which can be what the user typed, keeps an identifier only when it is shaped as one, and no
+   * label that holds an e-mail address or a card number, nor class name made of a token.
    *
    * @param element - The HTML element to fingerprint
    * @returns An ElementFingerprint object containing primary, secondary, content,
@@ -196,9 +197,11 @@ export class ElementFingerprintGenerator {
    * ```
    */
   generate(element: HTMLElement): ElementFingerprint {
+    const primary = this.extractPrimaryIdentifiers(element);
+    const secondary = this.extractSecondaryIdentifiers(element);
     const fingerprint: ElementFingerprint = {
-      primary: this.extractPrimaryIdentifiers(element),
-      secondary: this.extractSecondaryIdentifiers(element),
+      primary,
+      secondary,
       // The element's text is not kept: in a chat box, or around one, it is the user's draft
       content: {},
       context: this.extractContextIdentifiers(element),
@@ -208,7 +211,7 @@ export class ElementFingerprintGenerator {
       // query and fragment can name the user, a conversation or a token
       meta: {
         generatedAt: Date.now(),
-        confidence: this.calculateConfidence(element)
+        confidence: this.calculateConfidence(primary, secondary)
       }
     };
 
@@ -419,7 +422,7 @@ export class ElementFingerprintGenerator {
 
     // aria-label
     const ariaLabel = element.getAttribute('aria-label');
-    if (keepsLabel(ariaLabel)) {
+    if (keepsLabel(ariaLabel) && !holdsAddressOrCardNumber(ariaLabel)) {
       primary.ariaLabel = ariaLabel;
     }
 
@@ -448,7 +451,7 @@ export class ElementFingerprintGenerator {
 
     // placeholder (for inputs)
     const placeholder = element.getAttribute('placeholder');
-    if (keepsLabel(placeholder)) {
+    if (keepsLabel(placeholder) && !holdsAddressOrCardNumber(placeholder)) {
       secondary.placeholder = placeholder;
     }
 
@@ -514,7 +517,7 @@ export class ElementFingerprintGenerator {
   }
 
   /**
-   * Extract semantic class patterns (ignore generated classes)
+   * Extract semantic class patterns (ignore generated classes, and those made of a token)
    */
   private extractClassPatterns(element: HTMLElement): string[] | undefined {
     if (!element.className || typeof element.className !== 'string') {
@@ -531,7 +534,8 @@ export class ElementFingerprintGenerator {
         /^[a-z][a-z0-9_-]*$/.test(cls) && // lowercase start, simple chars
         cls.length > MIN_SEMANTIC_CLASS_LENGTH && // not too short
         cls.length < MAX_SEMANTIC_CLASS_LENGTH && // not too long
-        !/^[a-z]{3,}-[0-9a-f]{5,}$/.test(cls) // not hash-based (e.g., css-1a2b3c)
+        !/^[a-z]{3,}-[0-9a-f]{5,}$/.test(cls) && // not hash-based (e.g., css-1a2b3c)
+        !isHashClass(cls)
       ) {
         semantic.push(cls);
       }
@@ -542,44 +546,18 @@ export class ElementFingerprintGenerator {
   }
 
   /**
-   * Calculate confidence level of fingerprint uniqueness
+   * How well what the pick keeps tells its element from others: from the values kept alone, not from those of
+   * the element it leaves out (My-Prompt-Manager-j6ge). Nothing that finds the element reads it
    */
-  private calculateConfidence(element: HTMLElement): 'high' | 'medium' | 'low' {
-    let score = 0;
-
-    // ID is highly unique
-    if (element.id) {
-      score += 20;
-    }
-
-    // data-testid is very stable
-    if (element.getAttribute('data-testid')) {
-      score += 18;
-    }
-
-    // Other primary identifiers
-    if (element.getAttribute('data-id')) {
-      score += 16;
-    }
-    if (element.getAttribute('name')) {
-      score += 15;
-    }
-    if (element.getAttribute('aria-label')) {
-      score += 15;
-    }
-
-    // Secondary identifiers
-    if (element.getAttribute('type')) {
-      score += 10;
-    }
-    if (element.getAttribute('role')) {
-      score += 8;
-    }
-
-    // Content
-    if (own(element, 'textContent')?.trim()) {
-      score += 8;
-    }
+  private calculateConfidence(
+    primary: ElementFingerprint['primary'],
+    secondary: ElementFingerprint['secondary']
+  ): ElementFingerprint['meta']['confidence'] {
+    const kept = [
+      ...(['id', 'dataTestId', 'dataId', 'name', 'ariaLabel'] as const).filter((key) => primary[key]),
+      ...(['type', 'role'] as const).filter((key) => secondary[key])
+    ];
+    const score = kept.reduce((sum, key) => sum + MATCH_WEIGHTS[key], 0);
 
     if (score >= 20) {
       return 'high';

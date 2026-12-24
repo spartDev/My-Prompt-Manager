@@ -13,6 +13,10 @@
  * address and the draft: it still places its button, stays stored as it was, and its configuration
  * code holds neither.
  *
+ * Then a chat box whose labels hold an e-mail address and a card number, and whose class names a token
+ * (My-Prompt-Manager-j6ge): what is stored and the code hold none of them, and the button is placed by the
+ * pick, and by the code once imported.
+ *
  * Last, a pick of one of two buttons that differ only by their text, which its fingerprint fits
  * both, a pick of one of two sibling buttons that the page then swaps, which only their place told
  * apart, a pick, made with the picker, of one of two sibling buttons with the same id, and one of a
@@ -218,6 +222,70 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await target.goto(`${CUSTOM_SITE_URL}workspace/notes/43`);
     await expectPlacedByTheTextarea(target);
   });
+
+  // My-Prompt-Manager-j6ge: a label was kept as the site wrote it, and a class whatever it was made of
+  test('picked with an e-mail address and a card number in its labels, and a token in its class names', async ({ context, storage, extensionId }) => {
+    const userToken = ['a8f3c2e1', 'b7d94e06'].join('');
+    const cardNumber = ['4111', '1111', '1111', '1111'].join(' ');
+    const labelledBody = pageBody.replace(
+      'class="composer-box" placeholder="Write a note"',
+      `class="${userToken} composer-box" aria-label="Message ${EMAIL}" placeholder="Pay with ${cardNumber}"`
+    );
+    await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+    const target = await openStandIn(context, PAGE_URL, labelledBody);
+    const field = target.locator('textarea');
+    await expect(field).toHaveClass(`${userToken} composer-box`);
+
+    const settings = await addSiteByPicking(context, extensionId, storage, field);
+
+    const [site] = await storedSites(storage);
+    const code = await exportCode(settings, site.displayName);
+    const payload = decompressFromEncodedURIComponent(code) ?? '';
+    expect(payload).toContain(CUSTOM_SITE_HOSTNAME);
+    for (const [where, serialized] of [['the stored Custom site', JSON.stringify(site)], ['the configuration code', payload]]) {
+      expectNoneOf(where, serialized);
+      expect(serialized, where).not.toContain(userToken);
+      expect(serialized, where).not.toContain(cardNumber);
+    }
+    expect(site.positioning?.selector).toBe('textarea.composer-box');
+    expect(site.positioning?.fingerprint).toMatchObject({ primary: { name: 'message' }, secondary: { tagName: 'textarea' }, classPatterns: ['composer-box'] });
+
+    // The pick places the button on another page of the site, and so does the site of the code
+    await target.goto(`${CUSTOM_SITE_URL}workspace/notes/43`);
+    await expectPlacedByTheTextarea(target);
+    const { p } = JSON.parse(payload) as { p: { s: string; fp: ElementFingerprint } };
+    expect(p.s).toBe('textarea.composer-box');
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [{ ...site, positioning: { mode: 'custom', placement: 'before', selector: p.s, fingerprint: p.fp } }] } });
+    await target.reload();
+    await expectPlacedByTheTextarea(target);
+  });
+
+  // My-Prompt-Manager-j6ge: Export asked for a CSS selector, which such a site has. 1.3.0 to 1.4.2 stored a selector
+  // alone. The reason is the alert's text: at this width the Notification shows only its start, as for any failure
+  for (const theme of ['light', 'dark'] as const) {
+    test(`a site with only a selector that names a value of the page: Export says why it gives no code, ${theme}`, async ({ context, storage, extensionId }, testInfo) => {
+      const site: CustomSite = {
+        hostname: CUSTOM_SITE_HOSTNAME,
+        displayName: 'Team notes',
+        enabled: true,
+        dateAdded: 1,
+        positioning: { mode: 'custom', placement: 'before', selector: '#Jane Doe' }
+      };
+      await seedLibrary(storage, { prompts: [note], settings: { theme } });
+      await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [site] } });
+      const settings = await openSettings(context, extensionId);
+      await settings.getByRole('button', { name: 'More actions for Team notes' }).click();
+      await settings.getByRole('menuitem', { name: 'Export configuration' }).click();
+
+      const failure = settings.getByRole('alert').filter({ hasText: "Couldn't export configuration" });
+      await expect(failure).toContainText('The CSS selector names a value taken from the page');
+      await expect(failure).toContainText('Pick the element on the site with the Element picker instead.');
+      await expect(failure).not.toContainText('Doe');
+      // Its entrance over, so the picture shows it at rest
+      await failure.evaluate((alert) => Promise.all(alert.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+      await settings.screenshot({ path: testInfo.outputPath(`export-refused-${theme}.png`) });
+    });
+  }
 
   test('AC3: a Custom site stored before the change still places its button, stays as stored, and exports neither', async ({ context, storage, extensionId }) => {
     // As 2.0.0 stored a pick of this textarea, made at PAGE_URL with the draft typed

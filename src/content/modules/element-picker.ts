@@ -4,7 +4,7 @@
  */
 
 import { repairablePlatformHostname } from '../../services/iconPlacementRepairs';
-import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../utils/pickedValues';
+import { isHashClass, keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
 import { isOrphaned } from '../utils/orphan';
@@ -1287,7 +1287,7 @@ export class ElementPicker {
     // simple one, where split(/\s+/) made `foo` and `bar` of it
     if (typeof element.className === 'string') {
       const classes = Array.from(own(element, 'classList'))
-        .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
+        .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c) && !isHashClass(c)) // Only simple class names, none made of a token
         .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
       if (classes.length > 0) {

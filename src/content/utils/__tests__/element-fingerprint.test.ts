@@ -144,6 +144,35 @@ describe('ElementFingerprintGenerator', () => {
     });
   });
 
+  // My-Prompt-Manager-j6ge: it was scored from the raw id, attributes and text, kept or not
+  describe('the confidence of a pick is that of what it keeps', () => {
+    const confidenceOf = (html: string): string => {
+      container.innerHTML = html;
+      return generator.generate(container.firstElementChild as HTMLElement).meta.confidence;
+    };
+
+    it.each([
+      ['an id', '<button id="user-90210731">Send</button>'],
+      ['a test id', '<button data-testid="user-90210731">Send</button>'],
+      ['a data-id', '<button data-id="user-90210731"></button>'],
+      ['a name', '<button name="session-notes"></button>'],
+      ['a label', `<button aria-label="Message ${['jane.doe', 'example.org'].join('@')}"></button>`],
+      ['a text', '<div>Draft: merger closes Friday</div>']
+    ])('low when it keeps nothing of %s', (_name, html) => {
+      expect(confidenceOf(html)).toBe('low');
+    });
+
+    it.each([
+      ['high', 'an id', '<button id="send"></button>'],
+      ['high', 'a type and a label', '<button type="button" aria-label="Send"></button>'],
+      ['medium', 'a test id', '<button data-testid="send"></button>'],
+      ['medium', 'a type and a role, the text aside', '<button type="button" role="menuitem">Send</button>'],
+      ['low', 'a role', '<div role="toolbar"></div>']
+    ])('%s for %s it keeps', (confidence, _name, html) => {
+      expect(confidenceOf(html)).toBe(confidence);
+    });
+  });
+
   describe('findElement', () => {
     it('should find exact match', () => {
       const element = document.createElement('button');

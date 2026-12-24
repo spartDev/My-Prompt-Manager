@@ -338,7 +338,16 @@ const validateConfiguration = (config: CustomSiteConfiguration): ConfigurationVa
     const hasSelector = typeof selectorValue === 'string' && selectorValue.trim().length > 0;
     const hasFingerprint = Boolean(sanitizedConfig.positioning.fingerprint);
 
-    if (!hasSelector && !hasFingerprint) {
+    // The selector was there, and named a value a code does not carry (sanitizePositioning)
+    const selectorLeftOut = !hasSelector && Boolean(config.positioning?.selector?.trim());
+
+    if (selectorLeftOut && !hasFingerprint) {
+      issues.push({
+        field: 'positioning.selector',
+        message: 'The CSS selector names a value taken from the page, such as a draft or an ID made for one visitor, which a configuration code never carries. Pick the element on the site with the Element picker instead.',
+        severity: 'error'
+      });
+    } else if (!hasSelector && !hasFingerprint) {
       issues.push({
         field: 'positioning.selector',
         message: 'Provide a CSS selector (e.g., "#submit-button", ".chat-input") or use the element picker to create a fingerprint. At least one is required for positioning.',

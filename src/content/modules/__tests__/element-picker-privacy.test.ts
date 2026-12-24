@@ -1,5 +1,5 @@
 /**
- * What a pick sends, and what its Custom site's configuration code holds (My-Prompt-Manager-je37).
+ * What a pick sends, and what its Custom site's configuration code holds (My-Prompt-Manager-je37, My-Prompt-Manager-j6ge).
  *
  * Each case builds a page whose address has a path, a query and a fragment, puts a draft or a value
  * of the page's own in the element, then picks it through the real click path of the Element picker
@@ -11,7 +11,7 @@
  * page gives the element no identifier a pick keeps, the fingerprint no longer finds it and the
  * selector does (`fingerprintFinds: false`).
  *
- * Token-shaped values and the e-mail address are built from parts, so no such string is written whole.
+ * Token-shaped values, the e-mail address and the card number are built from parts, so no such string is written whole.
  */
 import userEvent from '@testing-library/user-event';
 import { decompressFromEncodedURIComponent } from 'lz-string';
@@ -41,6 +41,7 @@ const QUERY = `invite=${TOKEN}&email=${encodeURIComponent(EMAIL)}`;
 const FRAGMENT = 'reply-to-7c1d';
 const OPAQUE_HEX = ['a8f3c2e1', 'b7d94e06'].join('');
 const UUID = ['e5f6a7b8', '1c2d', '4e5f', '8a9b', '0c1d2e3f4a5b'].join('-');
+const CARD_NUMBER = ['4111', '1111', '1111', '1111'].join(' ');
 const JWT = [['eyJhbGciOiJIUzI1', 'NiJ9'].join(''), ['eyJzdWIiOiIx', 'MjM0NTY3ODkwIn0'].join(''), ['SflKxwRJSMeKKF2QT4fwpM', 'eJf36POk6yJV_adQssw5c'].join('')].join('.');
 
 /** What no part of a pick, nor of its configuration code, may hold */
@@ -175,6 +176,53 @@ const CASES: PickCase[] = [
     },
     private: [EMAIL, '90210731', '4815162342'],
     kept: { ariaLabel: 'Send' }
+  },
+  // My-Prompt-Manager-j6ge: a label was kept as the site wrote it, whatever it held
+  {
+    name: 'an e-mail address in the labels of a chat box',
+    build: () => {
+      document.body.innerHTML = `
+        <main><div><textarea name="message" aria-label="Message ${EMAIL}" placeholder="Write to ${EMAIL}"></textarea></div></main>`;
+      return document.querySelector('textarea') as HTMLElement;
+    },
+    private: ['Message', 'Write to'],
+    kept: { name: 'message' },
+    fingerprintFinds: false
+  },
+  {
+    name: 'a card number in the label of a button, beside one with an ordinary label',
+    build: () => {
+      document.body.innerHTML = `
+        <div><button type="button" aria-label="Send">Send</button><button type="button" aria-label="Pay with ${CARD_NUMBER}">Pay</button></div>`;
+      return document.querySelectorAll('button')[1];
+    },
+    private: [CARD_NUMBER, '4111', 'Pay with'],
+    kept: {},
+    fingerprintFinds: false
+  },
+  {
+    name: 'a token, a UUID and a card number in the class names',
+    build: () => {
+      document.body.innerHTML = `
+        <div><textarea class="${OPAQUE_HEX} composer chat-${UUID} cc${CARD_NUMBER.replaceAll(' ', '')}"></textarea></div>
+        <div><textarea class="composer"></textarea></div>`;
+      return document.querySelector('textarea') as HTMLElement;
+    },
+    private: [OPAQUE_HEX, UUID, '4111'],
+    kept: {},
+    fingerprintFinds: false
+  },
+  // The limit since the text is no longer kept (docs/ELEMENT_FINGERPRINTING_DESIGN.md, "No Matches"): 20 points, under 30
+  {
+    name: 'an icon button with no id, test id, label nor text, which its selector places',
+    build: () => {
+      document.body.innerHTML = `
+        <main><textarea></textarea><div><button type="button"><svg></svg></button><button type="button"><svg></svg></button></div></main>`;
+      return document.querySelectorAll('button')[1];
+    },
+    private: [],
+    kept: {},
+    fingerprintFinds: false
   }
 ];
 
@@ -283,6 +331,47 @@ describe('Element picker: a pick keeps nothing of the page address nor of what t
     expect(decoded.positioning?.fingerprint).toBeDefined();
     expect(document.querySelector(decoded.positioning?.selector ?? '')).toBe(element);
     expect(placedBy(decoded.positioning?.fingerprint, decoded.positioning?.selector)).toBe(element);
+  });
+});
+
+// My-Prompt-Manager-j6ge: only a label that holds an address or a card number, and a class made of a token, go
+describe('Element picker: the ordinary labels and class names a pick keeps', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each(['Message Claude', 'Ask anything', "Écrire un message à l'équipe", 'Message Jane Doe', 'Type @ to mention a file'])('keeps the label %s', (label) => {
+    document.body.innerHTML = '<div><textarea></textarea></div>';
+    const field = document.querySelector('textarea') as HTMLElement;
+    field.setAttribute('aria-label', label);
+    field.setAttribute('placeholder', label);
+
+    const { fingerprint } = pick(field);
+
+    expect(fingerprint.primary.ariaLabel).toBe(label);
+    expect(fingerprint.secondary.placeholder).toBe(label);
+  });
+
+  it.each([
+    ['of Tailwind', 'flex min-h-0 w-full', ['flex', 'min-h-0', 'w-full'], 'textarea.flex.min-h-0'],
+    ['of CSS modules', 'Composer_input__3xYzA composer_box__1a2b3', ['composer_box__1a2b3'], 'textarea.Composer_input__3xYzA.composer_box__1a2b3'],
+    ['of BEM', 'composer__input composer__input--focused', ['composer__input', 'composer__input--focused'], 'textarea.composer__input.composer__input--focused']
+  ])('keeps the class names %s, in the fingerprint and in the selector', (_name, className, patterns, selector) => {
+    document.body.innerHTML = `<div><textarea class="${className}"></textarea></div>`;
+
+    const data = pick(document.querySelector('textarea') as HTMLElement);
+
+    expect(data.fingerprint.classPatterns).toEqual(patterns);
+    expect(data.selector).toBe(selector);
+  });
+
+  it('names the element by its two first ordinary classes, past a token', () => {
+    document.body.innerHTML = `<div><textarea class="${OPAQUE_HEX} composer box"></textarea></div>`;
+
+    const data = pick(document.querySelector('textarea') as HTMLElement);
+
+    expect(data.selector).toBe('textarea.composer.box');
+    expect(data.fingerprint.classPatterns).toEqual(['composer', 'box']);
   });
 });
 

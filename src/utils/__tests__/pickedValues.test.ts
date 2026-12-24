@@ -8,7 +8,16 @@ import { runInNewContext } from 'node:vm';
 
 import { describe, expect, it } from 'vitest';
 
-import { isIdentifierShaped, keepsAttribute, keepsIdentifier, keepsLabel, MAX_SELECTOR_LENGTH, selectorKeepsOnlyKeptValues } from '../pickedValues';
+import {
+  holdsAddressOrCardNumber,
+  isHashClass,
+  isIdentifierShaped,
+  keepsAttribute,
+  keepsIdentifier,
+  keepsLabel,
+  MAX_SELECTOR_LENGTH,
+  selectorKeepsOnlyKeptValues
+} from '../pickedValues';
 
 const EMAIL = ['jane.doe', 'example.org'].join('@');
 const UUID = ['e5f6a7b8', '1c2d', '4e5f', '8a9b', '0c1d2e3f4a5b'].join('-');
@@ -66,6 +75,99 @@ describe('keepsIdentifier and keepsLabel', () => {
     expect(keepsLabel('Enter your password')).toBe(false);
     expect(keepsLabel('')).toBe(false);
     expect(keepsLabel(null)).toBe(false);
+  });
+});
+
+// My-Prompt-Manager-j6ge: the labels a new pick leaves out
+describe('holdsAddressOrCardNumber', () => {
+  /** Test card numbers, whose last digit is the check digit, in groups of these lengths */
+  const cardNumber = (separator: string, ...groups: string[]): string => groups.join(separator);
+  const VISA = ['4111', '1111', '1111', '1111'];
+
+  it.each([
+    ['an e-mail address', `Message ${EMAIL}`],
+    ['an address alone', EMAIL],
+    ['an address between brackets', `Reply to Jane <${EMAIL}>`],
+    ['an address before a comma', `${EMAIL}, last seen today`],
+    ['an address in the query of a page address, its @ escaped', `https://notes.example.com/?to=${encodeURIComponent(EMAIL)}`],
+    ['an address in capitals', EMAIL.toUpperCase()],
+    ['an address with a tag', EMAIL.replace('@', '+notes@')],
+    ['an address of another alphabet', ['жанна', 'пример.рф'].join('@')],
+    ['a card number in fours', `Pay with ${cardNumber(' ', ...VISA)}`],
+    ['a card number in fours, with non-breaking spaces', cardNumber('\u00A0', ...VISA)],
+    ['a card number in fours, with dashes', cardNumber('-', ...VISA)],
+    ['a card number with no space', `cc${cardNumber('', ...VISA)}`],
+    ['a card number after another number', `2 ${cardNumber(' ', ...VISA)}`],
+    ['a card number after another group of four', `2026 ${cardNumber(' ', ...VISA)}`],
+    ['a card number before its expiry date', `${cardNumber(' ', ...VISA)} 12/27`],
+    ['a card number before three more digits', `${cardNumber(' ', ...VISA)} 123`],
+    ['a card number of 15 digits, in 4, 6 and 5', cardNumber(' ', '3782', '822463', '10005')],
+    ['a card number of 14 digits, in 4, 6 and 4', cardNumber(' ', '3056', '930902', '5904')],
+    ['a card number of 13 digits, in fours and one', cardNumber(' ', '4222', '2222', '2222', '2')],
+    ['a card number of 19 digits, in fours and three', cardNumber(' ', '6304', '0000', '0000', '0000', '000')]
+  ])('finds %s', (_name, value) => {
+    expect(holdsAddressOrCardNumber(value)).toBe(true);
+  });
+
+  it.each([
+    'Message Claude',
+    'Ask anything',
+    "Écrire un message à l'équipe",
+    'Message Jane Doe', // A name has no shape of its own: it is kept, as privacy-policy.md says
+    'Type @ to mention a file',
+    'Message @claude',
+    'Ask (@claude.ai) anything',
+    'Follow https://notes.example.com/@jane.doe',
+    'Reply @ 10.30',
+    'Install left-pad@1.3.0',
+    'Search 1,234,567 conversations',
+    'From 2026-12-24 09:00 to 2026-12-25 18:00',
+    'Page 1 2 3 4 5 6 7 8 9 10 11 12',
+    'Call +33 6 12 34 56 78',
+    '4111 1111 1111 1112', // A wrong check digit
+    '4111 1111 1111', // 12 digits
+    '4111 1111 1111 11112',
+    `1${VISA.join('')}2345`, // 21 digits
+    ''
+  ])('finds none in %s', (value) => {
+    expect(holdsAddressOrCardNumber(value)).toBe(false);
+  });
+
+  // A page writes a label of any length: the time must grow with it, not with its square
+  it.each(['a', 'a@', '@a.', 'a@a.', '1', '1 ', '1111 ', 'a%40'])('reads a label made of 200,000 characters of %j at once', (unit) => {
+    const label = unit.repeat(200_000 / unit.length);
+    expect(runInNewContext('read()', { read: () => typeof holdsAddressOrCardNumber(label) }, { timeout: 2000 })).toBe('boolean');
+  });
+});
+
+// My-Prompt-Manager-j6ge: a class made of a token or a card number, which a new pick leaves out
+describe('isHashClass', () => {
+  it.each([
+    ['a token of 16 hexadecimal digits', ['a8f3c2e1', 'b7d94e06'].join('')],
+    ['one in capitals', ['A8F3C2E1', 'B7D94E06'].join('')],
+    ['one of 24, a record id', ['c07f1f77', 'bcf86cd7', '99439011'].join('')],
+    ['one of 32', ['a8f3c2e1', 'b7d94e06'].join('').repeat(2)],
+    ['one after a word', ['user-8f3c2e1b', '7d94e06a'].join('')],
+    ['one after a word and an underscore', ['thread_8f3c2e1b', '7d94e06a'].join('')],
+    ['a UUID', UUID],
+    ['a UUID after a word', `chat-${UUID}`],
+    ['a card number', ['cc4111', '1111', '1111', '1111'].join('')],
+    ['a card number after a word', ['pay-4111', '1111', '1111', '1111'].join('')]
+  ])('says yes to %s', (_name, name) => {
+    expect(isHashClass(name)).toBe(true);
+  });
+
+  // The class names of real sites: Tailwind, BEM, CSS modules, emotion, styled-components, StyleX, Angular, Svelte, a library's
+  it.each([
+    'flex', 'min-h-0', 'px-4', 'w-full', 'max-w-3xl', 'z-9999', 'text-gray-1000', 'bg-token-main-surface-primary',
+    'composer', 'composer__input', 'composer__input--focused', 'Composer_input__3xYzA', 'Button_root__a8f3c', '_input_1a2b3_42',
+    '_23_aKvs-b8bW2Vg3fwHozO', 'css-1a2b3c4', 'css-175oi2r', 'r-1oszu61', 'sc-bdVaJa', 'kYxQzT', 'x1lliihq', 'x78zum5', 'svelte-1a2b3c4',
+    'ng-tns-c3574692356-12', 'mat-mdc-form-field', 'ProseMirror', 'ql-editor', 'elementor-element-1a2b3c4', 'post-90210731', 'deadbeef123',
+    'a8f3c2e1b7d94e0', // 15 digits
+    'facadefacadefacade', // No digit
+    'merger-closes-friday' // A draft in the shape of a class is kept, as privacy-policy.md says
+  ])('says no to %s', (name) => {
+    expect(isHashClass(name)).toBe(false);
   });
 });
 

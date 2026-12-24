@@ -7,6 +7,9 @@
  * in src/content/modules/element-picker.ts) keep a value only through these rules, and a Custom
  * site's configuration code applies them again, in and out (sanitizePositioning in
  * src/utils/configurationSecurity.ts), to what a pick stored before them (ticket My-Prompt-Manager-je37).
+ * Two rules are for a new pick alone (holdsAddressOrCardNumber and isHashClass, ticket
+ * My-Prompt-Manager-j6ge): in the code of a pick stored before, they would lose the element on a page that
+ * has not changed (docs/ELEMENT_PICKER_SECURITY.md, "A pick stored before these rules").
  *
  * The content script and the extension's pages both import this module: its chunk is listed in the
  * `web_accessible_resources` of manifest.json, which `npm run build` checks.
@@ -53,6 +56,53 @@ export function keepsIdentifier(value: string | null | undefined): value is stri
 export function keepsLabel(value: string | null | undefined): value is string {
   return typeof value === 'string' && value.length > 0 && !SENSITIVE_PATTERNS.test(value);
 }
+
+/**
+ * An e-mail address, its `@` escaped too (`%40`), as an address's query holds it: a letter, a digit, `_`, `+`
+ * or `-`, the `@`, then names set apart by dots, the last of two letters or more. `@claude` and `/@jane.doe`
+ * are none
+ */
+const EMAIL_ADDRESS = /[\p{L}\p{N}_+-](?:@|%40)(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}{2,}/iu;
+
+/**
+ * The digits of a card number, 13 to 19, undivided or in the groups a card prints them in, set apart by a space
+ * or a dash. Each is looked for from every group on, so a number before it (`2026 4111 …`) hides none
+ */
+const CARD_NUMBER_LAYOUTS: readonly RegExp[] = [
+  /(?<!\d)(?=(\d{13,19})(?!\d))/g,
+  /(?<!\d)(?=(\d{4}(?:[ \u00A0-]\d{4}){3})(?!\d))/g,
+  /(?<!\d)(?=(\d{4}(?:[ \u00A0-]\d{4}){3}[ \u00A0-]\d{3})(?!\d))/g,
+  /(?<!\d)(?=(\d{4}(?:[ \u00A0-]\d{4}){2}[ \u00A0-]\d)(?!\d))/g,
+  /(?<!\d)(?=(\d{4}[ \u00A0-]\d{6}[ \u00A0-]\d{4,5})(?!\d))/g
+];
+
+/** Whether the last digit is the check digit of the others, as a card number's is (the Luhn formula) */
+const endsWithCheckDigit = (digits: string): boolean => {
+  let sum = 0;
+  for (let place = 0; place < digits.length; place++) {
+    const digit = Number(digits[digits.length - 1 - place]) * (place % 2 === 0 ? 1 : 2);
+    sum += digit > 9 ? digit - 9 : digit;
+  }
+  return sum % 10 === 0;
+};
+
+const holdsCardNumber = (value: string): boolean =>
+  CARD_NUMBER_LAYOUTS.some((layout) => Array.from(value.matchAll(layout)).some(([, digits]) => endsWithCheckDigit(digits.replace(/\D/g, ''))));
+
+/**
+ * Whether a label holds an e-mail address or a card number: a new pick leaves such a label out whole. A name has
+ * no shape that tells it from the site's words: `Message Jane Doe` is kept
+ */
+export const holdsAddressOrCardNumber = (value: string): boolean => EMAIL_ADDRESS.test(value) || holdsCardNumber(value);
+
+/** 16 hexadecimal digits or more, letters and digits among them, or a UUID, with no other letter or digit beside them */
+const HEXADECIMAL_TOKEN = /(?<![a-z0-9])(?:(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{16,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![a-z0-9])/i;
+
+/**
+ * Whether a class name is made of a token or a card number rather than of the site's words: a new pick leaves it
+ * out. What a build tool adds to a class is shorter (`Button_root__3xYzA`, `css-1a2b3c`), and such a class is kept
+ */
+export const isHashClass = (name: string): boolean => HEXADECIMAL_TOKEN.test(name) || holdsCardNumber(name);
 
 /** The `data-` attributes whose value names the element: test ids and their like */
 const IDENTIFIER_ATTRIBUTES: ReadonlySet<string> = new Set([
@@ -130,7 +180,7 @@ export function keepsAttribute(name: string, value: string): boolean {
 
 /**
  * The longest selector read: a configuration code refuses a longer one (`isSelectorSafe` in
- * src/utils/configurationSecurity.ts), so no input of any length reaches the expressions below
+ * src/utils/configurationSecurity.ts), so the expressions below read none that is longer
  */
 export const MAX_SELECTOR_LENGTH = 300;
 

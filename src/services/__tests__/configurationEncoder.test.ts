@@ -495,10 +495,90 @@ describe('ConfigurationEncoder', () => {
       expect(kept?.context).toEqual(keptFingerprint.context);
     });
 
+    // My-Prompt-Manager-j6ge: the type, the role, the class patterns and the tags were read only once sanitized.
+    // A type ` button ` came out as `button`, which the picked element does not have and other buttons do
+    it('leaves out a type, a role, a class and a parent tag that sanitizing changes', async () => {
+      const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', {
+        ...storedFingerprint,
+        secondary: { tagName: 'textarea', type: ' button ', role: `textbox${' '.repeat(120)}x` },
+        context: { ...storedFingerprint.context, parentTagName: ' div' },
+        classPatterns: ['composer', ' send', `${'x'.repeat(80)}y`]
+      }));
+
+      const kept = (await ConfigurationEncoder.decode(encoded)).positioning?.fingerprint;
+      expect(kept?.secondary).toEqual({ tagName: 'textarea' });
+      expect(kept?.context).toEqual({ siblingIndex: 0, siblingCount: 1, depth: 4 });
+      expect(kept?.classPatterns).toEqual(['composer']);
+    });
+
+    it('leaves out the whole fingerprint of a tag with a space, which no element has', async () => {
+      const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', { ...storedFingerprint, secondary: { tagName: ' textarea' } }));
+
+      const decoded = await ConfigurationEncoder.decode(encoded);
+      expect(decoded.positioning?.fingerprint).toBeUndefined();
+      expect(decoded.positioning?.selector).toBe('#prompt-input');
+    });
+
+    // My-Prompt-Manager-j6ge: 1.3.0 to 2.0.1 escaped the punctuation of an id, not its spaces. The browser reads
+    // the words after the first as tags, so the selector found nothing, and the code carried them
+    it.each([
+      ['a name', '#Jane Doe', 'Doe'],
+      ['a name in lowercase', '#jane doe', 'doe'],
+      ['words that are tags, then a name', '#Main section Doe', 'Doe'],
+      ['a name after two spaces', '#Jane  Doe', 'Doe'],
+      ['an e-mail address', `#Message ${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`, 'jane']
+    ])('leaves out a selector made of an id that holds a space, then %s', async (_name, selector, word) => {
+      const encoded = await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint));
+
+      expect(decompressFromEncodedURIComponent(encoded)).not.toContain(word);
+      const decoded = await ConfigurationEncoder.decode(encoded);
+      expect(decoded.positioning?.selector).toBe('');
+      expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
+    });
+
+    it.each([
+      '#chat textarea',
+      '#chat TEXTAREA',
+      '#chat my-editor textarea',
+      '#chat > message',
+      '#chat .composer textarea[data-testid = "send"]',
+      '#chat:not(form .old) textarea',
+      'message #chat, message textarea',
+      '#chat svg path'
+    ])('keeps %s, whose words after a space are tags of HTML, or follow no id', async (selector) => {
+      const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint)));
+
+      expect(decoded.positioning?.selector).toBe(selector);
+    });
+
+    // My-Prompt-Manager-j6ge: a new pick leaves these out; the code of a stored one keeps them, as it did. Without
+    // them its button would be lost on a page that has not changed (docs/ELEMENT_PICKER_SECURITY.md, section 3)
+    it('exports the labels and the class names of a stored pick as they are', async () => {
+      const label = `Message ${EMAIL}`;
+      const stored: ElementFingerprint = {
+        ...storedFingerprint,
+        primary: { ariaLabel: label },
+        secondary: { tagName: 'textarea', role: 'textbox', placeholder: label },
+        classPatterns: [OPAQUE, 'composer']
+      };
+
+      const { positioning } = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(storedSite(`textarea.composer.${OPAQUE}`, stored)));
+
+      expect(positioning?.selector).toBe(`textarea.composer.${OPAQUE}`);
+      expect(positioning?.fingerprint).toMatchObject({ primary: stored.primary, secondary: stored.secondary, classPatterns: stored.classPatterns });
+    });
+
     it('refuses to export a site whose only selector names such a value: there is nothing left to place the button by', async () => {
       await expect(ConfigurationEncoder.encode(storedSite('textarea[data-draft="hello"]', undefined))).rejects.toMatchObject({
         code: 'VALIDATION_ERROR',
-        message: expect.stringContaining('positioning.selector')
+        message: 'positioning.selector: The CSS selector names a value taken from the page, such as a draft or an ID made for one visitor, which a configuration code never carries. Pick the element on the site with the Element picker instead.'
+      });
+    });
+
+    it('asks for a selector or a pick when the site has neither', async () => {
+      await expect(ConfigurationEncoder.encode(storedSite('  ', undefined))).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        message: expect.stringContaining('Provide a CSS selector')
       });
     });
 
@@ -554,7 +634,7 @@ describe('ConfigurationEncoder', () => {
 
       await expect(ConfigurationEncoder.decode(code)).rejects.toMatchObject({
         code: 'VALIDATION_ERROR',
-        message: expect.stringContaining('Provide a CSS selector')
+        message: expect.stringContaining('The CSS selector names a value taken from the page')
       });
     });
 
@@ -665,11 +745,7 @@ describe('ConfigurationEncoder', () => {
     it.each([
       ['a display name', 80, ({ displayName }: CustomSiteConfiguration) => displayName],
       ['a description', 160, ({ positioning }: CustomSiteConfiguration) => positioning?.description],
-      ['a tag name', 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.tagName],
-      ['a type', 120, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.type],
-      ['a role', 120, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.role],
-      ["a parent's tag name", 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.context.parentTagName],
-      ['a class', 80, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.classPatterns?.[0]]
+      ['a tag name', 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.tagName]
     ])('%s whose character %i is the first half of an emoji: cut before the emoji', async (_, cut, textOf) => {
       const site = cutTexts(`${'x'.repeat(cut - 1)}\u{1F600} tail`);
       const decoded = textOf(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site)));
@@ -677,6 +753,17 @@ describe('ConfigurationEncoder', () => {
       expect(decoded).toBe('x'.repeat(cut - 1));
       // encodeURIComponent throws on a lone surrogate
       expect(() => encodeURIComponent(decoded ?? '')).not.toThrow();
+      await roundTrip(site);
+    });
+
+    // My-Prompt-Manager-j6ge: these were cut as well, and the page's own value is never the cut one
+    it('a type, a role, a parent tag and a class over their length are left out, never cut', async () => {
+      const site = cutTexts(`${'x'.repeat(119)}\u{1F600} tail`);
+      const { positioning } = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site));
+
+      expect(positioning?.fingerprint?.secondary).toEqual({ tagName: 'x'.repeat(40) });
+      expect(positioning?.fingerprint?.context).toEqual({});
+      expect(positioning?.fingerprint).not.toHaveProperty('classPatterns');
       await roundTrip(site);
     });
 
