@@ -20,7 +20,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
-import { userClicks, userMoves } from '../../../test/helpers/trusted-events';
+import { trusted, userClicks, userMoves } from '../../../test/helpers/trusted-events';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { ElementPicker } from '../element-picker';
@@ -543,6 +543,68 @@ describe('Element picker: the path of an element whose twin differs only further
     document.body.innerHTML = `<main><section>${nested(levels, button())}</section><section>${nested(levels, button())}</section></main>`;
 
     expect(pick(document.querySelectorAll('button')[1]).selector).toMatch(selector);
+  });
+
+  // Each search reads the whole page: with some 90 a move, the pointer stuck on a page nested deep
+  describe('how often it searches the page', () => {
+    const searches = vi.spyOn(document, 'querySelectorAll');
+    /** The selectors the picker searches the page for, and its information box, as the pointer comes to this element and then `after` */
+    const searchedOn = (element: Element, after?: () => void): { searched: string[]; box: string | null | undefined } => {
+      const picker = new ElementPicker();
+      const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
+      picker.activate();
+      userMoves();
+      if (after) {
+        searches.mockClear();
+        after();
+      }
+      const searched = searches.mock.calls.map(([selector]) => selector);
+      const box = document.getElementById('mpm-element-info')?.textContent;
+      picker.deactivate();
+      elementFromPoint.mockRestore();
+      return { searched, box };
+    };
+    const under = (element: Element) => { vi.mocked(document.elementFromPoint).mockReturnValue(element); };
+
+    beforeEach(() => {
+      const twin = `<section>${nested(40, button(' id="send" class="send" data-testid="send"'), true)}</section>`;
+      document.body.innerHTML = `<main>${twin}${twin}</main><input type="password">`;
+      searches.mockClear();
+    });
+
+    afterEach(() => { document.getElementById('mpm-security-warning')?.remove(); });
+
+    it('never as the pointer moves, whose box shows the five lowest levels', () => {
+      const [, second] = document.getElementsByTagName('button');
+      expect(searchedOn(second).searched).toEqual([]);
+      const { searched, box } = searchedOn(second.parentElement as Element);
+      expect(searched).toEqual([]);
+      expect(box).toContain(`Selector:${Array.from({ length: 5 }, () => 'div:nth-of-type(2)').join(' > ')}Click`);
+    });
+
+    it.each([
+      ['the page scrolls under the pointer', () => { document.dispatchEvent(trusted(new Event('scroll'))); }],
+      ['the mouse is pressed on what the page has put there', () => { document.body.dispatchEvent(trusted(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }))); }]
+    ])('never as %s', (_name, happens) => {
+      const [first, second] = document.getElementsByTagName('button');
+      const { searched, box } = searchedOn(first, () => { under(second.parentElement as Element); happens(); });
+      expect(box).toContain('Type: div');
+      expect(searched).toEqual([]);
+    });
+
+    it('never for a click it refuses', () => {
+      const [field] = document.getElementsByTagName('input');
+      expect(searchedOn(field, () => { userClicks(field); }).searched).toEqual([]);
+      expect(document.getElementById('mpm-security-warning')).not.toBeNull();
+    });
+
+    it('a few times at the click, never twice for the same selector: it is made once', () => {
+      const [, second] = document.getElementsByTagName('button');
+      const { searched } = searchedOn(second, () => { userClicks(second); });
+      expect(searched.length).toBeGreaterThan(0);
+      expect(searched.length).toBeLessThanOrEqual(20);
+      expect(new Set(searched).size).toBe(searched.length);
+    });
   });
 
   it('stays five levels long when no path matches the element, taken out of the page before the click', () => {
