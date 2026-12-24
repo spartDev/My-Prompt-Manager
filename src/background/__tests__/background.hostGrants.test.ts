@@ -8,7 +8,7 @@
  * background.placement.test.ts.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { HostGrantChangedMessage } from '../../services/hostGrants';
 import { SITE_SETTINGS_KEY } from '../../services/siteSettings';
@@ -1125,6 +1125,33 @@ describe('background: the hosts the user grants', () => {
       expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
     });
 
+    // Its probes answered, only the Element picker gives the content script itself a time
+    it('waits as long as it takes for a page held at the content script itself, and logs nothing', async () => {
+      const { page, worker, done } = await busyAt(COPILOT_COM_TAB, ['copilot.com']);
+      done();
+      const runScript = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: { files?: string[] }) => Promise<unknown>;
+      let free = (): void => undefined;
+      vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { files?: string[] }) => {
+        if (injection.files) {
+          await new Promise<void>((resolve) => { free = resolve; });
+        }
+        return runScript(injection);
+      }) as never);
+
+      // Past the first seconds of the service worker, when a tab that refuses its script is logged by none
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      onTestFinished(() => { now.mockRestore(); });
+
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS * 2);
+      expect(page.injections).toEqual([]);
+      free();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+      expect(worker.Logger.warn).not.toHaveBeenCalled();
+      expect(worker.Logger.error).not.toHaveBeenCalled();
+    });
+
     it('starts nothing from the answer of a page the tab left: the next page loads on its own', async () => {
       const { page, worker, done } = await busyAt(COPILOT_COM_TAB, ['copilot.com']);
       worker.loaded(COPILOT_COM_TAB);
@@ -1266,8 +1293,13 @@ describe('background: the hosts the user grants', () => {
         expect(page.injections).toEqual([CUSTOM_TAB.id]);
       });
 
-      it('asks for a refresh of a page that stays held, and never starts', async () => {
-        const { worker, answer, free, activated } = await pickerOnPageHeldAfter(1);
+      it.each([
+        ['at the first look for its content script', 1],
+        ['as its injection starts', 2],
+        ['at the second look for it', 3],
+        ['at the content script itself', 4]
+      ])('asks for a refresh of a page that stays held %s, and never starts', async (_step, scripts) => {
+        const { worker, answer, free, activated } = await pickerOnPageHeldAfter(scripts);
 
         await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS * 2);
 

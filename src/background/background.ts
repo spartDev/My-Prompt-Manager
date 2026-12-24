@@ -315,7 +315,11 @@ export class LateProbe extends Error {
  * ms: PAGE_PROBE_TIMEOUT_MS, or PICKER_PAGE_WAIT_MS for the Element picker, which waits for its page
  */
 function probeTab<Result>(tabId: number, func: () => Result, within = PAGE_PROBE_TIMEOUT_MS): Promise<chrome.scripting.InjectionResult<Awaited<Result>>[]> {
-  const answer = chrome.scripting.executeScript({ target: { tabId }, func });
+  return settledWithin(tabId, chrome.scripting.executeScript({ target: { tabId }, func }), within);
+}
+
+/** Chrome's answer to a script run in a tab; rejects with a LateProbe when Chrome has not settled it after `within` ms */
+function settledWithin<Answer>(tabId: number, answer: Promise<Answer>, within: number): Promise<Answer> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unanswered = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
@@ -614,7 +618,7 @@ export class ContentScriptInjector {
     if (message.includes("No permission to inject into")) {
       return "permission";
     }
-    if (message.includes("tab access denied")) {
+    if (message.includes("tab access denied") || error instanceof LateProbe) {
       return "tab_access_denied";
     }
     if (message.includes("interrupted by user")) {
@@ -692,10 +696,13 @@ export class ContentScriptInjector {
       if (stillWanted && !(await stillWanted())) {
         return false;
       }
-      await chrome.scripting.executeScript({
+      const added = chrome.scripting.executeScript({
         target: { tabId },
         files: [contentScriptFile],
       });
+      // Only the Element picker, waited for in its form, gives up on a page held since the probes: the page
+      // still runs the content script once it is free, and no picker opens then
+      await (within === undefined ? added : settledWithin(tabId, added, within));
       this.injectedTabs.add(tabId);
       return true;
     } catch (error) {
@@ -2048,7 +2055,7 @@ const isNoListener = (error: unknown): boolean => /Receiving end does not exist/
  * task) or held by a dialog answers once it is done, a tab at a host the user withheld never does, and
  * is answered with an error once this passes. Looked at every PICKER_LISTENER_RETRY_MS from the start,
  * so a stop (the form that asked given up, Settings left) or a closed tab ends it at once. Each
- * probe of the injection that follows waits as long, for a page held again meanwhile. The form's
+ * script of the injection that follows waits as long, for a page held again meanwhile. The form's
  * Add Site and Cancel wait for this start; the page's other requests for a site's permission do not
  * (startThePicker of src/hooks/usePickerWindow.ts).
  */
