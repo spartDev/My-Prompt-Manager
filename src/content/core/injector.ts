@@ -11,8 +11,9 @@ import { isHostnameEnabled, onSiteSettingsChanged, type SiteSettings } from '../
 import type { CustomSite } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
-import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
+import { editorSettled, MODIFIER_KEYS, removeTypedTrigger, takesPrompt } from '../selector/inputText';
 import type { SelectorLibrary } from '../selector/selectorData';
+import { isGone, TypedTrigger } from '../selector/typedTrigger';
 import type { InsertionResult, Prompt } from '../types/index';
 import { BAR_SEARCH_DEPTH, fitPromptsPill, syncPromptsPillTheme, UIElementFactory } from '../ui/element-factory';
 import { EventManager } from '../ui/event-manager';
@@ -396,27 +397,30 @@ export class PromptLibraryInjector {
    * a user who goes on typing in the field meanwhile, or clicks elsewhere, wants their text or that
    * other field, not a selector that takes the focus from them, so the opening is then dropped.
    * `removed` is called once the removal is over, whatever its outcome, before the Library is read.
+   * A field the Platform replaces meanwhile is followed into the new one (typedTrigger.ts).
    */
-  private openFromTyping(field: HTMLElement, removed: () => void): void {
+  private openFromTyping(typed: TypedTrigger, removed: () => void): void {
     let dropped = false;
     const teardowns = this.teardowns;
     this.typedOpenings++;
-    // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
-    // field takes the focus): the user's own actions only, which are trusted events
+    // A key, a paste, a drop or a composed character in the field, or anywhere while the page replaces
+    // it, or a click anywhere (another field takes the focus): the user's own actions only, which are
+    // trusted events
     const onUserAction = (event: Event): void => {
       if (!event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return;
       }
-      if (event.type === 'pointerdown' || event.composedPath().includes(field)) {
+      if (event.type === 'pointerdown' || event.composedPath().includes(typed.field) || isGone(typed.field)) {
         debug('The user went on while the prompt selector was loading, opening dropped', { action: event.type });
         dropped = true;
+        typed.drop();
         this.selector.close(false);
       }
     };
     const actions = ['keydown', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
     const stop = (): void => {
       for (const type of actions) {
-        document.removeEventListener(type, onUserAction, true);
+        window.removeEventListener(type, onUserAction, true);
       }
       // Called by a cleanup and at the end of the opening: counted once
       if (this.pending.delete(stop)) {
@@ -424,24 +428,27 @@ export class PromptLibraryInjector {
       }
     };
     for (const type of actions) {
-      document.addEventListener(type, onUserAction, true);
+      window.addEventListener(type, onUserAction, true);
     }
     // A cleanup takes these listeners away at once, whatever the opening still waits for
     this.pending.add(stop);
     const open = async (): Promise<void> => {
+      const wanted = (): boolean => teardowns === this.teardowns;
       try {
-        if (!(await removeTypedTrigger(field, () => teardowns === this.teardowns))) {
+        // Replaced before its // was read: the // is taken out of the new field
+        if ((isGone(typed.field) && !(await typed.next(wanted))) || !(await removeTypedTrigger(typed.field, wanted))) {
           debug('Could not remove the typed //, the prompt selector stays closed');
           return;
         }
-        await editorSettled(field);
+        typed.markRemoved();
+        await editorSettled(typed.field);
       } finally {
         removed();
       }
       // The site turned off or the injector cleaned up meanwhile: no selector over that page. Nor
-      // for a field the Platform replaced, or when the Prompts button opened the selector
-      if (!dropped && teardowns === this.teardowns && field.isConnected && !this.selector.isOpen) {
-        await this.selector.open(field, this.state.icon);
+      // for a field already gone, or when the Prompts button opened the selector
+      if (!dropped && wanted() && typed.field.isConnected && !this.selector.isOpen) {
+        await this.selector.open(typed.field, this.state.icon, typed);
       }
     };
     // Once the selector shows, what the user does is its own business: the listeners go
@@ -450,13 +457,13 @@ export class PromptLibraryInjector {
 
   /**
    * The input field a `/` was typed in: the one the Prompts button was placed for. Only when that
-   * one is out of the page (the Platform has just replaced its input field and the new one is not
-   * detected yet) is it the element on the event's path that the Platform's selectors name.
+   * one is gone (the Platform has just replaced its input field and the new one is not detected yet)
+   * is it the element on the event's path that the Platform's selectors name.
    */
   private triggerField(event: Event): HTMLElement | null {
     const path = event.composedPath();
     const current = this.state.currentTextarea;
-    if (current?.isConnected) {
+    if (current && !isGone(current)) {
       // The detected field is in the page: a // typed anywhere else (a search box, a rename
       // field) is not for the Prompt selector
       return path.includes(current) ? current : null;
@@ -491,13 +498,15 @@ export class PromptLibraryInjector {
     // While the // is taken out, and until the reads the slash's other events set have run, those
     // reads do nothing: the // they see is the one being removed, or one that could not be
     let removing = false;
+    // The // as its second slash was written, for a page that replaces the field before the read below
+    let written: TypedTrigger | null = null;
     const onSlash = (event: Event): void => {
       if (this.standDownIfOrphaned() || this.selector.isOpen) {
         return;
       }
-      const field = this.triggerField(event);
-      if (!field) {
-        return;
+      // A key pressed since: the user has gone on from that // (a busy page hears several keys at once)
+      if (event.type !== 'input' && !(event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
+        written = null;
       }
       // An editor that handles typing itself sends no input event: the key is heard as well, and so
       // is the beforeinput event, which an editor that cancels it to write the character itself
@@ -508,35 +517,38 @@ export class PromptLibraryInjector {
       // A password, a checkbox or a Send button, which a Custom site's selector can name, takes no
       // Prompt: the // stays there, and the field is not read. Nor is a text field locked for now,
       // in which the key writes nothing: it is asked again at the next slash (My-Prompt-Manager-ljuc)
-      if (!typedSlash || !takesPrompt(field)) {
+      const field = typedSlash ? this.triggerField(event) : null;
+      if (!field || !takesPrompt(field)) {
         return;
       }
+      const read = (): TypedTrigger | null => TypedTrigger.in(field, () => this.platformManager.getAllSelectors());
+      written = event.type === 'input' ? read() : null;
       // Once the Platform has handled the character itself: its editor is then up to date. Each
       // event the slash sends reads the field again. The key of the second slash can be heard
       // before its character is written, and an editor that cancels beforeinput sends no input
       // event after it: only the read set by its beforeinput sees the //. A read that comes
       // after the // was taken out, or after the selector opened, does nothing
       this.later(() => {
-        // By its kind alone, which the page may have changed meanwhile (a password masked again): a
-        // field it locks as it hears the character has the // all the same
-        const before = field.isConnected && takesPromptByKind(field) ? textBeforeCaret(field) : null;
-        if (before === null || !endsWithSelectorTrigger(before) || this.selector.isOpen || removing) {
+        const typed = isGone(field) ? written : read();
+        written = null;
+        if (!typed || this.selector.isOpen || removing) {
           return;
         }
         removing = true;
         // Released once the // is out, or could not be, not when the selector shows: a Library that
         // takes long to read does not hold the next //. The reads the slash's other events set come
         // first: a // that stayed is not tried again
-        this.openFromTyping(field, () => {
+        this.openFromTyping(typed, () => {
           this.later(() => { removing = false; }, 0);
         });
       }, 0);
     };
     // In the capture phase: a Platform's own slash menu (Microsoft 365 Copilot opens one on a /)
-    // may stop the slash's events at its editor, before they reach the document
-    this.eventManager.addTrackedEventListener(document, 'keydown', onSlash, true);
-    this.eventManager.addTrackedEventListener(document, 'beforeinput', onSlash, true);
-    this.eventManager.addTrackedEventListener(document, 'input', onSlash, true);
+    // may stop the slash's events at its editor. On the window: none of the slashes typed in the
+    // <textarea> ChatGPT shows as it loads reached the document (read live on 2026-12-23)
+    for (const type of ['keydown', 'beforeinput', 'input']) {
+      this.eventManager.addTrackedEventListener(window, type, onSlash, true);
+    }
   }
 
   /** Stops listening for the element picker's selector test; null while the injector does not listen */

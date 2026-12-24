@@ -28,7 +28,8 @@ export const SELECTOR_TRIGGER = '//';
  */
 const INVISIBLE = /[\u200B\u2060\uFEFF]/g;
 
-const visible = (text: string): string => text.replace(INVISIBLE, '');
+/** The text without the characters the user neither typed nor sees (INVISIBLE) */
+export const visible = (text: string): string => text.replace(INVISIBLE, '');
 
 /**
  * Zero-width characters, the joiners included, in an element of the field hidden from assistive
@@ -65,7 +66,7 @@ const BLOCK_TAGS = new Set([
  * own: Undo emptied the draft, and the caret was put in the page's text, not in the field
  * (My-Prompt-Manager-ofp0).
  */
-const isTextControl = (element: Element): element is HTMLTextAreaElement | HTMLInputElement =>
+export const isTextControl = (element: Element): element is HTMLTextAreaElement | HTMLInputElement =>
   element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement;
 
 /**

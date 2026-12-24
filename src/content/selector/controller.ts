@@ -24,11 +24,15 @@ import type { SelectorRoot } from './render';
 import type { SelectorLibrary } from './selectorData';
 import { createSelectorStore, type PendingInsertion, type SelectorStore } from './selectorMachine';
 import { getSelectorCSS } from './selectorStyles';
+import { isGone, type TypedTrigger } from './typedTrigger';
 
 export const SELECTOR_HOST_ID = 'mpm-prompt-selector';
 
 /** Events that must not travel from the selector to the Platform's own listeners. */
 const CONTAINED_EVENTS = ['keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'paste', 'copy', 'cut'] as const;
+
+/** How many times an open selector takes the focus back from the field it followed a `//` into, before it leaves it there and closes. */
+const FOCUS_RETAKES = 3;
 
 /** How far from the input field, in pixels, the Prompts button still counts as part of the input area. */
 const BUTTON_REACH = 120;
@@ -66,6 +70,14 @@ interface OpenSession {
   point: InsertionPoint;
   /** Where the input field was when the selector was last placed: it may be gone when the selector has closed. */
   field: FieldBox;
+  /** The `//` that opened the selector, followed into the field that takes the place of `target`; null when a button did, or once no field took it. */
+  typed: TypedTrigger | null;
+  /** The new field is being looked for */
+  following: boolean;
+  /** The control of the selector the page took the focus from last */
+  focusTakenFrom: HTMLElement | null;
+  /** How many times the selector may still take the focus back from `target`, once it has followed the `//` there; null before */
+  retakes: number | null;
   teardown: () => void;
 }
 
@@ -214,8 +226,11 @@ export class PromptSelectorController {
   /**
    * Opens the selector over `target`: reads the Library, loads React on the first opening, then
    * shows the list. An opening that was superseded or cancelled while it loaded shows nothing.
+   *
+   * @param typed - The `//` that opens it: a field the Platform replaces is then followed into the new
+   *   one, as it loads and once it is open. From a button, the selector closes with its field
    */
-  async open(target: HTMLElement, trigger: HTMLElement | null): Promise<void> {
+  async open(target: HTMLElement, trigger: HTMLElement | null, typed: TypedTrigger | null = null): Promise<void> {
     const opening = ++this.openings;
     this.loading = opening;
     this.loadingTrigger = trigger;
@@ -228,8 +243,10 @@ export class PromptSelectorController {
       this.clearFeedback();
 
       const [library, { createSelectorRoot }] = await Promise.all([this.callbacks.loadLibrary(), import('./render')]);
+      const wanted = (): boolean => opening === this.openings;
+      const followed = typed && isGone(target) ? await typed.next(wanted) : { field: target, point };
       // Opened again, closed or destroyed while these loaded: this opening is no longer wanted
-      if (opening !== this.openings || !target.isConnected) {
+      if (!wanted() || !followed?.field.isConnected) {
         return;
       }
 
@@ -237,12 +254,17 @@ export class PromptSelectorController {
       this.root ??= createSelectorRoot(container);
 
       const current = this.loadingTrigger;
-      const side = chooseSide(this.anchor({ target, trigger: current }), this.viewport());
-      this.session = { target, trigger: current, side, restoreFocus: true, focusBefore, point, field: boxOf(target), teardown: this.listen(target) };
+      const at = { target: followed.field, trigger: current };
+      const session: OpenSession = {
+        ...at, side: chooseSide(this.anchor(at), this.viewport()), restoreFocus: true, focusBefore, point: followed.point, field: boxOf(at.target),
+        typed, following: false, focusTakenFrom: null, retakes: at.target === target ? null : FOCUS_RETAKES, teardown: () => { /* set below */ }
+      };
+      session.teardown = this.listen(session);
+      this.session = session;
       this.store.dispatch({ type: 'open', library });
       this.render();
       this.callbacks.onOpenChange?.(true, current);
-      debug('Prompt selector opened', { promptCount: library.prompts.length, side });
+      debug('Prompt selector opened', { promptCount: library.prompts.length, side: session.side });
     } catch (err) {
       logError('Failed to open the prompt selector', err instanceof Error ? err : new Error(String(err)));
       // Only its own mess: a later opening may be showing a healthy selector by now
@@ -444,8 +466,9 @@ export class PromptSelectorController {
     });
   }
 
-  /** Listeners that live as long as the selector is open. Returns their removal. */
-  private listen(target: HTMLElement): () => void {
+  /** Listeners that live as long as the selector is open over its input field. Returns their removal. */
+  private listen(session: OpenSession): () => void {
+    const { target } = session;
     const onPointerDown = (event: Event): void => {
       const path = event.composedPath();
       // Read at each click: the Platform may have replaced the button since the selector opened
@@ -465,9 +488,25 @@ export class PromptSelectorController {
       });
     };
 
-    // The Platform replaced its input field (it navigated inside the page): nothing to insert into
+    // The page took the focus from the open selector: looked at once its script is done, before the
+    // next key, which a timer would let through to the field
+    const onFocusTaken = (event: FocusEvent): void => {
+      const [control, ...around] = event.composedPath();
+      if (this.host && around.includes(this.host) && control instanceof HTMLElement) {
+        session.focusTakenFrom = control;
+        queueMicrotask(() => { this.keepFocus(session); });
+      }
+    };
+    if (session.typed) {
+      document.addEventListener('focusout', onFocusTaken, true);
+    }
+
+    // The Platform replaced its input field (it navigated inside the page): nothing to insert into,
+    // unless the // that opened the selector was typed there and the new field took its text
     const watch = window.setInterval(() => {
-      if (!target.isConnected) {
+      if (session.typed && isGone(target)) {
+        void this.followField(session, session.typed);
+      } else if (!target.isConnected) {
         debug('Input field gone while the prompt selector was open, closing');
         this.close(false);
       }
@@ -479,6 +518,7 @@ export class PromptSelectorController {
 
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('focusout', onFocusTaken, true);
       window.removeEventListener('scroll', onMove, true);
       window.removeEventListener('resize', onMove);
       window.clearInterval(watch);
@@ -486,6 +526,61 @@ export class PromptSelectorController {
         window.cancelAnimationFrame(frame);
       }
     };
+  }
+
+  /** Whether `session` is the open one, not yet closing */
+  private isShown(session: OpenSession): boolean {
+    return this.session === session && this.store.getState().phase !== 'closing';
+  }
+
+  /**
+   * Moves the open selector over the field that took the place of the one its `//` was typed in, with
+   * its list and its search as they are, and the focus in it. When none does, the selector closes with
+   * its field, or stays over one the page only hid.
+   */
+  private async followField(session: OpenSession, typed: TypedTrigger): Promise<void> {
+    if (session.following || !this.isShown(session)) {
+      return;
+    }
+    session.following = true;
+    const followed = await typed.next(() => this.session === session);
+    if (this.session !== session) {
+      return;
+    }
+    session.following = false;
+    if (!followed) {
+      // Not looked for again: the selector closes at the next look at a field out of the page
+      session.typed = null;
+      return;
+    }
+    debug('Input field replaced while the prompt selector was open, moved over the new one', { tagName: followed.field.tagName });
+    session.teardown();
+    Object.assign(session, { target: followed.field, point: followed.point, retakes: FOCUS_RETAKES });
+    session.teardown = this.listen(session);
+    this.render();
+    this.keepFocus(session);
+  }
+
+  /**
+   * Keeps the keys for an open selector whose field was replaced: the page gives its new field the
+   * focus, and Enter there would send the message. When the page takes it again and again, or the focus
+   * cannot come back, the selector closes.
+   */
+  private keepFocus(session: OpenSession): void {
+    if (!this.isShown(session)) {
+      return;
+    }
+    if (session.typed && isGone(session.target)) {
+      void this.followField(session, session.typed);
+    } else if (session.retakes !== null && session.target.contains(document.activeElement)) {
+      if (session.retakes > 0) {
+        session.retakes--;
+        session.focusTakenFrom?.focus({ preventScroll: true });
+      }
+      if (document.activeElement !== this.host) {
+        this.close(false);
+      }
+    }
   }
 
   /**

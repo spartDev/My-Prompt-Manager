@@ -491,7 +491,7 @@ describe('A // typed as the site is turned off', () => {
     await settle();
     expect(read.held()).toBe(true);
     expect(listenersOf('paste', 'drop', 'compositionstart', 'pointerdown')).toEqual([
-      'document compositionstart', 'document drop', 'document paste', 'document pointerdown'
+      'window compositionstart', 'window drop', 'window paste', 'window pointerdown'
     ]);
 
     await switchClaude(false);
@@ -903,7 +903,7 @@ describe('A script whose extension is gone from under it', () => {
     document.body.append(field);
     await start();
     await vi.advanceTimersByTimeAsync(8000);
-    expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(HEARD_ON.map((type) => `${type === 'popstate' ? 'window' : 'document'} ${type}`)));
+    expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(HEARD_ON.map((type) => `${type === 'focusin' ? 'document' : 'window'} ${type}`)));
     expect(buttons()).toHaveLength(1);
     once = running().timers;
   });

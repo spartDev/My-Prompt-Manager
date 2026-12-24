@@ -98,7 +98,7 @@ const listenersOf = (...types: string[]): string[] =>
 /** The listeners that hear the focus move in the page */
 const focusListeners = (): string[] => listenersOf('focus', 'focusin', 'focusout', 'blur');
 /** The `//` listener, which the start on a site that is on adds and every cleanup takes off */
-const SLASH_LISTENER = 'document keydown (capture)';
+const SLASH_LISTENER = 'window keydown (capture)';
 
 beforeEach(() => {
   listening = [];

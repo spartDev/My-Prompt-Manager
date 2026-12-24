@@ -13,7 +13,7 @@ export type Listener = `${'document' | 'window'} ${string}`;
 export const IDLE: Listener[] = ['document visibilitychange', 'window error', 'window pagehide', 'window unhandledrejection'];
 
 /** Among the listeners of a site turned on: of the focus (where the caret is the user's), of the keys (`//`) and of the address */
-export const ON_A_SITE_TURNED_ON: Listener[] = ['document focusin', 'document keydown', 'window popstate'];
+export const ON_A_SITE_TURNED_ON: Listener[] = ['document focusin', 'window keydown', 'window popstate'];
 
 /**
  * The extension's world in the page, where its content script runs, reached over CDP. `listeners`
