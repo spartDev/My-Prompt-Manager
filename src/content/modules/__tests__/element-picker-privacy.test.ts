@@ -20,6 +20,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
+import { trusted, userClicks, userMoves } from '../../../test/helpers/trusted-events';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { ElementPicker } from '../element-picker';
@@ -183,8 +184,8 @@ const pick = (element: HTMLElement): { fingerprint: ElementFingerprint; selector
   const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
   try {
     picker.activate();
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 10, clientY: 10, bubbles: true }));
-    document.dispatchEvent(new MouseEvent('click', { clientX: 10, clientY: 10, bubbles: true }));
+    userMoves({ x: 10, y: 10 });
+    userClicks();
   } finally {
     picker.deactivate();
     elementFromPoint.mockRestore();
@@ -547,21 +548,23 @@ describe('Element picker: the path of an element whose twin differs only further
   // Each search reads the whole page: with some 90 a move, the pointer stuck on a page nested deep
   describe('how often it searches the page', () => {
     const searches = vi.spyOn(document, 'querySelectorAll');
-    /** The selectors the picker searches the page for as `type` comes to this element */
-    const searchedOn = (element: Element, type: 'mousemove' | 'click'): string[] => {
+    /** The selectors the picker searches the page for, and its information box, as the pointer comes to this element and then `after` */
+    const searchedOn = (element: Element, after?: () => void): { searched: string[]; box: string | null | undefined } => {
       const picker = new ElementPicker();
       const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
       picker.activate();
-      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-      if (type === 'click') {
+      userMoves();
+      if (after) {
         searches.mockClear();
-        document.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        after();
       }
       const searched = searches.mock.calls.map(([selector]) => selector);
+      const box = document.getElementById('mpm-element-info')?.textContent;
       picker.deactivate();
       elementFromPoint.mockRestore();
-      return searched;
+      return { searched, box };
     };
+    const under = (element: Element) => { vi.mocked(document.elementFromPoint).mockReturnValue(element); };
 
     beforeEach(() => {
       const twin = `<section>${nested(40, button(' id="send" class="send" data-testid="send"'), true)}</section>`;
@@ -573,26 +576,31 @@ describe('Element picker: the path of an element whose twin differs only further
 
     it('never as the pointer moves, whose box shows the five lowest levels', () => {
       const [, second] = document.getElementsByTagName('button');
-      expect(searchedOn(second, 'mousemove')).toEqual([]);
-      expect(searchedOn(second.parentElement as Element, 'mousemove')).toEqual([]);
+      expect(searchedOn(second).searched).toEqual([]);
+      const { searched, box } = searchedOn(second.parentElement as Element);
+      expect(searched).toEqual([]);
+      expect(box).toContain(`Selector:${Array.from({ length: 5 }, () => 'div:nth-of-type(2)').join(' > ')}Click`);
+    });
 
-      const picker = new ElementPicker();
-      const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(second.parentElement);
-      picker.activate();
-      document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
-      expect(document.getElementById('mpm-element-info')?.textContent)
-        .toContain(`Selector:${Array.from({ length: 5 }, () => 'div:nth-of-type(2)').join(' > ')}Click`);
-      picker.deactivate();
-      elementFromPoint.mockRestore();
+    it.each([
+      ['the page scrolls under the pointer', () => { document.dispatchEvent(trusted(new Event('scroll'))); }],
+      ['the mouse is pressed on what the page has put there', () => { document.body.dispatchEvent(trusted(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }))); }]
+    ])('never as %s', (_name, happens) => {
+      const [first, second] = document.getElementsByTagName('button');
+      const { searched, box } = searchedOn(first, () => { under(second.parentElement as Element); happens(); });
+      expect(box).toContain('Type: div');
+      expect(searched).toEqual([]);
     });
 
     it('never for a click it refuses', () => {
-      expect(searchedOn(document.getElementsByTagName('input')[0], 'click')).toEqual([]);
+      const [field] = document.getElementsByTagName('input');
+      expect(searchedOn(field, () => { userClicks(field); }).searched).toEqual([]);
       expect(document.getElementById('mpm-security-warning')).not.toBeNull();
     });
 
     it('a few times at the click, never twice for the same selector: it is made once', () => {
-      const searched = searchedOn(document.getElementsByTagName('button')[1], 'click');
+      const [, second] = document.getElementsByTagName('button');
+      const { searched } = searchedOn(second, () => { userClicks(second); });
       expect(searched.length).toBeGreaterThan(0);
       expect(searched.length).toBeLessThanOrEqual(20);
       expect(new Set(searched).size).toBe(searched.length);

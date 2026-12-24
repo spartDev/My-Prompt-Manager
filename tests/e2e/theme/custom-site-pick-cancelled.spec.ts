@@ -267,8 +267,16 @@ test.describe('Add a custom site: a click on no element of the page', () => {
       const onBody = siteUrl === SITE_URL;
       const at = onBody ? { x: 600, y: 400 } : { x: 60, y: 40 };
       await site.mouse.move(at.x, at.y);
-      await site.mouse.click(at.x, at.y);
+      if (!onBody) {
+        // The page puts something else under the pointer: the first click ends the picker all the same
+        await site.evaluate(() => { document.body.append(Object.assign(document.createElement('div'), { style: 'position: fixed; inset: 0' })); });
+      }
+      await site.mouse.down();
+      await site.mouse.up();
       await expect(overlay).toHaveCount(0);
+      if (!onBody) {
+        await expect(site.locator('#mpm-security-warning')).toContainText('You are on a sensitive website');
+      }
 
       await page.bringToFront();
       await expect(section.getByRole('button', { name: 'Picking...', exact: true })).toHaveCount(0);

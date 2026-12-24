@@ -335,6 +335,8 @@ const mockChrome = {
       })
     }
   },
+  // What a content script reads a shadow root by, closed ones too, which happy-dom tells to none
+  dom: { openOrClosedShadowRoot: vi.fn((element: HTMLElement) => element.shadowRoot) },
   runtime: {
     // Undefined in a content script whose extension is gone (src/content/utils/orphan.ts)
     id: 'mpm-test-extension' as string | undefined,
@@ -377,6 +379,8 @@ const mockChrome = {
     getCurrent: vi.fn().mockResolvedValue(undefined),
     create: vi.fn().mockResolvedValue({ id: 1, url: 'analytics.html' }),
     sendMessage: vi.fn().mockResolvedValue(undefined),
+    // The port by which a page holds its pick (src/utils/holdPick.ts)
+    connect: vi.fn(() => ({ disconnect: vi.fn(), postMessage: vi.fn(), onMessage: { addListener: vi.fn() }, onDisconnect: { addListener: vi.fn() } })),
     onUpdated: {
       addListener: vi.fn(),
       removeListener: vi.fn()

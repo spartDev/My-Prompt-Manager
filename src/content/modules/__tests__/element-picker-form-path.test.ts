@@ -8,24 +8,9 @@
  * Neither jsdom nor happy-dom makes a form answer so: the test does. In jsdom, since happy-dom's own selectors
  * read `parentElement`. In Chrome itself: tests/e2e/content/custom-site-pick-privacy.spec.ts.
  */
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 
-import { ElementPicker } from '../element-picker';
-
-/** The selector the picker sends when the user clicks this element */
-const selectorPicked = (element: Element): string | undefined => {
-  const picker = new ElementPicker();
-  Object.assign(document, { elementFromPoint: () => element });
-  picker.activate();
-  for (const type of ['mousemove', 'click']) {
-    document.dispatchEvent(new MouseEvent(type, { clientX: 10, clientY: 10, bubbles: true }));
-  }
-  picker.deactivate();
-  Reflect.deleteProperty(document, 'elementFromPoint');
-  return vi.mocked(chrome.runtime.sendMessage).mock.calls
-    .map(([message]) => message as { type?: string; data?: { selector?: string } })
-    .find(({ type }) => type === 'ELEMENT_SELECTED')?.data?.selector;
-};
+import { pickInJsdom } from '../../../test/helpers/pick-in-jsdom';
 
 afterEach(() => { document.body.replaceChildren(); });
 
@@ -42,7 +27,7 @@ it.each(['parentElement', 'children', 'tagName'])('the path climbs out of a form
     } });
   }
 
-  expect(selectorPicked(document.querySelectorAll('button')[1])).toBe('main > section:nth-of-type(2) > form > div:nth-of-type(2) > button');
+  expect(pickInJsdom(document.querySelectorAll('button')[1]).selector).toBe('main > section:nth-of-type(2) > form > div:nth-of-type(2) > button');
 });
 
 it('an element alone right under the body has its place there, in a form with a field named "parentElement" too', () => {
@@ -50,5 +35,5 @@ it('an element alone right under the body has its place there, in a form with a 
   const [form] = document.forms;
   Object.defineProperty(form, 'parentElement', { value: form.firstElementChild });
 
-  expect(selectorPicked(form)).toBe('body > form:nth-child(1)');
+  expect(pickInJsdom(form).selector).toBe('body > form:nth-child(1)');
 });

@@ -107,8 +107,8 @@ interface PickerStart {
    * extension pages are told (ELEMENT_PICKER_CANCELLED), so the start answers success, never
    * PICKER_STOPPED, and the page that asked shows no failure for the user's own stop
    * (My-Prompt-Manager-nzbl). Set too as the page that asked ends its own pick (handleEndPick). A stop
-   * of every picker (STOP_ELEMENT_PICKER naming no pick, the picker window closed), or the cancel of
-   * another attempt, sets nothing: its starts answer PICKER_STOPPED, which tells their pages
+   * of every picker (STOP_ELEMENT_PICKER naming no pick), or the cancel of another attempt, sets
+   * nothing: its starts answer PICKER_STOPPED, which tells their pages
    */
   cancelledOnPage?: boolean;
   /** Names its activation in the page, and its session */
@@ -997,8 +997,8 @@ let pickerWindowUpdates: Promise<void> = Promise.resolve();
 
 /**
  * The picker window, in chrome.storage.session like the picker sessions, so that after a service
- * worker restart a pick still brings the window back to the front, and closing it still stops the
- * picker.
+ * worker restart a pick still brings the window back to the front. Its closing forgets it, and ends no
+ * pick: each page holds its own, on the tab (src/utils/holdPick.ts, My-Prompt-Manager-r8cr).
  */
 const pickerWindow = {
   async read(): Promise<PickerWindow> {
@@ -1029,17 +1029,9 @@ const pickerWindow = {
   async forgetTabIf(tabId: number): Promise<void> {
     await changePickerWindow((current) => (current.originalTabId === tabId ? { originalTabId: null } : null));
   },
-  /**
-   * Forgets the picker window if it is this one, in one change: a window opened since keeps its
-   * record. True when it was this one.
-   */
-  async forgetIf(windowId: number): Promise<boolean> {
-    let matched = false;
-    await changePickerWindow((current) => {
-      matched = current.windowId === windowId;
-      return matched ? NO_PICKER_WINDOW : null;
-    });
-    return matched;
+  /** Forgets the picker window if it is this one, in one change: a window opened since keeps its record */
+  async forgetIf(windowId: number): Promise<void> {
+    await changePickerWindow((current) => (current.windowId === windowId ? NO_PICKER_WINDOW : null));
   },
 };
 
@@ -1639,7 +1631,8 @@ const pickerWindowOpenings = new Set<PickerWindowOpening>();
 
 /**
  * Closes a picker window whose form was given up, there being none to pick for. The window it replaced is
- * the picker window again first: the closing of the picker window stops every pick
+ * the picker window again first, for its pick to bring it back to the front: the closing of the picker
+ * window forgets it. A pick of the window closed ends with it, and no other (src/utils/holdPick.ts)
  */
 async function closeGivenUpPickerWindow({ windowId, replaced }: NonNullable<PickerWindowOpening["opened"]>): Promise<void> {
   await pickerWindow.putBack(windowId, replaced);
@@ -1758,7 +1751,7 @@ const PICKER_TAB_CLOSED = "The tab was closed";
  * The answer to a start a stop ended while it activated in its tab: success when a cancel on that
  * tab's page stopped it, the user's own stop, which the extension pages are told of
  * (ELEMENT_PICKER_CANCELLED), or the page that asked did (handleEndPick); PICKER_STOPPED when every
- * picker was stopped (the picker window closed)
+ * picker was stopped (STOP_ELEMENT_PICKER naming no pick)
  */
 function stoppedStartAnswer(start: PickerStart, tabId: number): { success: boolean; error?: string; tabId?: number } {
   return start.cancelledOnPage ? { success: true, tabId } : { success: false, error: PICKER_STOPPED };
@@ -1933,6 +1926,8 @@ async function handleStartElementPicker(
             type: "ACTIVATE_ELEMENT_PICKER",
             source: "background",
             attempt,
+            // The page that named the pick holds it (src/utils/holdPick.ts): the picker waits for it
+            ...(pickId !== undefined ? { pickId } : {}),
           });
           break;
         } catch (notListening) {
@@ -2236,7 +2231,7 @@ async function handleStopElementPicker(
     }
 
     await pickerSessions.removeUnchanged(sessions);
-    // The page that asked for each is told: a side panel picking on another tab as the picker window closes
+    // The page that asked for each is told
     for (const { tabId, pickId } of sessions.values()) {
       if (pickId !== undefined) {
         tellPickCancelled(tabId, pickId);
@@ -2252,42 +2247,16 @@ async function handleStopElementPicker(
   }
 }
 
-// Clean up on window close
+// The picker window closed: only its record goes. The pick it held ends on the tab, as the side panel's
+// does when that closes, and a pick of another page goes on (My-Prompt-Manager-r8cr)
 chrome.windows.onRemoved.addListener((windowId) => {
-  void (async () => {
-    // Whether it is the picker window is in storage, so the stop marks the starts in flight only
-    // once that is read: marked any earlier, a closing window of any kind would stop them. A start
-    // made during that read is stopped with the picker window.
-    if (!(await pickerWindow.forgetIf(windowId))) {
-      return;
-    }
-    // Stop any active picker sessions
-    await handleStopElementPicker(
-      undefined,
-      { tab: undefined } as chrome.runtime.MessageSender,
-      () => undefined,
-    );
-  })().catch((error: unknown) => {
-    Logger.warn("Could not stop the picker as its window closed", {
+  pickerWindow.forgetIf(windowId).catch((error: unknown) => {
+    Logger.warn("Could not forget the picker window that closed", {
       component: "Background",
       windowId,
       error: getErrorMessage(error),
     });
   });
-});
-
-// Handle connection for keeping popup alive
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === "popup-keep-alive") {
-    port.onDisconnect.addListener(() => {
-      // Cleanup any active picker sessions when popup closes
-      void handleStopElementPicker(
-        undefined,
-        { tab: undefined } as chrome.runtime.MessageSender,
-        () => undefined,
-      );
-    });
-  }
 });
 
 /** Records the Release of a first install, so What's new never shows on it (CONTEXT.md, Releases) */
