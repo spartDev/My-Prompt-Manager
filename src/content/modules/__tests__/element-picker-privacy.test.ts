@@ -200,18 +200,6 @@ const CASES: PickCase[] = [
     kept: {},
     fingerprintFinds: false
   },
-  {
-    name: 'a token, a UUID and a card number in the class names',
-    build: () => {
-      document.body.innerHTML = `
-        <div><textarea class="${OPAQUE_HEX} composer chat-${UUID} cc${CARD_NUMBER.replaceAll(' ', '')}"></textarea></div>
-        <div><textarea class="composer"></textarea></div>`;
-      return document.querySelector('textarea') as HTMLElement;
-    },
-    private: [OPAQUE_HEX, UUID, '4111'],
-    kept: {},
-    fingerprintFinds: false
-  },
   // The limit since the text is no longer kept (docs/ELEMENT_FINGERPRINTING_DESIGN.md, "No Matches"): 20 points, under 30
   {
     name: 'an icon button with no id, test id, label nor text, which its selector places',
@@ -334,7 +322,7 @@ describe('Element picker: a pick keeps nothing of the page address nor of what t
   });
 });
 
-// My-Prompt-Manager-j6ge: only a label that holds an address or a card number, and a class made of a token, go
+// My-Prompt-Manager-j6ge: only a label that holds an address or a card number goes. A class name stays whatever it is made of: it finds the element again
 describe('Element picker: the ordinary labels and class names a pick keeps', () => {
   afterEach(() => {
     document.body.innerHTML = '';
@@ -355,7 +343,10 @@ describe('Element picker: the ordinary labels and class names a pick keeps', () 
   it.each([
     ['of Tailwind', 'flex min-h-0 w-full', ['flex', 'min-h-0', 'w-full'], 'textarea.flex.min-h-0'],
     ['of CSS modules', 'Composer_input__3xYzA composer_box__1a2b3', ['composer_box__1a2b3'], 'textarea.Composer_input__3xYzA.composer_box__1a2b3'],
-    ['of BEM', 'composer__input composer__input--focused', ['composer__input', 'composer__input--focused'], 'textarea.composer__input.composer__input--focused']
+    ['of BEM', 'composer__input composer__input--focused', ['composer__input', 'composer__input--focused'], 'textarea.composer__input.composer__input--focused'],
+    ['made of a token', `${OPAQUE_HEX} composer`, [OPAQUE_HEX, 'composer'], `textarea.${OPAQUE_HEX}.composer`],
+    ['that hold a card number', `cc${CARD_NUMBER.replaceAll(' ', '')} composer`, [`cc${CARD_NUMBER.replaceAll(' ', '')}`, 'composer'], `textarea.cc${CARD_NUMBER.replaceAll(' ', '')}.composer`],
+    ['that hold a UUID, too long for the fingerprint', `chat-${UUID} composer`, ['composer'], `textarea.chat-${UUID}.composer`]
   ])('keeps the class names %s, in the fingerprint and in the selector', (_name, className, patterns, selector) => {
     document.body.innerHTML = `<div><textarea class="${className}"></textarea></div>`;
 
@@ -363,15 +354,6 @@ describe('Element picker: the ordinary labels and class names a pick keeps', () 
 
     expect(data.fingerprint.classPatterns).toEqual(patterns);
     expect(data.selector).toBe(selector);
-  });
-
-  it('names the element by its two first ordinary classes, past a token', () => {
-    document.body.innerHTML = `<div><textarea class="${OPAQUE_HEX} composer box"></textarea></div>`;
-
-    const data = pick(document.querySelector('textarea') as HTMLElement);
-
-    expect(data.selector).toBe('textarea.composer.box');
-    expect(data.fingerprint.classPatterns).toEqual(['composer', 'box']);
   });
 });
 

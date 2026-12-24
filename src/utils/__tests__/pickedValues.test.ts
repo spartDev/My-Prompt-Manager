@@ -10,7 +10,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   holdsAddressOrCardNumber,
-  isHashClass,
   isIdentifierShaped,
   keepsAttribute,
   keepsIdentifier,
@@ -140,37 +139,6 @@ describe('holdsAddressOrCardNumber', () => {
   it.each(['a', 'a@', '@a.', 'a@a.', '1', '1 ', '1111 ', 'a%40', 'a@\u093E', 'a@a\u093E.', '@a.\u093E', 'a@a.a\u093E'])('reads a label made of 200,000 characters of %j at once', (unit) => {
     const label = unit.repeat(200_000 / unit.length);
     expect(runInNewContext('read()', { read: () => typeof holdsAddressOrCardNumber(label) }, { timeout: 2000 })).toBe('boolean');
-  });
-});
-
-// My-Prompt-Manager-j6ge: a class made of a token or a card number, which a new pick leaves out
-describe('isHashClass', () => {
-  it.each([
-    ['a token of 16 hexadecimal digits', ['a8f3c2e1', 'b7d94e06'].join('')],
-    ['one in capitals', ['A8F3C2E1', 'B7D94E06'].join('')],
-    ['one of 24, a record id', ['c07f1f77', 'bcf86cd7', '99439011'].join('')],
-    ['one of 32', ['a8f3c2e1', 'b7d94e06'].join('').repeat(2)],
-    ['one after a word', ['user-8f3c2e1b', '7d94e06a'].join('')],
-    ['one after a word and an underscore', ['thread_8f3c2e1b', '7d94e06a'].join('')],
-    ['a UUID', UUID],
-    ['a UUID after a word', `chat-${UUID}`],
-    ['a card number', ['cc4111', '1111', '1111', '1111'].join('')],
-    ['a card number after a word', ['pay-4111', '1111', '1111', '1111'].join('')]
-  ])('says yes to %s', (_name, name) => {
-    expect(isHashClass(name)).toBe(true);
-  });
-
-  // The class names of real sites: Tailwind, BEM, CSS modules, emotion, styled-components, StyleX, Angular, Svelte, a library's
-  it.each([
-    'flex', 'min-h-0', 'px-4', 'w-full', 'max-w-3xl', 'z-9999', 'text-gray-1000', 'bg-token-main-surface-primary',
-    'composer', 'composer__input', 'composer__input--focused', 'Composer_input__3xYzA', 'Button_root__a8f3c', '_input_1a2b3_42',
-    '_23_aKvs-b8bW2Vg3fwHozO', 'css-1a2b3c4', 'css-175oi2r', 'r-1oszu61', 'sc-bdVaJa', 'kYxQzT', 'x1lliihq', 'x78zum5', 'svelte-1a2b3c4',
-    'ng-tns-c3574692356-12', 'mat-mdc-form-field', 'ProseMirror', 'ql-editor', 'elementor-element-1a2b3c4', 'post-90210731', 'deadbeef123',
-    'a8f3c2e1b7d94e0', // 15 digits
-    'facadefacadefacade', // No digit
-    'merger-closes-friday' // A draft in the shape of a class is kept, as privacy-policy.md says
-  ])('says no to %s', (name) => {
-    expect(isHashClass(name)).toBe(false);
   });
 });
 

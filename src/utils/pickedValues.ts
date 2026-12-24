@@ -7,9 +7,9 @@
  * in src/content/modules/element-picker.ts) keep a value only through these rules, and a Custom
  * site's configuration code applies them again, in and out (sanitizePositioning in
  * src/utils/configurationSecurity.ts), to what a pick stored before them (ticket My-Prompt-Manager-je37).
- * Two rules are for a new pick alone (holdsAddressOrCardNumber and isHashClass, ticket
- * My-Prompt-Manager-j6ge): in the code of a pick stored before, they would lose the element on a page that
- * has not changed (docs/ELEMENT_PICKER_SECURITY.md, "A pick stored before these rules").
+ * One rule is for a new pick alone (holdsAddressOrCardNumber, ticket My-Prompt-Manager-j6ge): in the code of
+ * a pick stored before, it would lose the element on a page that has not changed
+ * (docs/ELEMENT_PICKER_SECURITY.md, "A pick stored before these rules").
  *
  * The content script and the extension's pages both import this module: its chunk is listed in the
  * `web_accessible_resources` of manifest.json, which `npm run build` checks.
@@ -94,15 +94,6 @@ const holdsCardNumber = (value: string): boolean =>
  * no shape that tells it from the site's words: `Message Jane Doe` is kept
  */
 export const holdsAddressOrCardNumber = (value: string): boolean => EMAIL_ADDRESS.test(value) || holdsCardNumber(value);
-
-/** 16 hexadecimal digits or more, letters and digits among them, or a UUID, with no other letter or digit beside them */
-const HEXADECIMAL_TOKEN = /(?<![a-z0-9])(?:(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{16,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![a-z0-9])/i;
-
-/**
- * Whether a class name is made of a token or a card number rather than of the site's words: a new pick leaves it
- * out. What a build tool adds to a class is shorter (`Button_root__3xYzA`, `css-1a2b3c`), and such a class is kept
- */
-export const isHashClass = (name: string): boolean => HEXADECIMAL_TOKEN.test(name) || holdsCardNumber(name);
 
 /** The `data-` attributes whose value names the element: test ids and their like */
 const IDENTIFIER_ATTRIBUTES: ReadonlySet<string> = new Set([

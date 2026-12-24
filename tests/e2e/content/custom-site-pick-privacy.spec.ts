@@ -13,9 +13,8 @@
  * address and the draft: it still places its button, stays stored as it was, and its configuration
  * code holds neither.
  *
- * Then a chat box whose labels hold an e-mail address and a card number, and whose class names a token
- * (My-Prompt-Manager-j6ge): what is stored and the code hold none of them, and the button is placed by the
- * pick, and by the code once imported.
+ * Then a chat box whose labels hold an e-mail address and a card number (My-Prompt-Manager-j6ge): what is
+ * stored and the code hold neither, and the button is placed by the pick, and by the code once imported.
  *
  * Last, a pick of one of two buttons that differ only by their text, which its fingerprint fits
  * both, a pick of one of two sibling buttons that the page then swaps, which only their place told
@@ -223,18 +222,17 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expectPlacedByTheTextarea(target);
   });
 
-  // My-Prompt-Manager-j6ge: a label was kept as the site wrote it, and a class whatever it was made of
-  test('picked with an e-mail address and a card number in its labels, and a token in its class names', async ({ context, storage, extensionId }) => {
-    const userToken = ['a8f3c2e1', 'b7d94e06'].join('');
+  // My-Prompt-Manager-j6ge: a label was kept as the site wrote it, whatever it held
+  test('picked with an e-mail address and a card number in its labels', async ({ context, storage, extensionId }) => {
     const cardNumber = ['4111', '1111', '1111', '1111'].join(' ');
     const labelledBody = pageBody.replace(
       'class="composer-box" placeholder="Write a note"',
-      `class="${userToken} composer-box" aria-label="Message ${EMAIL}" placeholder="Pay with ${cardNumber}"`
+      `class="composer-box" aria-label="Message ${EMAIL}" placeholder="Pay with ${cardNumber}"`
     );
     await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
     const target = await openStandIn(context, PAGE_URL, labelledBody);
     const field = target.locator('textarea');
-    await expect(field).toHaveClass(`${userToken} composer-box`);
+    await expect(field).toHaveAttribute('aria-label', `Message ${EMAIL}`);
 
     const settings = await addSiteByPicking(context, extensionId, storage, field);
 
@@ -244,7 +242,6 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     expect(payload).toContain(CUSTOM_SITE_HOSTNAME);
     for (const [where, serialized] of [['the stored Custom site', JSON.stringify(site)], ['the configuration code', payload]]) {
       expectNoneOf(where, serialized);
-      expect(serialized, where).not.toContain(userToken);
       expect(serialized, where).not.toContain(cardNumber);
     }
     expect(site.positioning?.selector).toBe('textarea.composer-box');

@@ -7,7 +7,7 @@
  */
 
 import type { ElementFingerprint } from '../../types';
-import { holdsAddressOrCardNumber, isHashClass, keepsAttribute, keepsIdentifier, keepsLabel } from '../../utils/pickedValues';
+import { holdsAddressOrCardNumber, keepsAttribute, keepsIdentifier, keepsLabel } from '../../utils/pickedValues';
 
 import { debug, warn } from './logger';
 import { countsBeside, own } from './own';
@@ -182,7 +182,7 @@ export class ElementFingerprintGenerator {
    * robustness against DOM changes and A/B testing. It keeps only what the rules of
    * src/utils/pickedValues.ts keep: it records neither the page's address nor the element's
    * text, which can be what the user typed, keeps an identifier only when it is shaped as one, and no
-   * label that holds an e-mail address or a card number, nor class name made of a token.
+   * label that holds an e-mail address or a card number.
    *
    * @param element - The HTML element to fingerprint
    * @returns An ElementFingerprint object containing primary, secondary, content,
@@ -517,7 +517,7 @@ export class ElementFingerprintGenerator {
   }
 
   /**
-   * Extract semantic class patterns (ignore generated classes, and those made of a token)
+   * Extract semantic class patterns (ignore generated classes)
    */
   private extractClassPatterns(element: HTMLElement): string[] | undefined {
     if (!element.className || typeof element.className !== 'string') {
@@ -534,8 +534,7 @@ export class ElementFingerprintGenerator {
         /^[a-z][a-z0-9_-]*$/.test(cls) && // lowercase start, simple chars
         cls.length > MIN_SEMANTIC_CLASS_LENGTH && // not too short
         cls.length < MAX_SEMANTIC_CLASS_LENGTH && // not too long
-        !/^[a-z]{3,}-[0-9a-f]{5,}$/.test(cls) && // not hash-based (e.g., css-1a2b3c)
-        !isHashClass(cls)
+        !/^[a-z]{3,}-[0-9a-f]{5,}$/.test(cls) // not hash-based (e.g., css-1a2b3c)
       ) {
         semantic.push(cls);
       }

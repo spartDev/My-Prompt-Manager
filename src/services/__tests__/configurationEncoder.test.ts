@@ -554,8 +554,8 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.selector).toBe(selector);
     });
 
-    // My-Prompt-Manager-j6ge: a new pick leaves these out; the code of a stored one keeps them, as it did. Without
-    // them its button would be lost on a page that has not changed (docs/ELEMENT_PICKER_SECURITY.md, section 3)
+    // My-Prompt-Manager-j6ge: a new pick leaves such a label out; the code of a stored one keeps it, as it did. Without
+    // it its button would be lost on a page that has not changed (docs/ELEMENT_PICKER_SECURITY.md, section 3)
     it('exports the labels and the class names of a stored pick as they are', async () => {
       const label = `Message ${EMAIL}`;
       const stored: ElementFingerprint = {
