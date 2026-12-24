@@ -35,7 +35,11 @@ const tell = (message: unknown): { returned: unknown[]; sendResponse: ReturnType
   return { returned, sendResponse };
 };
 
-const tellGrant = (granted: boolean) => tell({ type: 'HOST_GRANT_CHANGED', granted });
+/** The page's own origin, as window.location gives it */
+const pageAt = (hostname: string) => ({ hostname, origin: `https://${hostname}` });
+
+/** The service worker's word on `origin`, given to the page of the test */
+const tellGrantOf = (origin: string, granted: boolean) => tell({ type: 'HOST_GRANT_CHANGED', origin, granted });
 
 const questions = () => vi.mocked(chrome.runtime.sendMessage).mock.calls.filter(([message]) => (message as { type?: string } | undefined)?.type === 'GET_HOST_GRANT');
 
@@ -66,7 +70,7 @@ describe('HostGrant', () => {
 
   describe.each(['claude.ai', 'copilot.microsoft.com', 'm365.cloud.microsoft'])('at %s, a host the manifest lists', (hostname) => {
     it('is granted, listens for nothing and asks nothing', async () => {
-      grant = new HostGrant(hostname);
+      grant = new HostGrant(pageAt(hostname));
       grant.follow(onChange);
       await settle();
 
@@ -77,8 +81,11 @@ describe('HostGrant', () => {
   });
 
   describe.each(['copilot.com', 'copilot.cloud.microsoft', 'custom-site.example', 'localhost'])('at %s, a host the user grants', (hostname) => {
+    const { origin } = pageAt(hostname);
+    const tellGrant = (granted: boolean) => tellGrantOf(origin, granted);
+
     beforeEach(() => {
-      grant = new HostGrant(hostname);
+      grant = new HostGrant(pageAt(hostname));
     });
 
     it('is granted at first: the service worker injects the content script only then', () => {
@@ -125,7 +132,8 @@ describe('HostGrant', () => {
 
     it.each([
       ['another type', { type: 'GET_HOST_GRANT', granted: false }],
-      ['a grant that is no boolean', { type: 'HOST_GRANT_CHANGED', granted: 'false' }],
+      ['a grant that is no boolean', { type: 'HOST_GRANT_CHANGED', origin, granted: 'false' }],
+      ['a grant of no origin', { type: 'HOST_GRANT_CHANGED', granted: false }],
       ['an action of the element picker', { action: 'testSelector', selector: 'textarea' }],
       ['no object', 'HOST_GRANT_CHANGED'],
       ['null', null]
@@ -136,6 +144,24 @@ describe('HostGrant', () => {
 
       expect(grant.granted).toBe(true);
       expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['another site', 'https://notes.example.com'],
+      ['its host over http', `http://${hostname}`],
+      ['its host on another port', `${origin}:8443`]
+    ])('ignores a revoke of %s, the page its tab showed before, and still takes the answer to its question', async (_name, other) => {
+      const later = answerLater();
+      grant.follow(onChange);
+
+      tellGrantOf(other, false);
+      expect(grant.granted).toBe(true);
+      expect(onChange).not.toHaveBeenCalled();
+
+      later.answer({ granted: false });
+      await settle();
+      expect(grant.granted).toBe(false);
+      expect(onChange).toHaveBeenCalledTimes(1);
     });
 
     it('stops when the answer says the host is not granted: a revoke came before it listened', async () => {

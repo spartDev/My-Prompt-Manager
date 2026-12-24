@@ -28,6 +28,7 @@ import { isOrphaned } from '../utils/orphan';
 function isHostGrantChanged(message: unknown): message is HostGrantChangedMessage {
   return typeof message === 'object' && message !== null
     && (message as { type?: unknown }).type === 'HOST_GRANT_CHANGED'
+    && typeof (message as { origin?: unknown }).origin === 'string'
     && typeof (message as { granted?: unknown }).granted === 'boolean';
 }
 
@@ -38,6 +39,7 @@ function tellsGrant(answer: unknown): answer is Extract<HostGrantAnswer, { grant
 
 export class HostGrant {
   private readonly hostname: string;
+  private readonly origin: string;
   /** Whether Chrome holds the grant, as last heard. Held at first: the service worker injects only then */
   private held = true;
   /** How many HostGrantChangedMessage this page heard: an answer to a question asked before one is older than it */
@@ -46,8 +48,9 @@ export class HostGrant {
   private asked = 0;
   private listener: ((message: unknown) => undefined) | null = null;
 
-  constructor(hostname: string) {
+  constructor({ hostname, origin }: Pick<Location, 'hostname' | 'origin'>) {
     this.hostname = hostname;
+    this.origin = origin;
   }
 
   /** Whether the extension may run at this host: Chrome holds its grant, as last heard */
@@ -58,7 +61,8 @@ export class HostGrant {
   /**
    * Listens for HostGrantChangedMessage, then asks the service worker whether the page is granted
    * (HostGrantQuestion). `onChange` is called each time the grant heard turns,
-   * after `granted` has changed. A message heard after the question was asked is newer than its
+   * after `granted` has changed. A message about another origin, the page this tab showed before, is
+   * not for this page. One heard after the question was asked is newer than its
    * answer, which then changes nothing; an error, or no answer, keeps the grant as it is. Nothing at
    * a host the manifest lists, and nothing more while it follows already.
    */
@@ -67,7 +71,7 @@ export class HostGrant {
       return;
     }
     const listener = (message: unknown): undefined => {
-      if (isHostGrantChanged(message)) {
+      if (isHostGrantChanged(message) && message.origin === this.origin) {
         this.heard += 1;
         debug('Host grant changed', { hostname: this.hostname, granted: message.granted });
         this.hear(message.granted, onChange);

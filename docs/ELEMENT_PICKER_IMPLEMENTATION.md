@@ -73,7 +73,7 @@ And one ending comes from the service worker:
 
 - **Chrome takes back the access to the page picked in** (My-Prompt-Manager-u2e2), a site being added or a host to grant, in Settings, in `chrome://extensions` or in Chrome's site access menu: the service worker ends the picks of that tab as when it closes (`forgetPickerSession`) and closes the picker on the page (`DEACTIVATE_ELEMENT_PICKER`), in its pass over the open tabs (`applyHostGrantsToOpenTabs`, [A grant given or taken back](PROGRAMMATIC_INJECTION.md#a-grant-given-or-taken-back)). The page that asked stops "Picking...", with no error and no element, and "Place the icon" stores no place. An element clicked before the picker closes is refused, its session being gone. A pick in another tab goes on.
 
-"Place the icon" holds its pick in the same way in the side panel, in the picker window and in a tab. In the action popup, which closes as the pick starts, it names none and nothing holds it: the pick goes on until its element, Escape, or the page or the extension gone.
+"Place the icon" holds its pick in the same way in the side panel, in the picker window and in a tab. In the action popup, which closes as the pick starts, it names none and nothing holds it: the pick goes on until its element, Escape, the page or the extension gone, or Chrome taking back the access to the page.
 
 ## Testing by hand
 

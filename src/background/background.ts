@@ -903,14 +903,25 @@ export class ContentScriptInjector {
     }
   }
 
+  /** The attempts of every tab as they are now, for a `cleanup` that comes later */
+  attemptsUnderWay(): { injections: Map<number, Promise<InjectionOutcome>>; late: Map<number, Promise<InjectionOutcome>> } {
+    return { injections: new Map(this.injectionPromises), late: new Map(this.lateInjections) };
+  }
+
   /**
-   * Clean up injection tracking for a tab
+   * Clean up injection tracking for a tab: it is closed, or its host was revoked. Of its attempts, only
+   * those in `attempts` are forgotten: one started since may be for another page the tab went to, and goes
+   * on. That the tab was injected is read again from its page (`readInjectionMarker`)
    */
-  cleanup(tabId: number): void {
+  cleanup(tabId: number, attempts = this.attemptsUnderWay()): void {
     this.injectedTabs.delete(tabId);
-    this.injectionPromises.delete(tabId);
-    this.lateInjections.delete(tabId);
     this.orphanedTabs.delete(tabId);
+    if (this.injectionPromises.get(tabId) === attempts.injections.get(tabId)) {
+      this.injectionPromises.delete(tabId);
+    }
+    if (this.lateInjections.get(tabId) === attempts.late.get(tabId)) {
+      this.lateInjections.delete(tabId);
+    }
   }
 
   /**
@@ -1018,13 +1029,14 @@ function pageToGrant(url: string | undefined): URL | null {
 }
 
 /**
- * Tells the content script of a tab whether its page is granted, and waits until it heard it, at most
+ * Tells the content script of a tab whether the page of `origin` is granted, and waits until it heard it, at most
  * PAGE_PROBE_TIMEOUT_MS: a page held by a dialog (`alert()`) or frozen answers nothing until it is
  * free. It then hears every message sent meanwhile, in the order they were sent, and so ends on the
- * last one. A tab with no content script hears nothing.
+ * last one. A tab with no content script hears nothing, and one that shows another page by then leaves
+ * a word on the origin before.
  */
-async function tellHostGrant(tabId: number, granted: boolean): Promise<void> {
-  const message: HostGrantChangedMessage = { type: "HOST_GRANT_CHANGED", granted };
+async function tellHostGrant(tabId: number, origin: string, granted: boolean): Promise<void> {
+  const message: HostGrantChangedMessage = { type: "HOST_GRANT_CHANGED", origin, granted };
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     chrome.tabs.sendMessage(tabId, message).catch(() => undefined),
@@ -1051,6 +1063,8 @@ async function tellHostGrant(tabId: number, granted: boolean): Promise<void> {
  * the page that asked (My-Prompt-Manager-u2e2).
  */
 async function applyHostGrantsToOpenTabs(): Promise<void> {
+  // Before the tabs are listed: each of these is for the page listed below, or one before it
+  const attempts = injector.attemptsUnderWay();
   const tabs = await chrome.tabs.query({});
   await Promise.all(tabs.map(async ({ id: tabId, url }) => {
     const page = pageToGrant(url);
@@ -1059,19 +1073,21 @@ async function applyHostGrantsToOpenTabs(): Promise<void> {
     }
     try {
       const granted = await isPageGranted(page);
+      if (!granted) {
+        // Before the wait for its page: a tab that moves meanwhile keeps the injection its new page started
+        injector.cleanup(tabId, attempts);
+      }
       // A tab that went to another site, or closed, as Chrome answered: that page has its own grant, which it
-      // reads as it loads. Nothing is awaited from here to the message, so it reaches the page it is for
+      // reads as it loads. One that goes after this look leaves the message, which names the origin
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       if (!tab || pageToGrant(tab.url)?.origin !== page.origin) {
         return;
       }
       if (!granted) {
-        // Before the wait for its page: a tab that moves meanwhile keeps the injection its new page started
-        injector.cleanup(tabId);
         forgetPickerSession(tabId);
         void deactivatePicker(tabId, undefined);
       }
-      await tellHostGrant(tabId, granted);
+      await tellHostGrant(tabId, page.origin, granted);
       // One discarded, or leaving for another page, gets its script as its next page loads
       if (granted && showsAPageThatStays(tab)) {
         void injector.injectIfNeeded(tabId);

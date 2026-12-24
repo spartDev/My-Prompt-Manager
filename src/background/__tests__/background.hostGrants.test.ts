@@ -34,6 +34,9 @@ const WORK_TAB = { id: 22, url: 'https://copilot.cloud.microsoft/chat', status: 
 const CLAUDE_TAB = { id: 23, url: 'https://claude.ai/new', status: 'complete' } as chrome.tabs.Tab;
 const OTHER_SITE_TAB = { id: 24, url: 'https://example.com/', status: 'complete' } as chrome.tabs.Tab;
 
+/** A word of the service worker on the page's own origin, as the page takes it */
+type GrantHeard = Omit<HostGrantChangedMessage, 'origin'>;
+
 /** What the user grants when Chrome's site access is "On all sites" */
 const ALL_SITES = '*://*/*';
 
@@ -59,7 +62,8 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
     || granted.has(`${protocol}//${hostname}/*`)
     || granted.has(ALL_SITES);
   const injections: number[] = [];
-  const messages: Array<{ tabId: number; message: HostGrantChangedMessage }> = [];
+  /** What each page took: its content script leaves a word on another origin (HostGrant) */
+  const messages: Array<{ tabId: number; message: GrantHeard }> = [];
 
   vi.mocked(chrome.tabs.query).mockResolvedValue(tabs as never);
   vi.mocked(chrome.tabs.get).mockImplementation((async (tabId: number) => {
@@ -96,8 +100,9 @@ function browser(tabs: chrome.tabs.Tab[], granted: Set<string>) {
       throw new Error('Could not establish connection. Receiving end does not exist.');
     }
     await busyUntil.get(tabId);
-    if (message.type === 'HOST_GRANT_CHANGED') {
-      messages.push({ tabId, message });
+    const { origin, ...heard } = message;
+    if (message.type === 'HOST_GRANT_CHANGED' && origin === pageOf(tabId).origin) {
+      messages.push({ tabId, message: heard });
     }
   }) as never);
 
@@ -174,7 +179,7 @@ async function startServiceWorker() {
 }
 
 const settle = () => new Promise((resolve) => { setTimeout(resolve, 30); });
-const grantMessage = (granted: boolean): HostGrantChangedMessage => ({ type: 'HOST_GRANT_CHANGED', granted });
+const grantMessage = (granted: boolean): GrantHeard => ({ type: 'HOST_GRANT_CHANGED', granted });
 
 describe('background: the hosts the user grants', () => {
   beforeEach(() => {
@@ -601,8 +606,6 @@ describe('background: the hosts the user grants', () => {
       expect(page.injections).toEqual([]);
     });
 
-    // Removed from Settings with its page open, then added again: Chrome grants it before it is saved, and
-    // the content script the revoke stopped would have stayed off
     it('granted while Memory Saver has a tab of the site discarded: logs nothing, and the page gets its content script as it loads', async () => {
       await storeSite();
       const tab: chrome.tabs.Tab = { ...HTTPS_TAB, status: 'unloaded', discarded: true };
@@ -625,6 +628,8 @@ describe('background: the hosts the user grants', () => {
       }
     });
 
+    // Removed from Settings with its page open, then added again: Chrome grants it before it is saved, and
+    // the content script the revoke stopped would have stayed off
     it('tells the page of a site removed from the Site settings too: its content script waits there for the site to be added again', async () => {
       await storeSite();
       const { granted, page, worker } = await withScriptIn([HTTPS_TAB], [HTTPS_ORIGIN]);
@@ -673,6 +678,49 @@ describe('background: the hosts the user grants', () => {
       worker.revoked();
       await settle();
 
+      expect(page.messages).toEqual([]);
+    });
+
+    it('names the origin it tells of, port included, for the page the tab may have moved to by then', async () => {
+      await storeSite();
+      const { granted, worker } = await withScriptIn([HTTP_TAB], [HTTP_ORIGIN]);
+
+      granted.delete(HTTP_ORIGIN);
+      worker.revoked();
+      await settle();
+
+      expect(vi.mocked(chrome.tabs.sendMessage).mock.calls).toContainEqual([
+        HTTP_TAB.id, { type: 'HOST_GRANT_CHANGED', origin: `http://${SITE}:3000`, granted: false }
+      ]);
+    });
+
+    it('a tab that moves to a granted page as Chrome says where it is: that page takes no word on the one before, and its injection goes on', async () => {
+      await storeSite();
+      const tab = { ...HTTPS_TAB };
+      const { granted, page, worker } = await withScriptIn([tab], [HTTPS_ORIGIN, 'copilot.com']);
+      const attempts: Array<() => void> = [];
+      vi.mocked(chrome.tabs.get).mockImplementationOnce((async () => {
+        // Chrome's answer is of the page before; the next one has loaded by the time it is read, busy still
+        const before = { ...tab };
+        tab.url = COPILOT_COM_TAB.url;
+        page.reload(tab.id as number);
+        attempts.push(page.busy(tab.id as number));
+        worker.loading(tab);
+        worker.loaded(tab);
+        await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
+        return before;
+      }) as never);
+      vi.mocked(chrome.scripting.executeScript).mockClear();
+
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      await vi.waitFor(() => { expect(attempts).toHaveLength(1); });
+      await settle();
+      attempts[0]?.();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([tab.id, tab.id]); });
+      await settle();
+      expect(page.injections).toEqual([tab.id, tab.id]);
       expect(page.messages).toEqual([]);
     });
 

@@ -167,7 +167,7 @@ export class PromptLibraryInjector {
     this.repair = new PlacementRepair(hostname, () => {
       this.handleOverrideChange();
     });
-    this.hostGrant = new HostGrant(hostname);
+    this.hostGrant = new HostGrant(window.location);
 
     // Icon cleanup tracking (prevents MutationObserver memory leaks)
     this.iconCleanups = new Map();

@@ -37,10 +37,13 @@ export type HostGrants = Record<string, boolean>;
  * the content script stops, as when the Site settings turn its site off, and starts nothing until
  * `granted: true`, whatever the Site settings say meanwhile. `granted: true`: it starts again if the
  * Site settings have its site on, and changes nothing if it runs already. Sent after every change of
- * permissions, so the same value may come again.
+ * permissions, so the same value may come again. A message goes to a tab, which may show another page by
+ * then: a page leaves one about another origin than its own.
  */
 export interface HostGrantChangedMessage {
   type: 'HOST_GRANT_CHANGED';
+  /** The origin `granted` is about, as `location.origin` gives it: scheme, host and port, no path */
+  origin: string;
   granted: boolean;
 }
 

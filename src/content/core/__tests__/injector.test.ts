@@ -171,6 +171,7 @@ Object.defineProperty(document, 'readyState', {
 Object.defineProperty(window, 'location', {
   value: {
     hostname: 'localhost',
+    origin: 'http://localhost:3000',
     href: 'http://localhost:3000'
   },
   writable: true
@@ -1594,7 +1595,7 @@ describe('PromptLibraryInjector', () => {
     /** The service worker's HOST_GRANT_CHANGED, as Chrome gives it to every listener of the page */
     const tellGrant = (granted: boolean) => {
       for (const listener of pageListeners()) {
-        listener({ type: 'HOST_GRANT_CHANGED', granted }, {}, vi.fn());
+        listener({ type: 'HOST_GRANT_CHANGED', origin: window.location.origin, granted }, {}, vi.fn());
       }
     };
     const questions = () => vi.mocked(chrome.runtime.sendMessage).mock.calls.filter(([message]) => (message as any)?.type === 'GET_HOST_GRANT');

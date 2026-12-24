@@ -424,7 +424,7 @@ chrome.permissions.onRemoved.addListener(() => void followHostGrants());
 **Event Types**:
 - `cleanup`: Remove all injected UI elements
 - `testSelector`: Preview custom positioning
-- `HOST_GRANT_CHANGED` (service worker → content script on a Custom site or at a host to grant): `{ granted }`, sent after every grant or revoke; `granted: false` stops the content script until `granted: true` (`src/services/hostGrants.ts`)
+- `HOST_GRANT_CHANGED` (service worker → content script on a Custom site or at a host to grant): `{ origin, granted }`, sent after every grant or revoke, and left by a page of another origin; `granted: false` stops the content script until `granted: true` (`src/services/hostGrants.ts`)
 - `GET_HOST_GRANT` (content script → service worker, as it starts on a Custom site or at a host to grant): answered `{ granted }` for the sender's tab, or `{ error }`
 
 ---
