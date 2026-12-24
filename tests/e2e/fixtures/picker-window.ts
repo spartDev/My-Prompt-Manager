@@ -54,9 +54,16 @@ export const openWithPicker = async (
   return { site, form };
 };
 
-/** The selector of the next pick the form receives */
-export const pickReceived = (form: Page): Promise<string> => form.evaluate(() => new Promise<string>((resolve) => {
-  chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
-    if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
-  });
-}));
+/**
+ * Listens in the form for its next pick, and gives the wait for that pick's selector. Await it before the click,
+ * which is on another page: nothing else puts the listener there first
+ */
+export const listenForPick = async (form: Page): Promise<() => Promise<string>> => {
+  // In an object: a promise by itself would be waited for here
+  const pick = await form.evaluateHandle(() => ({ selector: new Promise<string>((resolve) => {
+    chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
+      if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
+    });
+  }) }));
+  return () => pick.evaluate(({ selector }) => selector);
+};

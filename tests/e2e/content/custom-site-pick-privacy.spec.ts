@@ -21,7 +21,8 @@
  * two buttons with the same id, stored before the change with that id as its selector, still places the
  * button by the second (Copilot on PR #639). A pick of the second of two buttons told apart only by the
  * section around them, five levels up or more, places the button by the second, and still does once
- * exported and imported when its path is longer than a configuration code takes (Codex on PR #639).
+ * exported and imported when its path is longer than a configuration code takes (Codex on PR #639). So does
+ * one of two buttons in forms with a field named `parentElement`, which made the picker hang the tab.
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
@@ -492,10 +493,10 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
   // above the five levels where the path of the selector stopped. The fingerprint fits both, and the path
   // matched both, so the button went by the first. The buttons hold nothing, so that the click is on the
   // button itself; the sections stand far enough apart that the Prompts button is by one or by the other
-  const sectionTwinsBody = (levels: number, idAttribute: string) => {
+  const sectionTwinsBody = (levels: number, idAttribute: string, field = '') => {
     // Past the first case, each div has a sibling before it, so each level of the path writes its place
     const around = (inner: string) => Array.from({ length: levels }).reduce<string>(
-      (html) => `${levels > 4 ? '<div></div>' : ''}<div>${html}</div>`, inner);
+      (html) => `${levels > 4 ? '<div></div>' : ''}<div>${html}</div>`, field ? `<form>${field}${inner}</form>` : inner);
     return /* html */ `
 <!DOCTYPE html>
 <html lang="en">
@@ -518,13 +519,16 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
 `;
   };
 
+  /** By no ancestor: Playwright climbs by `parentElement` for `section button`, with no end in the form that has a field so named */
+  const twins = (page: Page) => page.locator('button[name="action"]');
+
   /** The Prompts button stands by the second button: anchored on it, and beside it on the screen */
   const expectPlacedByTheSecond = async (page: Page) => {
     const icon = page.locator('.prompt-library-icon-base');
     await expect(icon).toHaveAttribute('data-mpm-placement', 'custom');
-    await expect(page.locator('section button').nth(1)).toHaveAttribute('data-mpm-anchor-name', /.+/);
-    await expect(page.locator('section button').first()).not.toHaveAttribute('data-mpm-anchor-name');
-    const middles = await Promise.all([icon, page.locator('section button').first(), page.locator('section button').nth(1)].map(async (locator) => {
+    await expect(twins(page).nth(1)).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(twins(page).first()).not.toHaveAttribute('data-mpm-anchor-name');
+    const middles = await Promise.all([icon, twins(page).first(), twins(page).nth(1)].map(async (locator) => {
       const box = await locator.boundingBox();
       return box ? box.x + box.width / 2 : Number.NaN;
     }));
@@ -536,7 +540,7 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
       await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
       const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/50`, sectionTwinsBody(4, idAttribute));
 
-      await addSiteByPicking(context, extensionId, storage, target.locator('section button').nth(1));
+      await addSiteByPicking(context, extensionId, storage, twins(target).nth(1));
 
       await target.goto(`${CUSTOM_SITE_URL}workspace/notes/51`);
       await expectPlacedByTheSecond(target);
@@ -545,13 +549,26 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     });
   }
 
+  // Chrome answers `form.parentElement` with the field of that name: the climb came back to the form, and the tab hung
+  test('a pick of the second of two buttons, each in a form with a field named "parentElement", places the button by it', async ({ context, storage, extensionId }) => {
+    await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/55`, sectionTwinsBody(1, '', '<input type="hidden" name="parentElement">'));
+
+    await addSiteByPicking(context, extensionId, storage, twins(target).nth(1));
+
+    await target.goto(`${CUSTOM_SITE_URL}workspace/notes/56`);
+    await expectPlacedByTheSecond(target);
+    const [site] = await storedSites(storage);
+    expect(site.positioning?.selector).toBe('main > section:nth-of-type(2) > div > form > button');
+  });
+
   test('a pick of the second of two buttons told apart 21 levels up places the button by it, before and after its configuration code is imported', async ({ context, storage, extensionId }) => {
     // An import asks Chrome for the site's http address too, which the test build does not grant
     await allowSiteAccessWhenAsked(context, extensionId, [`https://${CUSTOM_SITE_HOSTNAME}/*`, `http://${CUSTOM_SITE_HOSTNAME}/*`]);
     await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
     const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/52`, sectionTwinsBody(20, ' id="user-1234"'));
 
-    const settings = await addSiteByPicking(context, extensionId, storage, target.locator('section button').nth(1));
+    const settings = await addSiteByPicking(context, extensionId, storage, twins(target).nth(1));
     await target.goto(`${CUSTOM_SITE_URL}workspace/notes/53`);
     await expectPlacedByTheSecond(target);
 

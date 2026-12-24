@@ -15,7 +15,7 @@ import type { Page } from '@playwright/test';
 import type { IconPlacementRepairs } from '../../../src/services/iconPlacementRepairs';
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
-import { openWithPicker, pickReceived } from '../fixtures/picker-window';
+import { listenForPick, openWithPicker } from '../fixtures/picker-window';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { seedLibrary } from '../utils/storage';
 
@@ -78,7 +78,7 @@ test.describe("Element picker: only the user's own pointer picks", () => {
   for (const [name, click] of Object.entries(NOT_THE_POINTERS)) {
     test(`a click made by ${name} picks nothing and logs nothing; the user's own click then picks`, async ({ context, page, background, extensionId }) => {
       const { site, form } = await openWithPicker(context, page, background, extensionId, { url: SITE_URL, html });
-      const picked = pickReceived(form);
+      const picked = await listenForPick(form);
       await site.mouse.move(COMPOSER.x, COMPOSER.y);
       await expect(site.locator('#mpm-element-info')).toContainText('#composer');
       await expect(site.locator('#other')).toBeFocused();
@@ -90,7 +90,7 @@ test.describe("Element picker: only the user's own pointer picks", () => {
       await expect(form.getByRole('button', { name: 'Picking...' })).toBeVisible();
 
       await pressAndRelease(site);
-      expect(await picked).toBe('#composer');
+      expect(await picked()).toBe('#composer');
       expect(await site.evaluate(() => document.body.dataset.clicks), 'the clicks that reached the page').toBeUndefined();
     });
   }
@@ -101,14 +101,14 @@ test.describe("Element picker: only the user's own pointer picks", () => {
   })) {
     test(`a mousemove the page's script makes ${name} chooses no element: the click picks what the user's pointer is on`, async ({ context, page, background, extensionId }) => {
       const { site, form } = await openWithPicker(context, page, background, extensionId, { url: SITE_URL, html });
-      const picked = pickReceived(form);
+      const picked = await listenForPick(form);
       await site.mouse.move(OTHER.x, OTHER.y);
       await expect(site.locator('#mpm-element-info')).toContainText('#other');
 
       await site.evaluate(script);
       await pressAndRelease(site);
 
-      expect(await picked).toBe('#other');
+      expect(await picked()).toBe('#other');
     });
   }
 
@@ -130,28 +130,28 @@ test.describe("Element picker: only the user's own pointer picks", () => {
   test("a tap of the user's finger picks the element under it, its events trusted", async ({ context, page, background, extensionId }) => {
     const { site, form } = await openWithPicker(context, page, background, extensionId, { url: SITE_URL, html });
     const events = await heard(site);
-    const picked = pickReceived(form);
+    const picked = await listenForPick(form);
     const cdp = await context.newCDPSession(site);
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
 
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [COMPOSER] });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 
-    expect(await picked).toBe('#composer');
+    expect(await picked()).toBe('#composer');
     expect(await events()).toEqual(['pointerdown touch trusted', 'mousemove  trusted', 'mousedown  trusted', 'click touch trusted 1']);
   });
 
   test("a click of the user's pen picks the element under it, its events trusted", async ({ context, page, background, extensionId }) => {
     const { site, form } = await openWithPicker(context, page, background, extensionId, { url: SITE_URL, html });
     const events = await heard(site);
-    const picked = pickReceived(form);
+    const picked = await listenForPick(form);
     const cdp = await context.newCDPSession(site);
 
     for (const [type, button, clickCount] of [['mouseMoved', 'none', 0], ['mousePressed', 'left', 1], ['mouseReleased', 'left', 1]] as const) {
       await cdp.send('Input.dispatchMouseEvent', { type, button, clickCount, pointerType: 'pen', ...COMPOSER });
     }
 
-    expect(await picked).toBe('#composer');
+    expect(await picked()).toBe('#composer');
     expect(await events()).toEqual(['mousemove  trusted', 'pointerdown pen trusted', 'mousedown  trusted', 'click pen trusted 1']);
   });
 

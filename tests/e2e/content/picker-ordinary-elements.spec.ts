@@ -10,7 +10,7 @@ import type { Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
-import { openWithPicker, pickReceived } from '../fixtures/picker-window';
+import { listenForPick, openWithPicker } from '../fixtures/picker-window';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { seedLibrary } from '../utils/storage';
 
@@ -47,6 +47,9 @@ const refusedAt = async (site: Page, left: number, row: number): Promise<boolean
 
 /** Cards the picker refuses for what they hold, or for what their other attributes say: where the page alone has no field to look at */
 const PASSWORD = '<input type="password">';
+/** Named as what the picker reads of an element: a form answers with them first, as `attributes` above */
+const FIELDS = ['closest', 'matches', 'querySelectorAll', 'getAttributeNames', 'getAttribute', 'id', 'children', 'parentElement', 'attributes', 'getBoundingClientRect']
+  .map((name) => `<input name="${name}">`).join('');
 const CARDS_OF_A_FIELD = {
   "a password field of the site's own": '<div class="card row"><sl-input type="password"></sl-input></div>',
   'a password field of Material Web': '<div class="card row"><md-outlined-text-field type="password"></md-outlined-text-field></div>',
@@ -63,12 +66,15 @@ const CARDS_OF_A_FIELD = {
   "another site's page, embedded": '<div class="card row"><embed type="text/html" src="about:blank"></div>',
   'a security code, by one of the roles of its field': '<div class="card row"><div role="textbox combobox" aria-label="CVC"></div></div>',
   'a security code, by its label': '<div class="card row" aria-label="Security code"></div>',
+  'a password, in a form with such fields': `<form class="card row">${FIELDS}<input name="localName"><input name="tagName">${PASSWORD}</form>`,
+  'a password, in a form with such fields that it holds': `<div class="card row"><form>${FIELDS}${PASSWORD}</form></div>`,
 };
 /** And cards it picks: Chrome's own fields and players have a shadow root of the browser's, which is not one of the page */
 const CARDS_OF_NONE = {
   'a chat box, a file and a list': '<div class="card row"><textarea placeholder="Ask anything"></textarea><input type="file"><select><option>Auto</option></select></div>',
   'the label of a chat box elsewhere in the page': '<label class="card row" for="field-3"></label>',
   "a video, a sound and Chrome's own disclosure": '<div class="card row"><video controls></video><audio controls></audio><details><summary>More</summary></details></div>',
+  'a form with such fields': `<form class="card row">${FIELDS}</form>`,
 };
 const cardsPage = `<!DOCTYPE html><html><head><title>Chat</title><style>
   body { margin: 0; } .row { box-sizing: border-box; display: block; width: 300px; height: 24px; margin: 0 0 4px 40px; padding-left: 100px; overflow: hidden; }
@@ -105,11 +111,11 @@ test.describe('Element picker: ordinary elements and sensitive ones', () => {
     await expect(site.locator('#mpm-security-warning')).toContainText('Cannot select this element');
     await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1);
 
-    const picked = pickReceived(form);
+    const picked = await listenForPick(form);
     await refusedAt(site, 40, 8);
     await site.mouse.down();
     await site.mouse.up();
-    await expect(site.locator(await picked)).toHaveAttribute('aria-label', 'Pin this chat');
+    await expect(site.locator(await picked())).toHaveAttribute('aria-label', 'Pin this chat');
     await expect(form.getByRole('combobox', { name: 'Placement' })).toBeVisible();
   });
 
