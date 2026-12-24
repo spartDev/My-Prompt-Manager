@@ -57,29 +57,34 @@ export interface Loading {
   draft?: string;
   /** The page gives its editor the focus again, so many milliseconds after it came */
   focusAt?: number[];
+  /** The page does not mark its <textarea> with `data-has-text` */
+  unmarked?: true;
 }
 
 /**
  * ChatGPT as it loads. Its composer shows a <textarea>, and a handler of the page on `window`, in the
  * capture phase, calls stopPropagation() on what the user does there, the seven events below among
  * others; it marks the field with `data-has-text`. The page then puts its editor in that place, with
- * the text, and with the focus and the caret when the <textarea> had them.
+ * the text, and with the focus and the caret once the <textarea> has had them, wherever the focus is now.
  */
 const loadingScript = (loading: Loading): string => /* js */ `
   const loading = ${JSON.stringify(loading)};
   let armed = loading.after !== undefined;
   let stop;
+  let hadFocus = false;
 
+  const mark = (field) => { if (!loading.unmarked) { field.dataset.hasText = String(field.value.trim() !== ''); } };
   const load = (field) => {
     stop?.abort();
     stop = new AbortController();
-    field.dataset.hasText = String(field.value.trim() !== '');
+    mark(field);
+    field.addEventListener('focus', () => { hadFocus = true; });
     for (const type of ['keydown', 'beforeinput', 'input', 'paste', 'compositionstart', 'pointerdown', 'click']) {
       window.addEventListener(type, (event) => {
         if (event.target !== field) { return; }
         event.stopPropagation();
         if (type !== 'input') { return; }
-        field.dataset.hasText = String(field.value.trim() !== '');
+        mark(field);
         if (armed && field.value.includes('//')) {
           armed = false;
           if (loading.after === 'same task') { window.__exchange(); } else { setTimeout(window.__exchange, loading.after); }
@@ -103,7 +108,6 @@ const loadingScript = (loading: Loading): string => /* js */ `
   /** Puts the editor in the place of the <textarea>, or 'instead', at 'address' when there is one */
   window.__exchange = (instead, address) => {
     const old = document.querySelector('.field');
-    const focused = document.activeElement === old;
     if (address) { history.pushState(null, '', address); }
     stop.abort();
     if (instead) { old.outerHTML = instead; return; }
@@ -117,7 +121,7 @@ const loadingScript = (loading: Loading): string => /* js */ `
       editor.append(paragraph);
     }
     old.replaceWith(editor);
-    if (focused) {
+    if (hadFocus) {
       editor.focus();
       const lines = old.value.slice(0, old.selectionStart).split('\\n');
       const paragraph = editor.children[lines.length - 1];

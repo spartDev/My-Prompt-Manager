@@ -90,6 +90,21 @@ describe('A // typed in the field ChatGPT shows while it loads', () => {
     expect(editor.isConnected).toBe(true);
   });
 
+  it('leaves a // the document does not hear in a field ChatGPT does not mark, and hears one in its editor there', async () => {
+    delete field.dataset.hasText;
+    type('Hi //');
+    await pause(100);
+    expect([field.value, popover()]).toEqual(['Hi //', null]);
+
+    // The editor's own events reach the document, as those of a <textarea> the page does not stop
+    for (const event of STOPPED) {
+      window.removeEventListener(event, stop, true);
+    }
+    type('Hi //');
+    await vi.waitFor(() => { expect(popover()).not.toBeNull(); });
+    expect(field.value).toBe('Hi ');
+  });
+
   it('a press in the field, which the page stops at its window, closes the selector', async () => {
     type('Hi //');
     await vi.waitFor(() => { expect(popover()).not.toBeNull(); });

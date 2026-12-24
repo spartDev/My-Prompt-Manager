@@ -7,7 +7,7 @@
  *   pointerdown and click, among others. Another listener of `window` still hears them.
  * - The field it was typed in leaves the page as the Prompt selector opens over it, or soon after.
  *
- * On every other Platform and on the Custom sites nothing here applies.
+ * Nothing here applies to the editor ChatGPT then keeps, to the other Platforms or to the Custom sites.
  */
 
 import { getPlatformByHostname } from '../../config/platforms';
@@ -25,12 +25,15 @@ export type FindReplacement = (old: HTMLElement, point: InsertionPoint) => Repla
 
 const isChatGPT = (hostname: string): boolean => getPlatformByHostname(hostname)?.id === 'chatgpt';
 
-/** Where the `//` and what the user does around the Prompt selector are heard: the window on ChatGPT, the document everywhere else. */
-export const heardOn = (hostname: string): EventTarget => isChatGPT(hostname) ? window : document;
-
 /** The page's handler marks its field with `data-has-text`, which stays on it once it has left the page. */
 const isLoadingField = (field: Element): field is HTMLTextAreaElement =>
   field instanceof HTMLTextAreaElement && field.dataset.hasText !== undefined;
+
+/** Where the `//` typed in `field`, and what the user does around its Prompt selector, are heard: the window for ChatGPT's loading field, the document for any other. */
+export const heardOn = (field: Element, hostname: string): EventTarget => isChatGPT(hostname) && isLoadingField(field) ? window : document;
+
+/** Where a slash is listened to: `heardOn` tells, for the field it was typed in, which of the two counts. */
+export const slashTargets = (hostname: string): EventTarget[] => isChatGPT(hostname) ? [document, window] : [document];
 
 /**
  * The fields that can take that place, among those that show: ChatGPT's editor, or another loading

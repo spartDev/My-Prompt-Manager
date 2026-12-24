@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getAllSupportedHostnames } from '../../../config/platforms';
-import { heardOn, replacementOf } from '../loadingField';
+import { heardOn, replacementOf, slashTargets } from '../loadingField';
 
 const CHATGPT = 'chatgpt.com';
 
@@ -34,10 +34,18 @@ const editor = (text: string): HTMLElement => {
 };
 
 describe('heardOn', () => {
-  it('is the window on ChatGPT, the document on every other Platform and on a Custom site', () => {
-    const hosts = [...getAllSupportedHostnames(), 'custom-site.example', 'chatgpt.com.example', ''];
-    expect(hosts.filter((host) => heardOn(host) === window)).toEqual([CHATGPT]);
-    expect(hosts.filter((host) => heardOn(host) !== window && heardOn(host) !== document)).toEqual([]);
+  const hosts = [...getAllSupportedHostnames(), 'custom-site.example', 'chatgpt.com.example', ''];
+
+  it('is the window for the loading field of ChatGPT, the document on every other Platform and on a Custom site', () => {
+    const loading = textarea('');
+    expect(hosts.filter((host) => heardOn(loading, host) === window)).toEqual([CHATGPT]);
+    expect(hosts.filter((host) => heardOn(loading, host) !== window && heardOn(loading, host) !== document)).toEqual([]);
+    expect(hosts.filter((host) => slashTargets(host).includes(window))).toEqual([CHATGPT]);
+    expect(hosts.filter((host) => slashTargets(host)[0] !== document)).toEqual([]);
+  });
+
+  it('is the document for the editor of ChatGPT, and for a <textarea> it does not mark', () => {
+    expect([editor(''), textarea('', false)].map((field) => heardOn(field, CHATGPT))).toEqual([document, document]);
   });
 });
 

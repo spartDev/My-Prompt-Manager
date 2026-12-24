@@ -3,7 +3,7 @@
  * (loadingField.ts): it moves there with the keyboard, which it keeps from the page three times.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { PromptSelectorController, SELECTOR_HOST_ID } from '../controller';
 
@@ -31,9 +31,6 @@ describe('PromptSelectorController, over a field the page replaces', () => {
   /** The page gives its new field the focus; true when the selector has it back before anything else runs */
   const takeFocus = async (): Promise<boolean> => {
     next.focus();
-    // The test DOM names the search field alone in the event's path, as only a listener of its shadow root sees it
-    const left = new FocusEvent('focusout', { bubbles: true, composed: true });
-    search()?.dispatchEvent(left);
     await Promise.resolve();
     return document.activeElement === host();
   };
@@ -44,7 +41,7 @@ describe('PromptSelectorController, over a field the page replaces', () => {
     field = document.createElement('textarea');
     next = document.createElement('textarea');
     document.body.append(field);
-    controller = new PromptSelectorController({ loadLibrary, insert, restore: vi.fn(), onOpenChange: vi.fn() }, window);
+    controller = new PromptSelectorController({ loadLibrary, insert, restore: vi.fn(), onOpenChange: vi.fn() }, () => window);
   });
   afterEach(() => {
     controller.destroy();
@@ -70,6 +67,36 @@ describe('PromptSelectorController, over a field the page replaces', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it('takes the focus it did not have as the field was replaced: gone to nothing, or moved with no event while the page is not in front', async () => {
+    await controller.open(field, null, find);
+    await opened();
+    (document.activeElement as HTMLElement).blur();
+    search()?.blur();
+    expect(document.activeElement).toBe(document.body);
+    field.replaceWith(next);
+    expect(await takeFocus()).toBe(true);
+
+    const silence = (event: Event): void => { event.stopImmediatePropagation(); };
+    window.addEventListener('focusin', silence, true);
+    onTestFinished(() => { window.removeEventListener('focusin', silence, true); });
+    expect(await takeFocus()).toBe(false);
+    await opened();
+    expect(dialog()?.getAttribute('data-closing')).toBe('false');
+  });
+
+  it('closes when it never had the focus and the new field has it', async () => {
+    // The page is not in front as the selector opens: no event tells it which of its controls has the focus
+    const silence = (event: Event): void => { event.stopImmediatePropagation(); };
+    window.addEventListener('focusin', silence, true);
+    onTestFinished(() => { window.removeEventListener('focusin', silence, true); });
+    await controller.open(field, null, find);
+    await opened();
+    field.replaceWith(next);
+    next.focus();
+    await closing();
+    expect(document.activeElement).toBe(next);
+  });
+
   it('Enter just after the exchange inserts in the new field', async () => {
     await controller.open(field, null, find);
     await opened();
@@ -83,12 +110,25 @@ describe('PromptSelectorController, over a field the page replaces', () => {
     await opened();
     // The page's own field, not replaced: the focus is not taken back, as without `find`
     field.focus();
-    search()?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, composed: true }));
     await Promise.resolve();
     expect(document.activeElement).toBe(field);
     field.remove();
     await closing();
     expect(insert).not.toHaveBeenCalled();
+  });
+
+  it('listens to the focus of the page only when it can follow the field', async () => {
+    const listened = vi.spyOn(document, 'addEventListener');
+    onTestFinished(() => { listened.mockRestore(); });
+    const focusListeners = (): number => listened.mock.calls.filter(([type]) => type === 'focusin').length;
+    await controller.open(field, null);
+    await opened();
+    expect(focusListeners()).toBe(0);
+    controller.close();
+    await vi.waitFor(() => { expect(dialog()).toBeNull(); });
+    await controller.open(field, null, find);
+    await opened();
+    expect(focusListeners()).toBe(1);
   });
 
   it('hears the press outside where it is told to: one the page stops at its window still closes it', async () => {

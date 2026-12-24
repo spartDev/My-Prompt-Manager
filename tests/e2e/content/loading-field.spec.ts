@@ -56,11 +56,14 @@ const expectClosed = async (page: Page) => {
   await expect(promptSelector(page)).toBeHidden();
 };
 
-/** Where the content script hears the slash and, with the selector open, the press outside: on `target` only; and no focus that leaves */
-const expectHeardOn = async (target: 'document' | 'window', world: Awaited<ReturnType<typeof contentScriptWorld>>) => {
-  const HEARD = ['beforeinput', 'input', 'keydown', 'pointerdown'];
-  await expect.poll(async () => (await world.listeners()).filter((listener) => [...HEARD, 'focusout'].includes(listener.split(' ')[1])))
-    .toEqual(HEARD.map((type) => `${target} ${type}`));
+type World = Awaited<ReturnType<typeof contentScriptWorld>>;
+/** The listeners of the focus: those of a page with no selector open, which an open one adds nothing to */
+const focusListeners = async (world: World) => (await world.listeners()).filter((listener) => / focus(in|out)$/.test(listener));
+/** What the content script hears of the slash and, with the selector open, of the press outside: on the document; `also` the rest */
+const expectHeardOnDocument = async (world: World, focus: string[], also: string[] = []) => {
+  await expect.poll(async () => (await world.listeners()).filter((listener) => / (beforeinput|input|keydown|pointerdown)$/.test(listener)))
+    .toEqual(['document beforeinput', 'document input', 'document keydown', 'document pointerdown', ...also]);
+  expect(await focusListeners(world)).toEqual(focus);
 };
 
 test.describe('A // typed in the <textarea> ChatGPT shows while it loads', () => {
@@ -147,6 +150,55 @@ test.describe('A // typed in the <textarea> ChatGPT shows while it loads', () =>
       expect(await enterKeys(page), 'nothing was sent to the page').toBe(0);
       await page.close();
     }
+  });
+
+  /** The keyboard is in the selector, over the editor: a search, then Enter, go there and not to the page */
+  const expectKeysInTheSelector = async (page: Page) => {
+    await expectOverTheEditor(page, 'Hi there');
+    await page.keyboard.type('summ');
+    await expect(search(page)).toHaveValue('summ');
+    await page.keyboard.press('Enter');
+    await expect(insertionPill(page)).toHaveAttribute('data-kind', 'inserted');
+    expect(await text(page)).toBe(`Hi ${prompt.content}there`);
+    expect(await enterKeys(page), 'nothing was sent to the page').toBe(0);
+  };
+
+  test('the editor comes after a press on the footer of the selector, which takes no focus: the keys go to the selector', async ({ context, storage }) => {
+    await seed(storage);
+    const page = await openLoadingPage(context);
+    await typeSlashes(page, 'Hi there');
+    await expect(search(page)).toBeFocused();
+    await promptSelector(page).locator('.mpm-footer').click();
+    await expect(search(page)).not.toBeFocused();
+    await expectSelectorOpen(page);
+    await exchangeField(page);
+    await expectKeysInTheSelector(page);
+  });
+
+  test('the editor comes while another tab is in front: the keys go to the selector once the user is back', async ({ context, storage }) => {
+    await seed(storage);
+    const page = await openLoadingPage(context);
+    await typeSlashes(page, 'Hi there');
+    await expect(search(page)).toBeFocused();
+    // Playwright gives every page the focus; without that, the page has it only while it is in front
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    const other = await context.newPage();
+    await other.bringToFront();
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
+    await exchangeField(page);
+    await page.waitForTimeout(SETTLED_MS);
+    await page.bringToFront();
+    await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(true);
+    await expectKeysInTheSelector(page);
+  });
+
+  test('a <textarea> the page does not mark keeps its //, as typed', async ({ context, storage }) => {
+    await seed(storage);
+    const page = await openLoadingPage(context, { after: 300, unmarked: true });
+    await typeSlashes(page, 'Hi there');
+    await expectClosed(page);
+    expect(await text(page)).toBe('Hi //there');
   });
 
   // The page stops the press in its <textarea> before the document hears it
@@ -258,16 +310,18 @@ test.describe('On the other Platforms, nothing changes', () => {
   }
 
   for (const platform of PLATFORM_FIXTURES) {
-    const target = platform === 'chatgpt' ? 'window' : 'document';
-    test(`${platform}: the slash and the press outside are heard on the ${target}`, async ({ context, storage, extensionId }) => {
+    // On ChatGPT, those of the window are for its loading field alone
+    const also = platform === 'chatgpt' ? ['window beforeinput', 'window input', 'window keydown'] : [];
+    test(`${platform}: the slash and the press outside are heard on the document`, async ({ context, storage, extensionId }) => {
       await seed(storage);
       const page = await openPlatform(context, platform);
       await expect(promptsButton(page)).toHaveCount(1);
       const world = await contentScriptWorld(page, extensionId);
+      const focus = await focusListeners(world);
       await page.locator(PLATFORM_FIELD[platform]).click();
       await page.keyboard.type('//', { delay: 60 });
       await expectSelectorOpen(page);
-      await expectHeardOn(target, world);
+      await expectHeardOnDocument(world, focus, also);
       await world.detach();
     });
   }
@@ -285,9 +339,10 @@ test.describe('On a Custom site, nothing changes', () => {
   test('the slash and the press outside are heard on the document', async ({ context, storage, extensionId }) => {
     const page = await openCustomSite(storage, () => openComposer(context, CUSTOM_SITE_URL, '<textarea class="field"></textarea>'));
     const world = await contentScriptWorld(page, extensionId);
+    const focus = await focusListeners(world);
     await typeSlashes(page);
     await expectSelectorOpen(page);
-    await expectHeardOn('document', world);
+    await expectHeardOnDocument(world, focus);
     await world.detach();
   });
 

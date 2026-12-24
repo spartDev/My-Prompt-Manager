@@ -144,8 +144,8 @@ export class PromptSelectorController {
     this.host?.setAttribute('data-theme', theme);
   };
 
-  /** @param heardOn - Where a press outside the open selector is heard: the window on ChatGPT (loadingField.ts) */
-  constructor(private readonly callbacks: SelectorCallbacks, private readonly heardOn: EventTarget = document) {
+  /** @param heardOn - Where a press outside the selector open over `field` is heard: the window for ChatGPT's loading field (loadingField.ts) */
+  constructor(private readonly callbacks: SelectorCallbacks, private readonly heardOn: (field: HTMLElement) => EventTarget = () => document) {
     // A host already in the page belongs to an earlier instance of the content script (the
     // extension was updated or reloaded): open or not, it is dead, so it goes
     document.getElementById(SELECTOR_HOST_ID)?.remove();
@@ -252,7 +252,7 @@ export class PromptSelectorController {
       const side = chooseSide(this.anchor({ target: at.field, trigger: current }), this.viewport());
       this.session = {
         target: at.field, trigger: current, side, restoreFocus: true, focusBefore, point: at.point, field: boxOf(at.field),
-        findReplacement, retakes: at.field === target ? null : FOCUS_RETAKES, teardown: this.listen(findReplacement !== null)
+        findReplacement, retakes: at.field === target ? null : FOCUS_RETAKES, teardown: this.listen(at.field, findReplacement !== null)
       };
       this.store.dispatch({ type: 'open', library });
       this.render();
@@ -460,7 +460,7 @@ export class PromptSelectorController {
   }
 
   /** Listeners that live as long as the selector is open, of its focus too when its `//` can be followed. Returns their removal. */
-  private listen(followed: boolean): () => void {
+  private listen(target: HTMLElement, followed: boolean): () => void {
     const onPointerDown = (event: Event): void => {
       const path = event.composedPath();
       // Read at each click: the Platform may have replaced the button since the selector opened
@@ -480,32 +480,40 @@ export class PromptSelectorController {
       });
     };
 
-    // The page took the focus from the open selector: looked at once its script is done, before the next key
-    const onFocusOut = (event: FocusEvent): void => {
-      const [control, ...around] = event.composedPath();
-      if (this.host && around.includes(this.host) && control instanceof HTMLElement) {
+    // The page gave a field the focus: looked at once its script is done, before the next key. The
+    // selector may not have had it: a press on its footer leaves it to nothing
+    let control: HTMLElement | null = null;
+    const onFocusIn = (event: FocusEvent): void => {
+      const [focused, ...around] = event.composedPath();
+      if (this.host && around.includes(this.host) && focused instanceof HTMLElement) {
+        control = focused;
+      } else {
         queueMicrotask(() => { this.keepFocus(control); });
       }
     };
 
-    // The Platform replaced its input field (it navigated inside the page): nothing to insert into
+    // The Platform replaced its input field (it navigated inside the page): nothing to insert into.
+    // The focus moves with no event while another tab is in front: looked at here as well
     const watch = window.setInterval(() => {
       if (this.session?.target.isConnected === false && !this.follow(this.session)) {
         debug('Input field gone while the prompt selector was open, closing');
         this.close(false);
+      } else if (followed) {
+        this.keepFocus(control);
       }
     }, 250);
 
-    this.heardOn.addEventListener('pointerdown', onPointerDown, true);
+    const page = this.heardOn(target);
+    page.addEventListener('pointerdown', onPointerDown, true);
     if (followed) {
-      document.addEventListener('focusout', onFocusOut, true);
+      document.addEventListener('focusin', onFocusIn, true);
     }
     window.addEventListener('scroll', onMove, true);
     window.addEventListener('resize', onMove);
 
     return () => {
-      this.heardOn.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('focusout', onFocusOut, true);
+      page.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
       window.removeEventListener('scroll', onMove, true);
       window.removeEventListener('resize', onMove);
       window.clearInterval(watch);
@@ -531,10 +539,11 @@ export class PromptSelectorController {
   }
 
   /**
-   * Gives the focus back to `control` when the page took it for the field the `//` was followed into:
-   * the next Enter there would send the message. A page that takes it again and again closes the selector.
+   * Gives the focus back to `control`, the last of the selector's to have it, when the page took it for
+   * the field the `//` was followed into: the next Enter there would send the message. A page that takes
+   * it again and again, or a selector that never had it, closes the selector.
    */
-  private keepFocus(control: HTMLElement): void {
+  private keepFocus(control: HTMLElement | null): void {
     const session = this.session;
     if (!session || this.store.getState().phase === 'closing') {
       return;
@@ -544,7 +553,7 @@ export class PromptSelectorController {
       return;
     }
     if (session.retakes-- > 0) {
-      control.focus({ preventScroll: true });
+      control?.focus({ preventScroll: true });
     }
     if (document.activeElement !== this.host) {
       this.close(false);
