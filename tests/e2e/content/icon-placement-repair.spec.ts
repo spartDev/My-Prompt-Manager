@@ -10,15 +10,17 @@
  * knows (a release fixed the chain), the icon goes back to its anchor and the override is dropped.
  * Place the icon, reached with the keyboard, draws its focus ring whole and 3:1 or more against the
  * warning notice it sits on, read back from the pixels (My-Prompt-Manager-t4c9), in the popup and a
- * 320px side panel. Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
+ * 320px side panel. A pick waits for its toolbar when one like it renders first (My-Prompt-Manager-891m).
+ * Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
  * row-overlay-focused-<surface>-<theme>.png with the ring.
  */
 
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 
+import { IconPlacementController } from '../../../src/content/core/icon-placement';
 import type { IconPlacementRepairs } from '../../../src/services/iconPlacementRepairs';
 import { withoutWritten } from '../../../src/test/helpers/icon-placement-repairs';
-import { DEFAULT_SETTINGS } from '../../../src/types';
+import { type CustomSitePositioning, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { seedLibrary } from '../utils/storage';
@@ -269,6 +271,49 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
     await claude.mouse.click(send.x + send.width / 2, send.y + send.height / 2);
     await expect(icon).toHaveAttribute('data-mpm-placement', 'override');
     await expect(overlay).toHaveCount(0);
+  });
+
+  // My-Prompt-Manager-891m: the icon went by the toolbar that rendered first, under an id like the one picked, and stayed
+  test('a pick waits for its toolbar when another like it renders first, and takes one whose id the page made anew once the wait ends', async ({ context, storage }) => {
+    await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
+    // The second button of `#ember123`, as the Element picker keeps it
+    const override: CustomSitePositioning = {
+      mode: 'custom',
+      placement: 'before',
+      selector: '#ember123 > button:nth-of-type(2)',
+      fingerprint: {
+        primary: { name: 'action' },
+        secondary: { tagName: 'button', type: 'button' },
+        content: {},
+        context: { parentTagName: 'div', parentId: 'ember123', siblingCount: 2, siblingIndex: 1, depth: 3 },
+        attributes: {},
+        meta: { generatedAt: 1_760_000_000_000, confidence: 'medium' }
+      }
+    };
+    await storage.seed({
+      promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] },
+      iconPlacementRepairs: { 'claude.ai': { status: 'override', override } }
+    });
+    const claude = await openClaude(context);
+    const icon = claude.locator(ICON_ROOT);
+    const render = (id: string) => claude.evaluate((bar) => {
+      document.body.insertAdjacentHTML('beforeend', `<div id="${bar}">${'<button type="button" name="action">Reply</button>'.repeat(2)}</div>`);
+    }, id);
+    /** The second button of that bar, right after the icon */
+    const placedIn = (id: string) => claude.locator(`#${id} > button:nth-of-type(1) + ${ICON_ROOT} + button[name="action"]`);
+
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
+    await render('ember122');
+    await claude.waitForTimeout(500);
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
+    await render('ember123');
+    await expect(placedIn('ember123')).toHaveCount(1);
+
+    // The next visit, on a page that makes its ids anew: the pick's selector finds nothing there
+    await claude.reload({ waitUntil: 'domcontentloaded' });
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
+    await render('ember456');
+    await expect(placedIn('ember456')).toHaveCount(1, { timeout: IconPlacementController.TOOLBAR_GRACE_MS + 3000 });
   });
 
   test('a pick holds while another tab of the Platform shows the toolbar the chain knows', async ({ context, storage, extensionId }) => {

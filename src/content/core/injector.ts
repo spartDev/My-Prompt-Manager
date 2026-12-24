@@ -1181,7 +1181,7 @@ export class PromptLibraryInjector {
           // it (or without the chain's first anchor). Meanwhile this tab may still need the pick
           this.repair.report('waiting');
           this.placement.awaitToolbar(
-            () => resolveIconPlacement(textarea, iconPlacement)?.index === 0 || this.pickShowsBeside(icon),
+            (settled) => resolveIconPlacement(textarea, iconPlacement)?.index === 0 || this.pickShowsBeside(icon, { settled }),
             () => { this.repair.report('toolbar', true); }
           );
         } else {
@@ -1209,7 +1209,8 @@ export class PromptLibraryInjector {
               const fpData = positioning.fingerprint;
               const fingerprintGenerator = getElementFingerprintGenerator();
                
-              referenceElement = fingerprintGenerator.findElement(fpData, positioning.selector, textarea);
+              // Settled or not: on a Custom site nothing waits here for the picked element to render
+              referenceElement = fingerprintGenerator.findElement(fpData, positioning.selector, { field: textarea, settled: true });
 
               if (referenceElement) {
                 debug('Found element using fingerprint matching', {
@@ -1420,7 +1421,7 @@ export class PromptLibraryInjector {
         return resolution !== null && (resolution.index === 0 || settled || this.repair.positioning === null);
       };
       this.placement.awaitToolbar(
-        (settled) => toolbarShows(settled) || this.pickShowsBeside(icon),
+        (settled) => toolbarShows(settled) || this.pickShowsBeside(icon, { settled }),
         () => {
           warn('No anchor of this Platform found in its composer, the icon is anchored on the editor instead', {
             hostname: this.state.hostname
@@ -1435,7 +1436,7 @@ export class PromptLibraryInjector {
         // pick is looked for by its selector only: its fingerprint scores every element of its
         // tag, too much to do once a second. A pick whose selector no longer matches is not found
         // late
-        { keepWatching: () => resolveIconPlacement(textarea, iconPlacement)?.index === 0 || this.pickShowsBeside(icon, true) }
+        { keepWatching: () => resolveIconPlacement(textarea, iconPlacement)?.index === 0 || this.pickShowsBeside(icon, { bySelectorOnly: true }) }
       );
     }
     debug('Icon anchored on the editor', { method: method ?? 'static' });
@@ -1451,7 +1452,8 @@ export class PromptLibraryInjector {
     if (!positioning) {
       return false;
     }
-    const anchor = this.repair.findAnchor();
+    // The picked element may still render, unless this placement was asked for by a wait that saw it
+    const anchor = this.repair.findAnchor({ settled: !this.pickCounts });
     if (!anchor || anchor === icon || icon.contains(anchor)) {
       debug('The element picked for the icon is not on the page');
       return false;
@@ -1467,11 +1469,11 @@ export class PromptLibraryInjector {
    * True when the element the user picked is on the page: not the icon itself, nor an element
    * inside it, that the pick's selector may find there
    */
-  private pickShowsBeside(icon: HTMLElement, bySelectorOnly = false): boolean {
+  private pickShowsBeside(icon: HTMLElement, look: { bySelectorOnly?: boolean; settled?: boolean }): boolean {
     if (!this.pickCounts) {
       return false;
     }
-    const anchor = this.repair.findAnchor({ bySelectorOnly });
+    const anchor = this.repair.findAnchor(look);
     this.pickShowed = anchor !== null && !icon.contains(anchor);
     return this.pickShowed;
   }

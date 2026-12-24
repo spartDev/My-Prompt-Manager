@@ -219,7 +219,11 @@ export class ElementFingerprintGenerator {
   /**
    * Find element by fingerprint
    */
-  findElement(fingerprint: ElementFingerprint, selector?: string): HTMLElement | null {
+  findElement(
+    fingerprint: ElementFingerprint,
+    selector?: string,
+    options?: { field?: HTMLElement; settled?: boolean }
+  ): HTMLElement | null {
     // Implementation
   }
   
@@ -408,20 +412,41 @@ if (referenceElement) {
   (`toldBySelector`, My-Prompt-Manager-891m):
   - one scores highest, by its place alone: it is the match when the selector matches it (`#action`,
     which 2.0.1 stored for one of two buttons with that ID), or when the selector finds nothing on the
-    page because the page makes its IDs anew at each load: `#ember123 > button:nth-of-type(2)`, that
-    ancestor `ember456` at the next visit (`standsUnderNewId`). The ID there must differ from the
-    selector's by its digits alone, the rest of the path must be the one to the element, and its
-    parent's tag and test ID, the number of its siblings and its depth must be those of the pick;
+    page, once that has settled (`settled`), because the page makes its IDs anew at each load:
+    `#ember123 > button:nth-of-type(2)`, that ancestor `ember456` at the next visit
+    (`standsUnderNewId`). The ID there must differ from the selector's by its digits alone, the rest of
+    the path must be the one to the element, and its parent's tag and test ID, the number of its
+    siblings and its depth must be those of the pick;
   - several do, and the pick was stored up to 2.0.1, which did not check that an ID or a path matched
     one element: the match is the first of them that the selector matches. 2.0.1 took the first of
-    them, and the first the selector matches can be another, which fits the pick less. The text field
-    the injector works on comes before another, as it does when the selector alone is used. `meta.url`,
-    the page's address, marks such a pick: no release since keeps it. Only whether it is there is read
+    them, whether or not the selector matched it; the first the selector matches on the page can be
+    another, which fits the pick less. The text field the injector works on comes before another, as it
+    does when the selector alone is used. `meta.url`, the page's address, marks such a pick, empty too,
+    as 2.0.1's import of a configuration code stored it: no release since keeps it. Only whether it is
+    there is read
 - Otherwise `findElement` returns `null` and logs a warning: the caller uses the selector
   (`injector.ts`, `placement-repair.ts`), and when it finds nothing the button is placed as on a site
   with no pick
+- A configuration code holds no `meta.url` (`sanitizeFingerprint` drops it), so a pick of 2.0.1 exported
+  and imported since is taken for one made since. When several score highest, the caller then takes the
+  first the selector matches: the button can go by another of two elements with one ID, where the pick
+  itself, not exported, finds the one 2.0.1 found. Picking the element again settles it
 - Two pages that no pick tells apart: one that made the ID of the toolbar anew, and one that shows
-  another such toolbar and no longer the one picked. The button goes by the toolbar on both, as 2.0.1 did
+  another such toolbar and not the one picked, no longer or not yet. The button goes by the toolbar on
+  both, as 2.0.1 did, but on a built-in Platform only when the page has had the time to render
+  (`TOOLBAR_GRACE_MS`, 5 s after the button is placed): until then it waits on the text field, or at a
+  later anchor of the Platform, for the toolbar picked. One that renders later still, after such a
+  toolbar, does not get the button back from it before the page removes the button. On a Custom site
+  the button is placed at the first look, and nothing waits
+- What these two rules hold to, measured on generated pages against 2.0.1 and against `findElement`
+  without them, for picks of 2.0.1 and picks made since:
+  - the picked part is on the page at the first look (301,912 picks): no placement right in both is lost,
+    and none right without the rules on a page unchanged since the pick. Of those right in 2.0.1, 1,839 of
+    its own picks are lost, 4,434 without the rules;
+  - the page renders in parts, over 15 s (108,666 picks): the same on a Custom site. On a built-in Platform
+    11 placements, right without the rules on an unchanged page, go to another toolbar, 2 of them right in
+    2.0.1 as well: each time the picked one renders after the 5 s, and one like it, under an ID that
+    differs by its digits alone, before. The rule for an ID made anew gains 118 there
 - A pick made since does not take the first of several, and the caller takes the first the selector
   matches. Measured on 301,912 picks on generated pages, it would gain 103 placements and lose 26, 3 of
   them right in 2.0.1, which had the text too: the same toolbar shown once more, in a dialog say, fits
@@ -429,8 +454,8 @@ if (referenceElement) {
 - After a tie, the selector's element is taken even when it scores below the elements that tie: the
   picked one may have changed since (its label from Send to Stop, a button added to its toolbar) while
   its twins have not. Refusing it was measured on generated chat pages: of 66,266 picks looked for
-  again on a page changed since, the button left the picked element in 1,837 that were right, to spare
-  838 that were wrong
+  again on a page changed since, 1,834 that were right found no element any more, to spare 838 that
+  were wrong
 
 ### 4. No Matches
 

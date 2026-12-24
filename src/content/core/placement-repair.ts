@@ -115,10 +115,11 @@ export class PlacementRepair {
    * The element the override names on the page, by its fingerprint, then by its selector. A click
    * in the Element picker lands on the deepest node, often the icon inside a button: the icon goes
    * by the button, not into it. `bySelectorOnly` skips the fingerprint, which scores every element
-   * of the picked one's tag: for a look repeated while the page changes.
+   * of the picked one's tag: for a look repeated while the page changes. `settled` says the page had
+   * the time to render the picked element: only then can one like it, under another id, stand for it.
    */
-  findAnchor({ bySelectorOnly = false }: { bySelectorOnly?: boolean } = {}): HTMLElement | null {
-    const picked = this.findPicked(bySelectorOnly);
+  findAnchor({ bySelectorOnly = false, settled = false }: { bySelectorOnly?: boolean; settled?: boolean } = {}): HTMLElement | null {
+    const picked = this.findPicked(bySelectorOnly, settled);
     if (!picked) {
       return null;
     }
@@ -127,13 +128,13 @@ export class PlacementRepair {
       ?? picked;
   }
 
-  private findPicked(bySelectorOnly: boolean): HTMLElement | null {
+  private findPicked(bySelectorOnly: boolean, settled: boolean): HTMLElement | null {
     const positioning = this.override;
     if (!positioning) {
       return null;
     }
     if (positioning.fingerprint && !bySelectorOnly) {
-      const found = getElementFingerprintGenerator().findElement(positioning.fingerprint, positioning.selector);
+      const found = getElementFingerprintGenerator().findElement(positioning.fingerprint, positioning.selector, { settled });
       if (found) {
         return found;
       }
