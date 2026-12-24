@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { Mock } from 'vitest';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { permissionRequestUnderWay, runPermissionRequest } from '../../../hooks/usePermissionRequest';
 import HostGrantSwitches from '../HostGrantSwitches';
 
@@ -208,6 +209,48 @@ describe('HostGrantSwitches', () => {
     await waitFor(() => { expect(personal).toHaveAttribute('aria-checked', 'false'); });
     // The refusal was about an earlier ask: it does not come back
     expect(personal).toHaveAccessibleDescription('Personal account');
+  });
+
+  // CodeRabbit 5044540997 on PR #689: the busy switch holds its outcome back for RETRY_FAILURE_HOLD_MS. Told
+  // of the grant taken away meanwhile, the row dropped only the outcomes it showed: that one came with the
+  // idle switch, hidden, and showed once the grant was back
+  it.each(['once', 'before'] as const)('an outcome still held back as the user takes the grant away elsewhere is never said, the grant given back %s the switch is idle', async (when) => {
+    held.add(origin('copilot.com'));
+    permissions().remove.mockResolvedValue(true);
+    render(<HostGrantSwitches hosts={HOSTS} />);
+    const personal = await hostSwitch('copilot.com');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const givenBack = async () => {
+      held.add(origin('copilot.com'));
+      await chromeChanges('onAdded');
+      await pass(0);
+      expect(personal).toHaveAttribute('aria-checked', 'true');
+    };
+
+    fireEvent.click(personal);
+    await pass(RETRY_FAILURE_HOLD_MS - 100);
+    // Chrome kept the grant, which is not said yet
+    expect(personal).toHaveAttribute('aria-checked', 'true');
+    expect(personal).toHaveAttribute('aria-disabled', 'true');
+    expect(personal).toHaveAccessibleDescription('Personal account');
+
+    held.delete(origin('copilot.com'));
+    await chromeChanges('onRemoved');
+    await pass(0);
+    expect(personal).toHaveAttribute('aria-checked', 'false');
+    if (when === 'before') {
+      await givenBack();
+    }
+    await pass(200);
+    expect(personal).not.toHaveAttribute('aria-disabled');
+    if (when === 'once') {
+      await givenBack();
+    }
+
+    expect(personal).toHaveAccessibleDescription('Personal account');
+    expect(screen.queryByText(/Chrome kept access/)).not.toBeInTheDocument();
   });
 
   /**

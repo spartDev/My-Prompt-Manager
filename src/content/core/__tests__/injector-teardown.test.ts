@@ -981,9 +981,13 @@ describe('A script whose extension is gone from under it', () => {
   it('at copilot.com too, where it follows the grant of its host', async () => {
     injector.cleanup();
     setURL('https://copilot.com/chats/1');
+    // Its host is the one it was made at: made at claude.ai, it follows no grant
+    injector = new PromptLibraryInjector();
     await start();
     await vi.advanceTimersByTimeAsync(8000);
     expect(listenersOf(...HEARD_ON)).toEqual(expect.arrayContaining(['document focusin']));
+    expect(vi.mocked(chrome.runtime.sendMessage)).toHaveBeenCalledWith({ type: 'GET_HOST_GRANT' });
+    expect(running().listeners).toContain('runtime.onMessage event');
     const failed = vi.fn();
     window.addEventListener('error', failed);
     orphan();

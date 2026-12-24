@@ -23,6 +23,8 @@ export interface UseHostGrantsReturn {
  *
  * Reads that end out of order never show older grants over newer ones: a change heard is always
  * shown, and a read of the mount or of readAgain is shown only if no change was heard while it ran.
+ * A change whose read fails tells nothing, not even whether that read is older than one under way:
+ * Chrome is read once more, and only that read, the newest, is shown or said to have failed.
  */
 export function useHostGrants(): UseHostGrantsReturn {
   const [grants, setGrants] = useState<HostGrants | null>(null);
@@ -62,9 +64,8 @@ export function useHostGrants(): UseHostGrantsReturn {
         setReadFailed(false);
       },
       (error) => {
-        heard.current += 1;
         Logger.error("Couldn't read the grants of the hosts to grant", toError(error), { component: 'useHostGrants' });
-        setReadFailed(true);
+        void readAgain();
       }
     );
     void readAgain();
