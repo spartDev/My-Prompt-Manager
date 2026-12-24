@@ -95,7 +95,8 @@ describe('Switch', () => {
   // site on from a press that was refused
   it.each([
     ['waits', { waiting: true }],
-    ['is busy', { busy: true }]
+    ['is busy', { busy: true }],
+    ['is unavailable', { unavailable: true }]
   ] as const)('a Space pressed while it %s toggles nothing, its repeats and its keyup once the wait ends either; a fresh Space does', async (_case, during) => {
     const user = userEvent.setup();
     const onChange = vi.fn();
@@ -117,6 +118,47 @@ describe('Switch', () => {
 
     await user.keyboard('[Space]');
     expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  // My-Prompt-Manager-64ld: a host to grant's switch, held on by the Custom site kept at the host
+  it('unavailable: on, aria-disabled and never disabled, keeps the keyboard; a click, Space or Enter asks for nothing', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Switch checked onChange={onChange} unavailable ariaLabel="copilot.com" />);
+    const toggle = screen.getByRole('switch', { name: 'copilot.com' });
+
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(toggle).toHaveAttribute('aria-disabled', 'true');
+    expect(toggle).toBeEnabled();
+    await user.tab();
+    expect(toggle).toHaveFocus();
+    await user.click(toggle);
+    await user.keyboard(' ');
+    await user.keyboard('{Enter}');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(toggle).toHaveFocus();
+  });
+
+  it('unavailable, it says so by its colors, as an unavailable primary button does: no opacity, the default cursor, no spinner; GrayText in forced colors; busy meanwhile, it shows busy', () => {
+    const { rerender } = render(<Switch checked onChange={vi.fn()} unavailable ariaLabel="copilot.com" />);
+    const toggle = screen.getByRole('switch');
+    const knob = toggle.firstElementChild;
+
+    expect(toggle).toHaveClass('bg-accent-unavailable', 'cursor-default', 'focus-interactive');
+    expect(toggle).not.toHaveClass('bg-accent');
+    expect(toggle).not.toHaveClass('aria-disabled:cursor-wait');
+    expect(toggle.className).not.toMatch(/opacity/);
+    expect(knob).toHaveClass('bg-(--text-color-on-accent-unavailable)', 'translate-x-[18px]');
+    expect(knob).not.toHaveClass('bg-(--text-color-on-accent)');
+    expect(screen.queryByTestId('switch-spinner')).not.toBeInTheDocument();
+    expect(toggle).toHaveClass('forced-colors:aria-disabled:not-focus:outline-[GrayText]', 'forced-colors:aria-disabled:bg-[GrayText]');
+    expect(knob).toHaveClass('forced-colors:group-aria-disabled:bg-[Canvas]');
+
+    // Its own change still answered: the switch of a host whose grant has just come
+    rerender(<Switch checked onChange={vi.fn()} unavailable busy ariaLabel="copilot.com" />);
+    expect(toggle).toHaveClass('bg-accent', 'aria-disabled:cursor-wait');
+    expect(knob).toHaveClass('bg-(--text-color-on-accent)');
+    expect(screen.getByTestId('switch-spinner')).toBeInTheDocument();
   });
 
   it('busy, it shows a spinner in its knob, the busy cursor, and is never dimmed; idle, none of it', () => {

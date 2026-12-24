@@ -147,7 +147,8 @@ vi.mock('../../utils/element-fingerprint', () => {
 });
 
 vi.mock('../../../config/platforms', () => ({
-  getPlatformByHostname: moduleMocks.fn(() => null)
+  getPlatformByHostname: moduleMocks.fn(() => null),
+  isHostToGrant: moduleMocks.fn(() => false)
 }));
 
 // Mock DOM methods
@@ -1560,6 +1561,218 @@ describe('PromptLibraryInjector', () => {
 
       expect(sendResponse).toHaveBeenNthCalledWith(1, { success: false, error: 'Unknown message action' });
       expect(sendResponse).toHaveBeenNthCalledWith(2, { success: false, error: 'Unknown message action' });
+    });
+  });
+
+  // Tickets My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b: at copilot.com and copilot.cloud.microsoft the
+  // extension runs once the user grants the host, and the service worker tells the content script each change
+  describe('at a host to grant, following the grant of its host', () => {
+    const LOCAL_SITE = { hostname: 'localhost', displayName: 'Local', enabled: true, dateAdded: 1 };
+    const storeSiteSettings = (customSites: unknown[]) =>
+      chrome.storage.local.set({ promptLibrarySettings: { platformChoices: {}, customSites, debugMode: false } });
+    const settle = (ms = 50) => new Promise(resolve => { setTimeout(resolve, ms); });
+    const platformManager = async () => {
+      const { PlatformInsertionManager } = await import('../insertion-manager');
+      return (PlatformInsertionManager as any).mock.results.at(-1).value;
+    };
+    const eventManager = async () => {
+      const { EventManager } = await import('../../ui/event-manager');
+      return (EventManager as any).mock.results.at(-1).value;
+    };
+    /** The page's listeners on chrome.runtime.onMessage, added and not removed */
+    const pageListeners = () => {
+      const removed = vi.mocked(chrome.runtime.onMessage.removeListener).mock.calls.map(([listener]) => listener);
+      return vi.mocked(chrome.runtime.onMessage.addListener).mock.calls
+        .map(([listener]) => listener as any)
+        .filter((listener) => !removed.includes(listener));
+    };
+    /** The service worker's HOST_GRANT_CHANGED, as Chrome gives it to every listener of the page */
+    const tellGrant = (granted: boolean) => {
+      for (const listener of pageListeners()) {
+        listener({ type: 'HOST_GRANT_CHANGED', granted }, {}, vi.fn());
+      }
+    };
+    const questions = () => vi.mocked(chrome.runtime.sendMessage).mock.calls.filter(([message]) => (message as any)?.type === 'GET_HOST_GRANT');
+    const startOn = async (enabled: boolean) => {
+      const { getSettings, isSiteEnabled } = await import('../../utils/storage');
+      vi.mocked(getSettings).mockResolvedValueOnce({ platformChoices: {}, customSites: enabled ? [LOCAL_SITE] : [], debugMode: false });
+      vi.mocked(isSiteEnabled).mockResolvedValueOnce(enabled);
+      await injector.initialize();
+      await settle(150);
+    };
+
+    beforeEach(async () => {
+      const { isHostToGrant } = await import('../../../config/platforms');
+      vi.mocked(isHostToGrant).mockReturnValue(true);
+    });
+
+    afterEach(async () => {
+      const { isHostToGrant } = await import('../../../config/platforms');
+      vi.mocked(isHostToGrant).mockReturnValue(false);
+    });
+
+    it('asks the service worker whether the host is granted once it listens, and starts meanwhile', async () => {
+      await startOn(true);
+
+      expect(questions()).toEqual([[{ type: 'GET_HOST_GRANT' }]]);
+      expect((injector as any).state.icon).not.toBeNull();
+    });
+
+    it('a revoke takes the Prompts button, the Prompt selector and the page\'s listeners (//) down, and keeps listening', async () => {
+      await startOn(true);
+      const icon = (injector as any).state.icon as HTMLElement;
+      const events = await eventManager();
+      vi.mocked(events.cleanup).mockClear();
+
+      tellGrant(false);
+      await settle();
+
+      expect((injector as any).state.isSiteEnabled).toBe(false);
+      expect((injector as any).state.icon).toBeNull();
+      expect(icon.isConnected).toBe(false);
+      expect(selectorMock.instances[0].destroy).toHaveBeenCalled();
+      expect(events.cleanup).toHaveBeenCalled();
+      expect((await platformManager()).cleanup).toHaveBeenCalled();
+      expect(chrome.runtime.onMessage.removeListener).not.toHaveBeenCalled();
+    });
+
+    it('a grant after a revoke places the Prompts button again', async () => {
+      await startOn(true);
+      tellGrant(false);
+      await settle();
+      const manager = await platformManager();
+      vi.mocked(manager.initializeStrategies).mockClear();
+
+      tellGrant(true);
+      await settle(600);
+
+      expect(manager.initializeStrategies).toHaveBeenCalledTimes(1);
+      expect((injector as any).state.isSiteEnabled).toBe(true);
+      expect((injector as any).state.icon).not.toBeNull();
+    });
+
+    it('after a revoke, a change of the Site settings that turns the site on starts nothing until the grant comes back', async () => {
+      await startOn(false);
+      tellGrant(false);
+      await settle();
+      const manager = await platformManager();
+
+      await storeSiteSettings([LOCAL_SITE]);
+      await settle(600);
+
+      expect(manager.initializeStrategies).not.toHaveBeenCalled();
+      expect((injector as any).state.isSiteEnabled).toBe(false);
+      expect((injector as any).state.icon).toBeNull();
+
+      tellGrant(true);
+      await settle(600);
+
+      expect(manager.initializeStrategies).toHaveBeenCalledTimes(1);
+      expect((injector as any).state.icon).not.toBeNull();
+    });
+
+    it('a grant while the Site settings have the site off starts nothing', async () => {
+      const { isSiteEnabled } = await import('../../utils/storage');
+      await startOn(true);
+      tellGrant(false);
+      await settle();
+      const manager = await platformManager();
+      vi.mocked(manager.initializeStrategies).mockClear();
+
+      // Turned off in Settings meanwhile: read again when the grant comes back
+      vi.mocked(isSiteEnabled).mockResolvedValueOnce(false);
+      tellGrant(true);
+      await settle(600);
+
+      expect(manager.initializeStrategies).not.toHaveBeenCalled();
+      expect((injector as any).state.icon).toBeNull();
+    });
+
+    it('the grant told again while it runs changes nothing', async () => {
+      await startOn(true);
+      const icon = (injector as any).state.icon;
+      const manager = await platformManager();
+      vi.mocked(manager.initializeStrategies).mockClear();
+
+      tellGrant(true);
+      await settle(600);
+
+      expect(manager.initializeStrategies).not.toHaveBeenCalled();
+      expect((injector as any).state.icon).toBe(icon);
+    });
+
+    it('starts nothing when the answer says the host is not granted: a revoke came before it listened', async () => {
+      vi.mocked(chrome.runtime.sendMessage).mockResolvedValueOnce({ granted: false } as never);
+
+      await startOn(true);
+
+      expect((injector as any).state.isSiteEnabled).toBe(false);
+      expect((injector as any).state.icon).toBeNull();
+    });
+
+    it('stops listening for the grant on a full cleanup', async () => {
+      // The theme manager's listener, added once per page, is there before the injector starts
+      ThemeManager.getInstance();
+      const before = pageListeners();
+      await startOn(false);
+      const manager = await platformManager();
+
+      injector.cleanup();
+      tellGrant(false);
+      tellGrant(true);
+      await settle(600);
+
+      // No listener of the injector is left, the grant's nor the selector test's (My-Prompt-Manager-9ilj)
+      expect(pageListeners()).toEqual(before);
+      expect(manager.initializeStrategies).not.toHaveBeenCalled();
+    });
+
+    // Told while the injector waits for its turn behind a change of the Site settings: the page left, or
+    // the extension gone, comes first (My-Prompt-Manager-kedx, xiz2 and j2vd)
+    it('a grant told before a full cleanup, its turn come after it, starts nothing on the page left', async () => {
+      await startOn(true);
+      tellGrant(false);
+      await settle();
+      const manager = await platformManager();
+      vi.mocked(manager.initializeStrategies).mockClear();
+
+      tellGrant(true);
+      injector.cleanup();
+      await settle(600);
+
+      expect(manager.initializeStrategies).not.toHaveBeenCalled();
+      expect((injector as any).state.icon).toBeNull();
+      expect(document.querySelectorAll('[data-prompt-library-icon]')).toHaveLength(0);
+    });
+
+    it('a revoke told while a start waits for the Site settings: the start ends with the site off, and places nothing', async () => {
+      const { getSettings, isSiteEnabled } = await import('../../utils/storage');
+      vi.mocked(getSettings).mockResolvedValueOnce({ platformChoices: {}, customSites: [LOCAL_SITE], debugMode: false });
+      let read: (enabled: boolean) => void = () => undefined;
+      vi.mocked(isSiteEnabled).mockImplementationOnce(() => new Promise<boolean>((resolve) => { read = resolve; }));
+      const manager = await platformManager();
+      vi.mocked(manager.initializeStrategies).mockClear();
+      const starting = injector.initialize();
+      await vi.waitFor(() => { expect(questions()).toHaveLength(1); });
+
+      tellGrant(false);
+      read(true);
+      await starting;
+      await settle(600);
+
+      expect(manager.initializeStrategies).not.toHaveBeenCalled();
+      expect((injector as any).state.isSiteEnabled).toBe(false);
+      expect((injector as any).state.icon).toBeNull();
+    });
+
+    it('asks nothing at a host that is no host to grant', async () => {
+      const { isHostToGrant } = await import('../../../config/platforms');
+      vi.mocked(isHostToGrant).mockReturnValue(false);
+
+      await startOn(true);
+
+      expect(questions()).toHaveLength(0);
+      expect((injector as any).state.icon).not.toBeNull();
     });
   });
 

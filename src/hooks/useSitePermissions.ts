@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 
 import { Logger, toError } from '../utils';
 import { originPatternOf } from '../utils/originPattern';
+import { showsAPageThatStays } from '../utils/pageOfTab';
 
 export interface UseSitePermissionsReturn {
   /** Every scheme of a hostname, as a configuration code names it (see `hostnameOriginPatterns`) */
@@ -114,11 +115,11 @@ export function useSitePermissions(): UseSitePermissionsReturn {
 
   const injectIntoOpenTabs = useCallback(async (hostname: string): Promise<void> => {
     try {
-      // A tab still loading gets the script from the service worker once loaded
-      const tabs = await chrome.tabs.query({ url: `*://${hostname}/*`, status: 'complete' });
+      // A tab that leaves for another page gets the script from the service worker on that page
+      const tabs = await chrome.tabs.query({ url: `*://${hostname}/*` });
       await Promise.allSettled(
         tabs
-          .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined)
+          .filter((tab): tab is chrome.tabs.Tab & { id: number } => tab.id !== undefined && showsAPageThatStays(tab))
           .map((tab) => chrome.runtime.sendMessage({ type: 'REQUEST_INJECTION', data: { tabId: tab.id } }))
       );
     } catch (error) {
