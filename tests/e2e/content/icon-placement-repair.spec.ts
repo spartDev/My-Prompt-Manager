@@ -274,7 +274,7 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
   });
 
   // My-Prompt-Manager-891m: the icon went by the toolbar that rendered first, under an id like the one picked, and stayed
-  test('a pick waits for its toolbar when another like it renders first, and takes one whose id the page made anew once the wait ends', async ({ context, storage }) => {
+  test('a pick waits for its toolbar when another like it renders first, and gets the button from one that stood for it once the user is done with it', async ({ context, storage }) => {
     await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
     // The second button of `#ember123`, as the Element picker keeps it
     const override: CustomSitePositioning = {
@@ -314,6 +314,22 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
     await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
     await render('ember456');
     await expect(placedIn('ember456')).toHaveCount(1, { timeout: IconPlacementController.TOOLBAR_GRACE_MS + 3000 });
+
+    // The toolbar picked renders after all: the button does not leave the pointer over it, nor the Prompt selector it opened
+    const late = 2.5 * IconPlacementController.LATE_TOOLBAR_CHECK_MS;
+    await icon.hover();
+    await render('ember123');
+    await claude.waitForTimeout(late);
+    await expect(placedIn('ember456')).toHaveCount(1);
+    await icon.click();
+    const selector = claude.locator('#mpm-prompt-selector').getByRole('dialog');
+    await expect(selector).toBeVisible();
+    await claude.mouse.move(5, 5);
+    await claude.waitForTimeout(late);
+    await expect(placedIn('ember456')).toHaveCount(1);
+    await claude.keyboard.press('Escape');
+    await expect(selector).toHaveCount(0);
+    await expect(placedIn('ember123')).toHaveCount(1);
   });
 
   test('a pick holds while another tab of the Platform shows the toolbar the chain knows', async ({ context, storage, extensionId }) => {

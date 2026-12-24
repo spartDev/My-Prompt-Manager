@@ -435,18 +435,23 @@ if (referenceElement) {
   another such toolbar and not the one picked, no longer or not yet. The button goes by the toolbar on
   both, as 2.0.1 did, but on a built-in Platform only when the page has had the time to render
   (`TOOLBAR_GRACE_MS`, 5 s after the button is placed): until then it waits on the text field, or at a
-  later anchor of the Platform, for the toolbar picked. One that renders later still, after such a
-  toolbar, does not get the button back from it before the page removes the button. On a Custom site
-  the button is placed at the first look, and nothing waits
+  later anchor of the Platform, for the toolbar picked. One that renders later still gets the button
+  from the other: while the button stands there, the picked one is looked for by its selector, once a
+  second at most (`watch` in `src/content/core/icon-placement.ts`), and the button goes to it once the
+  user has the Prompt selector closed, and neither the pointer nor the focus on the button. That look
+  ends when it finds it, and with the button: the page removed it or went to another address, the site
+  was turned off, the page left or the extension updated. On a Custom site the button is placed at the
+  first look, and nothing waits
 - What these two rules hold to, measured on generated pages against 2.0.1 and against `findElement`
   without them, for picks of 2.0.1 and picks made since:
   - the picked part is on the page at the first look (301,912 picks): no placement right in both is lost,
     and none right without the rules on a page unchanged since the pick. Of those right in 2.0.1, 1,839 of
     its own picks are lost, 4,434 without the rules;
-  - the page renders in parts, over 15 s (108,666 picks): the same on a Custom site. On a built-in Platform
-    11 placements, right without the rules on an unchanged page, go to another toolbar, 2 of them right in
-    2.0.1 as well: each time the picked one renders after the 5 s, and one like it, under an ID that
-    differs by its digits alone, before. The rule for an ID made anew gains 118 there
+  - the page renders in parts, some up to 15 s late (108,666 picks): the same, on a built-in Platform and on
+    a Custom site. The rule for an ID made anew gains 118 placements on the Platform. The look by the
+    selector, while the button stands by another toolbar, gives one up: on a page that makes its IDs anew, a
+    toolbar that renders later can have the very ID picked, and the button goes there, as it does from the
+    text field without the rules
 - A pick made since does not take the first of several, and the caller takes the first the selector
   matches. Measured on 301,912 picks on generated pages, it would gain 103 placements and lose 26, 3 of
   them right in 2.0.1, which had the text too: the same toolbar shown once more, in a dialog say, fits

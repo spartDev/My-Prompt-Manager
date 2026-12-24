@@ -1166,9 +1166,7 @@ export class PromptLibraryInjector {
       // would drop the pick, then leave the icon on the overlay once it goes. Only the anchor the
       // chain was written for takes the icon from a pick on the page
       const resolution = resolveIconPlacement(textarea, iconPlacement);
-      if (iconPlacement && (resolution === null || resolution.index > 0) && this.placeAtOverride(icon, textarea)) {
-        // A toolbar rendered after its editor: if it shows within the grace period, the icon goes into it
-        this.placement.awaitToolbar(() => resolveIconPlacement(textarea, iconPlacement)?.index === 0);
+      if (iconPlacement && (resolution === null || resolution.index > 0) && this.placeAtOverride(icon, textarea, iconPlacement)) {
         return;
       }
       const injected = resolution !== null;
@@ -1447,13 +1445,15 @@ export class PromptLibraryInjector {
    * chain's first anchor is not found. False when there is no such element, or it is not on the page: the icon
    * then goes on the Anchored overlay, and Settings keeps offering to place it.
    */
-  private placeAtOverride(icon: HTMLElement, textarea: HTMLElement): boolean {
+  private placeAtOverride(icon: HTMLElement, textarea: HTMLElement, iconPlacement: IconPlacement): boolean {
     const positioning = this.repair.positioning;
     if (!positioning) {
       return false;
     }
-    // The picked element may still render, unless this placement was asked for by a wait that saw it
-    const anchor = this.repair.findAnchor({ settled: !this.pickCounts });
+    const picked = this.repair.findAnchor();
+    // It may still render, unless this placement was asked for by a wait that saw it: then one like it, under
+    // another id, stands for it
+    const anchor = picked ?? (this.pickCounts ? null : this.repair.findAnchor({ settled: true }));
     if (!anchor || anchor === icon || icon.contains(anchor)) {
       debug('The element picked for the icon is not on the page');
       return false;
@@ -1462,6 +1462,18 @@ export class PromptLibraryInjector {
     this.placement.track(icon, textarea, 'override');
     this.repair.report('override');
     debug('Icon placed at the element picked for this Platform', { relation: positioning.placement });
+    const toolbarShows = (): boolean => resolveIconPlacement(textarea, iconPlacement)?.index === 0;
+    if (picked) {
+      // A toolbar rendered after its editor: if it shows within the grace period, the icon goes into it
+      this.placement.awaitToolbar(toolbarShows);
+      return true;
+    }
+    // The picked one can render later still: it is looked for by its selector, as from the overlay. The
+    // button does not leave the user who opens the Prompt selector, points at it or has the focus on it
+    this.placement.watch(
+      () => toolbarShows() || !icon.contains(this.repair.findAnchor({ bySelectorOnly: true }) ?? icon),
+      () => this.selector.isInUse || icon.matches(':hover') || icon.contains(document.activeElement)
+    );
     return true;
   }
 
