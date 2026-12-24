@@ -5,7 +5,7 @@
   - Use same lz-string compression and checksum validation as `ConfigurationEncoder`
   - Create encoding method that converts `Prompt` to `EncodedPromptPayloadV1`
   - Create decoding method that converts encoded string to `SharedPromptData`
-  - Implement validation with DOMPurify sanitization for all text fields
+  - Keep every text field Verbatim: decoding only parses, and Admission checks the text when the decoded Prompt is saved
   - Add comprehensive error handling with specific error codes
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6_
 
@@ -22,7 +22,7 @@
   - Test validation with invalid data (empty fields, oversized content, malicious input)
   - Test checksum validation and integrity checks
   - Test error handling for malformed encoded strings
-  - Mock DOMPurify and test sanitization behavior
+  - Test that text holding HTML comes back exactly as encoded (Verbatim)
   - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 3.6_
 
 - [ ] 4. Add share button to PromptCard component

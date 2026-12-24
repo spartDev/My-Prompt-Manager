@@ -276,7 +276,7 @@ class CSPAwareChangelogService implements ChangelogService {
   }
   
   validateChangelogData(data: unknown): ChangelogData | null {
-    // Implementation of validation logic with DOMPurify sanitization
+    // Implementation of validation logic: text is checked and cut to its length, never sanitized as HTML, since it is shown as React text
     if (!data || typeof data !== 'object') {
       return null;
     }
@@ -864,7 +864,6 @@ interface NotificationTestInterface {
 
 ```typescript
 class ChangelogValidator {
-  private readonly ALLOWED_HTML_TAGS = ['b', 'i', 'em', 'strong', 'code'];
   private readonly MAX_FEATURE_LENGTH = 100;
   private readonly MAX_SUMMARY_LENGTH = 200;
   
@@ -874,17 +873,11 @@ class ChangelogValidator {
       return null;
     }
     
-    // Sanitize content
+    // Cut text to its length; it is shown as React text, never as HTML
     const sanitized = {
       ...data as ChangelogData,
-      features: data.features.map(f => DOMPurify.sanitize(f, {
-        ALLOWED_TAGS: this.ALLOWED_HTML_TAGS,
-        MAX_LENGTH: this.MAX_FEATURE_LENGTH
-      })),
-      summary: DOMPurify.sanitize(data.summary, {
-        ALLOWED_TAGS: [],
-        MAX_LENGTH: this.MAX_SUMMARY_LENGTH
-      })
+      features: data.features.map(f => f.slice(0, this.MAX_FEATURE_LENGTH)),
+      summary: data.summary.slice(0, this.MAX_SUMMARY_LENGTH)
     };
     
     return sanitized;
@@ -1641,12 +1634,12 @@ class ChangelogValidator {
     // Sanitize and validate features
     const sanitizedFeatures = obj.features
       .filter((f): f is string => typeof f === 'string')
-      .map(f => DOMPurify.sanitize(f.slice(0, this.MAX_FEATURE_LENGTH)))
+      .map(f => f.slice(0, this.MAX_FEATURE_LENGTH))
       .filter(f => f.length > 0);
     
     const sanitizedBugFixes = obj.bugFixes
       .filter((f): f is string => typeof f === 'string')
-      .map(f => DOMPurify.sanitize(f.slice(0, this.MAX_FEATURE_LENGTH)))
+      .map(f => f.slice(0, this.MAX_FEATURE_LENGTH))
       .filter(f => f.length > 0);
     
     return {
@@ -1654,7 +1647,7 @@ class ChangelogValidator {
       releaseDate: obj.releaseDate,
       features: sanitizedFeatures,
       bugFixes: sanitizedBugFixes,
-      summary: DOMPurify.sanitize(obj.summary.slice(0, this.MAX_SUMMARY_LENGTH)),
+      summary: obj.summary.slice(0, this.MAX_SUMMARY_LENGTH),
       isConsolidated: Boolean(obj.isConsolidated),
       sourceVersions: Array.isArray(obj.sourceVersions) 
         ? obj.sourceVersions

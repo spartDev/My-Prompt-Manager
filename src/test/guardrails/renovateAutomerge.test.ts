@@ -209,7 +209,6 @@ const EXPECTED: ReadonlyArray<readonly [Update, boolean]> = [
   [npm('@crxjs/vite-plugin', 'devDependencies', 'patch'), false],
   [npm('husky', 'devDependencies', 'patch'), false],
   [npm('lint-staged', 'devDependencies', 'patch'), false],
-  [npm('dompurify', 'dependencies', 'patch'), false],
   [npm('react', 'dependencies', 'patch'), false]
 ];
 
