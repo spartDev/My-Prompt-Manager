@@ -10,6 +10,12 @@
  *
  * A service worker stopped, as Chrome stops one that has nothing to do for 30 s, ends no pick, and the
  * picker still leaves as its page closes.
+ *
+ * And it leaves as Chrome takes back the access to the page it is on, a site being added or copilot.com, a
+ * host to grant (My-Prompt-Manager-u2e2): with the call Settings makes, or in chrome://extensions, the
+ * service worker stopped. The form that asked is free to pick again, with no error and no element. Before,
+ * the picker stayed on the page and could still pick. Screenshots of that form, light and dark, in
+ * test-results/picker-endings/.
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -22,19 +28,21 @@ import { createStorageController, expect, launchExtensionContext, test, waitForB
 import { copyBuildAt, updateExtensionInPlace } from '../fixtures/extension-update';
 import { openPickerWindow, pressPickElement } from '../fixtures/picker-window';
 import { openRealSidePanel } from '../fixtures/real-side-panel';
-import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
+import { allowSiteAccessWhenAsked, removeSiteAccess } from '../fixtures/site-access';
 import { seedLibrary } from '../utils/storage';
 
 const SITE_URL = 'https://chat.example.com/';
 const OTHER_URL = 'https://notes.example.com/';
-const ORIGINS = [`${SITE_URL}*`, `${OTHER_URL}*`];
+/** A host to grant of a Platform */
+const COPILOT_URL = 'https://copilot.com/';
+const ORIGINS = [`${SITE_URL}*`, `${OTHER_URL}*`, `${COPILOT_URL}*`];
 
 const OVERLAY = '#mpm-element-picker-overlay';
 const HIGHLIGHT = '#mpm-element-highlight';
 
 /** A page that counts the clicks that reach it */
 const serveSites = async (context: BrowserContext) => {
-  await context.route(/^https:\/\/(?:chat|notes)\.example\.com\//, (route) => route.fulfill({
+  await context.route(/^https:\/\/(?:chat\.example|notes\.example|copilot)\.com\//, (route) => route.fulfill({
     contentType: 'text/html',
     body: `<!DOCTYPE html><title>Chat</title><body style="margin: 0"><textarea id="notes" rows="6" cols="40"></textarea>
       <button id="send" type="button">Send</button>
@@ -241,6 +249,53 @@ test.describe('Element picker: what started it is gone', () => {
     await expect.poll(() => sessions(page)).toBe(0);
     await expect.poll(endings).toEqual(['PICKER_CANCELLED', 'ELEMENT_PICKER_CANCELLED']);
   });
+
+  test('the access to the page taken back: the picker leaves, the side panel has no element and no error, and can pick again', async ({ context, page, extensionId, storage }) => {
+    const { site, panel } = await pickFromTheRealSidePanel(context, page, extensionId);
+    await stillPicks(site);
+
+    expect(await page.evaluate((origins) => chrome.permissions.remove({ origins }), [`${SITE_URL}*`])).toBe(true);
+
+    await pickerHasLeft(site);
+    await panel.shows('Pick Element');
+    expect(await panel.text()).not.toMatch(/Placement|Permission|Failed/);
+    await expect.poll(() => sessions(page), { message: 'no pick left in the service worker' }).toBe(0);
+    expect(await storage.get(['promptLibrarySettings', 'iconPlacementRepairs']), 'nothing saved').toEqual({});
+
+    // Chrome is asked again, and gives the access back
+    await panel.press('Pick Element');
+    await pickerIsOn(site);
+    await stillPicks(site);
+    await site.locator('#send').click();
+    await expect.poll(() => panel.text(), { message: 'the placement of the element picked' }).toContain('Placement');
+    await panel.close();
+  });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`the access to copilot.com taken back in chrome://extensions, the service worker stopped (${theme}): the picker leaves, its picker window is free, and the side panel's pick on another site goes on`, async ({ context, page, extensionId, background, storage }) => {
+      await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, theme, interfaceMode: 'sidepanel' } });
+      const { site, panel } = await pickFromTheRealSidePanel(context, page, extensionId);
+      const copilot = await openSite(context, COPILOT_URL);
+      const pickerWindow = await openPickerWindow(background, page, COPILOT_URL);
+      await pressPickElement(pickerWindow);
+      await pickerIsOn(copilot);
+      await expect.poll(() => sessions(page)).toBe(2);
+      await stopServiceWorker(page);
+
+      await removeSiteAccess(context, extensionId, `${COPILOT_URL}*`);
+
+      await pickerHasLeft(copilot);
+      await expect(pickerWindow.getByRole('button', { name: 'Pick Element', exact: true })).toBeVisible();
+      await expect(pickerWindow.getByRole('alert')).toHaveCount(0);
+      await expect(pickerWindow.getByRole('combobox', { name: 'Placement' })).toHaveCount(0);
+      await pickerWindow.screenshot({ path: `test-results/picker-endings/access-taken-back-${theme}.png`, animations: 'disabled' });
+      await expect.poll(() => sessions(page)).toBe(1);
+      expect(await storage.get(['promptLibrarySettings', 'iconPlacementRepairs']), 'nothing saved').toEqual({});
+      await panel.shows('Picking...');
+      await stillPicks(site);
+      await panel.close();
+    });
+  }
 });
 
 test.describe('Element picker: the extension is gone', () => {

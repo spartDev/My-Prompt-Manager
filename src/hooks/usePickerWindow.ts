@@ -336,10 +336,78 @@ export function usePickerWindow({
   }, [endPick]);
 
   /**
-   * Starts the element picker. Determines the target tab (original tab in picker window mode, or active
-   * tab otherwise), refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking
-   * Chrome nothing, requests site permission if needed, and sends the appropriate message to start the
-   * picker. In popup mode, opens a dedicated picker window and closes the popup.
+   * The tab the picker is for, once Chrome lets the extension into its page: the original tab in picker
+   * window mode, or the active tab otherwise, its origin asked of Chrome if it is not granted yet.
+   * `outOfReach`: a page Chrome keeps extensions out of, for which Chrome is asked nothing; `givenUp`: the
+   * form of this start went before Chrome was asked. It throws what the user is told of any other failure
+   */
+  const findGrantedTab = useCallback(async (givenUpBefore: number): Promise<number | 'outOfReach' | 'givenUp'> => {
+    let targetTabId: number | null = null;
+    let targetTab: chrome.tabs.Tab | undefined;
+
+    if (isPickerWindow) {
+      if (originalTabId) {
+        targetTabId = originalTabId;
+        try {
+          targetTab = await chrome.tabs.get(originalTabId);
+        } catch {
+          throw new Error('Original tab is no longer available');
+        }
+      } else {
+        throw new Error('No original tab ID found');
+      }
+    } else {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      targetTab = tabs[0] as chrome.tabs.Tab | undefined;
+      targetTabId = targetTab?.id || null;
+
+      if (!targetTabId || !targetTab?.url) {
+        throw new Error('No active tab found');
+      }
+    }
+
+    // Check if we need permission for this tab's URL
+    if (targetTab.url) {
+      const url = new URL(targetTab.url);
+
+      // A page Chrome lets no extension into: asking for its origin fails, and saying "Permission
+      // denied" blamed a refusal the user never made. Not the extension's failure, so not logged as one
+      if (!isOpenToExtensions(url)) {
+        Logger.info('Pick Element pressed on a page Chrome keeps extensions out of', { component: 'usePickerWindow', scheme: url.protocol });
+        return 'outOfReach';
+      }
+      const origin = `${url.protocol}//${url.hostname}/*`;
+
+      // Skip permission check for built-in origins declared in manifest
+      const isBuiltInOrigin = BUILT_IN_ORIGINS.some((builtIn) => targetTab.url?.startsWith(builtIn));
+
+      if (!isBuiltInOrigin) {
+        const hasPermission = await checkPermissionForOrigin(origin);
+
+        if (!hasPermission) {
+          // Its form given up during that look: Chrome's prompt would open for no form, and the other
+          // requests would wait for its answer
+          if (givenUp.current !== givenUpBefore) {
+            return 'givenUp';
+          }
+          const granted = await requestPermissionForOrigin(origin);
+
+          if (!granted) {
+            throw new Error('Permission denied. Please grant access to use the element picker on this site.');
+          }
+        }
+      }
+    }
+    return targetTabId;
+  }, [isPickerWindow, originalTabId, checkPermissionForOrigin, requestPermissionForOrigin]);
+
+  /**
+   * Starts the element picker in the tab it is for (findGrantedTab), with the appropriate message; a page
+   * Chrome keeps extensions out of is refused with `PICKER_PAGE_OUT_OF_REACH`. In popup mode, opens a
+   * dedicated picker window and closes the popup.
+   * It is this page's request for a site's permission (runPermissionRequest) from its press until Chrome
+   * lets the extension into the page, and no longer: the page then has its own time to answer, up to 15 s
+   * for one held by a dialog (PICKER_PAGE_WAIT_MS of the service worker), which no other control waits for.
    */
   const startThePicker = useCallback(async (): Promise<BusyResult> => {
     setPickingElement(true);
@@ -348,69 +416,17 @@ export function usePickerWindow({
     const givenUpBefore = givenUp.current;
 
     try {
-      let targetTabId: number | null = null;
-      let targetTab: chrome.tabs.Tab | undefined;
-
-      if (isPickerWindow) {
-        if (originalTabId) {
-          targetTabId = originalTabId;
-          try {
-            targetTab = await chrome.tabs.get(originalTabId);
-          } catch {
-            throw new Error('Original tab is no longer available');
-          }
-        } else {
-          throw new Error('No original tab ID found');
-        }
-      } else {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        targetTab = tabs[0] as chrome.tabs.Tab | undefined;
-        targetTabId = targetTab?.id || null;
-
-        if (!targetTabId || !targetTab?.url) {
-          throw new Error('No active tab found');
-        }
-      }
-
-      // Check if we need permission for this tab's URL
-      if (targetTab.url) {
-        const url = new URL(targetTab.url);
-
-        // A page Chrome lets no extension into: asking for its origin fails, and saying "Permission
-        // denied" blamed a refusal the user never made. Not the extension's failure, so not logged as one
-        if (!isOpenToExtensions(url)) {
-          Logger.info('Pick Element pressed on a page Chrome keeps extensions out of', { component: 'usePickerWindow', scheme: url.protocol });
-          return () => {
-            setPickerError(PICKER_PAGE_OUT_OF_REACH);
-            setPickingElement(false);
-          };
-        }
-        const origin = `${url.protocol}//${url.hostname}/*`;
-
-        // Skip permission check for built-in origins declared in manifest
-        const isBuiltInOrigin = BUILT_IN_ORIGINS.some((builtIn) => targetTab.url?.startsWith(builtIn));
-
-        if (!isBuiltInOrigin) {
-          const hasPermission = await checkPermissionForOrigin(origin);
-
-          if (!hasPermission) {
-            // Its form given up during that look: Chrome's prompt would open for no form, and the other
-            // requests would wait for its answer
-            if (givenUp.current !== givenUpBefore) {
-              return undefined;
-            }
-            const granted = await requestPermissionForOrigin(origin);
-
-            if (!granted) {
-              throw new Error('Permission denied. Please grant access to use the element picker on this site.');
-            }
-          }
-        }
+      const targetTabId = await runPermissionRequest(() => findGrantedTab(givenUpBefore));
+      if (targetTabId === 'outOfReach') {
+        return () => {
+          setPickerError(PICKER_PAGE_OUT_OF_REACH);
+          setPickingElement(false);
+        };
       }
 
       // Its form given up meanwhile: no form is left to take the element, and the action popup opens no
       // picker window for it, nor closes
-      if (givenUp.current !== givenUpBefore) {
+      if (targetTabId === 'givenUp' || givenUp.current !== givenUpBefore) {
         return undefined;
       }
 
@@ -463,22 +479,21 @@ export function usePickerWindow({
         setPickingElement(false);
       };
     }
-  }, [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin, endedOnItsTab]);
+  }, [isPickerWindow, interfaceMode, findGrantedTab, endedOnItsTab]);
 
   /**
    * Initiates the element picker to select a DOM element for custom positioning (startThePicker).
    * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
    * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
    * new alert (My-Prompt-Manager-b5qn).
-   * The start is this page's request for a site's permission (runPermissionRequest) until it has ended:
-   * it starts nothing while another control asks Chrome, and the others ask nothing while it runs
-   * (My-Prompt-Manager-nzbl).
+   * It starts nothing while another control asks Chrome for a site's permission, and the others ask
+   * nothing while it does (startThePicker, My-Prompt-Manager-nzbl).
    */
   const startElementPicker = useCallback(async (): Promise<void> => {
     if (permissionRequestUnderWay()) {
       return;
     }
-    await runPickerStart(() => runPermissionRequest(startThePicker));
+    await runPickerStart(startThePicker);
   }, [runPickerStart, startThePicker]);
 
   return {

@@ -413,11 +413,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 onSiteSettingsChanged((settings) => {
   // start on the site, stop, or start over when its Custom site changed
 });
+
+// Host grants → Service worker: Chrome tells it of every grant and revoke of a host the manifest does not
+// list (a Custom site, copilot.com, copilot.cloud.microsoft); it injects into the open tabs there, or tells
+// them to stop, and ends the picks of the Element picker there
+chrome.permissions.onAdded.addListener(() => void followHostGrants());
+chrome.permissions.onRemoved.addListener(() => void followHostGrants());
 ```
 
 **Event Types**:
 - `cleanup`: Remove all injected UI elements
 - `testSelector`: Preview custom positioning
+- `HOST_GRANT_CHANGED` (service worker → content script on a Custom site or at a host to grant): `{ origin, granted }`, sent after every grant or revoke, and left by a page of another origin; `granted: false` stops the content script until `granted: true` (`src/services/hostGrants.ts`)
+- `GET_HOST_GRANT` (content script → service worker, as it starts on a Custom site or at a host to grant): answered `{ granted }` for the sender's tab, or `{ error }`
 
 ---
 
@@ -951,7 +959,7 @@ npm run build
 - [ ] Strategy registered in `STRATEGY_CONSTRUCTORS`, under the `strategyClass` of its `platforms.ts` entry
 - [ ] Prompts button placed by the `iconPlacement` chain (the shared pill, no icon of the Platform's own); the Platform's logo for Settings as a React component in `SiteIcons.tsx`
 - [ ] Settings UI updated with platform info
-- [ ] Manifest permissions added (`host_permissions`, `content_scripts`), once the owner has decided: a host the published Release does not have disables the extension on update for every user (`src/test/guardrails/manifestHosts.test.ts`)
+- [ ] Manifest permissions added (`host_permissions`, `content_scripts`), once the owner has decided: a host the published Release does not have disables the extension on update for every user (`src/test/guardrails/manifestHosts.test.ts`). A host the user grants instead goes in the Platform's `otherHostnames`, out of the manifest (`docs/PROGRAMMATIC_INJECTION.md`, A host to grant of a Platform)
 - [ ] Unit tests written (15+ tests)
 - [ ] Manual QA document created
 - [ ] All tests passing (`npm test`)
