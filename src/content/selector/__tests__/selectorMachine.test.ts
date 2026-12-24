@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { closedState, createSelectorStore, listedPrompts, type SelectorAction, type SelectorState, selectorReducer } from '../selectorMachine';
 
-import { ids, library } from './selector.fixtures';
+import { ids, library, prompt } from './selector.fixtures';
 
 const run = (state: SelectorState, ...actions: SelectorAction[]): SelectorState =>
   actions.reduce(selectorReducer, state);
@@ -70,11 +70,11 @@ describe('Prompt selector state machine', () => {
     const state = run(open(), { type: 'choose' });
 
     expect(state.phase).toBe('closing');
-    expect(state.pending).toEqual({ promptId: 'p2', values: null });
+    expect(state.pending).toEqual({ prompt: library.prompts[1], values: null });
   });
 
   it('chooses the row given, for a click, and that row becomes the selected one', () => {
-    expect(run(open(), { type: 'choose', index: 4 })).toMatchObject({ index: 4, pending: { promptId: 'p4', values: null } });
+    expect(run(open(), { type: 'choose', index: 4 })).toMatchObject({ index: 4, pending: { prompt: { id: 'p4' }, values: null } });
     expect(run(open(), { type: 'choose', index: 3 }, { type: 'back' })).toMatchObject({ phase: 'list', index: 3 });
   });
 
@@ -87,24 +87,49 @@ describe('Prompt selector state machine', () => {
   it('choosing a Prompt with Variables goes to the variables step', () => {
     const state = run(open(), { type: 'choose', index: 3 });
 
-    expect(state).toMatchObject({ phase: 'variables', promptId: 'p3', values: {}, pending: null });
+    expect(state).toMatchObject({ phase: 'variables', prompt: { id: 'p3' }, values: {}, pending: null });
   });
 
   it('fills Variables, then closes with the values pending', () => {
     const state = run(open(), { type: 'choose', index: 3 }, { type: 'setValue', name: 'name', value: 'Ada' }, { type: 'submit' });
 
     expect(state.phase).toBe('closing');
-    expect(state.pending).toEqual({ promptId: 'p3', values: { name: 'Ada' } });
+    expect(state.pending).toEqual({ prompt: library.prompts[2], values: { name: 'Ada' } });
   });
 
   it('goes back from the variables step to the list, keeping the tab and the selection', () => {
     const state = run(open(), { type: 'selectTab', tab: 'category:Work' }, { type: 'move', delta: 1 }, { type: 'move', delta: 1 }, { type: 'choose' }, { type: 'setValue', name: 'name', value: 'Ada' }, { type: 'back' });
 
-    expect(state).toMatchObject({ phase: 'list', tab: 'category:Work', index: 2, promptId: null, values: {} });
+    expect(state).toMatchObject({ phase: 'list', tab: 'category:Work', index: 2, prompt: null, values: {} });
   });
 
   it('closing from the variables step leaves no Insertion pending', () => {
     expect(run(open(), { type: 'choose', index: 3 }, { type: 'close' })).toMatchObject({ phase: 'closing', pending: null });
+  });
+
+  // Storage too full for a read to give the later ones ids of their own (My-Prompt-Manager-nbve)
+  describe('Prompts that share an id', () => {
+    const shared = [
+      prompt('shared', { content: 'First' }),
+      prompt('shared', { content: 'Second', pinned: true }),
+      prompt('shared', { content: 'Third {{name}}' })
+    ];
+    const opened = selectorReducer(closedState, { type: 'open', library: { prompts: shared, categories: [] } });
+
+    it('each row, by its place in the list, gives its own Prompt', () => {
+      const [first, second, third] = shared;
+      const chosen = [0, 1, 2].map((index) => run(opened, { type: 'choose', index }));
+
+      expect(listedPrompts(opened)).toEqual([second, first, third]);
+      expect(chosen[0].pending?.prompt).toBe(second);
+      expect(chosen[1].pending?.prompt).toBe(first);
+      expect(chosen[2].prompt).toBe(third);
+      expect(run(chosen[2], { type: 'setValue', name: 'name', value: 'Ada' }, { type: 'submit' }).pending?.prompt).toBe(third);
+    });
+
+    it('a search that leaves the first ones out gives the one it finds', () => {
+      expect(run(opened, { type: 'setQuery', query: 'third' }, { type: 'choose' }).prompt).toBe(shared[2]);
+    });
   });
 });
 
