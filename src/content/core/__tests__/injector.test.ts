@@ -406,18 +406,18 @@ describe('PromptLibraryInjector', () => {
 
         const { EventManager } = await import('../../ui/event-manager');
         const eventManagerInstance = (EventManager as any).mock.results.at(-1).value;
-        const keydown = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === window && call[1] === 'keydown');
+        const keydown = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === document && call[1] === 'keydown');
         expect(keydown).toBeDefined();
         // In the capture phase, each of the slash's events: a Platform's slash menu may stop them at its editor
         for (const type of ['keydown', 'beforeinput', 'input']) {
-          const call = eventManagerInstance.addTrackedEventListener.mock.calls.find((listened: any[]) => listened[0] === window && listened[1] === type && listened[2] === keydown[2]);
+          const call = eventManagerInstance.addTrackedEventListener.mock.calls.find((listened: any[]) => listened[0] === document && listened[1] === type && listened[2] === keydown[2]);
           expect(call?.[3], type).toBe(true);
         }
 
         const typeSlashes = (field: HTMLTextAreaElement): void => {
           field.value = 'Draft //';
           field.setSelectionRange(8, 8);
-          // The event reaches the page's window, where the injector listens
+          // The event travels from the field to the document, where the injector listens
           const heard = (event: Event) => { keydown[2](event); };
           document.addEventListener('keydown', heard);
           field.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, composed: true }));
@@ -442,7 +442,7 @@ describe('PromptLibraryInjector', () => {
       it('opens when the key of the second slash is heard before its character is written, in an editor that cancels beforeinput', async () => {
         const { open } = await listen();
         const eventManagerInstance = (await import('../../ui/event-manager') as any).EventManager.mock.results.at(-1).value;
-        const listener = (type: string) => eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === window && call[1] === type)?.[2];
+        const listener = (type: string) => eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === document && call[1] === type)?.[2];
         const hear = (type: string, event: Event) => {
           const heard = (received: Event) => { listener(type)?.(received); };
           document.addEventListener(type, heard);
@@ -533,7 +533,7 @@ describe('PromptLibraryInjector', () => {
               ['beforeinput', new InputEvent('beforeinput', { data: '/', inputType: 'insertText', bubbles: true, composed: true })],
               ['input', new InputEvent('input', { data: '/', inputType: 'insertText', bubbles: true, composed: true })],
             ] as const) {
-              const listener = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === window && call[1] === type)?.[2];
+              const listener = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === document && call[1] === type)?.[2];
               const heard = (received: Event) => { listener?.(received); };
               document.addEventListener(type, heard);
               editor.dispatchEvent(event);
@@ -698,7 +698,7 @@ describe('PromptLibraryInjector', () => {
       ])('does not open on a slash an input method is still composing, heard by its %s', async (type, event) => {
         const { open } = await listen();
         const eventManagerInstance = (await import('../../ui/event-manager') as any).EventManager.mock.results.at(-1).value;
-        const listener = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === window && call[1] === type)?.[2];
+        const listener = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === document && call[1] === type)?.[2];
         expect(listener).toBeDefined();
         mockTextarea.value = 'Draft //';
         mockTextarea.setSelectionRange(8, 8);
@@ -712,61 +712,6 @@ describe('PromptLibraryInjector', () => {
 
         expect(open).not.toHaveBeenCalled();
         expect(mockTextarea.value).toBe('Draft //');
-      });
-
-      // ChatGPT, while it loads, puts its editor in the place of the <textarea> the // is typed in
-      // (My-Prompt-Manager-0c6i, My-Prompt-Manager-p7a4)
-      describe('in a field the page replaces before the // is read', () => {
-        /** `//` typed in the detected field, which the page replaces with one that holds `text`, in the same task */
-        const typeAsReplaced = async (text: string) => {
-          const { open } = await listen();
-          const eventManagerInstance = (await import('../../ui/event-manager') as any).EventManager.mock.results.at(-1).value;
-          const onInput = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === window && call[1] === 'input')[2];
-          const next = document.createElement('textarea');
-          next.getBoundingClientRect = () => new DOMRect(0, 0, 400, 40);
-          added.push(next);
-          const heard = (event: Event) => { onInput(event); };
-          document.addEventListener('input', heard);
-          mockTextarea.value = 'Draft //';
-          mockTextarea.setSelectionRange(8, 8);
-          mockTextarea.dispatchEvent(new InputEvent('input', { data: '/', inputType: 'insertText', bubbles: true, composed: true }));
-          document.removeEventListener('input', heard);
-          mockTextarea.replaceWith(next);
-          next.value = text;
-          next.focus();
-          next.setSelectionRange(text.length, text.length);
-          return { open, next };
-        };
-
-        it('the // is taken out of the new field, and the selector opens over that one', async () => {
-          const { open, next } = await typeAsReplaced('Draft //');
-
-          await vi.waitFor(() => { expect(open).toHaveBeenCalledTimes(1); });
-          expect(open.mock.calls[0][0]).toBe(next);
-          expect(next.value).toBe('Draft ');
-        });
-
-        it('a new field with another text keeps it, though it ends with a //', async () => {
-          const { open, next } = await typeAsReplaced('Notes //');
-          await new Promise((resolve) => { window.setTimeout(resolve, 1200); });
-
-          expect(open).not.toHaveBeenCalled();
-          expect(next.value).toBe('Notes //');
-        });
-
-        it('a key pressed meanwhile, wherever it goes, leaves the // in the text', async () => {
-          const { open, next } = await typeAsReplaced('');
-          await handled();
-          const key = new KeyboardEvent('keydown', { key: 'a', bubbles: true, composed: true });
-          Object.defineProperty(key, 'isTrusted', { value: true });
-          next.dispatchEvent(key);
-          next.value = 'Draft //';
-          next.setSelectionRange(8, 8);
-          await new Promise((resolve) => { window.setTimeout(resolve, 200); });
-
-          expect(open).not.toHaveBeenCalled();
-          expect(next.value).toBe('Draft //');
-        });
       });
 
       it('drops the opening when the user goes on typing in the field while the selector loads', async () => {
@@ -899,7 +844,7 @@ describe('PromptLibraryInjector', () => {
         const typeSlash = async (field: HTMLElement): Promise<void> => {
           const { EventManager } = await import('../../ui/event-manager');
           const eventManagerInstance = (EventManager as any).mock.results.at(-1).value;
-          const keydown = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === window && call[1] === 'keydown');
+          const keydown = eventManagerInstance.addTrackedEventListener.mock.calls.find((call: any[]) => call[0] === document && call[1] === 'keydown');
           const heard = (event: Event) => { keydown[2](event); };
           document.addEventListener('keydown', heard);
           field.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, composed: true }));
