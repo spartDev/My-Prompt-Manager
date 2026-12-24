@@ -220,6 +220,106 @@ describe('useUsageStats', () => {
         expect(stats?.dailyUsage.find(d => d.date === '2026-10-25')?.count).toBe(2);
         expect(stats?.dailyUsage.find(d => d.date === '2026-10-24')?.count).toBe(0);
       });
+
+      // My-Prompt-Manager-tysr: the period was counted once, as the view opened
+      describe('in a view left open as the local day changes', () => {
+        const LAST = USAGE_RETENTION_DAYS - 1;
+
+        /** The view opened at `now`, its history read; it counts its renders. Its timers run only as the test advances them */
+        const openAt = async (now: string, insertions: string[]) => {
+          vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+          vi.setSystemTime(new Date(now));
+          await chrome.storage.local.set({
+            [USAGE_STORAGE_KEY]: insertions.map(at => buildUsageEvent({ timestamp: Date.parse(at) }))
+          });
+          let renders = 0;
+          const { result } = renderHook(() => {
+            renders++;
+            return useUsageStats();
+          });
+          await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+          expect(result.current.loading).toBe(false);
+          return { result, renders: () => renders };
+        };
+
+        /** The laptop sleeps until `now`: its timers do not run meanwhile, and the view shows again as it wakes */
+        const wakeAt = (now: string) => {
+          vi.setSystemTime(new Date(now));
+          act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        };
+
+        it('ends on the new day within a minute of midnight, the day before one from the end', async () => {
+          const { result } = await openAt('2026-12-23T23:59:30+01:00', ['2026-12-23T12:00:00+01:00']);
+          expect(result.current.stats?.dailyUsage[LAST]).toEqual({ date: '2026-12-23', count: 1 });
+
+          act(() => { vi.advanceTimersByTime(60_000); });
+
+          const days = result.current.stats?.dailyUsage ?? [];
+          expect(days).toHaveLength(USAGE_RETENTION_DAYS);
+          expect(days.slice(-2)).toEqual([{ date: '2026-12-23', count: 1 }, { date: '2026-12-24', count: 0 }]);
+          expect(result.current.stats?.totalUses).toBe(1);
+        });
+
+        it('counts nothing again, and does not render, while the day has not changed', async () => {
+          const { result, renders } = await openAt('2026-12-23T09:00:00+01:00', ['2026-12-23T08:00:00+01:00']);
+          const { stats, history } = result.current;
+          const rendersBefore = renders();
+
+          act(() => { vi.advanceTimersByTime(14 * 60 * 60_000); });
+          act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+
+          expect(result.current.stats).toBe(stats);
+          expect(result.current.history).toBe(history);
+          expect(renders()).toBe(rendersBefore);
+        });
+
+        it('lets go of the uses that left the 30 days, asleep at midnight and woken later, down to none', async () => {
+          // At 14:00 on 24 December, the 30 days start at 14:00 on 24 November
+          const { result } = await openAt('2026-12-23T23:59:30+01:00', ['2026-11-24T12:00:00+01:00', '2026-11-24T15:00:00+01:00']);
+          expect(result.current.stats?.dailyUsage[0]).toEqual({ date: '2026-11-24', count: 2 });
+
+          wakeAt('2026-12-24T14:00:00+01:00');
+
+          expect(result.current.history.map(event => event.timestamp)).toEqual([Date.parse('2026-11-24T15:00:00+01:00')]);
+          expect(result.current.stats?.totalUses).toBe(1);
+          expect(result.current.stats?.timeOfDayDistribution.find(time => time.bucket === 'Afternoon')?.count).toBe(1);
+          expect(result.current.stats?.dailyUsage[0]).toEqual({ date: '2026-11-25', count: 0 });
+
+          wakeAt('2026-12-26T09:00:00+01:00');
+
+          expect(result.current.history).toEqual([]);
+          expect(result.current.stats?.totalUses).toBe(0);
+          expect(result.current.stats?.dailyUsage[LAST].date).toBe('2026-12-26');
+        });
+
+        it('counts an Insertion made just after midnight on its day at once, before the next look at the day', async () => {
+          const { result } = await openAt('2026-12-23T23:59:30+01:00', ['2026-12-23T12:00:00+01:00']);
+
+          act(() => { vi.advanceTimersByTime(45_000); });
+          const stored = [buildUsageEvent({ timestamp: Date.now() }), ...result.current.history];
+          await chrome.storage.local.set({ [USAGE_STORAGE_KEY]: stored });
+          await act(async () => {
+            triggerChromeStorageChange({ [USAGE_STORAGE_KEY]: { newValue: stored } });
+            await vi.advanceTimersByTimeAsync(0);
+          });
+
+          expect(result.current.stats?.totalUses).toBe(2);
+          expect(result.current.stats?.dailyUsage.slice(-2)).toEqual([{ date: '2026-12-23', count: 1 }, { date: '2026-12-24', count: 1 }]);
+        });
+
+        it('counts each use on its day of the new time zone once it changes, the date being the same in both', async () => {
+          // 00:30 in Paris on 23 December is 18:30 on the 22nd in New York, where 10:00 in Paris is 04:00 on the 23rd
+          const { result } = await openAt('2026-12-23T10:00:00+01:00', ['2026-12-23T00:30:00+01:00']);
+          expect(result.current.stats?.dailyUsage[LAST]).toEqual({ date: '2026-12-23', count: 1 });
+          expect(result.current.stats?.timeOfDayDistribution.find(time => time.bucket === 'Night')?.count).toBe(1);
+
+          process.env.TZ = 'America/New_York';
+          act(() => { vi.advanceTimersByTime(60_000); });
+
+          expect(result.current.stats?.dailyUsage.slice(-2)).toEqual([{ date: '2026-12-22', count: 1 }, { date: '2026-12-23', count: 0 }]);
+          expect(result.current.stats?.timeOfDayDistribution.find(time => time.bucket === 'Evening')?.count).toBe(1);
+        });
+      });
     });
   });
 

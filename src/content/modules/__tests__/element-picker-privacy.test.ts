@@ -20,7 +20,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigurationEncoder } from '../../../services/configurationEncoder';
-import { userClicks, userMoves } from '../../../test/helpers/trusted-events';
+import { trusted, userClicks, userMoves } from '../../../test/helpers/trusted-events';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { ElementPicker } from '../element-picker';
@@ -444,5 +444,174 @@ describe('Element picker: a selector that matches one other element', () => {
 
     expect(data.selector).not.toBe('button[data-x*="true"]');
     expectSelectorNamesOnly(data, send);
+  });
+});
+
+// Codex on PR #639 (element-picker.ts:1000): the path stopped five levels up whether or not it told the
+// element picked from another. A pick keeps no text and no id such as `user-1234`, so the fingerprint
+// fits both buttons, and the content script places the button by the first element the path matches
+describe('Element picker: the path of an element whose twin differs only further up', () => {
+  /** `levels` divs around `inner`, each one after a sibling div when `crowded`, so that it needs its place */
+  const nested = (levels: number, inner: string, crowded = false): string =>
+    Array.from({ length: levels }).reduce<string>((html) => `${crowded ? '<div></div>' : ''}<div>${html}</div>`, inner);
+
+  const button = (idAttribute = '') => `<button type="button" name="action"${idAttribute}></button>`;
+
+  /** The pick, once checked: its selector matches the element alone, and so does its configuration code's */
+  const expectPickKept = async (element: HTMLElement): Promise<string> => {
+    const data = pick(element);
+    expect(getElementFingerprintGenerator().findElement(data.fingerprint, data.selector)).toBeNull();
+    expectSelectorNamesOnly(data, element);
+
+    const { positioning } = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(customSiteOf(data)));
+    expect(positioning?.selector).toBe(data.selector);
+    expect(placedBy(positioning?.fingerprint, positioning?.selector)).toBe(element);
+    return data.selector;
+  };
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it.each([
+    ['an id the pick does not keep', ' id="user-1234"'],
+    ['no id', '']
+  ])('goes up to the section that tells the second button from the first, when it has %s', async (_case, idAttribute) => {
+    document.body.innerHTML = `
+      <main>
+        <section>${nested(4, button())}</section>
+        <section>${nested(4, button(idAttribute))}</section>
+      </main>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[1]))
+      .toBe('section:nth-of-type(2) > div > div > div > div > button');
+  });
+
+  it('starts at the body when all of it matches another element too', async () => {
+    document.body.innerHTML = `<section>${button()}</section><main><section>${button()}</section></main>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[0])).toBe('body > section > button');
+  });
+
+  it('starts at the body for an element right under it, whose place another element has', async () => {
+    document.body.innerHTML = `${button()}<main><div>${button()}</div></main>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[0])).toBe('body > button:nth-child(1)');
+  });
+
+  // A configuration code refuses a selector over 300 characters, so Export would refuse the pick
+  it('leaves out what it can of a path longer than a configuration code takes', async () => {
+    document.body.innerHTML = `
+      <main>
+        <section>${nested(30, button(), true)}</section>
+        <section>${nested(30, button(), true)}</section>
+      </main>`;
+
+    const selector = await expectPickKept(document.querySelectorAll('button')[1]);
+
+    expect(selector.length).toBeLessThanOrEqual(300);
+    expect(selector).toMatch(/^section:nth-of-type\(2\) > \* > .* > div:nth-of-type\(2\) > div:nth-of-type\(2\) > div:nth-of-type\(2\) > div:nth-of-type\(2\) > button$/);
+  });
+
+  // privacy-policy.md: the selector uses the id of an element up to four levels above the one picked
+  it('uses no id of an ancestor more than four levels up', async () => {
+    document.body.innerHTML = `
+      <section>${nested(4, button())}</section>
+      <section id="dm-jane-doe">${nested(4, button())}</section>`;
+
+    expect(await expectPickKept(document.querySelectorAll('button')[1]))
+      .toBe('section:nth-of-type(2) > div > div > div > div > button');
+  });
+
+  it.each([
+    ['five levels', `<main><section>${nested(6, button())}</section></main>`, 'div > div > div > div > button'],
+    ['three levels, below the body', `<main><section>${button()}</section></main>`, 'main > section > button'],
+    ['one level', `<p></p>${button()}`, 'button:nth-child(2)'],
+    ['an ancestor with an id', `<section id="composer">${nested(3, button())}</section>${nested(4, button())}`, '#composer > div > div > div > button']
+  ])('stays as short as it was when it matches the element alone: %s', (_case, body, selector) => {
+    document.body.innerHTML = body;
+
+    expect(pick(document.querySelectorAll('button')[0]).selector).toBe(selector);
+  });
+
+  // The section is the 50th level of the path, the button the first
+  it.each([
+    ['49 levels up, the last the path reaches, names the section', 48, /^section:nth-of-type\(2\) > .* > button$/],
+    ['50 levels up stays five levels long', 49, /^div > div > div > div > button$/],
+    ['200 levels up stays five levels long', 199, /^div > div > div > div > button$/]
+  ])('of a twin told apart %s', (_case, levels, selector) => {
+    document.body.innerHTML = `<main><section>${nested(levels, button())}</section><section>${nested(levels, button())}</section></main>`;
+
+    expect(pick(document.querySelectorAll('button')[1]).selector).toMatch(selector);
+  });
+
+  // Each search reads the whole page: with some 90 a move, the pointer stuck on a page nested deep
+  describe('how often it searches the page', () => {
+    const searches = vi.spyOn(document, 'querySelectorAll');
+    /** The selectors the picker searches the page for, and its information box, as the pointer comes to this element and then `after` */
+    const searchedOn = (element: Element, after?: () => void): { searched: string[]; box: string | null | undefined } => {
+      const picker = new ElementPicker();
+      const elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(element);
+      picker.activate();
+      userMoves();
+      if (after) {
+        searches.mockClear();
+        after();
+      }
+      const searched = searches.mock.calls.map(([selector]) => selector);
+      const box = document.getElementById('mpm-element-info')?.textContent;
+      picker.deactivate();
+      elementFromPoint.mockRestore();
+      return { searched, box };
+    };
+    const under = (element: Element) => { vi.mocked(document.elementFromPoint).mockReturnValue(element); };
+
+    beforeEach(() => {
+      const twin = `<section>${nested(40, button(' id="send" class="send" data-testid="send"'), true)}</section>`;
+      document.body.innerHTML = `<main>${twin}${twin}</main><input type="password">`;
+      searches.mockClear();
+    });
+
+    afterEach(() => { document.getElementById('mpm-security-warning')?.remove(); });
+
+    it('never as the pointer moves, whose box shows the five lowest levels', () => {
+      const [, second] = document.getElementsByTagName('button');
+      expect(searchedOn(second).searched).toEqual([]);
+      const { searched, box } = searchedOn(second.parentElement as Element);
+      expect(searched).toEqual([]);
+      expect(box).toContain(`Selector:${Array.from({ length: 5 }, () => 'div:nth-of-type(2)').join(' > ')}Click`);
+    });
+
+    it.each([
+      ['the page scrolls under the pointer', () => { document.dispatchEvent(trusted(new Event('scroll'))); }],
+      ['the mouse is pressed on what the page has put there', () => { document.body.dispatchEvent(trusted(new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true }))); }]
+    ])('never as %s', (_name, happens) => {
+      const [first, second] = document.getElementsByTagName('button');
+      const { searched, box } = searchedOn(first, () => { under(second.parentElement as Element); happens(); });
+      expect(box).toContain('Type: div');
+      expect(searched).toEqual([]);
+    });
+
+    it('never for a click it refuses', () => {
+      const [field] = document.getElementsByTagName('input');
+      expect(searchedOn(field, () => { userClicks(field); }).searched).toEqual([]);
+      expect(document.getElementById('mpm-security-warning')).not.toBeNull();
+    });
+
+    it('a few times at the click, never twice for the same selector: it is made once', () => {
+      const [, second] = document.getElementsByTagName('button');
+      const { searched } = searchedOn(second, () => { userClicks(second); });
+      expect(searched.length).toBeGreaterThan(0);
+      expect(searched.length).toBeLessThanOrEqual(20);
+      expect(new Set(searched).size).toBe(searched.length);
+    });
+  });
+
+  it('stays five levels long when no path matches the element, taken out of the page before the click', () => {
+    document.body.innerHTML = `<main>${nested(8, button())}</main>`;
+    const element = document.querySelector('button') as HTMLElement;
+    document.querySelector('main')?.replaceChildren();
+
+    expect(pick(element).selector).toBe('div > div > div > div > button');
   });
 });

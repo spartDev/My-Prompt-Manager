@@ -10,40 +10,19 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { pickInJsdom } from '../../../test/helpers/pick-in-jsdom';
 import { isSelectorSafe } from '../../../utils/configurationSecurity';
 import { selectorKeepsOnlyKeptValues } from '../../../utils/pickedValues';
-import { ElementPicker } from '../element-picker';
 
 const UUID = ['9b1deb4d', '3b7d', '4bad', '9bdd', '2b0d7b3dcb6d'].join('-');
 
-/**
- * Calls the picker's listener of this event as for the user's mouse: the picker takes trusted events alone,
- * and jsdom lets nothing make one, so the event is the test's own object
- */
-const hears = (listeners: ReadonlyArray<Parameters<typeof document.addEventListener>>, type: 'mousemove' | 'click'): void => {
-  const listener = listeners.find(([heard]) => heard === type)?.[1] as EventListener;
-  const nothing = () => undefined;
-  listener({ type, isTrusted: true, detail: 1, buttons: 0, clientX: 10, clientY: 10, preventDefault: nothing, stopPropagation: nothing, stopImmediatePropagation: nothing } as unknown as MouseEvent);
-};
-
 /** The selector of the ELEMENT_SELECTED message the picker sends when the user clicks this element */
 const selectorPicked = (element: Element): string => {
-  const picker = new ElementPicker();
-  Object.assign(document, { elementFromPoint: () => element });
-  const listeners = vi.spyOn(document, 'addEventListener');
-  picker.activate();
-  for (const type of ['mousemove', 'click'] as const) {
-    hears(listeners.mock.calls, type);
-  }
-  listeners.mockRestore();
-  picker.deactivate();
-  const sent = vi.mocked(chrome.runtime.sendMessage).mock.calls
-    .map(([message]) => message as { type?: string; data?: { selector?: string } })
-    .find((message) => message.type === 'ELEMENT_SELECTED');
-  if (typeof sent?.data?.selector !== 'string') {
+  const { selector } = pickInJsdom(element);
+  if (selector === undefined) {
     throw new Error('The picker sent no ELEMENT_SELECTED');
   }
-  return sent.data.selector;
+  return selector;
 };
 
 describe('Element picker: the selector of a pick parses and finds the element', () => {
@@ -51,7 +30,6 @@ describe('Element picker: the selector of a pick parses and finds the element', 
 
   afterEach(() => {
     document.body.replaceChildren();
-    Reflect.deleteProperty(document, 'elementFromPoint');
   });
 
   /** `picked` finds the element the user clicks, `leftOut` is what of its id the pick keeps out */
@@ -64,6 +42,7 @@ describe('Element picker: the selector of a pick parses and finds the element', 
     { name: 'a switch whose name holds a dot', html: '<button data-x.open=""></button><button></button>', picked: 'button', keeps: 'button[data-x\\.open=""]' },
     { name: 'a tag that holds a colon', html: '<o:p></o:p><o:p></o:p>', picked: 'body > :nth-child(2)', keeps: 'o\\:p:nth-of-type(2)' },
     { name: 'an ancestor whose tag holds a colon', html: '<p><b></b></p><o:p><b></b></o:p>', picked: 'body > :nth-child(2) b', keeps: 'o\\:p > b' },
+    { name: 'a tag that holds a colon at each level of a path that goes past five', html: `${'<o:p>'.repeat(5)}<b></b>${'</o:p>'.repeat(5)}`.repeat(2), picked: 'body > :nth-child(2) b', keeps: 'o\\:p:nth-of-type(2) > o\\:p > o\\:p > o\\:p > o\\:p > b' },
     { name: 'a tag that holds a dot, with a class', html: '<chat-box.v2></chat-box.v2><chat-box.v2 class="send"></chat-box.v2>', picked: '.send', keeps: 'chat-box\\.v2.send' }
   ];
 

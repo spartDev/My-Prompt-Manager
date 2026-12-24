@@ -23,7 +23,7 @@ git log --no-merges --format='%h %s' -E --grep='BREAKING[ -]CHANGE' "$LAST..$BAS
 
 `$BASE` is the `main` the version and the CHANGELOG are built from; steps 5 and 6 check that nothing landed after it. The versions are read at `$BASE`, not in the working tree, so the branch you start from does not matter.
 
-Done when: `git status --porcelain` prints nothing, the three versions are equal to `$LAST` without its `v`, and you hold `$BASE` and a non-empty commit list. An empty list means nothing shipped since `$LAST`: tell the user there is nothing to release and stop. Uncommitted changes go back to the user to commit or set aside before anything else; three unequal versions are a bug to report.
+Done when: `git status --porcelain` prints nothing, the three versions are equal to `$LAST` without its `v`, and you hold `$BASE` and a non-empty commit list. An empty list means nothing shipped since `$LAST`: tell the user there is nothing to release and stop. One exception: `$LAST`'s Release is locked and never reached the store (`docs/RELEASE_WORKFLOW.md`, Troubleshooting). Go on with the empty list and release it again as the next version, a patch, its notes carried over as step 7 says for a refused Release. Uncommitted changes go back to the user to commit or set aside before anything else; three unequal versions are a bug to report.
 
 ## 2. Pick the version
 
@@ -33,7 +33,7 @@ The argument wins when given. Otherwise read the commit list as conventional com
 - any `feat` → **minor**
 - anything else (`fix`, `perf`, `refactor`, `docs`, `chore`, `test`, `ci`, `build`) → **patch**
 
-The version is always three integers, `X.Y.Z`. Chrome's `manifest.json` accepts only dot-separated integers, and `release.yml` requires the built manifest to equal the tag, so a suffixed version (`-beta.1`) cannot pass the workflow. A request for a pre-release goes back to the user as out of scope for this skill.
+The version is always three integers, `X.Y.Z`. Chrome's `manifest.json` accepts only dot-separated integers, and `release.yml` refuses a suffixed version (`-beta.1`) in its validation, since a pre-release would be locked without its zip (`docs/RELEASE_WORKFLOW.md`, Two kinds of run). A request for a pre-release goes back to the user as out of scope for this skill.
 
 The new version must be three integers, move past `$LAST` and be untagged; this prints `ok` only then:
 
@@ -98,7 +98,7 @@ if [ -z "$EXTRA" ]; then git tag -a vX.Y.Z -m "Release vX.Y.Z" "$SHA"; else prin
 
 `EXTRA` lists what reached `main` between `$BASE` and the merge, and the tag exists only when it is empty. Anything it prints would ship unlisted: show the user, and leave the version untagged until they decide.
 
-Confirm with the user before `git push origin vX.Y.Z`: the push publishes the GitHub Release, then submits the Release to the Chrome Web Store once the owner approves the `chrome-webstore` environment. A tag run carries the tag as its branch, and GitHub takes a few seconds to register it, so wait for that run before watching it, in the background:
+Confirm with the user before `git push origin vX.Y.Z`: the push publishes the GitHub Release, then submits the Release to the Chrome Web Store once the owner approves the `chrome-webstore` environment. Publication is final: GitHub locks the Release's zip and its tag, and a mistake found later ships as the next version (`docs/RELEASE_WORKFLOW.md`, Immutable releases). A tag run carries the tag as its branch, and GitHub takes a few seconds to register it, so wait for that run before watching it, in the background:
 
 ```bash
 until RUN=$(gh run list --workflow release.yml --branch vX.Y.Z --limit 1 --json databaseId -q '.[0].databaseId') && [ -n "$RUN" ]; do sleep 5; done
@@ -107,11 +107,11 @@ gh run watch "$RUN" --exit-status
 
 The run stops at the 🚀 Chrome Web Store Submission job until the owner approves `chrome-webstore` on the run's page (**Review deployments**). Tell the user when it waits; only they can approve it.
 
-Done when: the run is green, `gh release view vX.Y.Z` shows the release with `prompt-library-extension-vX.Y.Z.zip` attached, and the Submission job's summary says the version is in Store review.
+Done when: the run is green, `gh release view vX.Y.Z` shows the release with `prompt-library-extension-vX.Y.Z.zip` attached, `gh release verify vX.Y.Z` passes and lists that zip (the Release is immutable), and the Submission job's summary says the version is in Store review. If `gh release verify` fails, follow the Checklist of `docs/RELEASE_WORKFLOW.md`: tell the user when `isImmutable` is `false`, since the setting was most likely off and only they can turn it on, or when the message is `failed to verify attestations`.
 
 ## 7. Chrome Web Store
 
-The Submission job uploaded the attested zip and submitted it for Store review through the Chrome Web Store API V2; the Release is published as soon as the Store review approves it. Google's e-mail to the publisher account gives the result. A failed Submission job holds Google's message in its summary: the user fixes the cause, then **Re-run failed jobs** (a rerun for a version already submitted sends nothing). Never **Re-run all jobs** on a tag run: it builds a new zip, and the GitHub Release job fails rather than replace the zip the Release already holds. `docs/RELEASE_WORKFLOW.md` has the rules.
+The Submission job uploaded the attested zip and submitted it for Store review through the Chrome Web Store API V2; the Release is published as soon as the Store review approves it. Google's e-mail to the publisher account gives the result. A failed Submission job holds Google's message in its summary: the user fixes the cause, then **Re-run failed jobs** (a rerun for a version already submitted sends nothing). Never **Re-run all jobs** on a tag run: it builds a new zip, and the GitHub Release job fails rather than replace the zip the Release already holds, which nobody can delete once the Release is published. `docs/RELEASE_WORKFLOW.md` has the rules (Rerunning) and the way out (Troubleshooting).
 
 A Release refused at Store review is never submitted again: the fix is the next version, through this skill from step 1, and its CHANGELOG section and What's new notes (`src/whatsNew/releaseNotes.ts`) carry over the refused Release's notes too, since What's new shows only the installed Release's notes.
 

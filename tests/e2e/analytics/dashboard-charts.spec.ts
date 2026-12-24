@@ -4,7 +4,8 @@
  * The page is the Analytics tab's design at the width of a page: it fits a 360 px window and a
  * 1440 px screen with no horizontal scroll, its charts stay inside their cards, the Categories card
  * ranks each Category with its own color, grey once it no longer exists (My-Prompt-Manager-pvb5), and Daily use ends on today's local day, the Insertions
- * just after midnight included (My-Prompt-Manager-qqj). Also captures light/dark screenshots, narrow
+ * just after midnight included (My-Prompt-Manager-qqj), and a page left open past local midnight goes on to the new
+ * day with no reload (My-Prompt-Manager-tysr). Also captures light/dark screenshots, narrow
  * and wide, as visual proof (test-results/analytics-charts/).
  */
 
@@ -12,6 +13,7 @@ import type { Page } from '@playwright/test';
 
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { createUsageEventSeed } from '../fixtures/test-data';
+import { readWhileHovering } from '../utils/hover';
 import { createCategorySeed, createPromptSeed, seedLibrary, seedUsageHistory } from '../utils/storage';
 
 const SCREENSHOT_DIR = 'test-results/analytics-charts';
@@ -229,6 +231,91 @@ test.describe('Full-page Analytics cards and charts', () => {
       await expect(card).toContainText(/is your busiest time\./);
       await expect(card.getByTestId('chart-pill')).toHaveCount(4);
       await expect(card.getByTestId('chart-axis-label')).toHaveText(['Morning', 'Afternoon', 'Evening', 'Night']);
+    });
+
+    // My-Prompt-Manager-tysr: the 30 days were counted once, as the page opened
+    test(`left open past local midnight, the page goes on to the new day as a reload would, with no reload (${theme})`, async ({ page, storage, extensionId }) => {
+      const today = new Date();
+      /** A time of a local day of the page, which opens today, in whatever month or year that falls */
+      const dayAt = (days: number, hours: number, minutes = 0) =>
+        new Date(today.getFullYear(), today.getMonth(), today.getDate() + days, hours, minutes).getTime();
+      const named = (days: number) => new Date(dayAt(days, 12)).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+
+      await seedLibrary(storage, { prompts, categories, settings: { theme } });
+      // The last one is on the first of the 30 days: its day leaves Daily use at midnight, and it leaves the
+      // figures 30 days after it was made, at noon
+      await seedUsageHistory(storage, [
+        createUsageEventSeed({ promptId: 'prompt-work', timestamp: dayAt(0, 12) }),
+        createUsageEventSeed({ promptId: 'prompt-work', timestamp: dayAt(-2, 12) }),
+        createUsageEventSeed({ promptId: 'prompt-dev', timestamp: dayAt(-2, 13), platform: 'chatgpt' }),
+        createUsageEventSeed({ promptId: 'prompt-personal', timestamp: dayAt(-29, 12), platform: 'gemini' })
+      ]);
+      await page.clock.install({ time: dayAt(0, 23, 45) });
+      await page.setViewportSize(WIDE);
+      await page.goto(`chrome-extension://${extensionId}/src/analytics.html`);
+      await settle(page);
+
+      const card = page.getByTestId('daily-use');
+      const days = card.getByRole('listitem');
+      const lastBar = card.getByTestId('chart-bar').last();
+      const tooltip = () => card.getByTestId('chart-tooltip').textContent();
+      const total = page.getByTestId('stats-total');
+      await expect(days).toHaveCount(30);
+      await expect(days.first()).toHaveText(`${named(-29)}: 1 use`);
+      await expect(days.last()).toHaveText(`${named(0)}: 1 use`);
+      await expect(card).toContainText('Used on 3 of the last 30 days.');
+      await expect(total).toHaveText('4');
+      await readWhileHovering(lastBar, tooltip).toBe(`${named(0)} 1 use`);
+      await card.screenshot({ path: `${SCREENSHOT_DIR}/daily-use-before-midnight-${theme}.png` });
+
+      // What moves from here on: the animations that start, and each number the total shows
+      await page.evaluate(() => {
+        const moves: string[] = [];
+        document.addEventListener('animationstart', event => {
+          moves.push((event.target as HTMLElement).dataset.testid ?? event.animationName);
+        });
+        const shown = document.querySelector('[data-testid="stats-total"]');
+        if (!shown) { throw new Error('the total is not drawn'); }
+        new MutationObserver(() => { moves.push(`total ${String(shown.textContent)}`); })
+          .observe(shown, { childList: true, characterData: true, subtree: true });
+        Object.assign(window, { moves });
+      });
+      const moves = () => page.evaluate(() => (window as unknown as { moves: string[] }).moves);
+
+      // Still the same day: nothing moves
+      await page.clock.fastForward('05:00');
+      await page.waitForTimeout(300);
+      expect(await moves()).toEqual([]);
+
+      // Midnight, the page in view: the new day is the last one, the first one has gone, and the pointer, at rest
+      // on the last bar, reads the new day. The new day's bar alone grows: the others and the total stay as they are
+      await page.clock.fastForward('15:00');
+      await expect(days.last()).toHaveText(`${named(1)}: 0 uses`);
+      await expect(days).toHaveCount(30);
+      await expect(days.nth(28)).toHaveText(`${named(0)}: 1 use`);
+      await expect(days.first()).toHaveText(`${named(-28)}: 0 uses`);
+      await expect(card).toContainText('Used on 2 of the last 30 days.');
+      await expect(card.getByTestId('chart-axis-label').last()).toHaveText(named(1));
+      await readWhileHovering(lastBar, tooltip).toBe(`${named(1)} 0 uses`);
+      await settle(page);
+      await expect(total).toHaveText('4');
+      expect(await moves()).toEqual(['chart-pill-fill']);
+      await card.screenshot({ path: `${SCREENSHOT_DIR}/daily-use-after-midnight-${theme}.png` });
+
+      // The laptop asleep over the next midnight, woken at 14:00: every figure is the one a reload gives
+      await page.mouse.move(0, 0);
+      await page.clock.fastForward(dayAt(2, 14) - dayAt(1, 0, 5));
+      await expect(days.last()).toHaveText(`${named(2)}: 0 uses`);
+      await expect(total).toHaveText('3');
+      await settle(page);
+      const figures = await page.locator('main').innerText();
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/dashboard-woken-${theme}.png` });
+      await page.reload();
+      await expect(days.last()).toHaveText(`${named(2)}: 0 uses`);
+      await expect(total).toHaveText('3');
+      await settle(page);
+      expect(figures).toBe(await page.locator('main').innerText());
+      await page.screenshot({ path: `${SCREENSHOT_DIR}/dashboard-woken-reloaded-${theme}.png` });
     });
   }
 });
