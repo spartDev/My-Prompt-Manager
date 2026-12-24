@@ -518,6 +518,36 @@ describe('ConfigurationEncoder', () => {
       expect(decoded.positioning?.selector).toBe('#prompt-input');
     });
 
+    // My-Prompt-Manager-xecc: up to My-Prompt-Manager-79c8 Add Site took an element picked on another site's
+    // page, so the address in the fingerprint could be of a site neither named nor chosen to be shared
+    describe("picked on another site's page", () => {
+      const ELSEWHERE = 'https://chat.example.org/c/42?draft=1';
+      const pickedElsewhere: ElementFingerprint = {
+        ...storedFingerprint,
+        meta: { ...storedFingerprint.meta, url: ELSEWHERE }
+      };
+      const expectNothingOfElsewhere = (serialized: string) => {
+        for (const value of [ELSEWHERE, 'chat.example.org', '/c/42', 'draft=1']) {
+          expect(serialized, `holds "${value}"`).not.toContain(value);
+        }
+      };
+
+      it('exported: the code emits no address of the other site, and what else the pick keeps', async () => {
+        const encoded = await ConfigurationEncoder.encode(storedSite('#prompt-input', pickedElsewhere));
+
+        expectNothingOfElsewhere(decompressFromEncodedURIComponent(encoded) ?? '');
+        expect((await ConfigurationEncoder.decode(encoded)).positioning?.fingerprint).toEqual(keptFingerprint);
+      });
+
+      it('imported from a code made before je37: the address of the other site is dropped, and the rest of the fingerprint kept', async () => {
+        const decoded = await ConfigurationEncoder.decode(await codeOf({ pl: 'before', s: '#prompt-input', fp: pickedElsewhere }));
+
+        expect(decoded.hostname).toBe('example.com');
+        expectNothingOfElsewhere(JSON.stringify(decoded));
+        expect(decoded.positioning?.fingerprint).toEqual(keptFingerprint);
+      });
+    });
+
     // Releases up to 1.4.2 stored a selector and no fingerprint, and from 1.3.0 shared it so
     it('refuses to import a code holding only a selector that names a value a pick no longer keeps', async () => {
       const code = await codeOf({ pl: 'before', s: 'textarea[data-draft="hello"]' });
@@ -611,6 +641,106 @@ describe('ConfigurationEncoder', () => {
 
       expect([carried.displayName, carried.positioning?.description]).toContain('x'.repeat(cut - 1));
       await roundTrip(site);
+    });
+
+    // My-Prompt-Manager-s8du: the cut fell between the two halves of an emoji, so the text ended in a lone
+    // surrogate, which the person given the code saw as a broken character and Chrome stores as U+FFFD
+    const cutTexts = (text: string): CustomSite => ({
+      ...baseCustomSite,
+      displayName: text,
+      positioning: {
+        mode: 'custom',
+        selector: '#prompt-input',
+        placement: 'before',
+        description: text,
+        fingerprint: {
+          ...sampleFingerprint,
+          secondary: { tagName: text, type: text, role: text },
+          context: { parentTagName: text },
+          classPatterns: [text]
+        }
+      }
+    });
+
+    it.each([
+      ['a display name', 80, ({ displayName }: CustomSiteConfiguration) => displayName],
+      ['a description', 160, ({ positioning }: CustomSiteConfiguration) => positioning?.description],
+      ['a tag name', 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.tagName],
+      ['a type', 120, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.type],
+      ['a role', 120, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.secondary.role],
+      ["a parent's tag name", 40, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.context.parentTagName],
+      ['a class', 80, ({ positioning }: CustomSiteConfiguration) => positioning?.fingerprint?.classPatterns?.[0]]
+    ])('%s whose character %i is the first half of an emoji: cut before the emoji', async (_, cut, textOf) => {
+      const site = cutTexts(`${'x'.repeat(cut - 1)}\u{1F600} tail`);
+      const decoded = textOf(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site)));
+
+      expect(decoded).toBe('x'.repeat(cut - 1));
+      // encodeURIComponent throws on a lone surrogate
+      expect(() => encodeURIComponent(decoded ?? '')).not.toThrow();
+      await roundTrip(site);
+    });
+
+    it('an emoji that ends where the text is cut is kept whole', async () => {
+      const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(cutTexts(`${'x'.repeat(78)}\u{1F600} tail`)));
+
+      expect(decoded.displayName).toBe(`${'x'.repeat(78)}\u{1F600}`);
+    });
+  });
+
+  // My-Prompt-Manager-w52f, ADR-001 "Custom site names": a code from someone else could show a name reversed
+  // (U+202E) or hide text in it
+  describe('a display name and a description hold no Hidden character', () => {
+    const siteNamed = (displayName: string, description: string): CustomSite => ({
+      ...baseCustomSite,
+      displayName,
+      positioning: { mode: 'custom', selector: '#prompt-input', placement: 'before', description }
+    });
+    const exported = async (site: CustomSite): Promise<EncodedCustomSitePayloadV1> =>
+      JSON.parse(decompressFromEncodedURIComponent(await ConfigurationEncoder.encode(site)) ?? '') as EncodedCustomSitePayloadV1;
+
+    it('exported from a site stored with some: the code holds none', async () => {
+      const payload = await exported(siteNamed('\u202EExample\u200B site ', '\uFEFFBy the\u2066 composer'));
+
+      expect(payload.n).toBe('Example site');
+      expect(payload.p?.d).toBe('By the composer');
+    });
+
+    it('the characters Admission keeps stay: joiners, direction marks and the flags made of tag characters', () => {
+      const kept = '\u{1F469}\u200D\u{1F4BB} \u200Fא \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+
+      expect(ConfigurationEncoder.validate(siteNamed(kept, kept)).sanitizedConfig).toMatchObject({
+        displayName: kept,
+        positioning: { description: kept }
+      });
+    });
+
+    it('a name that holds nothing else is none, and refused as such; a description, none', () => {
+      const { isValid, issues, sanitizedConfig } = ConfigurationEncoder.validate(siteNamed('\u200B \u202E', '\u200B'));
+
+      expect(isValid).toBe(false);
+      expect(issues).toEqual([expect.objectContaining({ field: 'displayName' })]);
+      expect(sanitizedConfig.positioning?.description).toBeUndefined();
+    });
+
+    // The flag of England is a black flag and six tag characters: cut among them, those left are Hidden
+    // characters, which the decoding removed, giving back another name than the code carried
+    it.each([1, 3, 13])('a flag made of tag characters, %i of its 14 units past the cut: the tag characters left are removed too', async (past) => {
+      const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+      const text = (length: number) => `${'x'.repeat(length - england.length + past)}${england}`;
+      const site = siteNamed(text(80), text(160));
+      const carried = ConfigurationEncoder.validate(site).sanitizedConfig;
+
+      // Past the cut by 13 units, half of the black flag is too, and it is left out whole
+      expect(carried.displayName).toMatch(past === 13 ? /^x+$/ : /^x+\u{1F3F4}$/u);
+      expect(carried.positioning?.description).toMatch(past === 13 ? /^x+$/ : /^x+\u{1F3F4}$/u);
+      expect(await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(site))).toEqual(carried);
+    });
+
+    // Removed before the cut, so a run of them takes no room from the name
+    it('Hidden characters do not count toward the length the name is cut at', () => {
+      const { sanitizedConfig } = ConfigurationEncoder.validate(siteNamed(`${'\u200B'.repeat(80)}Example`, 'x'));
+
+      expect(sanitizedConfig.displayName).toBe('Example');
     });
   });
 
@@ -775,7 +905,15 @@ describe('ConfigurationEncoder', () => {
       'main > chat-behavior:nth-of-type(2) > div > textarea',
       'my-behavior:nth-child(2)',
       'behavior:nth-of-type(2) > textarea',
+      '.x-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
       'textarea[placeholder="Use < 1 and month=12"]',
+      // Refused by every Release up to My-Prompt-Manager-e4wq
+      'textarea[placeholder="Ask about JavaScript: closures"]',
+      '[placeholder="Type an expression (2+2)"]',
+      'textarea[aria-label="VBScript: a macro"]',
+      'textarea[placeholder="Ask about `code`"]',
+      'x-javascript:nth-of-type(2) > textarea',
+      'main > chat-vbscript:nth-of-type(2) > div > textarea',
       '.composer\u00A0'
     ];
 
@@ -798,6 +936,7 @@ describe('ConfigurationEncoder', () => {
       'textarea[data-placeholder="Expected behavior: it works"]',
       'textarea[data-placeholder="Expected behaviour: it works"]',
       'textarea[data-placeholder="Use < 1 and month=12"]',
+      'textarea[data-placeholder="Ask about JavaScript: closures"]',
       '#curl\\(1\\)\u00A0'
     ];
 

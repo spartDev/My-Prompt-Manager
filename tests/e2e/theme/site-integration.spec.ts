@@ -9,7 +9,8 @@
  * marks invalid (My-Prompt-Manager-v4yo). An import that works gives the keyboard to the switch of the site
  * imported (My-Prompt-Manager-sd84); the import's preview lets the keyboard scroll its content, and scrolls
  * itself where the view is too short for its header and footer (My-Prompt-Manager-wy8f). A site of its
- * hostname added while it is open is warned of, and never replaced unwarned (My-Prompt-Manager-uml4).
+ * hostname added while it is open is warned of, and never replaced unwarned (My-Prompt-Manager-uml4), a
+ * code's name with Hidden characters and its hostname with capitals included (My-Prompt-Manager-w52f).
  * Also captures light/dark screenshots as visual proof (test-results/site-integration/).
  */
 
@@ -337,6 +338,14 @@ const LOCAL_CHAT_CODE =
  */
 const TYPED_TEXT_CODE =
   'N4IgbiBcIIwHQAYQBoQAsogMYFcDOALgPYC2AtHgJYECmcNAHgIYkAOANjSiAHaYAqpAAQAyIQCkaAJykBPIQB4AzN1ZRQHTEwBmtKdzyYAxFlKsieadwAmmAIoiAgooBGNAkwB8IAL6osmACs2gBsABwATGEA7GFhTEraYdZxvkA';
+
+/**
+ * The configuration code of { hostname: 'CUSTOM-SITE.example', displayName: U+202E 'Team' U+200B ' chat' }, its
+ * button after #composer with the description 'By the' U+200B ' composer', as Release 2.0.1 writes one: this
+ * Release cleans what it exports (My-Prompt-Manager-w52f)
+ */
+const HIDDEN_CHARACTERS_CODE =
+  'N4IgbiBcIIwHQAYQBoQAsogMIFUDKAKgPICyAtHgJIECicApgB4CGAtgA4A29KIAdpkB0BAXptA0AQACAMZpmAF17sooAM6YAxFID2HLSvoAnRZ0zMAZnMO8AJpgBCATwly09Sdt36jAX1RTMAKz0AEyhoQDMCAHBCAj04WYg3kA';
 
 /**
  * The two ways a previewed code is imported: Replace & Import, for Notion's own code, which the clipboard
@@ -1512,6 +1521,37 @@ test.describe('Site integration Settings on the tokens', () => {
         await answerPermission(page, true);
         await expect(dialog).toHaveCount(0);
         expect(await names()).toEqual(['Tom & Jerry <3']);
+      });
+
+      // My-Prompt-Manager-uml4 with My-Prompt-Manager-w52f: the site is met at its hostname as cleaned, and the
+      // name stored once it is replaced is the one the preview shows
+      test(`a code whose name holds Hidden characters and whose hostname has capitals, a site of that hostname added while Chrome asks: the preview shows the cleaned name and warns, and Replace & Import stores that name (${surface}, ${theme})`, async ({ page, storage, extensionId }) => {
+        await holdPermissionRequests(page);
+        const section = await openSiteIntegration(page, storage, extensionId, theme, {}, surface);
+        const dialog = await previewTheCode(section, HIDDEN_CHARACTERS_CODE);
+        const names = async () => ((await storage.get<{ promptLibrarySettings: { customSites: CustomSite[] } }>('promptLibrarySettings')).promptLibrarySettings.customSites).map((site) => [site.hostname, site.displayName, site.positioning?.description]);
+        // Its own text, which toHaveText would read without U+200B
+        expect(await dialog.getByText('Display Name', { exact: true }).locator('xpath=following-sibling::*[1]').textContent()).toBe('Team chat');
+        await dialog.getByRole('button', { name: 'Import Configuration', exact: true }).press('Enter');
+        await expect.poll(() => permissionRequests(page)).toEqual([['https://custom-site.example/*', 'http://custom-site.example/*']]);
+
+        await addTheirSiteElsewhere(storage);
+        await answerPermission(page, true);
+
+        const replace = dialog.getByRole('button', { name: 'Replace & Import', exact: true });
+        await expect(replace).toHaveAccessibleDescription('A custom site for this hostname was added meanwhile. Nothing was saved.');
+        await expect(dialog.getByRole('alert').filter({ hasText: 'Existing Configuration' })).toContainText('A custom site named Added meanwhile already exists for this hostname.');
+        expect(await names()).toEqual([['custom-site.example', 'Added meanwhile', undefined]]);
+        await page.mouse.move(0, 0);
+        await animationsDone(page);
+        await page.screenshot({ path: `${SCREENSHOT_DIR}/import-cleaned-name-added-meanwhile-${surface}-${theme}.png` });
+
+        await replace.press('Enter');
+        await expect.poll(() => permissionRequests(page)).toHaveLength(2);
+        await answerPermission(page, true);
+        await expect(dialog).toHaveCount(0);
+        await expect(section.getByRole('switch', { name: 'Team chat', exact: true })).toBeVisible();
+        expect(await names()).toEqual([['custom-site.example', 'Team chat', 'By the composer']]);
       });
 
       // My-Prompt-Manager-uml4, review round 1: Add Site's grant replaced the site the other surface had added

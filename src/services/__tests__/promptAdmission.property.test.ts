@@ -12,6 +12,7 @@ import {
   pastedCategoryName,
   pastedPromptText,
   refusalOf,
+  removedPassByPass,
   runs,
   SPACES
 } from '../../test/arbitraries';
@@ -28,29 +29,6 @@ import { admit, PROMPT_LIMITS, type PromptField, readmitCategoryName, scrubStore
  */
 
 const FIELDS: readonly PromptField[] = ['title', 'content', 'category'];
-
-/** One pass over the text: the tag characters outside the three flags, as Admission removed them before My-Prompt-Manager-jqca */
-const TAG_PASS =
-  /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}|[\u{E0000}-\u{E007F}]/gu;
-
-/**
- * The model of how Admission removes Hidden characters (My-Prompt-Manager-jqca): those below U+FFFF, then
- * one pass over the tag characters repeated until the text stops changing, since removing one can join
- * two lone halves into another. promptAdmission.ts must give the same text without the passes
- */
-const removedPassByPass = (raw: string): { text: string; passes: number } => {
-  // A Hidden character below U+FFFF is one code unit, never half of a pair
-  let text = Array.from(raw)
-    .filter((character) => character.length === 2 || hiddenCharactersIn(character).length === 0)
-    .join('');
-  for (let passes = 1; ; passes++) {
-    const next = text.replace(TAG_PASS, (match) => (FLAGS.includes(match) ? match : ''));
-    if (next === text) {
-      return { text, passes };
-    }
-    text = next;
-  }
-};
 
 /**
  * A character that lone halves make after `depth` passes: at depth 0 the character itself, then its high

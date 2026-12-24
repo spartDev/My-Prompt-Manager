@@ -2,7 +2,8 @@ import fc from 'fast-check';
 import { compressToEncodedURIComponent } from 'lz-string';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { anyText, pastedText, runs, SPACES } from '../../test/arbitraries';
+import { anyText, EMOJI, FLAGS, hiddenCharacter, pastedText, removedPassByPass, runs, SPACES } from '../../test/arbitraries';
+import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
 import { tokenizeCss } from '../../utils/cssTokenizer';
 import { keepsAttribute, keepsIdentifier, keepsLabel, selectorKeepsOnlyKeptValues } from '../../utils/pickedValues';
@@ -30,13 +31,22 @@ const spaceAtCut: fc.Arbitrary<string> = fc
   .tuple(fc.constantFrom(...CUT_LENGTHS), fc.integer({ min: -2, max: 1 }), fc.constantFrom(...SPACES))
   .map(([cut, shift, space]) => `${'x'.repeat(cut + shift)}${space}tail`);
 
-/** Text a user could give a Custom site: pasted text, any string, text with markup in it, or a space where it is cut */
+/**
+ * Text with an emoji across one of those lengths, or right before or after it, where the encoder cuts it
+ * (My-Prompt-Manager-s8du): a flag made of tag characters, 14 code units long, among them
+ */
+const emojiAtCut: fc.Arbitrary<string> = fc
+  .tuple(fc.constantFrom(...CUT_LENGTHS), fc.integer({ min: -14, max: 1 }), fc.constantFrom(...EMOJI, ...FLAGS))
+  .map(([cut, shift, emoji]) => `${'x'.repeat(cut + shift)}${emoji} tail`);
+
+/** Text a user could give a Custom site: pasted text, any string, text with markup in it, or a space or an emoji where it is cut */
 const siteText = (maxLength: number): fc.Arbitrary<string> =>
   fc.oneof(
     { weight: 3, arbitrary: pastedText(8).map((text) => text.raw) },
     { weight: 2, arbitrary: anyText(maxLength) },
     { weight: 1, arbitrary: fc.constantFrom('Tom & Jerry <3', 'Q&A <beta>', 'Chat <b>beta</b>', '  Padded  ', 'a'.repeat(maxLength)) },
-    { weight: 1, arbitrary: spaceAtCut }
+    { weight: 1, arbitrary: spaceAtCut },
+    { weight: 1, arbitrary: emojiAtCut }
   );
 
 /** Selectors as the Element picker or a user writes them, unsafe ones included */
@@ -140,17 +150,46 @@ const customSite: fc.Arbitrary<CustomSite> = fc.record(
 );
 
 /**
+ * The code points of `text`, from the first, that fit whole in `maxLength` UTF-16 code units: a pair, as an
+ * emoji is made of, is kept or left out whole (My-Prompt-Manager-s8du). A model of its own, one code point
+ * at a time, not the cut of src/utils/truncate.ts, which the encoder uses
+ */
+const cutBetweenCodePoints = (text: string, maxLength: number): string => {
+  let kept = '';
+  for (const codePoint of text) {
+    if (kept.length + codePoint.length > maxLength) {
+      break;
+    }
+    kept += codePoint;
+  }
+  return kept;
+};
+
+/**
  * Text as the encoder must clean it (docs/ARCHITECTURE.md, Configuration security): trimmed, cut to the
- * field's length, trimmed again, and none when nothing is left. Nothing else: no tag removed, no
- * character escaped ("Tom & Jerry <3" stays so, My-Prompt-Manager-13zv)
+ * field's length between two code points, trimmed again, and none when nothing is left. Nothing else: no
+ * tag removed, no character escaped ("Tom & Jerry <3" stays so, My-Prompt-Manager-13zv)
  */
 const cleaned = (text: unknown, maxLength = Number.POSITIVE_INFINITY): string | undefined => {
   if (typeof text !== 'string') {
     return undefined;
   }
-  const kept = text.trim().slice(0, maxLength).trimEnd();
+  const kept = cutBetweenCodePoints(text.trim(), maxLength).trimEnd();
   return kept === '' ? undefined : kept;
 };
+
+/** `text` without its Hidden characters, trimmed, as Admission cleans a label: from the model of arbitraries.ts, written from ADR-001 */
+const visibleLabel = (text: string): string => removedPassByPass(text).text.trim();
+
+/**
+ * A display name or a description as the encoder must clean it (ADR-001, "Custom site names",
+ * My-Prompt-Manager-w52f): without its Hidden characters, trimmed, cut between two code points, and cleaned
+ * again, as a cut through a flag made of tag characters leaves Hidden ones; a lone surrogate as U+FFFD, as
+ * Admission writes one (asChromeStoresIt, a model written apart from the encoder's asStored); none when
+ * nothing is left
+ */
+const cleanedLabel = (text: string, maxLength: number): string | undefined =>
+  asChromeStoresIt(visibleLabel(cutBetweenCodePoints(visibleLabel(text), maxLength))) || undefined;
 
 /** The whitespace of CSS: a space, a tab, a line feed, a carriage return and a form feed. Not U+00A0, which a name can hold */
 const CSS_WHITESPACE = new Set([' ', '\t', '\n', '\r', '\f']);
@@ -293,21 +332,22 @@ const expectedSelector = (selector: string | undefined): string => {
 /**
  * The configuration a code must give back for a Custom site the encoder accepts, from a model of its own
  * (docs/ARCHITECTURE.md, Configuration security), not from the encoder: the hostname trimmed and in
- * lowercase; the display name cut to 80 characters and the description to 160 (none when empty); the
- * selector trimmed of the whitespace of CSS only, or left out (expectedSelector); the offset within 500
- * pixels each way, none when it is 0, 0; the z-index from 0 to its maximum, none when it is 0
+ * lowercase; the display name without its Hidden characters and cut to 80 characters, and the description,
+ * the same, to 160 (none when empty); the selector trimmed of the whitespace of CSS only, or left out
+ * (expectedSelector); the offset within 500 pixels each way, none when it is 0, 0; the z-index from 0 to its
+ * maximum, none when it is 0
  */
 const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
   const expected: CustomSiteConfiguration = {
     hostname: (cleaned(site.hostname) ?? '').toLowerCase(),
-    displayName: cleaned(site.displayName, 80) ?? ''
+    displayName: cleanedLabel(site.displayName, 80) ?? ''
   };
 
   const placed = site.positioning;
   if (placed !== undefined) {
     const offset = placed.offset && { x: clamped(placed.offset.x, -500, 500), y: clamped(placed.offset.y, -500, 500) };
     const zIndex = placed.zIndex === undefined ? 0 : clamped(placed.zIndex, 0, Z_INDEX_MAX);
-    const description = placed.description ? cleaned(placed.description, 160) : undefined;
+    const description = placed.description ? cleanedLabel(placed.description, 160) : undefined;
     const fingerprint = expectedFingerprint(placed.fingerprint);
     expected.positioning = {
       mode: 'custom',
@@ -329,7 +369,8 @@ const expectedConfiguration = (site: CustomSite): CustomSiteConfiguration => {
  * whose name holds "on", "on…=" with no "<" before it, an id holding a script word, its punctuation
  * escaped, or "behavior:" in a quoted value is no fault in itself (My-Prompt-Manager-b9sb); nor are
  * "behavior:" at the end of a longer name or before a pseudo-class, "on…=" inside a word after a "<", and
- * a name that ends with U+00A0, which the encoder keeps (My-Prompt-Manager-t917). A code leaves out the
+ * a name that ends with U+00A0, which the encoder keeps (My-Prompt-Manager-t917), a script word at the end of
+ * a longer tag before a pseudo-class, and "url(" in a class, its "(" escaped. A code leaves out the
  * rows from `#a\<b` on, whose id or data- value a pick does not keep (expectedSelector)
  */
 const SAFE_SELECTORS = [
@@ -348,7 +389,12 @@ const SAFE_SELECTORS = [
   'textarea[placeholder="Expected behavior: it works"]',
   'x-behavior:nth-of-type(2) > textarea',
   '.behavior:hover',
+  'x-javascript:nth-of-type(2) > textarea',
+  '.x-\\[url\\(\\/a\\.png\\)\\] [placeholder="Expected behavior: it works"]',
   'textarea[placeholder="Use < 1 and month=12"]',
+  'textarea[placeholder="Ask about JavaScript: closures"]',
+  '[placeholder="Type an expression (2+2)"]',
+  'textarea[aria-label="Ask about `code`"]',
   '.composer\u00A0',
   '#a\\<b',
   'textarea[data-placeholder="Ask <anything>"]',
@@ -391,6 +437,9 @@ const UNSAFE_SELECTORS = [
   // that isSelectorSafe refuses them, not the pick's rules. One row for each of its unsafe patterns
   'a.javascript:hover',
   'a.vbscript:hover',
+  'javascript:nth-of-type(2) > textarea',
+  'x-javascript:y',
+  'x-javascript:hover url(a.htc)',
   'div:not(.expression(1))',
   'p behaviour:x',
   'p.x url(javascript:y)',
@@ -413,10 +462,18 @@ const UNSAFE_SELECTORS = [
   'div{-ms-behavior:url(a.htc)}',
   'div{_behavior:url(a.htc)}',
   'behavior:hover url(a.htc)',
+  // and behavior: where only CSS 2.1, which Internet Explorer read, reads it (My-Prompt-Manager-g0sm)
+  'url(a "x)" );behavior:url(c.htc)',
+  'div \u0085behavior:url(a.htc)',
+  'div a/**/behavi/**/our:url(a.htc)',
   // The same, in a label, whose value a pick keeps
   '[aria-label="<details "] /* open ontoggle=alert(1) */ > p',
   'a[aria-label="java\\73 cript:alert(1)"]',
-  'a[aria-label="java\\9 script:alert(1)"]'
+  'a[aria-label="java\\9 script:alert(1)"]',
+  // A script word in a label, taken as typed (SAFE_SELECTORS), in a selector that holds a declaration's
+  // text: a brace, or a url broken by a quote, whose quotes CSS 2.1 pairs otherwise (My-Prompt-Manager-e4wq)
+  'div{x:y}[aria-label="javascript:x"]',
+  'p url(a "x)" [aria-label="y);z:url(javascript:alert(1))"]'
 ];
 
 /** Hostnames that are not a public domain */
@@ -432,7 +489,7 @@ const acceptedSite: fc.Arbitrary<CustomSite> = fc.record(
     hostname: fc
       .tuple(fc.constantFrom(...SPACE_AROUND), fc.mixedCase(fc.domain()), fc.constantFrom(...SPACE_AROUND))
       .map(([before, domain, after]) => `${before}${domain}${after}`),
-    displayName: siteText(100).filter((name) => cleaned(name, 80) !== undefined),
+    displayName: siteText(100).filter((name) => cleanedLabel(name, 80) !== undefined),
     enabled: fc.boolean(),
     dateAdded: fc.nat(),
     positioning: fc
@@ -470,7 +527,10 @@ const refusedSite: fc.Arbitrary<CustomSite> = fc
   .tuple(
     acceptedSite,
     fc.oneof(
-      fc.constantFrom('', '   ', '\t').map((displayName) => (site: CustomSite): CustomSite => ({ ...site, displayName })),
+      // No name, or one of Hidden characters and spaces alone
+      fc
+        .oneof(fc.constantFrom('', '   ', '\t'), fc.array(fc.oneof(hiddenCharacter, fc.constantFrom(...SPACES)), { minLength: 1, maxLength: 4 }).map((pieces) => pieces.join('')))
+        .map((displayName) => (site: CustomSite): CustomSite => ({ ...site, displayName })),
       fc.constantFrom(...NOT_A_DOMAIN).map((hostname) => (site: CustomSite): CustomSite => ({ ...site, hostname })),
       // An unsafe selector a code leaves out, with nothing else to place the button by
       fc
