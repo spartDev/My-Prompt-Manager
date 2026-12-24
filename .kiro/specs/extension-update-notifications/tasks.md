@@ -3,7 +3,7 @@
 - [ ] 1. Set up core type system and validation utilities
   - Create branded types (Version, Timestamp, NotificationId, OperationId) with validation functions
   - Implement TypeValidators class with type guards and creation methods
-  - Add ChangelogValidator class with DOMPurify sanitization
+  - Add ChangelogValidator class that checks changelog text and cuts it to its length (shown as React text, never sanitized as HTML)
   - Create comprehensive TypeScript interfaces with readonly properties
   - _Requirements: 10.1, 10.6, 5.1_
 
@@ -121,7 +121,7 @@
 
 - [ ] 16. Add security validation and content sanitization
   - Implement comprehensive input validation for all external data
-  - Add DOMPurify integration for changelog content sanitization
+  - Render changelog content as React text only, never through an HTML sink
   - Create URL validation with domain allowlisting
   - Implement version authenticity validation against manifest
   - Add security incident logging and fallback mechanisms

@@ -93,24 +93,6 @@
       ]
     },
     {
-      "description": "Security updates - high priority",
-      "matchDatasources": [
-        "npm"
-      ],
-      "matchUpdateTypes": [
-        "patch"
-      ],
-      "matchPackageNames": [
-        "dompurify"
-      ],
-      "prPriority": 10,
-      "labels": [
-        "security",
-        "dependencies",
-        "renovate"
-      ]
-    },
-    {
       "description": "Vite ecosystem majors land in one PR: @vitejs/plugin-react follows Vite's major (6.x needs vite ^8) and cannot install alone",
       "matchUpdateTypes": [
         "major"
