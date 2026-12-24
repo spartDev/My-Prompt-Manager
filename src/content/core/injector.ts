@@ -8,7 +8,7 @@
 
 import { getPlatformByHostname, type IconPlacement } from '../../config/platforms';
 import { isHostnameEnabled, onSiteSettingsChanged, type SiteSettings } from '../../services/siteSettings';
-import type { CustomSite } from '../../types/index';
+import type { CustomSite, PromptIdAsRead } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
 import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
@@ -120,7 +120,7 @@ export class PromptLibraryInjector {
     this.uiFactory = new UIElementFactory(this.state.instanceId);
     this.selector = new PromptSelectorController({
       loadLibrary: () => this.loadSelectorLibrary(),
-      insert: (prompt, content, target) => this.insertSelectedPrompt(prompt, content, target),
+      insert: (prompt, content, target, asRead) => this.insertSelectedPrompt(prompt, content, target, asRead),
       restore: (text, target) => this.restoreInputText(text, target),
       onOpenChange: (open, trigger) => { this.markIconOpen(open, trigger); }
     });
@@ -1835,7 +1835,7 @@ export class PromptLibraryInjector {
    * Inserts the Prompt the user chose, once the selector has closed, and reports the use.
    * Resolves to whether the text arrived: a failed Insertion counts no use.
    */
-  private async insertSelectedPrompt(prompt: Prompt, content: string, targetElement: HTMLElement): Promise<boolean> {
+  private async insertSelectedPrompt(prompt: Prompt, content: string, targetElement: HTMLElement, asRead: PromptIdAsRead): Promise<boolean> {
     try {
       const result = await this.insertPrompt(targetElement, content);
 
@@ -1853,7 +1853,7 @@ export class PromptLibraryInjector {
 
       // The use is reported without being waited for: the confirmation, and the Undo it offers,
       // must not come after the user has gone on typing
-      this.reportUse(prompt);
+      this.reportUse(prompt, asRead);
       return true;
     } catch (err) {
       error('[CONTENT] Error handling prompt selection', err instanceof Error ? err : new Error(String(err)), {
@@ -1863,8 +1863,11 @@ export class PromptLibraryInjector {
     }
   }
 
-  /** Tells the background that the Prompt was inserted here. Never throws, and is not waited for. */
-  private reportUse(prompt: Prompt): void {
+  /**
+   * Tells the background that the Prompt was inserted here: its id, and what the selector's read said of
+   * it (`asRead`), as two Prompts can share an id. Never throws, and is not waited for.
+   */
+  private reportUse(prompt: Prompt, asRead: PromptIdAsRead): void {
     const failed = (reason: unknown): void => {
       debug('[CONTENT] Failed to report prompt usage', {
         promptId: prompt.id,
@@ -1881,7 +1884,8 @@ export class PromptLibraryInjector {
         data: {
           promptId: prompt.id,
           platform,
-          categoryId: prompt.category || null
+          categoryId: prompt.category || null,
+          asRead
         }
       })).catch(failed);
     } catch (sendMessageError) {
