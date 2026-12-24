@@ -9,7 +9,8 @@
  *   Both times the page open since the start has its Prompts button and // again with no reload, and the Site
  *   settings stored never change.
  * - Refused, and pressed again while Chrome asks; a site that is off, then turned on; an imported site, which
- *   holds https and http, one of them taken back; a site removed, then added again; "On all sites".
+ *   holds https and http, one of them taken back; a site removed, then added again; a site picked on its http page,
+ *   its address read as https; "On all sites".
  * - Kept at copilot.com, whose access the Microsoft Copilot row shares: written by the reviewer of
  *   My-Prompt-Manager-1k9a. Taken away in chrome://extensions, given back from the host's switch, from the
  *   site's own row, or in chrome://extensions, the pages on every port follow both times, with the site's switch
@@ -337,6 +338,50 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
     // What that add asked for is said, once taken back
     await takeBack(page, HTTPS);
     await expectAccessOff(added);
+  });
+
+  test('added by an address with no scheme, its element picked on its http page: http taken back since, its row says so', async ({ context, page, storage, extensionId }) => {
+    const LOCAL = ['https://localhost/*', 'http://localhost/*'];
+    await seedLibrary(storage, { settings: { theme: 'light', interfaceMode: 'sidepanel' } });
+    await storage.seed({ promptLibrarySettings: settingsWith() });
+    await context.route(/^http:\/\/localhost:3000\//, (route) => route.fulfill({
+      contentType: 'text/html',
+      body: '<!DOCTYPE html><title>Local chat</title><main style="padding: 60px"><textarea id="message" rows="6" cols="40"></textarea></main>'
+    }));
+    await allowSiteAccessWhenAsked(context, extensionId, LOCAL);
+    await page.setViewportSize(SURFACES.sidepanel);
+    await page.goto(`chrome-extension://${extensionId}/src/sidepanel.html`);
+    await page.getByTestId('tab-settings').click();
+    const section = page.getByRole('region', { name: 'AI sites' });
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await section.getByRole('button', { name: /Manual Configuration/ }).click();
+    await fillAddress(section.getByLabel('Website URL *'), 'localhost:3000');
+    await section.getByLabel('Display Name').fill(NOTES.displayName);
+
+    // Pick Element asks for the page's origin, http; Add Site for the address's, https
+    const site = await context.newPage();
+    await site.goto('http://localhost:3000/');
+    await site.evaluate(() => { document.body.dataset.opened = 'once'; });
+    await section.getByRole('button', { name: 'Pick Element', exact: true }).click();
+    await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1, { timeout: 15_000 });
+    await site.bringToFront();
+    // The picker's overlay is over the page, and takes the click
+    await site.locator('#message').click({ force: true });
+    await expect(section.getByRole('combobox', { name: 'Placement' })).toBeVisible();
+    await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+    const row = section.getByTestId('site-row').filter({ has: page.getByRole('switch', { name: NOTES.displayName, exact: true }) });
+    await expect(row).toBeVisible();
+    await expect(site.locator(ICON)).toHaveCount(1);
+    await expectAsBefore(row);
+
+    await takeBack(page, LOCAL[1]);
+    await expect(site.locator(ICON)).toHaveCount(0);
+    await expectAccessOff(row, 'http://localhost');
+
+    await accessSwitch(row, 'http://localhost').click();
+    await expectAsBefore(row);
+    await expect(site.locator(ICON)).toHaveCount(1);
+    await isAsOpened(site);
   });
 
   test('"On all sites" covers it: the row says nothing until that is taken back too', async ({ context, page, storage, extensionId }) => {

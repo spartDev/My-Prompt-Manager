@@ -1521,16 +1521,19 @@ async function handleRequestPermission(
         }
       }
 
-      // A hostname no stored site has is that of a site being added: what was allowed there before was for a site
-      // removed since, and the row of the new one would say it is off (My-Prompt-Manager-tr4z)
-      const { customSites } = await readSiteSettings();
+      // At a hostname no stored site has, the record first drops what Chrome no longer holds: a site is being added
+      // there, and its row would say that what was taken back of one removed since is off (My-Prompt-Manager-tr4z).
+      // A read that fails drops nothing
+      const customSites = await readSiteSettings().then((stored) => stored.customSites, () => null);
       const isBeingAdded = (hostname: string) =>
-        origins.some((origin) => origin.split("/")[2] === hostname) && !customSites.some((site) => site.hostname === hostname);
+        customSites !== null && origins.some((origin) => origin.split("/")[2] === hostname) && !customSites.some((site) => site.hostname === hostname);
 
       // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
       const settings = await chrome.storage.local.get(["grantedPermissions"]);
-      const grantedPermissions =
-        ((settings.grantedPermissions as string[] | undefined) || []).filter((origin) => !isBeingAdded(origin.split("/")[2]));
+      const allowed = (settings.grantedPermissions as string[] | undefined) || [];
+      const kept = await Promise.all(allowed.map(async (origin) =>
+        !isBeingAdded(origin.split("/")[2]) || (await chrome.permissions.contains({ origins: [origin] }).catch(() => true))));
+      const grantedPermissions = allowed.filter((_origin, index) => kept[index]);
 
       for (const origin of origins) {
         if (!grantedPermissions.includes(origin)) {

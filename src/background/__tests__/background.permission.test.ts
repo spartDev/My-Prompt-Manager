@@ -147,7 +147,8 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
   // My-Prompt-Manager-tr4z: the row of a Custom site says that an access allowed, and held no more, is off
   it.each([
     ['added again, removed since: afresh', [], ['https://notes.example.com/*', 'https://chat.example.com/*']],
-    ['stored: with what was allowed before', [CUSTOM_SITE], ['http://chat.example.com/*', 'https://notes.example.com/*', 'https://chat.example.com/*']]
+    ['stored: with what was allowed before', [CUSTOM_SITE], ['http://chat.example.com/*', 'https://notes.example.com/*', 'https://chat.example.com/*']],
+    ['stored, turned off: with what was allowed before', [{ ...CUSTOM_SITE, enabled: false }], ['http://chat.example.com/*', 'https://notes.example.com/*', 'https://chat.example.com/*']]
   ])('records the origins allowed of a site %s, another site\'s kept', async (_site, sites, recorded) => {
     await givenSites(sites);
     await chrome.storage.local.set({ grantedPermissions: ['http://chat.example.com/*', 'https://notes.example.com/*'] });
@@ -157,6 +158,42 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     await send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] });
 
     expect((await chrome.storage.local.get('grantedPermissions')).grantedPermissions).toEqual(recorded);
+  });
+
+  it('keeps what Chrome still holds of a hostname no stored site has: Pick Element was allowed it just before Add Site asked', async () => {
+    await givenSites([]);
+    await chrome.storage.local.set({ grantedPermissions: ['http://chat.example.com/*'] });
+    givenChrome([], ['https://chat.example.com/*', 'http://chat.example.com/*']);
+    const { send } = await startServiceWorker();
+
+    await send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] });
+
+    expect((await chrome.storage.local.get('grantedPermissions')).grantedPermissions).toEqual(['http://chat.example.com/*', 'https://chat.example.com/*']);
+  });
+
+  it.each([
+    ['the Site settings', () => {
+      const get = vi.mocked(chrome.storage.local.get);
+      const read = get.getMockImplementation() as (keys: unknown) => Promise<unknown>;
+      get.mockImplementation(((keys: unknown) =>
+        [keys].flat().includes('promptLibrarySettings') ? Promise.reject(new Error('storage unavailable')) : read(keys)) as never);
+    }],
+    ['what Chrome holds', () => {
+      vi.mocked(chrome.permissions.contains).mockImplementation((({ origins = [] }: chrome.permissions.Permissions) =>
+        origins.includes('http://chat.example.com/*') ? Promise.reject(new Error('unavailable')) : Promise.resolve(true)) as never);
+    }]
+  ])('a read of %s that fails drops nothing from the record: the origin just allowed is added, no error logged', async (_what, failTheRead) => {
+    await givenSites([]);
+    await chrome.storage.local.set({ grantedPermissions: ['http://chat.example.com/*'] });
+    givenChrome([], ['https://chat.example.com/*']);
+    const { send, Logger } = await startServiceWorker();
+    await attemptsEnded();
+    failTheRead();
+
+    await expect(send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] })).resolves.toEqual({ success: true });
+
+    expect((await chrome.storage.local.get('grantedPermissions')).grantedPermissions).toEqual(['http://chat.example.com/*', 'https://chat.example.com/*']);
+    expect(Logger.error).not.toHaveBeenCalled();
   });
 
   it('origins Chrome does not hold: nothing is asked, no tab is touched and no error is logged', async () => {
