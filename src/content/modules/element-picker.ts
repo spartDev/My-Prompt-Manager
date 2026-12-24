@@ -8,6 +8,7 @@ import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../util
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
 import { isOrphaned } from '../utils/orphan';
+import { own } from '../utils/own';
 
 import { sensitiveAttributeOf } from './sensitive-attributes';
 
@@ -181,7 +182,7 @@ export class ElementPicker {
     // Check if element matches blocked selectors
     for (const selector of BLOCKED_SELECTORS) {
       try {
-        if (element.matches(selector)) {
+        if (own(element, 'matches')(selector)) {
           return {
             blocked: true,
             reason: `Sensitive field detected: ${selector}`
@@ -196,7 +197,7 @@ export class ElementPicker {
 
     // Check if element is within a blocked container
     try {
-      const sensitiveParent = element.closest(BLOCKED_SELECTORS.join(','));
+      const sensitiveParent = own(element, 'closest')(BLOCKED_SELECTORS.join(','));
       if (sensitiveParent) {
         return {
           blocked: true,
@@ -403,7 +404,7 @@ export class ElementPicker {
    * Check if element is visible
    */
   private isElementVisible(element: Element): boolean {
-    const rect = element.getBoundingClientRect();
+    const rect = own(element, 'getBoundingClientRect')();
     const style = window.getComputedStyle(element);
     
     return (
@@ -806,14 +807,14 @@ export class ElementPicker {
     const { element, box, at, shown } = this.press;
     // A still mouse is on it even out of its box, on a text wider than it say
     const onIt = (x === at.x && y === at.y) || (x >= box.left && x < box.right && y >= box.top && y < box.bottom);
-    const hidden = !element.isConnected || (shown && !this.isShown(element));
+    const hidden = !own(element, 'isConnected') || (shown && !this.isShown(element));
     return onIt && !hidden && document.elementFromPoint(at.x, at.y) !== element ? element : null;
   }
 
   /** Whether an element has a box of some size, visible, and neither it nor what holds it is transparent */
   private isShown(element: Element): boolean {
-    const { width, height } = element.getBoundingClientRect();
-    return width > 0 && height > 0 && element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    const { width, height } = own(element, 'getBoundingClientRect')();
+    return width > 0 && height > 0 && own(element, 'checkVisibility')({ checkOpacity: true, checkVisibilityCSS: true });
   }
 
   /**
@@ -833,12 +834,12 @@ export class ElementPicker {
     const highlighted = this.currentElement;
     const place = this.highlightPlace();
     this.pointAt({ glide: false });
-    const drawnAgain = highlighted?.isConnected === false
-      && highlighted.localName === this.currentElement?.localName && place === this.highlightPlace();
+    const drawnAgain = highlighted !== null && this.currentElement !== null && !own(highlighted, 'isConnected')
+      && own(highlighted, 'localName') === own(this.currentElement, 'localName') && place === this.highlightPlace();
     this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
     // No other button makes a click, and the menu a right one opens can keep its release from the page
     if (event.button === 0 && this.currentElement && this.pointer) {
-      this.press = { by: event.pointerType, element: this.currentElement, box: this.currentElement.getBoundingClientRect(), at: this.pointer, shown: this.isShown(this.currentElement) };
+      this.press = { by: event.pointerType, element: this.currentElement, box: own(this.currentElement, 'getBoundingClientRect')(), at: this.pointer, shown: this.isShown(this.currentElement) };
     }
   }
 
@@ -924,7 +925,7 @@ export class ElementPicker {
       // Log successful selection
       this.logAudit('element_selected', {
         selector,
-        elementType: this.currentElement.tagName.toLowerCase(),
+        elementType: own(this.currentElement, 'tagName').toLowerCase(),
         domain: window.location.hostname,
         secure: !domainCheck.requiresConfirmation,
         hasFingerprintId: !!fingerprint.primary.id,
@@ -939,7 +940,7 @@ export class ElementPicker {
         data: {
           fingerprint, // NEW: Robust fingerprint
           selector, // Legacy fallback
-          elementType: this.currentElement.tagName.toLowerCase(),
+          elementType: own(this.currentElement, 'tagName').toLowerCase(),
           elementInfo,
           hostname: window.location.hostname
         }
@@ -973,7 +974,7 @@ export class ElementPicker {
   private placeHighlight(element: Element, { glide }: { glide: boolean }): void {
     if (!this.highlightBox || !this.overlay) {return;}
     
-    const rect = element.getBoundingClientRect();
+    const rect = own(element, 'getBoundingClientRect')();
     // From the overlay's own corner: the window's, unless the page's body has a transform or a filter,
     // which its fixed descendants are then placed in, and scroll with (My-Prompt-Manager-uydl)
     const origin = this.overlay.getBoundingClientRect();
@@ -1026,12 +1027,13 @@ export class ElementPicker {
     if (!this.infoBox) {return;}
     
     const selector = this.generateSelector(element);
-    const tagName = element.tagName.toLowerCase();
+    const tagName = own(element, 'tagName').toLowerCase();
     // Handle both string className (HTML) and SVGAnimatedString (SVG)
     const classNameValue = element.className;
     const classNameStr = typeof classNameValue === 'string' ? classNameValue : (classNameValue as SVGAnimatedString | undefined)?.baseVal || '';
     const className = classNameStr ? `.${classNameStr.split(' ').join('.')}` : '';
-    const id = element.id ? `#${element.id}` : '';
+    const ownId = own(element, 'id');
+    const id = ownId ? `#${ownId}` : '';
     
     // Clear any existing warning
     const existingWarning = this.infoBox.querySelector('.warning');
@@ -1168,7 +1170,7 @@ export class ElementPicker {
    * The type selector of an element, escaped: a tag can hold a colon or a dot (`o:p`)
    */
   private typeSelector(element: Element): string {
-    return CSS.escape(element.tagName.toLowerCase());
+    return CSS.escape(own(element, 'tagName').toLowerCase());
   }
 
   /**
@@ -1192,10 +1194,11 @@ export class ElementPicker {
    * the button by the selector, which must name the element picked (CodeRabbit on PR #639)
    */
   private uniqueIdSelector(element: Element): string | null {
-    if (!keepsIdentifier(element.id)) {
+    const id = own(element, 'id');
+    if (!keepsIdentifier(id)) {
       return null;
     }
-    const selector = `#${CSS.escape(element.id)}`;
+    const selector = `#${CSS.escape(id)}`;
     return this.matchesOnlyOne(selector, element) ? selector : null;
   }
 
@@ -1218,7 +1221,7 @@ export class ElementPicker {
     }
     
     // Try data attributes as they're often more stable: a test id, or a switch
-    const dataAttrs = Array.from(element.attributes)
+    const dataAttrs = Array.from(own(element, 'attributes'))
       .filter(attr => attr.name.startsWith('data-') && keepsAttribute(attr.name, attr.value))
       .map(attr => `[${CSS.escape(attr.name)}="${CSS.escape(attr.value)}"]`);
     
@@ -1233,7 +1236,7 @@ export class ElementPicker {
     // attribute as CSS does, split on ASCII whitespace only: `foo<U+00A0>bar` is one class, not a
     // simple one, where split(/\s+/) made `foo` and `bar` of it
     if (typeof element.className === 'string') {
-      const classes = Array.from(element.classList)
+      const classes = Array.from(own(element, 'classList'))
         .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
         .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
@@ -1253,6 +1256,7 @@ export class ElementPicker {
     
     while (current && current !== document.body
       && (path.length < SELECTOR_PATH_DEPTH || !this.matchesOnlyOne(path.join(' > '), element))) {
+      const tagName = own(current, 'tagName');
       let selector = this.typeSelector(current);
       
       // Only an id the fingerprint would keep, and that no other element has; none further up than the
@@ -1264,9 +1268,9 @@ export class ElementPicker {
       }
       
       // Add nth-child for specificity
-      const parent = current.parentElement;
+      const parent: Element | null = own(current, 'parentElement');
       if (parent) {
-        const siblings = Array.from(parent.children).filter(el => el.tagName === current?.tagName);
+        const siblings = Array.from(own(parent, 'children')).filter(el => own(el, 'tagName') === tagName);
         if (siblings.length > 1) {
           const index = siblings.indexOf(current) + 1;
           selector += `:nth-of-type(${String(index)})`;
@@ -1274,21 +1278,21 @@ export class ElementPicker {
       }
       
       path.unshift(selector);
-      current = current.parentElement;
+      current = parent;
     }
     
     // If path is too generic, add more specificity
     if (path.length === 1 && path[0] === this.typeSelector(element)) {
-      const parent = element.parentElement;
+      const parent = own(element, 'parentElement');
       if (parent) {
-        const siblings = Array.from(parent.children);
+        const siblings = Array.from(own(parent, 'children'));
         const index = siblings.indexOf(element) + 1;
         path[0] += `:nth-child(${String(index)})`;
       }
     }
     
     // The path stops below the body: the body itself has none, and is named by its tag
-    return path.length > 0 ? this.uniquePath(path, element) : element.tagName.toLowerCase();
+    return path.length > 0 ? this.uniquePath(path, element) : own(element, 'tagName').toLowerCase();
   }
 
   /**
@@ -1319,12 +1323,12 @@ export class ElementPicker {
    * Get minimal information about an element (no sensitive data extraction)
    */
   private getElementInfo(element: Element): Record<string, unknown> {
-    const rect = element.getBoundingClientRect();
+    const rect = own(element, 'getBoundingClientRect')();
     const domainSecurity = this.isDomainSensitive();
     
     return {
       // Only structural information, no content
-      tagName: element.tagName.toLowerCase(),
+      tagName: own(element, 'tagName').toLowerCase(),
       selector: this.generateSelector(element),
       position: {
         x: rect.left,

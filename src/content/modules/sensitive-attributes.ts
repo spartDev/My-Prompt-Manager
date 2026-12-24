@@ -4,6 +4,8 @@
  * refuses: an element refused costs the user another click, beside it.
  */
 
+import { own } from '../utils/own';
+
 /** Looked for inside longer words too, since a form can write `userpin` or `cardnumber` */
 const SENSITIVE_WORDS = /password|secret|token|key|credential|private|ssn|credit|card|cvv|pin|bank|account/i;
 
@@ -52,9 +54,8 @@ const withoutOrdinaryWords = (name: string, value: string): string => {
   return (name === 'class' ? withoutLayoutClasses(value) : value).replace(ORDINARY_LETTERS, ' ');
 };
 
-/** By their names: `attributes` of a form is its field of that name, if it has one */
 const attributesOf = (element: Element): Array<[name: string, value: string]> =>
-  element.getAttributeNames().map((name) => [name, element.getAttribute(name) ?? '']);
+  own(element, 'getAttributeNames')().map((name) => [name, own(element, 'getAttribute')(name) ?? '']);
 
 const attributeWithAWord = (element: Element, { ordinary }: { ordinary: boolean }): SensitiveAttribute | null => {
   for (const [name, value] of attributesOf(element)) {
@@ -74,7 +75,7 @@ const saysAFormField = (element: Element): boolean => attributesOf(element).some
   FORM_WORDS.test(withDashes(`${name.startsWith('data-') ? name : ''} ${value}`.normalize('NFD').replace(/\p{M}/gu, ''))));
 
 /** A site's own element, `payment-field`, whose fields can be out of sight */
-const isTheSitesOwn = (element: Element): boolean => element.localName.includes('-');
+const isTheSitesOwn = (element: Element): boolean => own(element, 'localName').includes('-');
 
 /** Open or closed: what the page keeps in one is out of sight. The browser's own, of a video say, is not told */
 const hasAShadowRoot = (element: Element): boolean => {
@@ -88,18 +89,18 @@ const hasAShadowRoot = (element: Element): boolean => {
 
 /** Whether a field, or an element of the site's own, can be a sensitive one, by the name of its tag and its attributes */
 const canBeSensitive = (field: Element): boolean =>
-  SENSITIVE_WORDS.test(field.localName) || FORM_WORDS.test(field.localName)
+  SENSITIVE_WORDS.test(own(field, 'localName')) || FORM_WORDS.test(own(field, 'localName'))
   || attributeWithAWord(field, { ordinary: false }) !== null || saysAFormField(field);
 
 /** Whether what holds this element, or is its label, is around a field that can be sensitive, seen or out of sight */
 const leavesADoubt = (held: Element, blockedSelectors: string): boolean =>
-  hasAShadowRoot(held) || held.matches(`${blockedSelectors}, ${OTHER_PAGES}`)
-  || ((isTheSitesOwn(held) || held.matches(FIELDS)) && canBeSensitive(held));
+  hasAShadowRoot(held) || own(held, 'matches')(`${blockedSelectors}, ${OTHER_PAGES}`)
+  || ((isTheSitesOwn(held) || own(held, 'matches')(FIELDS)) && canBeSensitive(held));
 
 /** What an element is around: all it holds, and the field a label is for, which can be elsewhere in the page */
 const heldBy = (element: Element): Element[] => {
   const field = element instanceof HTMLLabelElement ? element.control : null;
-  return [...element.querySelectorAll('*'), ...(field ? [field] : [])];
+  return [...own(element, 'querySelectorAll')('*'), ...(field ? [field] : [])];
 };
 
 /**
@@ -111,7 +112,7 @@ const heldBy = (element: Element): Element[] => {
  */
 const takesOrdinaryWords = (element: Element, blockedSelectors: string): boolean =>
   !isTheSitesOwn(element)
-  && element.closest(`${FIELDS}, ${OTHER_PAGES}`) === null
+  && own(element, 'closest')(`${FIELDS}, ${OTHER_PAGES}`) === null
   && !saysAFormField(element)
   && !hasAShadowRoot(element)
   && !heldBy(element).some((held) => leavesADoubt(held, blockedSelectors));

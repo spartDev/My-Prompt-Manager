@@ -661,18 +661,25 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
   const highlight = () => document.getElementById('mpm-element-highlight')?.style;
   const box = () => [highlight()?.left, highlight()?.top, highlight()?.width, highlight()?.height];
 
+  let boxes: MockInstance<Element['getBoundingClientRect']>;
+  const placed = new WeakMap<Element, () => DOMRect>();
+
   /** An element at this place in the window */
   const at = (left: number, top: number, id: string) => {
     const element = document.body.appendChild(document.createElement('button'));
     element.id = id;
     const place = { left, top };
-    element.getBoundingClientRect = () => new DOMRect(place.left, place.top, 120, 40);
+    placed.set(element, () => new DOMRect(place.left, place.top, 120, 40));
     return { element, place };
   };
 
   beforeEach(() => {
     document.body.replaceChildren();
     elementFromPoint = vi.spyOn(document, 'elementFromPoint').mockReturnValue(null);
+    // On the prototype, where the picker asks for it (src/content/utils/own.ts)
+    boxes = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return placed.get(this)?.() ?? new DOMRect();
+    });
     picker = new ElementPicker();
     picker.activate();
   });
@@ -680,6 +687,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
   afterEach(() => {
     picker.deactivate();
     elementFromPoint.mockRestore();
+    boxes.mockRestore();
     document.body.replaceChildren();
     document.body.removeAttribute('style');
   });
@@ -720,7 +728,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     const { element } = at(30, 200, 'send');
     const password = document.body.appendChild(document.createElement('input'));
     password.type = 'password';
-    password.getBoundingClientRect = () => new DOMRect(10, 205, 200, 30);
+    placed.set(password, () => new DOMRect(10, 205, 200, 30));
     elementFromPoint.mockReturnValue(element);
     userMoves({ x: 40, y: 210 });
     const allowed = highlight()?.borderColor;
@@ -867,7 +875,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     /** The page gives an element another size */
     const resized = (id: string, { width, height }: { width: number; height: number }) => {
       const element = document.getElementById(id);
-      if (element) { element.getBoundingClientRect = () => new DOMRect(30, 200, width, height); }
+      if (element) { placed.set(element, () => new DOMRect(30, 200, width, height)); }
     };
     const FOLLOWED: Array<[name: string, pointer: { pointerType?: string }, move: () => void]> = [
       ['a drag off the element by its left, into what the page opened, takes what it is on', {}, () => { userMoves({ x: 29, y: 210, held: true }); }],
@@ -1114,7 +1122,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
   it('a button the page drew again on the same place is the one highlighted: the first click picks it', () => {
     const { send, stop } = stopComesOverSend();
     send.remove();
-    stop.getBoundingClientRect = () => new DOMRect(30, 200, 120, 40);
+    placed.set(stop, () => new DOMRect(30, 200, 120, 40));
 
     press();
     stop.dispatchEvent(clickOf('mouse'));
@@ -1135,7 +1143,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
 
   it('another button on the very place of the highlighted one, which is still on the page: the click picks nothing', () => {
     const { stop } = stopComesOverSend();
-    stop.getBoundingClientRect = () => new DOMRect(30, 200, 120, 40);
+    placed.set(stop, () => new DOMRect(30, 200, 120, 40));
 
     press();
     stop.dispatchEvent(clickOf('mouse'));
@@ -1150,7 +1158,7 @@ describe('ElementPicker: its highlight as the page scrolls', () => {
     const { send } = stopComesOverSend();
     send.remove();
     const beneath = document.body.appendChild(document.createElement(tag));
-    beneath.getBoundingClientRect = () => new DOMRect(left, top, width, height);
+    placed.set(beneath, () => new DOMRect(left, top, width, height));
     elementFromPoint.mockReturnValue(beneath);
 
     press();

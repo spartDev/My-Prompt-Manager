@@ -18,7 +18,7 @@ import type { BrowserContext, Page, Worker } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
-import { openWithPicker as openPageWithPicker, pickReceived } from '../fixtures/picker-window';
+import { listenForPick, openWithPicker as openPageWithPicker } from '../fixtures/picker-window';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { edgeAsDrawn } from '../utils/forcedColors';
 import { seedLibrary } from '../utils/storage';
@@ -198,10 +198,10 @@ test.describe("Element picker: its highlight", () => {
       // Pressed where the pointer is, with no move before: the element picked is the one highlighted
       const { under } = await highlightAt(site, POINTER);
       expect(under).toMatch(/^Block \d+$/);
-      const picked = pickReceived(form);
+      const picked = await listenForPick(form);
       await site.mouse.down();
       await site.mouse.up();
-      await expect(site.locator(await picked)).toHaveText(under);
+      await expect(site.locator(await picked())).toHaveText(under);
     });
   }
 
@@ -281,7 +281,7 @@ test.describe("Element picker: its highlight", () => {
   test('a click after a scroll in a shadow root picks nothing, and moves the highlight to what is under the pointer; the next click picks that', async ({ context, page, background, extensionId }) => {
     const { site, form } = await openWithPicker(context, page, background, extensionId, IN_A_SHADOW_ROOT);
     const under = await scrolledInAShadowRoot(site);
-    const picked = pickReceived(form);
+    const picked = await listenForPick(form);
 
     await site.mouse.down();
     await site.mouse.up();
@@ -290,14 +290,14 @@ test.describe("Element picker: its highlight", () => {
     await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1);
     await site.mouse.down();
     await site.mouse.up();
-    await expect(site.locator(await picked)).toHaveText(under);
+    await expect(site.locator(await picked())).toHaveText(under);
   });
 
   for (const button of ['right', 'middle'] as const) {
     test(`a ${button} button pressed after a scroll in a shadow root moves the highlight too, and the next click picks that`, async ({ context, page, background, extensionId }) => {
       const { site, form } = await openWithPicker(context, page, background, extensionId, IN_A_SHADOW_ROOT);
       const under = await scrolledInAShadowRoot(site);
-      const picked = pickReceived(form);
+      const picked = await listenForPick(form);
 
       await site.mouse.down({ button });
       await site.mouse.up({ button });
@@ -306,7 +306,7 @@ test.describe("Element picker: its highlight", () => {
       await site.mouse.down();
       await site.mouse.up();
 
-      await expect(site.locator(await picked)).toHaveText(under);
+      await expect(site.locator(await picked())).toHaveText(under);
     });
   }
 
@@ -322,7 +322,7 @@ test.describe("Element picker: its highlight", () => {
       test(`the first click picks the element highlighted, though the page ${name} as it is pressed: the mouse ${mouse}`, async ({ context, page, background, extensionId }) => {
         const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS} ${served.css}`, body: served.body });
         const at = { x: 302, y: 220 };
-        const picked = pickReceived(form);
+        const picked = await listenForPick(form);
         await site.mouse.move(at.x, at.y);
         expect(await underAt(site, at)).toBe('plus');
 
@@ -333,7 +333,7 @@ test.describe("Element picker: its highlight", () => {
         await site.mouse.up();
 
         await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(0);
-        expect(await picked).toBe('#plus');
+        expect(await picked()).toBe('#plus');
       });
     }
   }
@@ -342,7 +342,7 @@ test.describe("Element picker: its highlight", () => {
     const { css, body } = CHANGED_ON_PRESS['opens over itself a list that scrolls to its option'];
     const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS} ${css}`, body });
     const at = { x: 302, y: 220 };
-    const picked = pickReceived(form);
+    const picked = await listenForPick(form);
     const cdp = await context.newCDPSession(site);
     const pen = (type: 'mouseMoved' | 'mousePressed' | 'mouseReleased') =>
       cdp.send('Input.dispatchMouseEvent', { type, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', ...at });
@@ -353,7 +353,7 @@ test.describe("Element picker: its highlight", () => {
     await afterItsScrolls(site);
     await pen('mouseReleased');
 
-    expect(await picked).toBe('#plus');
+    expect(await picked()).toBe('#plus');
   });
 
   // A chat box that hides its placeholder as it is pressed: the user sees the chat box from then on
@@ -367,7 +367,7 @@ test.describe("Element picker: its highlight", () => {
         body: `<div id="composer" contenteditable="true"></div><div id="wrapper"><span id="hint">Ask anything</span></div>
           <script>document.getElementById('hint').addEventListener('mousedown', () => { document.getElementById('${what}').style.cssText = '${hidden}'; });</script>`,
       });
-      const picked = pickReceived(form);
+      const picked = await listenForPick(form);
       await site.mouse.move(302, 215);
       expect(await underAt(site, { x: 302, y: 215 })).toBe('hint');
 
@@ -375,7 +375,7 @@ test.describe("Element picker: its highlight", () => {
       await site.mouse.move(303, 215);
       await site.mouse.up();
 
-      expect(await picked).toBe('#composer');
+      expect(await picked()).toBe('#composer');
     });
   }
 
@@ -383,7 +383,7 @@ test.describe("Element picker: its highlight", () => {
   for (const [name, button, under] of [['a click the picker refuses', 'left', '<input type="password" class="block" style="top: 1300px">'], ['a right button', 'right', '']] as const) {
     test(`the highlight follows the page that scrolls under the mouse, still since ${name}`, async ({ context, page, background, extensionId }) => {
       const { site, form } = await openWithPicker(context, page, background, extensionId, { css: RESET, body: `<div style="position: relative; width: 3000px; height: 4000px">${blocks}${under}</div>` });
-      const picked = pickReceived(form);
+      const picked = await listenForPick(form);
       await site.evaluate(() => { window.scrollTo(300, 1000); });
       const at = { x: POINTER.x, y: 330 };
       await site.mouse.move(at.x, at.y);
@@ -398,13 +398,13 @@ test.describe("Element picker: its highlight", () => {
       expect((await highlightAt(site, at)).off).toBeLessThanOrEqual(1);
       await site.mouse.down();
       await site.mouse.up();
-      await expect(site.locator(await picked)).toHaveText('Block 16');
+      await expect(site.locator(await picked())).toHaveText('Block 16');
     });
   }
 
   test('the first click picks a button the page has drawn again, with a new node, under the pointer', async ({ context, page, background, extensionId }) => {
     const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS}`, body: '<div id="row"><button id="plus">+</button></div>' });
-    const picked = pickReceived(form);
+    const picked = await listenForPick(form);
     await site.mouse.move(330, 220);
     await site.locator('#row').evaluate((row) => { row.innerHTML = '<button id="plus">+</button>'; });
 
@@ -412,7 +412,7 @@ test.describe("Element picker: its highlight", () => {
     await site.mouse.up();
 
     await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(0);
-    expect(await picked).toBe('#plus');
+    expect(await picked()).toBe('#plus');
   });
 
   test('a refused click again and again where the warning box shows is refused each time: the box is not picked', async ({ context, page, background, extensionId }) => {

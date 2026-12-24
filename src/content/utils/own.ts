@@ -1,0 +1,9 @@
+/**
+ * What the DOM says of an element, whatever a form names its fields: a form answers by their names first, so
+ * with a field named `id` or `closest`, `form.id` is that field, `form.closest()` throws, and a climb by
+ * `form.parentElement` comes back down. A method comes bound to the element.
+ */
+export const own = <Name extends keyof Element>(element: Element, name: Name): Element[Name] => {
+  const member = Reflect.get(Element.prototype, name, element) as Element[Name];
+  return typeof member === 'function' ? member.bind(element) as Element[Name] : member;
+};

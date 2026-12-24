@@ -8,7 +8,7 @@
  */
 import { DEFAULT_SETTINGS } from '../../../src/types';
 import { expect, test } from '../fixtures/extension';
-import { openPickerWindow, pressPickElement } from '../fixtures/picker-window';
+import { listenForPick, openPickerWindow, pressPickElement } from '../fixtures/picker-window';
 import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { seedLibrary } from '../utils/storage';
 
@@ -23,6 +23,8 @@ const ROWS = [
   { name: 'a switch whose name holds a colon', html: '<textarea data-on:send="true"></textarea><textarea></textarea>', picked: 'textarea >> nth=0', selector: 'textarea[data-on\\:send="true"]' },
   { name: 'an ancestor whose tag holds a colon', html: '<p><button>Attach</button></p><o:p><button>Send</button></o:p>', picked: 'text=Send', selector: 'o\\:p > button' },
   { name: 'a tag that holds a colon at each level of a path that goes past five', html: ['Attach', 'Send'].map((label) => `${'<o:p>'.repeat(5)}<button>${label}</button>${'</o:p>'.repeat(5)}`).join(''), picked: 'text=Send', selector: 'o\\:p:nth-of-type(2) > o\\:p > o\\:p > o\\:p > o\\:p > button' },
+  { name: 'what is in a form whose fields are named as what the DOM answers of it', html: ['Attach', 'Send'].map((label) => `<form>${['id', 'parentElement', 'children', 'tagName', 'localName', 'classList', 'attributes', 'getAttribute'].map((field) => `<input name="${field}">`).join('')}<p>${label}</p></form>`).join(''), picked: 'text=Send', selector: 'form:nth-of-type(2) > p' },
+  { name: 'what is in a form with an id, and a field named "id"', html: '<form id="composer"><input name="id"><p>Send</p></form>', picked: 'text=Send', selector: '#composer > p' },
 ];
 
 test.describe('Element picker: the selector of a pick finds its element', () => {
@@ -38,18 +40,17 @@ test.describe('Element picker: the selector of a pick finds its element', () => 
       const site = await context.newPage();
       await site.goto(SITE_URL);
       const form = await openPickerWindow(background, page, SITE_URL);
-      const received = form.evaluate(() => new Promise<string>((resolve) => {
-        chrome.runtime.onMessage.addListener((message: { type?: string; data?: { selector?: string } }) => {
-          if (message.type === 'ELEMENT_PICKER_RESULT') { resolve(message.data?.selector ?? ''); }
-        });
-      }));
+      const pick = await listenForPick(form);
       await pressPickElement(form);
       await expect(site.locator('#mpm-element-picker-overlay')).toHaveCount(1, { timeout: 15_000 });
       const element = site.locator(picked);
       await site.bringToFront();
-      await element.click();
+      // By its place: Playwright's own click climbs by `parentElement`, and never ends in a form with a field of that name
+      const box = await element.boundingBox();
+      if (!box) { throw new Error(`${picked} is not shown`); }
+      await site.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
 
-      const css = await received;
+      const css = await pick();
       expect(await element.evaluate((clicked, query) => {
         const found = document.querySelectorAll(query);
         return found.length === 1 && found[0] === clicked;

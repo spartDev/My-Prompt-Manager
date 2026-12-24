@@ -10,6 +10,7 @@ import type { ElementFingerprint } from '../../types';
 import { keepsAttribute, keepsIdentifier, keepsLabel } from '../../utils/pickedValues';
 
 import { debug, warn } from './logger';
+import { own } from './own';
 
 /**
  * Element Matching Scoring System
@@ -380,7 +381,7 @@ export class ElementFingerprintGenerator {
    */
   private extractSecondaryIdentifiers(element: HTMLElement): ElementFingerprint['secondary'] {
     const secondary: ElementFingerprint['secondary'] = {
-      tagName: element.tagName.toLowerCase()
+      tagName: own(element, 'tagName').toLowerCase()
     };
 
     // type attribute (for inputs, buttons)
@@ -413,13 +414,13 @@ export class ElementFingerprintGenerator {
     // Parent information
     const parent = element.parentElement;
     if (parent) {
-      context.parentTagName = parent.tagName.toLowerCase();
+      context.parentTagName = own(parent, 'tagName').toLowerCase();
 
       if (keepsIdentifier(parent.id)) {
         context.parentId = parent.id;
       }
 
-      const parentDataTestId = parent.getAttribute('data-testid');
+      const parentDataTestId = own(parent, 'getAttribute')('data-testid');
       if (keepsIdentifier(parentDataTestId)) {
         context.parentDataTestId = parentDataTestId;
       }
@@ -446,7 +447,7 @@ export class ElementFingerprintGenerator {
   private extractStableAttributes(element: HTMLElement): { [key: string]: string } {
     const attributes: { [key: string]: string } = {};
 
-    for (const attr of element.attributes) {
+    for (const attr of own(element, 'attributes')) {
       if (keepsAttribute(attr.name, attr.value)) {
         attributes[attr.name] = attr.value;
       }
@@ -526,7 +527,7 @@ export class ElementFingerprintGenerator {
     }
 
     // Content
-    if (element.textContent && element.textContent.trim().length > 0) {
+    if (own(element, 'textContent')?.trim()) {
       score += 8;
     }
 
@@ -550,7 +551,7 @@ export class ElementFingerprintGenerator {
     let place = 0;
 
     // Tag name MUST match (required)
-    if (element.tagName.toLowerCase() !== fingerprint.secondary.tagName) {
+    if (own(element, 'tagName').toLowerCase() !== fingerprint.secondary.tagName) {
       return { score: 0, place: 0 };
     }
     score += MATCH_WEIGHTS.tagName;
@@ -633,7 +634,7 @@ export class ElementFingerprintGenerator {
       }
 
       if (fingerprint.context.parentDataTestId) {
-        const parentDataTestId = parent.getAttribute('data-testid');
+        const parentDataTestId = own(parent, 'getAttribute')('data-testid');
         if (parentDataTestId === fingerprint.context.parentDataTestId) {
           score += MATCH_WEIGHTS.parentDataTestId;
         }

@@ -42,6 +42,8 @@ In doubt the picker refuses. None of those words is left out (`takesOrdinaryWord
 - on the label of such a field, wherever the page has it: `<label class="card" for="field-1">` when `#field-1` is a password;
 - on an element that has a shadow root, open or closed, or holds one that has, since the picker does not look into it (`chrome.dom.openOrClosedShadowRoot`). A site built of such elements has its cards refused, as up to 2.0.1. The browser's own shadow roots, of a `video` or a `details`, are not told and do not count.
 
+The picker asks these of the element itself (`own` in `src/content/utils/own.ts`), never of `element.closest` or the like: a form answers by the names of its fields first, so with a field named `closest` the check would throw, and the click be lost with no warning (`src/content/modules/__tests__/element-picker-form-fields.test.ts`).
+
 Step 1 has no such exception: an `id` that holds `pin`, as `spinner` and `typing-area` do, blocks the element and everything inside it. Other ordinary words are still refused for their letters: `pink`, `pinned`, `spin`, `discard`, `hotkey`.
 
 Before the three checks, on a Platform, the page itself (`<body>` or `<html>`) is refused in the same way, with a reason of its own, `It is the whole page`: not for what it holds, but because the icon goes before the element picked ([ELEMENT_PICKER_IMPLEMENTATION.md](./ELEMENT_PICKER_IMPLEMENTATION.md)).
