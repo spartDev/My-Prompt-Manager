@@ -20,6 +20,7 @@ import path from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 
 import { expect, test } from '../fixtures/extension';
+import { giveAccessToSites } from '../fixtures/site-access';
 import { SettingsPage } from '../pages/SettingsPage';
 import { animationsDone } from '../utils/focusRing';
 import { seedLibrary } from '../utils/storage';
@@ -55,9 +56,10 @@ test.describe('A Dropdown menu gives its first item the keyboard only when opene
 
   for (const theme of ['light', 'dark'] as const) {
     for (const surface of SURFACES) {
-      test(`a custom site's menu, opened with a click, then with Enter and with Space (${surface.name}, ${theme})`, async ({ page, storage, extensionId }) => {
+      test(`a custom site's menu, opened with a click, then with Enter and with Space (${surface.name}, ${theme})`, async ({ context, page, storage, extensionId }) => {
         await seedLibrary(storage, { settings: { theme } });
         await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites: [NOTION] } });
+        await giveAccessToSites(context, extensionId, [NOTION]);
         await page.setViewportSize({ width: surface.width, height: surface.height });
         await page.goto(`chrome-extension://${extensionId}/src/${surface.file}.html`);
         await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);

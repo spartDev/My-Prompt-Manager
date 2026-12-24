@@ -1,8 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../services/iconPlacementRepairs';
 import { withoutWritten } from '../../test/helpers/icon-placement-repairs';
-import { giveTheWorkAccountHostBack } from '../../test/helpers/work-account-host';
 import { getChromeMock } from '../../test/mocks';
 
 vi.mock('../../utils/logger', () => ({
@@ -312,10 +311,13 @@ describe('background: the icon placement of each tab of a Platform', () => {
       const before = await startServiceWorker();
       await report(before, OTHER_CLAUDE_TAB, 'toolbar');
       await pickInClaudeTab(before);
-      // What the service worker knew of the tabs when it started re-injecting one (its permission check)
+      // What the service worker knew of the tabs when it started re-injecting one (its permission check
+      // of the tab's host; the grants of the hosts to grant are read before, to leave out those not granted)
       const knownAtInjection: unknown[] = [];
-      vi.mocked(chrome.permissions.contains).mockImplementation((async () => {
-        knownAtInjection.push((await chrome.storage.session.get('iconPlacementTabs')).iconPlacementTabs);
+      vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) => {
+        if (origins?.[0]?.includes('claude.ai')) {
+          knownAtInjection.push((await chrome.storage.session.get('iconPlacementTabs')).iconPlacementTabs);
+        }
         return false;
       }) as never);
 
@@ -362,23 +364,11 @@ describe('background: the icon placement of each tab of a Platform', () => {
       return listener;
     };
 
-    describe('with a tab at copilot.cloud.microsoft, once ticket My-Prompt-Manager-j74b gives it back to M365 Copilot', () => {
-      /** Takes the host away again from the Platform list the test's service worker loaded */
-      let takeBack: (() => void) | undefined;
-      afterEach(() => {
-        takeBack?.();
-        takeBack = undefined;
-      });
-
-      /**
-       * The service worker started on a Platform list where M365 Copilot has copilot.cloud.microsoft
-       * back, as ticket My-Prompt-Manager-j74b brings it: it loads a list of its own (vi.resetModules),
-       * so the host is given back on that list, and taken away after the test
-       */
+    describe('with a tab at copilot.cloud.microsoft, the host of M365 Copilot the user granted', () => {
+      /** The service worker starts with every host granted, copilot.cloud.microsoft included */
       const startWithTheWorkAccountHost = async (): Promise<MessageListener> => {
-        const listener = await startServiceWorker();
-        takeBack = giveTheWorkAccountHostBack((await import('../../config/platforms')).SUPPORTED_PLATFORMS);
-        return listener;
+        vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+        return startServiceWorker();
       };
 
       it('keeps the pick of a restored M365 Copilot tab when a tab at its other host reports first', async () => {
@@ -829,8 +819,12 @@ describe('background: a picker that could not be activated leaves no session', (
 
     expect(await stoppedStart).toEqual({ success: false, error: 'The element picker was stopped' });
     expect(await laterStart).toEqual({ success: true, tabId: CLAUDE_TAB.id });
-    const [stoppedActivation, laterActivation, deactivation] = pickerMessages();
-    expect(deactivation).toMatchObject({ type: 'DEACTIVATE_ELEMENT_PICKER', attempt: stoppedActivation?.attempt });
+    // Each start's messages in their order; the two starts' may interleave either way
+    const ofType = (type: string) => pickerMessages().filter((message) => message.type === type);
+    const [stoppedActivation, laterActivation] = ofType('ACTIVATE_ELEMENT_PICKER');
+    const [deactivation, ...more] = ofType('DEACTIVATE_ELEMENT_PICKER');
+    expect(more).toEqual([]);
+    expect(deactivation).toMatchObject({ attempt: stoppedActivation?.attempt });
     expect(deactivation?.attempt).not.toBe(laterActivation?.attempt);
     const stored = (await chrome.storage.session.get(`pickerSession:${CLAUDE_TAB.id}`))[`pickerSession:${CLAUDE_TAB.id}`];
     expect(stored).toMatchObject({ attempt: laterActivation?.attempt });
@@ -1823,6 +1817,116 @@ describe('background: a pick whose tab closes, told to the extension pages (My-P
 
     expect(toldCancelled()).toEqual([]);
     expect(Object.keys(await chrome.storage.session.get(null))).toEqual([`pickerSession:${SITE_TAB.id}`]);
+  });
+});
+
+/**
+ * Chrome takes back the access to the site the picker is on (My-Prompt-Manager-u2e2): Settings, chrome://extensions
+ * and Chrome's site access menu each tell the service worker with chrome.permissions.onRemoved
+ */
+describe('background: a pick whose page Chrome lets the extension into no more', () => {
+  /** A site being added, not in the Site settings yet; the other site of the user; a host to grant, where Place the icon picks */
+  const SITE_TAB = { id: 11, windowId: 3, url: 'https://chat.example.com/', active: true } as chrome.tabs.Tab;
+  const OTHER_TAB = { id: 12, windowId: 3, url: 'https://notes.example.com/' } as chrome.tabs.Tab;
+  const COPILOT_COM_TAB = { id: 13, windowId: 3, url: 'https://copilot.com/chats/1' } as chrome.tabs.Tab;
+  const TABS = [SITE_TAB, OTHER_TAB, COPILOT_COM_TAB, CLAUDE_TAB];
+  const granted = new Set<string>();
+
+  beforeEach(() => {
+    granted.clear();
+    [SITE_TAB, OTHER_TAB, COPILOT_COM_TAB].forEach(({ url }) => granted.add(`${new URL(url as string).origin}/*`));
+    Object.assign(getChromeMock().tabs, {
+      get: vi.fn(async (tabId: number) => TABS.find((tab) => tab.id === tabId)),
+      update: vi.fn().mockResolvedValue(SITE_TAB)
+    });
+    vi.mocked(chrome.tabs.query).mockResolvedValue(TABS as never);
+    vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) => granted.has(origins?.[0] ?? '')) as never);
+  });
+
+  const revoke = ({ url }: chrome.tabs.Tab) => {
+    granted.delete(`${new URL(url as string).origin}/*`);
+    for (const [listener] of vi.mocked(chrome.permissions.onRemoved.addListener).mock.calls) {
+      (listener as () => void)();
+    }
+  };
+  const pickIn = (listener: MessageListener, tab: chrome.tabs.Tab, data: Record<string, unknown>) =>
+    send(listener, { type: 'START_ELEMENT_PICKER', data: { tabId: tab.id, ...data } });
+  /** The tabs whose picker the service worker closed, in order */
+  const closedIn = () => vi.mocked(chrome.tabs.sendMessage).mock.calls
+    .filter(([, message]) => (message as { type?: string }).type === 'DEACTIVATE_ELEMENT_PICKER')
+    .map(([tabId]) => tabId);
+  const heldTabs = async () => Object.keys(await chrome.storage.session.get(null));
+
+  it('closes the picker on the page, tells the page that asked its pick ended, and takes no element from it', async () => {
+    const listener = await startServiceWorker();
+    expect(await pickIn(listener, SITE_TAB, { pickId: 'site-pick' })).toEqual({ success: true, tabId: SITE_TAB.id });
+    vi.mocked(chrome.storage.local.set).mockClear();
+
+    revoke(SITE_TAB);
+
+    await vi.waitFor(() => { expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]); });
+    expect(closedIn()).toEqual([SITE_TAB.id]);
+    expect(await heldTabs()).toEqual([]);
+    // A click made before the picker had left
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#send' } }, { tab: SITE_TAB })).toEqual({ success: false, error: 'No active picker session' });
+    expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.map(([message]) => (message as { type?: string }).type)).not.toContain('ELEMENT_PICKER_RESULT');
+    expect(chrome.storage.local.set).not.toHaveBeenCalled();
+  });
+
+  it('at a host to grant, closes the picker of Place the icon, which stores no place', async () => {
+    const listener = await startServiceWorker();
+    expect(await pickIn(listener, COPILOT_COM_TAB, { repairHostname: 'copilot.com' })).toEqual({ success: true, tabId: COPILOT_COM_TAB.id });
+
+    revoke(COPILOT_COM_TAB);
+
+    await vi.waitFor(async () => { expect(await heldTabs()).toEqual([]); });
+    expect(closedIn()).toEqual([COPILOT_COM_TAB.id]);
+    expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: SEND_BUTTON } }, { tab: COPILOT_COM_TAB })).toMatchObject({ success: false });
+    expect(await storedRepairs()).toBeUndefined();
+  });
+
+  it('closes the picker of a pick begun before Chrome stopped the service worker', async () => {
+    expect(await pickIn(await startServiceWorker(), SITE_TAB, { pickId: 'site-pick' })).toEqual({ success: true, tabId: SITE_TAB.id });
+    vi.mocked(chrome.permissions.onRemoved.addListener).mockClear();
+    await startServiceWorker();
+
+    revoke(SITE_TAB);
+
+    await vi.waitFor(() => { expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]); });
+    expect(closedIn()).toEqual([SITE_TAB.id]);
+    expect(await heldTabs()).toEqual([]);
+  });
+
+  it.each([
+    ['another site, granted still', OTHER_TAB, {}],
+    ['a Platform the manifest lists, which Chrome is not asked about', CLAUDE_TAB, { repairHostname: 'claude.ai' }]
+  ])('leaves the pick on %s to go on', async (_page, tab, data) => {
+    const listener = await startServiceWorker();
+    await pickIn(listener, tab, { pickId: 'kept', ...data });
+
+    revoke(SITE_TAB);
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+
+    expect(closedIn()).not.toContain(tab.id);
+    expect(toldCancelled()).toEqual([]);
+    expect(await heldTabs()).toEqual([`pickerSession:${String(tab.id)}`]);
+  });
+
+  it('ends a start still activating there: it stores no session, and closes the picker it opened', async () => {
+    const listener = await startServiceWorker();
+    const held = holdPickActivations();
+    const started = pickIn(listener, SITE_TAB, { pickId: 'site-pick' });
+    await vi.waitFor(() => { expect(held).toHaveLength(1); });
+
+    revoke(SITE_TAB);
+    await vi.waitFor(() => { expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]); });
+    held[0]?.answer();
+
+    // As its own cancel on the page: the user took the access back, so the form shows no failure
+    expect(await started).toEqual({ success: true, tabId: SITE_TAB.id });
+    expect(await heldTabs()).toEqual([]);
+    expect(vi.mocked(chrome.tabs.sendMessage).mock.calls.at(-1)?.[1]).toEqual({ type: 'DEACTIVATE_ELEMENT_PICKER', source: 'background', attempt: held[0]?.attempt });
+    expect(toldCancelled()).toHaveLength(1);
   });
 });
 

@@ -3,6 +3,14 @@
  * Handles message passing, content script injection, and coordination between popup and content scripts
  */
 
+import { isHostToGrant, isManifestHost } from "../config/platforms";
+import {
+  type HostGrantAnswer,
+  type HostGrantChangedMessage,
+  type HostGrantQuestion,
+  isPageGranted,
+  reachableHostnames,
+} from "../services/hostGrants";
 import {
   changeIconPlacementRepairs,
   expectIconPlacementReports,
@@ -26,7 +34,7 @@ import { PromptChangedError, StorageManager } from "../services/storage";
 import { UsageTracker } from "../services/UsageTracker";
 import type { AppError, ElementFingerprint, PlatformType } from "../types";
 import { getErrorMessage, Logger, toError } from "../utils";
-import { originPatternOf } from "../utils/originPattern";
+import { showsAPageThatStays } from "../utils/pageOfTab";
 import { readPromptIdAsRead } from "../utils/promptIdAsRead";
 import { markExistingUserDone, recordWelcomePending } from "../welcome/storage";
 import { recordInstall, recordUpdateFrom } from "../whatsNew/storage";
@@ -252,7 +260,8 @@ const pickerSessions = {
 };
 
 /**
- * Ends the picks of a tab as it closes, as a cancel naming no attempt does (endPicksInTab): its session
+ * Ends the picks of a tab as it closes, or as Chrome takes the access to its page back
+ * (applyHostGrantsToOpenTabs), as a cancel naming no attempt does (endPicksInTab): its session
  * and the starts still activating there, whose answer may come back once the tab is gone. The page that
  * asked for each is told (ELEMENT_PICKER_CANCELLED, My-Prompt-Manager-nzbl): the tab's page may send no
  * cancel (a crash, a discard), or one the service worker handles after this. Whichever comes first
@@ -273,6 +282,47 @@ const storageManager = StorageManager.getInstance();
 
 // Configuration constants
 const ORPHANED_TAB_DETECTION_WINDOW_MS = 10000; // 10 seconds after extension start
+
+/**
+ * How long a probe of a tab (the test of access to it, the check of its content script) may hold
+ * what waits on it. Chrome may never settle chrome.scripting.executeScript in a tab at a host the
+ * user withheld (site access "On click", or the toggle in chrome://extensions), even once the host
+ * is granted again (seen on Chrome for Testing 158): unbounded, the wait would hold that tab's
+ * injection, which every later one for the tab joins (`injectionPromises`), forever. A probe takes a
+ * few milliseconds, but a page runs it only once its main thread is free: one busy past the bound as
+ * it loads answers late (`LateProbe`), and gets the content script then (`injectOnceAnswered`), as
+ * it did before the bound; the Element picker waits for it (`waitForPage`).
+ */
+export const PAGE_PROBE_TIMEOUT_MS = 2_000;
+
+/**
+ * A probe Chrome did not settle within PAGE_PROBE_TIMEOUT_MS. `answer` is Chrome's own promise, kept:
+ * it settles once the page runs the probe, late for a page busy as it loads, never in a tab at a host
+ * the user withheld.
+ */
+export class LateProbe extends Error {
+  readonly answer: Promise<unknown>;
+
+  constructor(tabId: number, answer: Promise<unknown>) {
+    super(`Tab ${tabId.toString()} ran no script within ${PAGE_PROBE_TIMEOUT_MS.toString()} ms`);
+    this.name = "LateProbe";
+    this.answer = answer;
+  }
+}
+
+/** Runs a probe script in a tab; rejects with a LateProbe when Chrome has not settled it within PAGE_PROBE_TIMEOUT_MS */
+function probeTab<Result>(tabId: number, func: () => Result): Promise<chrome.scripting.InjectionResult<Awaited<Result>>[]> {
+  const answer = chrome.scripting.executeScript({ target: { tabId }, func });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unanswered = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new LateProbe(tabId, answer));
+    }, PAGE_PROBE_TIMEOUT_MS);
+  });
+  return Promise.race([answer, unanswered]).finally(() => {
+    clearTimeout(timer);
+  });
+}
 
 // The extension files changed on disk since Chrome loaded them (a rebuild): only a reload recovers
 const STALE_BUILD_ERROR =
@@ -308,9 +358,13 @@ const PAGE_GONE_MESSAGES: readonly RegExp[] = [
 
 /**
  * What an attempt to give a tab the content script came to: the tab has it, its page is not one the
- * script goes to (its site off or not granted, a page of the browser), or it failed, `cause` as thrown
+ * script goes to (its site off or not granted, a page of the browser), or it failed, `cause` as thrown.
+ * `later`: its page had not answered within PAGE_PROBE_TIMEOUT_MS, and this is what the attempt made once
+ * it answers comes to; a page that never does (a host the user withheld) never settles it
  */
-type InjectionOutcome = { result: "ready" | "left_out" } | { result: "failed"; cause: string };
+type InjectionOutcome =
+  | { result: "ready" | "left_out" }
+  | { result: "failed"; cause: string; later?: Promise<InjectionOutcome> };
 
 /**
  * Content script injection controller
@@ -319,13 +373,16 @@ type InjectionOutcome = { result: "ready" | "left_out" } | { result: "failed"; c
 export class ContentScriptInjector {
   private injectedTabs: Set<number> = new Set();
   private injectionPromises: Map<number, Promise<InjectionOutcome>> = new Map();
+  // Per tab, the injection that its latest late probe starts once Chrome answers it
+  private lateInjections: Map<number, Promise<InjectionOutcome>> = new Map();
   private extensionStartTime: number = Date.now();
   private orphanedTabs: Set<number> = new Set();
 
   /**
-   * Inject content script if needed for the given tab. It never throws, and ends only once the page has
-   * answered, which a page held by a dialog does not: nothing the user waits for may await it, nor may
-   * the attempt in another tab
+   * Inject content script if needed for the given tab. It never throws. A page that has not answered a
+   * probe within PAGE_PROBE_TIMEOUT_MS, one held by a dialog say, ends it as failed, and gets the script
+   * once it answers (`injectOnceAnswered`). It can still take seconds, or longer where the page stops
+   * answering after the probes: nothing the user waits for may await it, nor may the attempt in another tab
    */
   async injectIfNeeded(tabId: number): Promise<InjectionOutcome> {
     // One attempt at a time in a tab. A call made while one runs makes its own once that one has ended,
@@ -335,34 +392,69 @@ export class ContentScriptInjector {
       await this.injectionPromises.get(tabId);
     }
 
-    const injectionPromise = this._injectIfNeededInternal(tabId);
+    const injectionPromise: Promise<InjectionOutcome> = this._injectIfNeededInternal(
+      tabId,
+      () => this.injectionPromises.get(tabId) === injectionPromise,
+    );
     this.injectionPromises.set(tabId, injectionPromise);
 
     try {
       return await injectionPromise;
     } finally {
-      this.injectionPromises.delete(tabId);
+      // Not a later attempt's: `cleanup` forgets this one when the tab's host is revoked, and the next
+      // grant starts another without waiting for it
+      if (this.injectionPromises.get(tabId) === injectionPromise) {
+        this.injectionPromises.delete(tabId);
+      }
     }
+  }
+
+  /**
+   * A page that has not answered within PAGE_PROBE_TIMEOUT_MS, busy as it loads or held by a dialog: its
+   * tab gets the content script once it answers the probe, through `injectIfNeeded`, which checks the
+   * site again and never injects a second content script. The injection under way ends meanwhile, so it
+   * holds back no later one for the tab. Only the tab's latest late probe counts; `cleanup` (the tab
+   * closed, its host revoked) and a new page in the tab (`forgetLateProbe`) forget it, and one that never
+   * answers (a host the user withheld) starts nothing.
+   */
+  private injectOnceAnswered(tabId: number, answer: Promise<unknown>): void {
+    const settle = (answered: boolean): Promise<InjectionOutcome> | InjectionOutcome => {
+      if (this.lateInjections.get(tabId) !== later) {
+        return { result: "left_out" };
+      }
+      this.lateInjections.delete(tabId);
+      return answered ? this.injectIfNeeded(tabId) : { result: "left_out" };
+    };
+    const later: Promise<InjectionOutcome> = answer.then(() => settle(true), () => settle(false));
+    this.lateInjections.set(tabId, later);
+  }
+
+  /** A new page in the tab: an answer of the page before it starts nothing */
+  forgetLateProbe(tabId: number): void {
+    this.lateInjections.delete(tabId);
   }
 
   /**
    * Injects the content script into the tab when its site is enabled, permitted and not injected
    * yet. A tab left with elements of an earlier injection (the extension was updated) is cleaned first.
+   * `isCurrent`: false once `cleanup` has forgotten this attempt, which then adds nothing: the next one
+   * for the tab, a host revoked then granted again say, runs without waiting for it
    */
-  private async _injectIfNeededInternal(tabId: number): Promise<InjectionOutcome> {
+  private async _injectIfNeededInternal(tabId: number, isCurrent: () => boolean): Promise<InjectionOutcome> {
     // Check our memory first for performance, but don't trust it completely
     // We'll verify actual injection state in injectContentScript
     if (this.injectedTabs.has(tabId)) {
-      // Even if we think it's injected, verify for custom sites
-      // This handles the case where the page was reloaded
+      // Even if we think it's injected, verify where the manifest's content script does not run:
+      // a page reloaded there has none until it is injected again
       try {
         const tab = await chrome.tabs.get(tabId);
         if (tab.url) {
           const url = new URL(tab.url);
           const hostname = url.hostname;
 
-          // For custom sites, always verify actual injection state
+          // A Custom site, or a host to grant of a Platform (copilot.com, copilot.cloud.microsoft)
           const isCustomSite =
+            isHostToGrant(hostname) ||
             enabledCustomSite(await readSiteSettings(), hostname) !== null;
 
           if (isCustomSite) {
@@ -389,11 +481,12 @@ export class ContentScriptInjector {
 
     try {
       const ready = (await this.shouldInjectIntoTab(tabId))
-        && (await this.injectContentScript(tabId, () => this.shouldInjectIntoTab(tabId)));
+        && (await this.injectContentScript(tabId, async () => (await this.shouldInjectIntoTab(tabId)) && isCurrent()));
       return { result: ready ? "ready" : "left_out" };
     } catch (error) {
       // Never thrown: injectContentScript has logged a failure that is not an ordinary event
-      return { result: "failed", cause: getErrorMessage(error) };
+      const later = this.lateInjections.get(tabId);
+      return { result: "failed", cause: getErrorMessage(error), ...(later ? { later } : {}) };
     }
   }
 
@@ -444,19 +537,14 @@ export class ContentScriptInjector {
     }
   }
 
-  /**
-   * Whether Chrome granted the page's own origin, scheme included, on every port: a grant of
-   * https://<host>/* lets no script into http://<host>/ (My-Prompt-Manager-qsy6)
-   */
+  /** Whether Chrome granted the page's own origin (isPageGranted); a grant that cannot be read counts as none */
   private async hasPermissionForPage(url: URL): Promise<boolean> {
     // The schemes a site can be granted over: Chrome refuses the pattern of some others
     if (url.protocol !== "https:" && url.protocol !== "http:") {
       return false;
     }
     try {
-      return await chrome.permissions.contains({
-        origins: [originPatternOf(url)],
-      });
+      return await isPageGranted(url);
     } catch (error) {
       Logger.error(
         `[ContentScriptInjector] Error checking permissions for ${url.hostname}`,
@@ -473,8 +561,9 @@ export class ContentScriptInjector {
     try {
       const tab = await chrome.tabs.get(tabId);
 
-      // Check if tab is in a valid state
-      if (!tab.url || tab.status !== "complete") {
+      // `loading` alone refuses nothing: the page may stay, and only load a frame it added. The probe
+      // below waits until its document is ready
+      if (!tab.url || !showsAPageThatStays(tab)) {
         return false;
       }
 
@@ -483,15 +572,13 @@ export class ContentScriptInjector {
         return false;
       }
 
-      // Try to execute a minimal script to test access
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => {
-          return true;
-        }, // Minimal function that just returns true
-      });
+      // Try to execute a minimal script to test access, within PAGE_PROBE_TIMEOUT_MS
+      await probeTab(tabId, () => true);
       return true;
-    } catch {
+    } catch (error) {
+      if (error instanceof LateProbe) {
+        this.injectOnceAnswered(tabId, error.answer);
+      }
       return false;
     }
   }
@@ -579,8 +666,19 @@ export class ContentScriptInjector {
         );
       }
 
-      // Check if already injected by testing for marker
-      const isAlreadyInjected = await this.isContentScriptInjected(tabId);
+      // Check if already injected by testing for marker. A page that answers late gets the content
+      // script then, never a second one now
+      let isAlreadyInjected: boolean;
+      try {
+        isAlreadyInjected = await this.readInjectionMarker(tabId);
+      } catch (error) {
+        if (error instanceof LateProbe) {
+          this.injectOnceAnswered(tabId, error.answer);
+        }
+        throw new Error(
+          `Cannot inject into tab ${tabId.toString()} for ${hostname} - tab access denied`,
+        );
+      }
       if (isAlreadyInjected) {
         this.injectedTabs.add(tabId);
         return true;
@@ -644,12 +742,16 @@ export class ContentScriptInjector {
   /**
    * Check if content script is already injected in the tab
    * Also performs cleanup of orphaned DOM elements from previous injections
+   * False when the tab cannot be read, or is not read within PAGE_PROBE_TIMEOUT_MS
    */
-  async isContentScriptInjected(tabId: number): Promise<boolean> {
+  isContentScriptInjected(tabId: number): Promise<boolean> {
+    return this.readInjectionMarker(tabId).catch(() => false);
+  }
+
+  /** As isContentScriptInjected, but rejects with a LateProbe when the page has not answered within PAGE_PROBE_TIMEOUT_MS */
+  private async readInjectionMarker(tabId: number): Promise<boolean> {
     try {
-      const [result] = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: () => {
+      const [result] = await probeTab(tabId, () => {
           const isInjected =
             (window as { __promptLibraryInjected?: boolean })
               .__promptLibraryInjected === true;
@@ -695,7 +797,6 @@ export class ContentScriptInjector {
           }
 
           return { isInjected: true, orphanedElements: 0 };
-        },
       });
 
       if (typeof result.result === "boolean") {
@@ -712,7 +813,10 @@ export class ContentScriptInjector {
       }
 
       return false;
-    } catch {
+    } catch (error) {
+      if (error instanceof LateProbe) {
+        throw error;
+      }
       return false;
     }
   }
@@ -799,13 +903,25 @@ export class ContentScriptInjector {
     }
   }
 
+  /** The attempts of every tab as they are now, for a `cleanup` that comes later */
+  attemptsUnderWay(): { injections: Map<number, Promise<InjectionOutcome>>; late: Map<number, Promise<InjectionOutcome>> } {
+    return { injections: new Map(this.injectionPromises), late: new Map(this.lateInjections) };
+  }
+
   /**
-   * Clean up injection tracking for a tab
+   * Clean up injection tracking for a tab: it is closed, or its host was revoked. Of its attempts, only
+   * those in `attempts` are forgotten: one started since may be for another page the tab went to, and goes
+   * on. That the tab was injected is read again from its page (`readInjectionMarker`)
    */
-  cleanup(tabId: number): void {
+  cleanup(tabId: number, attempts = this.attemptsUnderWay()): void {
     this.injectedTabs.delete(tabId);
-    this.injectionPromises.delete(tabId);
     this.orphanedTabs.delete(tabId);
+    if (this.injectionPromises.get(tabId) === attempts.injections.get(tabId)) {
+      this.injectionPromises.delete(tabId);
+    }
+    if (this.lateInjections.get(tabId) === attempts.late.get(tabId)) {
+      this.lateInjections.delete(tabId);
+    }
   }
 
   /**
@@ -878,6 +994,9 @@ type InterfaceMode = "popup" | "sidepanel";
 
 // Inject when tab is updated (navigation)
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "loading") {
+    injector.forgetLateProbe(tabId);
+  }
   if (changeInfo.status === "complete" && tab.url) {
     void injector.injectIfNeeded(tabId);
   }
@@ -889,6 +1008,143 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetPickerSession(tabId);
   forgetPlacementTab(tabId, null);
 });
+
+// ===============================
+// PAGES THE USER GRANTS
+// ===============================
+
+/**
+ * The page of a tab, when only a grant of the user lets the extension in: a host to grant, a Custom site, a
+ * page the Element picker is on. Null for a Platform's page the manifest lists, whose access nothing here
+ * follows, and for a page of another scheme than http and https, which no site is granted over
+ */
+function pageToGrant(url: string | undefined): URL | null {
+  try {
+    const page = new URL(url ?? "");
+    return (page.protocol === "https:" || page.protocol === "http:") && !isManifestHost(page.hostname) ? page : null;
+  } catch {
+    // No address yet, or none that parses
+    return null;
+  }
+}
+
+/**
+ * Tells the content script of a tab whether the page of `origin` is granted, and waits until it heard it, at most
+ * PAGE_PROBE_TIMEOUT_MS: a page held by a dialog (`alert()`) or frozen answers nothing until it is
+ * free. It then hears every message sent meanwhile, in the order they were sent, and so ends on the
+ * last one. A tab with no content script hears nothing, and one that shows another page by then leaves
+ * a word on the origin before.
+ */
+async function tellHostGrant(tabId: number, origin: string, granted: boolean): Promise<void> {
+  const message: HostGrantChangedMessage = { type: "HOST_GRANT_CHANGED", origin, granted };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    chrome.tabs.sendMessage(tabId, message).catch(() => undefined),
+    new Promise((resolve) => { timer = setTimeout(resolve, PAGE_PROBE_TIMEOUT_MS); }),
+  ]);
+  clearTimeout(timer);
+}
+
+/**
+ * Brings each open tab at a page to grant (pageToGrant) in line with the grant of its own origin as
+ * Chrome holds it now, the tabs side by side: one that does not answer holds back no other. Not the tabs
+ * of the Custom sites of the Site settings alone: a site being added is not there yet, and one removed can
+ * be added again, its content script still in its page (My-Prompt-Manager-1k9a).
+ * Its content script hears it first (`granted: false` stops it, `granted: true` starts again one a
+ * revoke stopped), so a revoke reaches the page whatever an injection does next: Chrome may never
+ * settle a script run in a tab at a host the user withheld (site access "On click", or the toggle in
+ * chrome://extensions), even once the host is granted again. Granted: the tab then gets the content
+ * script if it has none and the Site settings have its site on; the pass does not wait for that
+ * injection, which runs on its own (one at a time per tab, `injectIfNeeded`), so it does not hold
+ * back the next pass. An injection that starts its content script later asks for the grant itself
+ * (`GET_HOST_GRANT`). Not granted: the tab is forgotten first, so the next grant injects or starts it
+ * again, and a tab that moves to a granted host while its old page is waited for gets the content
+ * script there. The Element picker open there closes, and its pick ends as when the tab closes, told to
+ * the page that asked (My-Prompt-Manager-u2e2).
+ */
+async function applyHostGrantsToOpenTabs(): Promise<void> {
+  // Before the tabs are listed: each of these is for the page listed below, or one before it
+  const attempts = injector.attemptsUnderWay();
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(tabs.map(async ({ id: tabId, url }) => {
+    const page = pageToGrant(url);
+    if (tabId === undefined || page === null) {
+      return;
+    }
+    try {
+      const granted = await isPageGranted(page);
+      if (!granted) {
+        // Before the wait for its page: a tab that moves meanwhile keeps the injection its new page started
+        injector.cleanup(tabId, attempts);
+      }
+      // A tab that went to another site, or closed, as Chrome answered: that page has its own grant, which it
+      // reads as it loads. One that goes after this look leaves the message, which names the origin
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      if (!tab || pageToGrant(tab.url)?.origin !== page.origin) {
+        return;
+      }
+      if (!granted) {
+        forgetPickerSession(tabId);
+        void deactivatePicker(tabId, undefined);
+      }
+      await tellHostGrant(tabId, page.origin, granted);
+      // One discarded, or leaving for another page, gets its script as its next page loads
+      if (granted && showsAPageThatStays(tab)) {
+        void injector.injectIfNeeded(tabId);
+      }
+    } catch (error) {
+      // The other tabs still follow their grant
+      Logger.warn("Could not follow the grant of the page in a tab", {
+        component: "Background",
+        tabId,
+        hostname: page.hostname,
+        error: getErrorMessage(error),
+      });
+    }
+  }));
+}
+
+// The passes run one after the other, each reading the permissions when it starts: the last one
+// follows the last change, so a tab never ends on a grant older than the one Chrome holds. A page
+// that does not answer holds back the next pass for PAGE_PROBE_TIMEOUT_MS at most (`tellHostGrant`)
+let hostGrantPasses: Promise<void> = Promise.resolve();
+
+/** Runs a pass over the open tabs at pages to grant after the ones before it; a failure is logged */
+function followHostGrants(): Promise<void> {
+  const run = hostGrantPasses.then(applyHostGrantsToOpenTabs).catch((error: unknown) => {
+    Logger.error("Could not follow the grants of the user in the open tabs", toError(error), {
+      component: "Background",
+    });
+  });
+  hostGrantPasses = run;
+  return run;
+}
+
+// The user grants or revokes a host from Settings, chrome://extensions or Chrome's site access menu, one
+// by one or all sites at once: every grant goes through Chrome, which tells the service worker
+chrome.permissions.onAdded.addListener(() => {
+  void followHostGrants();
+});
+chrome.permissions.onRemoved.addListener(() => {
+  void followHostGrants();
+});
+
+/** Answers a content script that asks, as it starts, whether its tab's page is granted */
+async function handleGetHostGrant(
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (response: HostGrantAnswer) => void,
+): Promise<void> {
+  const page = pageToGrant(sender.tab?.url);
+  if (page === null) {
+    sendResponse({ error: "Not a tab at a page to grant" });
+    return;
+  }
+  try {
+    sendResponse({ granted: await isPageGranted(page) });
+  } catch (error) {
+    sendResponse({ error: getErrorMessage(error) });
+  }
+}
 
 // A tab whose page Chrome swapped (a prerender, a discard) gets a new id: its placement on the
 // Platform the new page is on goes with it, whatever order Chrome tells the swap and the new URL in;
@@ -1067,7 +1323,8 @@ interface BackgroundMessage {
     | "REQUEST_PERMISSION"
     | "PROMPT_USAGE_INCREMENT"
     | "ICON_PLACEMENT_REPORTED"
-    | "TAKE_REFUSED_CLICK";
+    | "TAKE_REFUSED_CLICK"
+    | HostGrantQuestion["type"];
   /** PICKER_CANCELLED, ELEMENT_SELECTED: the start whose picker the page cancelled, or the element comes from */
   attempt?: string;
   data?: {
@@ -1145,6 +1402,10 @@ chrome.runtime.onMessage.addListener(
 
       case "PROMPT_USAGE_INCREMENT":
         void handlePromptUsageIncrement(message.data, sendResponse);
+        break;
+
+      case "GET_HOST_GRANT":
+        void handleGetHostGrant(sender, sendResponse);
         break;
 
       case "ICON_PLACEMENT_REPORTED":
@@ -1240,9 +1501,10 @@ async function handleRequestInjection(
  * activation, 5 s, often gone by the time a person answers Chrome's prompt, and it logged an error for
  * a site granted (My-Prompt-Manager-uyew). What the message says is checked instead, and the Site
  * settings are read now, so a site turned off or removed while Chrome asked gets nothing in its tabs.
- * Chrome matches the tabs to the origins, scheme included and every port; one still loading gets the
- * script once loaded (chrome.tabs.onUpdated). The answer waits for no tab: the page of the extension
- * waits for it before it saves the site, and a tab held by a dialog answers no script while it is open.
+ * Chrome matches the tabs to the origins, scheme included and every port; one that leaves for another
+ * page gets the script on that page (chrome.tabs.onUpdated). The answer waits for no tab: the page of
+ * the extension waits for it before it saves the site, and a tab held by a dialog answers no script while
+ * it is open.
  */
 async function handleRequestPermission(
   origins: string[],
@@ -1253,16 +1515,25 @@ async function handleRequestPermission(
     const granted = origins.length > 0 && (await chrome.permissions.contains({ origins }));
 
     if (granted) {
-      for (const tab of await chrome.tabs.query({ url: origins, status: "complete" })) {
-        if (tab.id !== undefined) {
+      for (const tab of await chrome.tabs.query({ url: origins })) {
+        if (tab.id !== undefined && showsAPageThatStays(tab)) {
           void injector.injectIfNeeded(tab.id);
         }
       }
 
+      // At a hostname no stored site has, the record first drops what Chrome no longer holds: a site is being added
+      // there, and its row would say that what was taken back of one removed since is off (My-Prompt-Manager-tr4z).
+      // A read that fails drops nothing
+      const customSites = await readSiteSettings().then((stored) => stored.customSites, () => null);
+      const isBeingAdded = (hostname: string) =>
+        customSites !== null && origins.some((origin) => origin.split("/")[2] === hostname) && !customSites.some((site) => site.hostname === hostname);
+
       // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
       const settings = await chrome.storage.local.get(["grantedPermissions"]);
-      const grantedPermissions =
-        (settings.grantedPermissions as string[] | undefined) || [];
+      const allowed = (settings.grantedPermissions as string[] | undefined) || [];
+      const kept = await Promise.all(allowed.map(async (origin) =>
+        !isBeingAdded(origin.split("/")[2]) || (await chrome.permissions.contains({ origins: [origin] }).catch(() => true))));
+      const grantedPermissions = allowed.filter((_origin, index) => kept[index]);
 
       for (const origin of origins) {
         if (!grantedPermissions.includes(origin)) {
@@ -1367,7 +1638,8 @@ const OPEN_TABS_LOG_WAIT_MS = 10_000;
  * in pages loaded after the extension, and the Welcome tells a new user to type // in their AI chat
  * (decision D1, My-Prompt-Manager-ojz.19), so that chat must answer without a reload. On a fresh
  * install no Site settings are stored (the defaults apply) and no icon placement either, so the
- * count of the placement reports below does nothing.
+ * count of the placement reports below does nothing. A host to grant that the user has not granted
+ * is left out: the extension cannot run there.
  * Every tab's attempt starts at once: a page held by a dialog answers no script until the dialog is
  * closed, and holds no other tab (My-Prompt-Manager-uyew). Only the log waits, 10 s at most, and that
  * tab still gets its script once its page answers, while this service worker runs: Chrome stopped it 6
@@ -1376,12 +1648,12 @@ const OPEN_TABS_LOG_WAIT_MS = 10_000;
  * and re-injects nothing, and a tab that already has the content script is ready without an injection.
  * A tab it could not inject into is logged with its state as queried and what failed, not with the
  * advice a click on the toolbar icon shows: within 10s of the worker's start, which an install always is, a tab
- * not loaded yet (discarded by Memory Saver, or still loading) is classed as orphaned by an update, and
- * that advice says the extension was reloaded.
+ * with no page that stays (discarded by Memory Saver, or leaving for another page) is classed as orphaned
+ * by an update, and that advice says the extension was reloaded.
  */
 async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
   try {
-    const allEnabledHosts = enabledHostnames(await readSiteSettings());
+    const allEnabledHosts = await reachableHostnames(enabledHostnames(await readSiteSettings()));
 
     // Every open tab of a site the extension works on gets the content script
     const tabs = await chrome.tabs.query({});
@@ -1396,23 +1668,29 @@ async function injectIntoOpenTabs(reason: "install" | "update"): Promise<void> {
     const attempts: Promise<void>[] = [];
 
     for (const tab of tabs) {
-      if (tab.id && tab.url) {
+      const tabId = tab.id;
+      if (tabId && tab.url) {
         try {
           const url = new URL(tab.url);
           const hostname = url.hostname;
 
           if (allEnabledHosts.includes(hostname)) {
             const injection: (typeof injectionResults)[number] = {
-              tabId: tab.id,
+              tabId,
               hostname,
               status: tab.status,
               discarded: tab.discarded === true,
             };
             injectionResults.push(injection);
-            // A failure comes back as an outcome, the tab orphaned by an update among them
-            attempts.push(injector.injectIfNeeded(tab.id).then((outcome) => {
+            // A failure comes back as an outcome, the tab orphaned by an update among them. That of a page
+            // that has not answered yet is what the attempt made once it answers comes to
+            attempts.push((async () => {
+              let outcome = await injector.injectIfNeeded(tabId);
+              while (outcome.result === "failed" && outcome.later) {
+                outcome = await outcome.later;
+              }
               injection.outcome = outcome;
-            }));
+            })());
           }
         } catch {
           // Invalid URL, skip
@@ -1499,11 +1777,12 @@ async function expectPlacementReports(
  * report, so a tab at another host of the Platform that reports first does not drop their repair as
  * one no tab is open for. The Site settings and the open tabs are read under the repairs lock, so no
  * report runs between that read and the count. A tab Chrome restores after this read is not counted
- * (design §6).
+ * (design §6). A tab at a host to grant that the user has not granted gets no content script, so it
+ * reports nothing and is not counted.
  */
 function expectPlacementReportsOnStartup(): Promise<void> {
   return expectPlacementReports(async () => ({
-    enabledHosts: enabledHostnames(await readSiteSettings()),
+    enabledHosts: await reachableHostnames(enabledHostnames(await readSiteSettings())),
     tabs: await chrome.tabs.query({}),
   }));
 }
@@ -1769,6 +2048,40 @@ const PICKER_LISTENER_RETRY_MS = 100;
 const isNoListener = (error: unknown): boolean => /Receiving end does not exist/i.test(toError(error).message);
 
 /**
+ * How long the Element picker waits for a page that runs no script yet: one busy as it loads (a long
+ * task) or held by a dialog answers once it is done, a tab at a host the user withheld never does, and
+ * is answered with an error once this passes. Looked at every PICKER_LISTENER_RETRY_MS from the start,
+ * so a stop (the form that asked given up, Settings left) or a closed tab ends it at once. The form's
+ * Add Site and Cancel wait for this start; the page's other requests for a site's permission do not
+ * (startThePicker of src/hooks/usePickerWindow.ts).
+ */
+export const PICKER_PAGE_WAIT_MS = 15_000;
+
+/** The answer to a start in a tab that never ran the extension's probe (a host the user withheld) */
+const PICKER_PAGE_SILENT = "Cannot access this tab. Please refresh the page and try again.";
+
+/**
+ * Waits until the tab's page runs a probe, at most PICKER_PAGE_WAIT_MS, while the start is not
+ * stopped and the tab is open. "answered" too when Chrome refuses the probe: the injection says why.
+ */
+async function waitForPage(tabId: number, start: PickerStart): Promise<"answered" | "silent" | "stopped" | "closed"> {
+  const settled = chrome.scripting.executeScript({ target: { tabId }, func: () => true }).then(() => true, () => true);
+  for (let waited = 0; waited < PICKER_PAGE_WAIT_MS; waited += PICKER_LISTENER_RETRY_MS) {
+    const aMoment = new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false); }, PICKER_LISTENER_RETRY_MS); });
+    if (await Promise.race([settled, aMoment])) {
+      return "answered";
+    }
+    if (!(await chrome.tabs.get(tabId).then(() => true, () => false))) {
+      return "closed";
+    }
+    if (start.stopped) {
+      return "stopped";
+    }
+  }
+  return "silent";
+}
+
+/**
  * Sends a message to every extension page (the side panel, the popup, the picker window), not waited
  * for. With none open nothing receives it, which Chrome answers "Receiving end does not exist": no
  * error. Any other failure is logged as `failure`, never left unhandled in the service worker
@@ -1868,6 +2181,18 @@ async function handleStartElementPicker(
     // Focus on the tab's window
     if (tab.windowId) {
       await chrome.windows.update(tab.windowId, { focused: true });
+    }
+
+    // A page busy as it loads, or held by a dialog, runs the checks below only once it is done: wait for
+    // it, rather than take it for a tab no script reaches
+    const page = await waitForPage(targetTabId, start);
+    if (page === "stopped") {
+      sendResponse(stoppedStartAnswer(start, targetTabId));
+      return;
+    }
+    if (page !== "answered") {
+      sendResponse({ success: false, error: page === "closed" ? PICKER_TAB_CLOSED : PICKER_PAGE_SILENT });
+      return;
     }
 
     // Use the ContentScriptInjector to ensure content script is injected. One already there listens

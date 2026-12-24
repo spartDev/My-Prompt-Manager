@@ -1,11 +1,13 @@
 /**
  * Microsoft Copilot Platform Strategy module
  *
- * Strategy for handling Microsoft Copilot's textarea inputs
- * Uses React-specific event triggering for proper state updates
+ * Microsoft Copilot, at copilot.microsoft.com, and at copilot.com, where copilot.microsoft.com now
+ * redirects (HTTP 301, seen on 2026-11-25) and where the extension runs once the user grants the
+ * host (ticket My-Prompt-Manager-1c88, COPILOT_REDIRECT_HOSTNAME). Handles its textarea, with
+ * React-specific events so that React's state follows.
  */
 
-import { getPlatformById } from '../../config/platforms';
+import { getPlatformByHostname, getPlatformById } from '../../config/platforms';
 import type { InsertionResult } from '../types/index';
 import type { UIElementFactory } from '../ui/element-factory';
 
@@ -28,10 +30,10 @@ export class CopilotStrategy extends ReactPlatformStrategy {
 
   /**
    * Determines if this strategy can handle the element
-   * Only handles textarea elements on copilot.microsoft.com
+   * Handles textarea elements on every host of Copilot
    */
   canHandle(element: HTMLElement): boolean {
-    return this.hostname === getPlatformById('copilot')?.hostname && element.tagName === 'TEXTAREA';
+    return getPlatformByHostname(this.hostname)?.id === 'copilot' && element.tagName === 'TEXTAREA';
   }
 
   /**
