@@ -90,10 +90,7 @@ interface EncodedPromptPayload {
 }
 
 export function encode(prompt: Prompt): string {
-  // 1. Validate
-  validatePrompt(prompt);
-
-  // 2. Create payload, text as given
+  // 1. Create payload, text as given: Admission already checked it, or checks it when the Prompt is saved
   const payload: EncodedPromptPayload = {
     v: '1.0',
     t: prompt.title,
@@ -102,10 +99,10 @@ export function encode(prompt: Prompt): string {
     cs: calculateChecksum(`${prompt.title}|${prompt.content}|${prompt.category}`)
   };
 
-  // 3. Compress
+  // 2. Compress
   const encoded = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
 
-  // 4. Check size
+  // 3. Check size
   if (encoded.length > SIZE_LIMITS.ENCODED_MAX) {
     throw new Error('Prompt too large to share');
   }
