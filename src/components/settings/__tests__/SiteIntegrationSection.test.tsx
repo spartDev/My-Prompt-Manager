@@ -111,14 +111,58 @@ describe('SiteIntegrationSection - AI sites group', () => {
     expect(screen.getAllByRole('switch')).toHaveLength(3);
   });
 
-  it('says on the Copilot row that a Custom site the user kept at a host to grant decides there', async () => {
+  // My-Prompt-Manager-64ld: the switch of a host took the grant its Custom site runs on
+  describe('a Custom site kept at a host to grant, Chrome holding the grant of both hosts', () => {
     const siteConfigs = { 'copilot.microsoft.com': { name: 'Microsoft Copilot', icon: () => <span>C</span> } };
-    const kept: CustomSite = { hostname: 'copilot.cloud.microsoft', displayName: 'Copilot at work', enabled: true, dateAdded: 1_760_000_000_000 };
-    render(<SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} customSites={[kept]} />);
+    const kept = (site: Partial<CustomSite> = {}): CustomSite =>
+      ({ hostname: 'copilot.cloud.microsoft', displayName: 'Copilot at work', enabled: true, dateAdded: 1_760_000_000_000, ...site });
+    const section = (customSites: CustomSite[], enabledPlatforms = ['copilot.microsoft.com']) => (
+      <SiteIntegrationSection {...defaultProps} siteConfigs={siteConfigs} customSites={customSites} enabledPlatforms={enabledPlatforms} />
+    );
+    const hostSwitch = (name: string) => screen.findByRole('switch', { name });
 
-    const work = await screen.findByRole('switch', { name: 'copilot.cloud.microsoft' });
-    expect(work).toHaveAccessibleDescription(expect.stringContaining('A Custom site you added decides here'));
-    expect(screen.getByRole('switch', { name: 'copilot.com' })).not.toHaveAccessibleDescription(expect.stringContaining('A Custom site'));
+    beforeEach(() => {
+      vi.mocked(chrome.permissions.contains).mockImplementation((async () => true) as never);
+    });
+
+    it.each([
+      ['on', { enabled: true }, ['copilot.microsoft.com']],
+      ['off', { enabled: false }, ['copilot.microsoft.com']],
+      ['on, the Platform\'s row off', { enabled: true }, []]
+    ])('%s: the switch of its host stays on, unavailable, and says why; the other host\'s is free', async (_what, site, enabledPlatforms) => {
+      render(section([kept(site)], enabledPlatforms));
+
+      const work = await hostSwitch('copilot.cloud.microsoft');
+      expect(work).toHaveAttribute('aria-checked', 'true');
+      expect(work).toHaveAttribute('aria-disabled', 'true');
+      expect(work).toHaveAccessibleDescription(expect.stringContaining('Your custom site copilot.cloud.microsoft needs this access.'));
+      const personal = screen.getByRole('switch', { name: 'copilot.com' });
+      expect(personal).not.toHaveAttribute('aria-disabled');
+      expect(personal).not.toHaveAccessibleDescription(expect.stringContaining('custom site'));
+      // The Custom site's own switch and the Platform's stay free
+      expect(screen.getByRole('switch', { name: 'Copilot at work' })).not.toHaveAttribute('aria-disabled');
+      expect(screen.getByRole('switch', { name: 'Microsoft Copilot' })).not.toHaveAttribute('aria-disabled');
+    });
+
+    it('removed, from here or another window, the switch of its host is free at once', async () => {
+      const { rerender } = render(section([kept()]));
+      const work = await hostSwitch('copilot.cloud.microsoft');
+      expect(work).toHaveAttribute('aria-disabled', 'true');
+
+      rerender(section([]));
+
+      expect(work).not.toHaveAttribute('aria-disabled');
+      expect(work).toHaveAttribute('aria-checked', 'true');
+      expect(work).toHaveAccessibleDescription('Work account');
+    });
+
+    it('at another host whose name only looks like it, it holds no switch', async () => {
+      render(section(['www.copilot.com', 'copilot.com.example.org', 'my-copilot.com'].map((hostname) => kept({ hostname, displayName: hostname }))));
+
+      expect(await hostSwitch('copilot.com')).not.toHaveAttribute('aria-disabled');
+      expect(screen.getByRole('switch', { name: 'copilot.cloud.microsoft' })).not.toHaveAttribute('aria-disabled');
+      expect(screen.queryByTestId('host-grant-kept')).not.toBeInTheDocument();
+    });
   });
 
   it('ends with Add a custom site, with or without custom sites', async () => {

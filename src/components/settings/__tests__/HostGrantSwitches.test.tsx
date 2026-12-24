@@ -352,23 +352,152 @@ describe('HostGrantSwitches', () => {
     expect(screen.queryByText(/Couldn't read Chrome's permissions/)).not.toBeInTheDocument();
   });
 
-  it('says on the host where a Custom site the user kept decides, and only there', async () => {
-    held.add(origin('copilot.com'));
-    render(<HostGrantSwitches hosts={HOSTS} keptHosts={['copilot.com']} />);
-    const personal = await hostSwitch('copilot.com');
+  /**
+   * A Custom site the user kept at a host runs on the host's grant (My-Prompt-Manager-64ld): turned off, the
+   * host's switch took it away, and the Custom site's own switch stayed on where nothing ran any more
+   */
+  describe('while a Custom site is kept at a host', () => {
+    const LOCKED = 'Your custom site copilot.com needs this access. To turn this switch off, first remove that site from the list below.';
+    const MISSING = 'Your custom site copilot.com needs this access to work. Turn this switch on to allow it.';
+    const workSwitch = () => screen.getByRole('switch', { name: 'copilot.cloud.microsoft' });
 
-    const line = screen.getByTestId('host-grant-kept');
-    expect(line).toHaveTextContent('A Custom site you added decides here');
-    expect(line.closest('li')).toHaveAttribute('data-host', 'copilot.com');
-    // Information takes the accent family (docs/DESIGN_GUIDELINES.md, States)
-    expect(line).toHaveClass('bg-accent-subtle', 'border-accent', 'text-accent-strong');
-    expect(screen.getAllByTestId('host-grant-kept')).toHaveLength(1);
-    expect(personal).toHaveAccessibleDescription('Personal account A Custom site you added decides here');
-    // No extra action: its switch is the grant, which the kept Custom site runs on too
-    const item = within(line.closest('li') as HTMLElement);
-    expect(item.getAllByRole('switch')).toEqual([personal]);
-    expect(item.queryAllByRole('button')).toHaveLength(0);
-    expect(item.queryAllByRole('link')).toHaveLength(0);
+    /** On, and it stays on: unavailable, never disabled, with no spinner, and described by the reason */
+    const expectLocked = (control: HTMLElement): void => {
+      expect(control).toHaveAttribute('aria-checked', 'true');
+      expect(control).toHaveAttribute('aria-disabled', 'true');
+      expect(control).toBeEnabled();
+      expect(control).toHaveClass('bg-accent-unavailable', 'cursor-default');
+      expect(within(control).queryByTestId('switch-spinner')).not.toBeInTheDocument();
+      expect(control).toHaveAccessibleDescription(`Personal account ${LOCKED}`);
+    };
+
+    beforeEach(() => {
+      permissions().remove.mockImplementation(({ origins }: { origins: string[] }) => {
+        origins.forEach((value) => held.delete(value));
+        return Promise.resolve(true);
+      });
+    });
+
+    it('the switch stays on, unavailable but reached by the keyboard, and says why; no press gives the grant back; the other host stays free', async () => {
+      const user = userEvent.setup();
+      HOSTS.forEach((host) => held.add(origin(host)));
+      render(<HostGrantSwitches hosts={HOSTS} keptHosts={['copilot.com']} />);
+      const personal = await hostSwitch('copilot.com');
+
+      expectLocked(personal);
+      const line = screen.getByTestId('host-grant-kept');
+      expect(line).toHaveTextContent(LOCKED);
+      expect(line.closest('li')).toHaveAttribute('data-host', 'copilot.com');
+      // Information takes the accent family (docs/DESIGN_GUIDELINES.md, States)
+      expect(line).toHaveClass('bg-accent-subtle', 'border-accent', 'text-accent-strong');
+      expect(screen.getAllByTestId('host-grant-kept')).toHaveLength(1);
+
+      await user.tab();
+      expect(personal).toHaveFocus();
+      await user.keyboard(' ');
+      await user.keyboard('{Enter}');
+      await user.click(personal);
+      expect(permissions().remove).not.toHaveBeenCalled();
+      expect(permissions().request).not.toHaveBeenCalled();
+      expectLocked(personal);
+      expect(personal).toHaveFocus();
+
+      expect(workSwitch()).not.toHaveAttribute('aria-disabled');
+      expect(workSwitch()).toHaveAccessibleDescription('Work account');
+      await user.click(workSwitch());
+      expect(permissions().remove).toHaveBeenCalledExactlyOnceWith({ origins: [origin('copilot.cloud.microsoft')] });
+      await waitFor(() => { expect(workSwitch()).toHaveAttribute('aria-checked', 'false'); });
+      expectLocked(personal);
+    });
+
+    it('the site removed, the switch can be used at once, the keyboard still on it; a Space held since before turns nothing off', async () => {
+      const user = userEvent.setup();
+      held.add(origin('copilot.com'));
+      const { rerender } = render(<HostGrantSwitches hosts={HOSTS} keptHosts={['copilot.com']} />);
+      const personal = await hostSwitch('copilot.com');
+      await user.tab();
+      await user.keyboard('[Space>]');
+
+      rerender(<HostGrantSwitches hosts={HOSTS} keptHosts={[]} />);
+      expect(personal).not.toHaveAttribute('aria-disabled');
+      expect(personal).toHaveAttribute('aria-checked', 'true');
+      expect(personal).toHaveClass('bg-accent');
+      expect(personal).toHaveAccessibleDescription('Personal account');
+      expect(screen.queryByTestId('host-grant-kept')).not.toBeInTheDocument();
+      expect(personal).toHaveFocus();
+      await user.keyboard('[/Space]');
+      expect(permissions().remove).not.toHaveBeenCalled();
+
+      await user.keyboard(' ');
+      expect(permissions().remove).toHaveBeenCalledExactlyOnceWith({ origins: [origin('copilot.com')] });
+      await waitFor(() => { expect(personal).toHaveAttribute('aria-checked', 'false'); });
+      expect(personal).toHaveFocus();
+    });
+
+    it('Chrome holding no grant, the switch is off and free, and says why to turn it on; granted, it stays on, the keyboard still on it', async () => {
+      const user = userEvent.setup();
+      permissions().request.mockResolvedValueOnce(false);
+      render(<HostGrantSwitches hosts={HOSTS} keptHosts={['copilot.com']} />);
+      const personal = await hostSwitch('copilot.com');
+
+      expect(personal).toHaveAttribute('aria-checked', 'false');
+      expect(personal).not.toHaveAttribute('aria-disabled');
+      expect(personal).toHaveAccessibleDescription(`Personal account ${MISSING}`);
+
+      await user.tab();
+      await user.keyboard(' ');
+      expect(permissions().request).toHaveBeenCalledExactlyOnceWith({ origins: [origin('copilot.com')] });
+      await waitFor(() => { expect(personal).toHaveAccessibleDescription(`Personal account ${MISSING} You didn't allow it in Chrome. Turn it on to ask again.`); });
+      expect(personal).toHaveAttribute('aria-checked', 'false');
+      expect(personal).not.toHaveAttribute('aria-disabled');
+
+      permissions().request.mockImplementationOnce(({ origins }: { origins: string[] }) => {
+        origins.forEach((value) => held.add(value));
+        return Promise.resolve(true);
+      });
+      await user.keyboard(' ');
+      await waitFor(() => { expectLocked(personal); });
+      expect(personal).toHaveFocus();
+    });
+
+    it('follows the grant the user takes away in Chrome and gives back there', async () => {
+      held.add(origin('copilot.com'));
+      render(<HostGrantSwitches hosts={HOSTS} keptHosts={['copilot.com']} />);
+      const personal = await hostSwitch('copilot.com');
+      expectLocked(personal);
+
+      held.delete(origin('copilot.com'));
+      await chromeChanges('onRemoved');
+      await waitFor(() => { expect(personal).toHaveAttribute('aria-checked', 'false'); });
+      expect(personal).not.toHaveAttribute('aria-disabled');
+      expect(personal).toHaveAccessibleDescription(`Personal account ${MISSING}`);
+
+      held.add(origin('copilot.com'));
+      await chromeChanges('onAdded');
+      await waitFor(() => { expectLocked(personal); });
+    });
+
+    it('with no grant, waits as any host that is off while the page asks Chrome for another site; granted, it does not wait, it stays on', async () => {
+      const other = deferred<undefined>();
+      held.add(origin('copilot.cloud.microsoft'));
+      render(<HostGrantSwitches hosts={HOSTS} keptHosts={HOSTS} />);
+      const personal = await hostSwitch('copilot.com');
+      let request: Promise<undefined> = Promise.resolve(undefined);
+      act(() => { request = runPermissionRequest(() => other.promise); });
+
+      expect(personal).toHaveAttribute('aria-disabled', 'true');
+      expect(personal).toHaveClass('aria-disabled:cursor-wait');
+      fireEvent.click(personal);
+      expect(permissions().request).not.toHaveBeenCalled();
+      expect(workSwitch()).toHaveClass('bg-accent-unavailable', 'cursor-default');
+
+      await act(async () => { other.resolve(undefined); await request; });
+      expect(personal).not.toHaveAttribute('aria-disabled');
+      expect(workSwitch()).toHaveAttribute('aria-disabled', 'true');
+      expect(workSwitch()).toHaveAccessibleDescription(
+        'Work account Your custom site copilot.cloud.microsoft needs this access. To turn this switch off, first remove that site from the list below.'
+      );
+    });
   });
 
   it('stops following Chrome once it is gone', async () => {

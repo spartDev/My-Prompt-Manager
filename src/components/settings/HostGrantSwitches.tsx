@@ -25,6 +25,16 @@ const OUTCOME_TEXT: Readonly<Record<OutcomeKind, string>> = {
   kept: "Chrome kept access. Change it in the extension's site access in Chrome."
 };
 
+/**
+ * What a host says of the Custom site the user kept there, which runs on the host's grant
+ * (My-Prompt-Manager-64ld): with the grant, why its switch stays on and what frees it, the site's Remove, in
+ * its row's menu further down the list; without, why to turn the switch on
+ */
+const keptSiteText = (host: string, granted: boolean): string =>
+  granted
+    ? `Your custom site ${host} needs this access. To turn this switch off, first remove that site from the list below.`
+    : `Your custom site ${host} needs this access to work. Turn this switch on to allow it.`;
+
 /** An outcome, with the grant Chrome held once it was read: it stays only while Chrome still holds that */
 interface Outcome {
   kind: OutcomeKind;
@@ -34,7 +44,10 @@ interface Outcome {
 interface HostGrantSwitchesProps {
   /** The hosts to grant of the row (getLinkedPlatformHostnames(row).filter(isHostToGrant)) */
   hosts: readonly string[];
-  /** The hosts where a Custom site the user kept decides (keptCustomSite of src/services/siteSettings.ts) */
+  /**
+   * The hosts where the user kept a Custom site, turned on or off (keptCustomSite of
+   * src/services/siteSettings.ts): the site decides there, and needs the host's grant
+   */
   keptHosts?: readonly string[];
 }
 
@@ -72,14 +85,17 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, b
           onChange={(next) => { onChange(host, next); }}
           busy={busy}
           waiting={waiting}
+          // The Custom site kept here runs on this grant: given back, that site's own switch would stay on
+          // where nothing runs (My-Prompt-Manager-64ld). With no grant, the switch is off, and free to ask for it
+          unavailable={kept && granted}
           labelledBy={nameId}
           describedBy={[account ? accountId : null, kept ? keptId : null, outcome ? outcomeId : null].filter(Boolean).join(' ')}
         />
       </div>
       {kept && (
-        <p id={keptId} data-testid="host-grant-kept" className="mt-1.5 py-1.5 px-2 bg-accent-subtle border border-accent rounded-lg flex items-center gap-2 text-xs text-accent-strong">
-          <DebugInfoIcon className="size-3 shrink-0" />
-          A Custom site you added decides here
+        <p id={keptId} data-testid="host-grant-kept" className="mt-1.5 py-1.5 px-2 bg-accent-subtle border border-accent rounded-lg flex items-start gap-2 text-xs text-accent-strong">
+          <DebugInfoIcon className="size-3 mt-0.5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{keptSiteText(host, granted)}</span>
         </p>
       )}
       {/* In the document from the start, so a screen reader hears what is put in it */}
@@ -103,6 +119,11 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, b
  * in the user's click; turning it off gives the grant back. Owner decision of 2026-12-07, tickets
  * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b. The extension works at a host once Chrome holds
  * its grant and the row's switch is on, or, where the user kept a Custom site, that site's switch.
+ *
+ * While a Custom site is kept at a host, on or off, the host's switch stays on, unavailable, as that site
+ * runs on the same grant, and its line says what frees it: the site removed (owner decision of 2026-12-22,
+ * My-Prompt-Manager-64ld). It still shows what Chrome holds: with the grant taken away in Chrome, it is off
+ * and free, and turned on it asks Chrome for the grant again.
  *
  * Turned on, a switch is this page's request for a site's permission until Chrome answers
  * (usePermissionRequest, My-Prompt-Manager-nzbl): it waits while another control's is under way, and the
