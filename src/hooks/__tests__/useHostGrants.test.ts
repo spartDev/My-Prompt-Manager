@@ -18,10 +18,11 @@ const onAdded = (): { addListener: Mock; removeListener: Mock } => chrome.permis
 const readFromHeld = ({ origins }: { origins: string[] }): Promise<boolean> =>
   Promise.resolve(origins.every((value) => held.has(value)));
 
-const deferred = <T>(): { promise: Promise<T>; resolve: (value: T) => void } => {
+const deferred = <T>(): { promise: Promise<T>; resolve: (value: T) => void; reject: (error: unknown) => void } => {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => { resolve = res; });
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 };
 
 describe('useHostGrants', () => {
@@ -74,6 +75,63 @@ describe('useHostGrants', () => {
 
     expect(read).toEqual({ 'copilot.com': true, 'copilot.cloud.microsoft': false });
     expect(result.current.grants).toEqual(read);
+  });
+
+  // CodeRabbit 5044541006 on PR #689: a change Chrome reports is read at once, and that read can start before
+  // the one that follows a press and fail while it runs. Its failure stood for the newer answer
+  it('a read of a change that fails while a newer one runs does not hide what the newer one reads', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => { /* logged */ });
+    const { result } = renderHook(() => useHostGrants());
+    await waitFor(() => { expect(result.current.grants).not.toBeNull(); });
+    const older = deferred<boolean>();
+    const newer = deferred<boolean>();
+
+    contains().mockReturnValue(older.promise);
+    const listener = onAdded().addListener.mock.calls[0][0] as () => void;
+    act(() => { listener(); });
+    contains().mockReturnValue(newer.promise);
+    let read: Promise<unknown> = Promise.resolve();
+    act(() => { read = result.current.readAgain(); });
+    await act(async () => { older.reject(new Error('Extension context invalidated')); await Promise.resolve(); });
+    await act(async () => { newer.resolve(true); await read; });
+
+    await waitFor(() => { expect(result.current.grants).toEqual({ 'copilot.com': true, 'copilot.cloud.microsoft': true }); });
+    expect(result.current.readFailed).toBe(false);
+  });
+
+  it('a read of a change that fails while an older one runs does not let the older one show: Chrome is read once more', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => { /* logged */ });
+    const { result } = renderHook(() => useHostGrants());
+    await waitFor(() => { expect(result.current.grants).not.toBeNull(); });
+    const older = deferred<boolean>();
+    const newer = deferred<boolean>();
+
+    contains().mockReturnValue(older.promise);
+    let read: Promise<unknown> = Promise.resolve();
+    act(() => { read = result.current.readAgain(); });
+    contains().mockReturnValue(newer.promise);
+    const listener = onAdded().addListener.mock.calls[0][0] as () => void;
+    act(() => { listener(); });
+    held.add(origin('copilot.com'));
+    contains().mockImplementation(readFromHeld);
+    await act(async () => { newer.reject(new Error('Extension context invalidated')); await Promise.resolve(); });
+    await waitFor(() => { expect(result.current.grants).toEqual({ 'copilot.com': true, 'copilot.cloud.microsoft': false }); });
+    await act(async () => { older.resolve(false); await read; });
+
+    expect(result.current.grants).toEqual({ 'copilot.com': true, 'copilot.cloud.microsoft': false });
+    expect(result.current.readFailed).toBe(false);
+  });
+
+  it('a read of a change that fails with no other under way is said, once Chrome read again fails too', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => { /* logged */ });
+    const { result } = renderHook(() => useHostGrants());
+    await waitFor(() => { expect(result.current.grants).not.toBeNull(); });
+
+    contains().mockRejectedValue(new Error('Extension context invalidated'));
+    const listener = onAdded().addListener.mock.calls[0][0] as () => void;
+    act(() => { listener(); });
+
+    await waitFor(() => { expect(result.current.readFailed).toBe(true); });
   });
 
   it('says when Chrome cannot be read, and recovers at the next read', async () => {

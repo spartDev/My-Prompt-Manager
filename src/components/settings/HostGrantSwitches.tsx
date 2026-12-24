@@ -40,6 +40,8 @@ const keptSiteText = (host: string, granted: boolean): string =>
 interface Outcome {
   kind: OutcomeKind;
   granted: boolean | undefined;
+  /** False while the busy switch holds it back (useBusyButtons): not shown yet, but it goes with the grant all the same */
+  said: boolean;
 }
 
 interface HostGrantSwitchesProps {
@@ -140,12 +142,11 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
   const requestUnderWay = usePermissionRequestUnderWay();
 
   // Once Chrome holds something else for a host, whoever changed it, its outcome was about an
-  // earlier ask: it goes, and does not come back if the grant returns to what it was
-  const [grantsSeen, setGrantsSeen] = useState(grants);
-  if (grants !== grantsSeen) {
-    setGrantsSeen(grants);
-    setOutcomes((previous) => Object.fromEntries(
-      Object.entries(previous).map(([host, outcome]) => [host, outcome && outcome.granted === grants?.[host] ? outcome : null])
+  // earlier ask: it goes, said or not, and does not come back if the grant returns to what it was
+  const isPast = (host: string, outcome: Outcome | null): boolean => outcome !== null && outcome.granted !== grants?.[host];
+  if (Object.entries(outcomes).some(([host, outcome]) => isPast(host, outcome))) {
+    setOutcomes(Object.fromEntries(
+      Object.entries(outcomes).map(([host, outcome]) => [host, isPast(host, outcome) ? null : outcome])
     ));
   }
 
@@ -173,7 +174,16 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
       // A wider grant (every site) still covers the host, or Chrome refused to remove it
       kind = done instanceof Error || granted === true ? 'kept' : null;
     }
-    return kind ? () => { setOutcomes((previous) => ({ ...previous, [host]: { kind, granted } })); } : undefined;
+    if (!kind) {
+      return undefined;
+    }
+    setOutcomes((previous) => ({ ...previous, [host]: { kind, granted, said: false } }));
+    return () => {
+      setOutcomes((previous) => {
+        const outcome = previous[host];
+        return outcome ? { ...previous, [host]: { ...outcome, said: true } } : previous;
+      });
+    };
   }, [readAgain]);
 
   const change = (host: string, grant: boolean): void => {
@@ -199,15 +209,13 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
         <ul aria-labelledby={headingId}>
           {hosts.map((host) => {
             const outcome = outcomes[host];
-            // An outcome goes once Chrome holds something else for the host, whoever changed it
-            const current = outcome && outcome.granted === grants[host] ? outcome.kind : null;
             return (
               <HostGrantLine
                 key={host}
                 host={host}
                 granted={grants[host] ?? false}
                 kept={keptHosts.includes(host)}
-                outcome={current}
+                outcome={outcome?.said ? outcome.kind : null}
                 busy={busy.has(host)}
                 waiting={requestUnderWay && !grants[host]}
                 onChange={change}
