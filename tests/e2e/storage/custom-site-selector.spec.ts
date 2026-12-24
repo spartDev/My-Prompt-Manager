@@ -21,7 +21,12 @@
  * And one check over every case it names, no seed (My-Prompt-Manager-t917): isSelectorSafe takes
  * behavior: before a colon only where Chromium reads a pseudo-class there, and takes it before each
  * pseudo-class it knows, then a selector's text; never then a declaration's (a url, split by a comment or
- * a space or spelled with an escape too, a "(" that opens no function, a brace, ";", "!").
+ * a space or spelled with an escape too, a "(" that opens no function, a ")" that closes nothing, a function
+ * after no colon, a brace, ";", "!"). Nor does it take, before a url, behavior: where CSS 2.1, which Internet
+ * Explorer read, reads it and Chromium does not (My-Prompt-Manager-g0sm), in what Chromium reads as a quoted
+ * value after a broken url, or after U+0080 to U+009F; nor in an id, escaped, or split by a comment after
+ * another; Chromium parses none. And it takes a tag that ends in a script word and is longer before each of those pseudo-classes,
+ * and before no other name (My-Prompt-Manager-e4wq).
  *
  * No extension: a page of Playwright's Chromium.
  */
@@ -72,13 +77,13 @@ const sandwich = fc
   .tuple(fc.constantFrom(...QUOTE_CARRIERS), fc.constantFrom(...QUOTE_CARRIERS), fc.constantFrom('', ' '))
   .map(([before, after, space]) => `p${before}${space}<b${space}${after} b`);
 
-/** The Element picker's escape of an id (escapeCSSIdentifier, src/content/modules/element-picker.ts) */
+/** The Element picker's escape of an id before My-Prompt-Manager-y3v6, when it became CSS.escape */
 const escapeId = (id: string): string => id.replace(/([!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
 
 const PAGE_TEXT = ['a', 'b', ' ', '<', '>', '"', "'", '\\', '/', '*', '(', ')', 'url(', '/*', '*/', '&', '='];
 const pageText = fc.array(fc.constantFrom(...PAGE_TEXT), { minLength: 1, maxLength: 8 }).map((pieces) => pieces.join(''));
 
-/** Selectors as the Element picker writes them from a page's id or data attribute, its value not escaped */
+/** Selectors as the Element picker wrote them, before My-Prompt-Manager-je37, from any id or data attribute, its value not escaped */
 const pickerSelector = fc.oneof(
   pageText.map((id) => `#${escapeId(id)}`),
   pageText.map((value) => `textarea[data-placeholder="${value}"]`)
@@ -291,19 +296,20 @@ test.describe('A Custom site selector, read by Chromium', () => {
     // Each known pseudo-class, then what a declaration holds and no selector does, as Internet Explorer would
     // read the value of behavior:: a url (quoted, escaped or broken too, or split by a comment, a space, a form
     // feed, an escaped space, an escaped "(" or a tab an escape writes; url( after a colon, or after a comment
-    // that ends a name, whole or split by another, too), a "(" that opens no function, a function after no colon, a brace, a ";" or a
-    // "!"; or a url as the argument of a functional one. And then what a selector holds, a url in a quoted
-    // value or a comment, or a name, an id, a class or a value holding "url" or ending with "url(", too
+    // that ends a name, whole or split by another, too), a "(" that opens no function, a ")" that closes
+    // nothing, a function after no colon (after a comment too), a brace, a ";" or a "!"; or a url as the argument
+    // of a functional one. And then what a selector holds, a url in a quoted value or a comment, or a name, an id, a class or a value
+    // holding "url" or "url(", its "(" escaped, or a label holding script words and behavior:, too
     const DECLARATION_TAILS = [
       ' url(a.htc)', 'url(a.htc)', ',url(a.htc)', ' url("a.htc")', ' u\\72l(a.htc)', ' url(a"b)', ' url(#default#VML)',
       ' url/**/(a.htc)', ' u/**/rl(a.htc)', ' ur/**/l(a.htc)', ' u/**/r/**/l/**/(a.htc)', ' url/**/(#default#VML)', ' url (a.htc)',
       ' url\f(a.htc)', ' url\\ (a.htc)', ' url\\9(a.htc)', ' u\\72l/**/(a.htc)', ' \\75rl/**/(a.htc)', ' url\\28 a.htc)',
       ' ur/**/l\\28 a.htc)', ':URL("a.htc")', ':url\\20(a.htc)', ':ur\\9 l(a.htc)', ' a/**/url(a.htc)', ' a/**/u/**/rl\\28 a.htc)',
-      ' (a.htc)', ' x(a.htc)', ';behavior:url(a.htc)', ' ;x:url(a.htc)', ';x:y', '}', '{x}', ' !important'
+      ' (a.htc)', ')', ' x(a.htc)', '/**/x(a.htc)', ';behavior:url(a.htc)', ' ;x:url(a.htc)', ';x:y', '}', '{x}', ' !important'
     ];
     const SELECTOR_TAILS = [
       ' > textarea', '.x', ', p', '[data-x="url(a.htc)"]', ' /* url(a.htc) */', ' > url-box', '#curl\\(1\\)', ' .curl\\(1\\)',
-      ' [data-x=curl\\(1\\)]'
+      ' [data-x=curl\\(1\\)]', ' .url\\(1\\)', ' .x-\\[url\\(1\\)\\]', ' [aria-label="JavaScript: behavior: x"]'
     ];
     const withTails = (prefixes: readonly string[], tails: readonly string[]): string[] =>
       prefixes.flatMap((prefix) =>
@@ -317,6 +323,26 @@ test.describe('A Custom site selector, read by Chromium', () => {
     // :is() and :where() drop what they cannot read, so Chromium parses these, matching nothing by the url
     const forgiving = withPrefixes(['is(url(a.htc))', 'where(url(a.htc))', 'is(url/**/(a.htc))', 'where(u/**/rl(a.htc))']);
     const withSelectorTails = withTails(PREFIXES, SELECTOR_TAILS);
+    // What only CSS 2.1 reads as the property: after a url broken by a quote or a space, whose quotes CSS 2.1
+    // pairs otherwise, and after U+0085, part of a name for Chromium only; and, refused on the safe side, an id
+    // whose "-", "m" or "_" is escaped, and a name split by a comment after a comment that ends another
+    const inCss21 = [
+      ...NAMES.flatMap((name) => [
+        `url(a "x)" );${name}:url(c.htc)`, `url(a 'x)' );${name}:url(c.htc)`, `url(a "x)" );${name}/**/:url(c.htc)`,
+        `url(a b;${name}:url(c.htc))`, `div \u0085${name}:url(a.htc)`, `div{\u0085${name}:url(a.htc)}`
+      ]),
+      ...['#\\2d ms-behavior', '#-\\6d s-behavior', '#\\00005fbehavior', 'a/**/behavi/**/our', 'a/**/-m/**/s-behavi/**/or', 'a/**/_/**/behavior'].flatMap(
+        (name) => [`${name}:url(a.htc)`, `${name}:hover url(a.htc)`]
+      )
+    ];
+
+    // A custom element whose tag ends in a script word, as the Element picker names it in a path
+    const withScriptTags = (names: readonly string[]): string[] =>
+      ['', 'div ', 'main > '].flatMap((prefix) =>
+        ['x-javascript', 'chat-vbscript'].flatMap((tag) => names.map((name) => `${prefix}${tag}:${name}`))
+      );
+    const scriptTags = withScriptTags(known);
+    const scriptTagsBeforeOthers = withScriptTags(OTHERS);
 
     const parse = (texts: readonly string[]): Promise<boolean[]> =>
       page.evaluate(
@@ -334,6 +360,8 @@ test.describe('A Custom site selector, read by Chromium', () => {
     const parses = await parse(selectors);
     const declarationParses = await parse(declarations);
     const selectorTailParses = await parse(withSelectorTails);
+    const inCss21Parses = await parse(inCss21);
+    const scriptTagParses = await parse(scriptTags);
     const taken = selectors.filter((selector) => isSelectorSafe(selector));
     const refusedChromiumParses = selectors.filter((selector, index) => !isSelectorSafe(selector) && parses[index]);
 
@@ -343,13 +371,17 @@ test.describe('A Custom site selector, read by Chromium', () => {
     // Never in a declaration's text, which Chromium parses as no selector, so refusing it costs none
     expect([...declarations, ...forgiving].filter((selector) => isSelectorSafe(selector))).toEqual([]);
     expect(declarations.filter((_, index) => declarationParses[index])).toEqual([]);
+    expect(inCss21.filter((selector, index) => isSelectorSafe(selector) || inCss21Parses[index])).toEqual([]);
     // And taken in a selector's, which Chromium parses
     expect(withSelectorTails.filter((selector, index) => !isSelectorSafe(selector) || !selectorTailParses[index])).toEqual([]);
+    expect(scriptTags.filter((selector, index) => !isSelectorSafe(selector) || !scriptTagParses[index])).toEqual([]);
+    expect(scriptTagsBeforeOthers.filter((selector) => isSelectorSafe(selector))).toEqual([]);
 
     // 2,656 selectors, 2,176 taken, and 128 refused that Chromium parses: `before`, `:before` (pseudo-elements),
-    // `/**/hover` (a comment after the colon) and `-webkit-any(p)` (a vendor prefix), 32 each; 95,360
-    // declarations, all refused, none parsed, and 128 inside :is() or :where(), refused; 19,584 selectors with
-    // a tail, all taken and parsed (Chromium 158, 2026-12-22)
+    // `/**/hover` (a comment after the colon) and `-webkit-any(p)` (a vendor prefix), 32 each; 102,432
+    // declarations, all refused, none parsed, and 128 inside :is() or :where(), refused; 60 that CSS 2.1 reads
+    // otherwise, refused, none parsed; 26,112 selectors with a tail, all taken and parsed; 408 with a script tag,
+    // all taken and parsed, and 90 before another name, refused (Chromium 158, 2026-12-23)
     test.info().annotations.push({
       type: 'behavior: before a colon',
       description: JSON.stringify({
@@ -359,7 +391,10 @@ test.describe('A Custom site selector, read by Chromium', () => {
         refusedChromiumParsesAfterTheColon: [...new Set(refusedChromiumParses.map((selector) => selector.slice(selector.indexOf(':') + 1)))],
         declarations: declarations.length,
         forgiving: forgiving.length,
-        withSelectorTails: withSelectorTails.length
+        inCss21: inCss21.length,
+        withSelectorTails: withSelectorTails.length,
+        scriptTags: scriptTags.length,
+        scriptTagsBeforeOthers: scriptTagsBeforeOthers.length
       })
     });
   });

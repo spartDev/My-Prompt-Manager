@@ -6,7 +6,7 @@ The Custom Websites section lets you bring My Prompt Manager to any AI site that
 
 ## Before You Start
 - Open the extension settings and scroll to **AI sites**. Custom sites are listed after the AI platforms.
-- Check that the site you want to add is open in another browser tab. This helps the extension fill in details for you.
+- Go to the site you want to add first. The form fills in its address and name for you from the tab you are on: the one the popup opens over, or, in the side panel, the one in front when you open the form. It fills nothing in from a page that is not a website, such as a new tab or the Chrome Web Store: in the side panel, go to the site then, in that tab or another, and a form you have not touched yet fills in. Once filled in, it stays on that site when you go to another tab.
 - Decide whether you want to configure the site yourself or import settings that someone else shared.
 
 ## Option 1: Add Manually
@@ -22,13 +22,13 @@ Use this path when you want to make the integration from scratch.
    - **Offsets & Z-Index (optional)** – fine-tune the position if the icon needs nudging left/right/up/down or if it needs to sit on top of other page elements.
    - **Description (optional)** – add a note that helps you remember what this setup does.
 4. Click **Add Site**. The extension will ask Chrome for permission if it needs access to the page.
-5. Refresh the AI site tab and look for the prompt library icon near the chat input.
+5. Go to the AI site tab and look for the prompt library icon near the chat input. If it has not come, refresh the tab.
 
 > [Image placeholder: Manual configuration form highlighting URL, Display Name, and Pick Element button]
 
 ### Tips for Manual Setup
 - If the site uses multiple subdomains (for example, `chat.example.ai` and `app.example.ai`), add the primary one first. You can come back and add more.
-- The **Pick Element** button opens a helper window so you can click directly on the chat box. Follow the on-screen instructions and press **Escape** if you want to cancel.
+- The **Pick Element** button lets you click directly on the chat box. With the side panel, you pick on the page itself; with the popup, which closes, a helper window opens. Follow the on-screen instructions and press **Escape** if you want to cancel.
 - If the icon doesn’t appear right away, reload the page or make sure the site is turned on in **AI sites**.
 
 ## Option 2: Import Configuration
@@ -49,7 +49,7 @@ Choose this when someone shares a configuration code with you.
 - **Permission denied** – Chrome may show a popup asking for site access. You need to allow it so My Prompt Manager can work on that site.
 
 ## Managing Your Custom Sites
-- **Turn a site on or off** with the switch on its row. Turning a site on while one of its pages is open asks Chrome for access to that page if the extension does not have it yet; once you allow it, the page gets its Prompts button without a reload. Access is given per scheme: a site added by its `https` address has none on its `http` pages, and one added by its `http` address none on its `https` pages. A site added by its address or a configuration code with version 2.0.1 or earlier has access to its `https` pages only, unless you added it with the Element picker on one of its `http` pages. If the Prompts button is missing on a page of the site, reload that page first. If it is still missing, turn the site off and on again with that page open, and allow the access Chrome asks for.
+- **Turn a site on or off** with the switch on its row. Turning a site on while one of its pages is open gives that page its Prompts button without a reload. Chrome asks you first for access to it if the extension does not have it yet. Access is given per scheme: a site added by its `https` address has none on its `http` pages, and one added by its `http` address none on its `https` pages. A site added by its address or a configuration code with version 2.0.1 or earlier has access to its `https` pages only, unless you added it with the Element picker on one of its `http` pages. If the Prompts button is missing on a page of the site, reload that page first. If it is still missing, turn the site off and on again with that page open, and allow the access Chrome asks for.
 - Open the **⋯** menu at the end of its row to:
   - **Export configuration**, which copies a code you can share with teammates.
   - **Remove** the site if you no longer need it. You can always add it back later.

@@ -7,6 +7,7 @@ import { useThemeContext } from '../contexts/ThemeContext';
 import { type BusyResult, useBusyButton, useBusyButtons } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
+  CustomSiteExistsError,
   changeSiteSettings,
   defaultSiteSettings,
   enabledCustomSite,
@@ -240,12 +241,19 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       showSiteSettingsSince(revision, saved);
       return saved;
     } catch (error) {
-      Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
+      // Refused, with nothing wrong in storage: the site stored is shown, and what asked for the add says why
+      const refused = error instanceof CustomSiteExistsError;
+      if (!refused) {
+        Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
+      }
       try {
         const revisionAtRead = siteSettingsRevision.current;
         showSiteSettingsSince(revisionAtRead, await readSiteSettings());
       } catch {
         // Storage cannot be read either: what is shown stays
+      }
+      if (refused) {
+        throw error;
       }
       return null;
     }
@@ -314,9 +322,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   }), [runInterfaceModeSave, showToast]);
 
   const { run: runSiteSwitch } = siteSwitches;
-  const handleSiteToggle = useCallback((hostname: string, enabled: boolean) => {
-    void runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled }));
-  }, [runSiteSwitch, switchChange]);
+  const handleSiteToggle = useCallback(
+    // Resolves once saved, or not: the open tabs are asked for then (SiteIntegrationSection)
+    (hostname: string, enabled: boolean) => runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled })),
+    [runSiteSwitch, switchChange]
+  );
 
   // Resolves once saved, with whether the Custom site is saved as on: then it asks for its open tabs'
   // origins (SiteIntegrationSection). Not when the save failed, nor when another surface removed the
@@ -339,16 +349,18 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
-  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
-  // closes only once the site is saved, handing the keyboard to the site's row
-  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
-  // (My-Prompt-Manager-0qbx)
-  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
-    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, logged. Add a
+  // custom site's form waits for it: it closes only once the site is saved, handing the keyboard to the
+  // site's row (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the
+  // reason (My-Prompt-Manager-0qbx); the import's preview too. No Notification here: with that reason, a
+  // screen reader heard two alerts for one failure (My-Prompt-Manager-2vqm). A site of the same hostname
+  // storage holds by then is replaced only when told to: rejects with CustomSiteExistsError otherwise
+  // (My-Prompt-Manager-uml4)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>, { replace }: { replace: boolean }) => {
+    if ((await saveSiteSettings({ type: 'addCustomSite', site, replace })) === null) {
       throw new Error(`The custom site ${site.hostname} was not saved`);
     }
-  }, [changeSettings]);
+  }, [saveSiteSettings]);
 
   const { run: runDebugModeSwitch } = debugModeSwitch;
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {
@@ -548,6 +560,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
             enabledPlatforms={enabledPlatforms(settings)}
             customSites={settings.customSites}
             siteConfigs={siteConfigs}
+            context={context}
             interfaceMode={interfaceMode}
             onSiteToggle={handleSiteToggle}
             onCustomSiteToggle={handleCustomSiteToggleCallback}

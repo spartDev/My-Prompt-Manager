@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import App from '../../App';
+import { buildPrompt } from '../../test/builders';
 import { getMockStorageManager } from '../../test/mocks';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
 import type { Category, Prompt } from '../../types';
@@ -230,6 +231,46 @@ describe('App tab bar navigation', () => {
       expect(opener).not.toBeInTheDocument();
       expect(keyboard.commits()).toBeGreaterThan(0);
       expect(keyboard.onDocument()).toEqual([]);
+    });
+
+    // My-Prompt-Manager-2vqm: a repeat that reached the title saved the Prompt just opened
+    it.each([
+      ['Write your first prompt', [], 'Content is required'],
+      ['Add new prompt', [buildPrompt({ id: 'p1', title: 'Kept' })], 'Content is required'],
+      ['Edit Kept', [buildPrompt({ id: 'p1', title: 'Kept' })], 'No changes to save']
+    ])('"%s" with Enter held opens the editor and saves nothing; a fresh Enter does', async (name, library, refusal) => {
+      getMockStorageManager().getPrompts.mockResolvedValue(library);
+      render(<App />);
+      const opener = await screen.findByRole('button', { name });
+      act(() => { opener.focus(); });
+      const user = userEvent.setup({ delay: 30 });
+
+      await user.keyboard('{Enter>15/}');
+      const title = within(await screen.findByTestId('editor-sheet')).getByLabelText(/title/i);
+      expect(title).toHaveFocus();
+      expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText(refusal)).toBeInTheDocument();
+    });
+
+    // My-Prompt-Manager-2vqm: each repeat of the Enter opened the file chooser again, from Import
+    it('"Import a backup" with Enter held: its repeats open no file chooser from Import; a fresh Enter opens it', async () => {
+      getMockStorageManager().getPrompts.mockResolvedValue([]);
+      const openChooser = vi.spyOn(HTMLInputElement.prototype, 'click');
+      onTestFinished(() => { openChooser.mockRestore(); });
+      render(<App />);
+      const opener = await screen.findByRole('button', { name: 'Import a backup' });
+      act(() => { opener.focus(); });
+
+      // 20 keydowns, one every 30 ms: Settings is read, and Import has the keyboard, well before the last
+      const user = userEvent.setup({ delay: 30 });
+      await user.keyboard('{Enter>20/}');
+      expect(await screen.findByRole('button', { name: 'Import' })).toHaveFocus();
+      expect(openChooser).not.toHaveBeenCalled();
+
+      await user.keyboard('{Enter}');
+      expect(openChooser).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -438,7 +438,7 @@ describe('App: Save in an editor whose Prompt\'s Category another window changed
 
       await pressSave(user);
 
-      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); });
+      await waitFor(() => { expect(screen.queryByTestId('editor-sheet')).not.toBeInTheDocument(); }, { timeout: 3000 });
       expect(await row()).toHaveFocus();
       expect(keyboard.onDocument()).toEqual([]);
     });

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { getPlatformByHostname } from '../config/platforms';
 import type { CustomSite, ElementFingerprint } from '../types';
 import { Logger, toError } from '../utils';
+import { holdPick } from '../utils/holdPick';
 
 import { type BusyResult, useBusyButton } from './useBusyButton';
+import { permissionRequestUnderWay, runPermissionRequest } from './usePermissionRequest';
 import { useSitePermissions } from './useSitePermissions';
 
 export interface PickerWindowState {
@@ -15,7 +17,16 @@ export interface PickerWindowState {
 }
 
 export interface PickerState {
-  /** From the press of Pick Element until the picker sends the element, or its start fails */
+  /**
+   * From the press of Pick Element until the picker has started, or its start has failed and its
+   * failure's hold has passed (useBusyButton): Chrome may be asked for the page's origin meanwhile, so
+   * Add Site and Cancel wait (My-Prompt-Manager-nzbl). Not while the picker then picks on the page
+   */
+  startingPicker: boolean;
+  /**
+   * From the press of Pick Element until the picker sends the element of this pick, its start fails, or
+   * the pick is cancelled on the page, its tab closes, or another pick replaces it there
+   */
   pickingElement: boolean;
   pickerError: string | null;
   customSelector: string;
@@ -29,6 +40,11 @@ export interface PickerState {
 }
 
 export interface UsePickerWindowOptions {
+  /**
+   * The surface the hook is in: the side panel follows the active tab of its window. Not `interfaceMode`,
+   * the "Open in" setting, which a side panel left open can change to the popup
+   */
+  context?: 'popup' | 'sidepanel';
   interfaceMode: 'popup' | 'sidepanel';
   siteConfigs: Record<string, unknown>;
   customSites: CustomSite[];
@@ -60,10 +76,10 @@ const BUILT_IN_ORIGINS = [
 /**
  * Pick Element's reason on a page `isOpenToExtensions` refuses (My-Prompt-Manager-ovxt). Its step
  * starts by closing My Prompt Manager, the one step that works in every mode: the side panel stays
- * open as the tab goes to the site, its form still holding the address it had, so Pick Element
- * pressed again there picks on the site for that address; the picker window keeps starting on its
- * original tab; the action popup closes on its own as the user leaves it. Opened again on the site,
- * each starts afresh there
+ * open as the tab goes to the site, its form, used by that press, left as it was, so Pick Element
+ * pressed again there picks on the site beside an address that is not the site's; the picker window
+ * keeps starting on its original tab; the action popup closes on its own as the user leaves it. Opened
+ * again on the site, each starts afresh there
  */
 const PICKER_PAGE_OUT_OF_REACH =
   'Pick Element works on websites only: Chrome keeps extensions out of chrome:// pages, extension pages and the Chrome Web Store. Close My Prompt Manager, go to the site you want to add, then open My Prompt Manager there and try again.';
@@ -105,7 +121,30 @@ const hostnameOf = (url: string | null): string | null => {
   }
 };
 
+/**
+ * Whether `title` is the tab's own address, which Chrome gives for a page that has no title: until it has
+ * one, or for good ("localhost:3000/app/c/123?model=x"). Chrome drops its scheme and its "www." (but for a
+ * domain that starts with it, www.com), and puts one shown with right-to-left letters between two invisible
+ * marks, U+202A and U+202C. Read back as an address it is at the tab's host, whatever Chrome changed in the
+ * rest to show it. The host alone is a page's own title ("Duck.ai") but when it is what Chrome gives: all
+ * lowercase, for an address with nothing after the host (My-Prompt-Manager-uhbg)
+ */
+const isAddressAsTitle = (title: string, url: string): boolean => {
+  const address = title.replace(/^\u202a|\u202c$/g, '');
+  const shown = hostnameOf(`https://${address.replace(/^https?:\/\//, '')}`);
+  const host = hostnameOf(url);
+  if (shown === null || (shown !== host && shown !== host?.replace(/^www\./, ''))) {
+    return false;
+  }
+  if (/[/?#]/.test(address)) {
+    return true;
+  }
+  const { pathname, search, hash } = new URL(url);
+  return address === address.toLowerCase() && pathname + search + hash === '/';
+};
+
 export function usePickerWindow({
+  context = 'popup',
   interfaceMode,
   siteConfigs,
   customSites,
@@ -121,6 +160,13 @@ export function usePickerWindow({
   const [pickedHostname, setPickedHostname] = useState<string | null>(null);
   const [currentTabUrl, setCurrentTabUrl] = useState<string | null>(null);
   const [currentTabTitle, setCurrentTabTitle] = useState<string | null>(null);
+  // The name this page gives the pick it last asked the service worker for (START_ELEMENT_PICKER's
+  // pickId), until the page sends the element, its start fails or the pick ends on its tab: the element
+  // or the end of another pick, on another tab or on this one, is not this pick's (My-Prompt-Manager-nzbl)
+  const pickId = useRef<string | null>(null);
+  // How many times a form gave its pick up (endPick): a start reads it at its press, to tell whether its
+  // own form still waits for it once Chrome has answered
+  const givenUp = useRef(0);
 
   const { checkPermissionForOrigin, requestPermissionForOrigin } = useSitePermissions();
 
@@ -143,11 +189,21 @@ export function usePickerWindow({
     originalHostname,
   };
 
-  // Element picker message handler
-  // Empty deps intentional: we want a single message listener for the component
-  // lifecycle. State setters (setCustomSelector, etc.) are stable references.
+  // The pick `ended` has no picker left on its tab: this page picks no more, if that pick is its own
+  const endedOnItsTab = useCallback((ended: string) => {
+    if (ended === pickId.current) {
+      pickId.current = null;
+      setPickingElement(false);
+    }
+  }, []);
+
+  // Element picker message handler: a single listener for the component's lifecycle, as endedOnItsTab never
+  // changes and the state setters are stable references
   useEffect(() => {
     const handleMessage = (message: { type?: string; data?: unknown }) => {
+      // The element picked, which the service worker sends every extension page, named by its pick: one
+      // of another pick, a page's that replaced this one's on its tab say, is not this pick's
+      // (My-Prompt-Manager-nzbl)
       if (message.type === 'ELEMENT_PICKER_RESULT') {
         const data = message.data as {
           fingerprint?: ElementFingerprint;
@@ -155,13 +211,20 @@ export function usePickerWindow({
           elementType?: string;
           elementInfo?: Record<string, unknown>;
           hostname?: string;
+          pickId?: unknown;
         } | undefined;
 
-        if (data?.selector) {
+        if (data && pickId.current !== null && data.pickId === pickId.current) {
+          setPickingElement(false);
+          pickId.current = null;
+          // No selector to name the element by, which the picker sends for none now: the pick has ended there,
+          // with no element for the form
+          if (!data.selector) {
+            return;
+          }
           setCustomSelector(data.selector);
           setElementFingerprint(data.fingerprint || null);
           setPickedHostname(typeof data.hostname === 'string' && data.hostname !== '' ? data.hostname : null);
-          setPickingElement(false);
 
           Logger.debug('Element picker result received', {
             component: 'usePickerWindow',
@@ -170,31 +233,87 @@ export function usePickerWindow({
           });
         }
       }
+
+      // The pick ended on its tab (Escape on its page, the page left, or the tab closed), which the
+      // service worker tells every extension page by the pick's name: Pick Element is free again, with
+      // no error, as the user chose to stop. The element picked before, if any, stays
+      // (My-Prompt-Manager-nzbl)
+      if (message.type === 'ELEMENT_PICKER_CANCELLED') {
+        const ended = (message.data as { pickId?: unknown } | undefined)?.pickId;
+        if (typeof ended === 'string') {
+          endedOnItsTab(ended);
+        }
+      }
     };
 
     chrome.runtime.onMessage.addListener(handleMessage);
     return () => {
       chrome.runtime.onMessage.removeListener(handleMessage);
     };
-  }, []);
+  }, [endedOnItsTab]);
 
-  // Get current tab information (only when not in picker window mode)
-  useEffect(() => {
-    if (!isPickerWindow) {
-      void (async () => {
-        try {
-          const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-          const activeTab = tabs[0];
-          if (activeTab?.url && hostnameOf(activeTab.url) !== null) {
-            setCurrentTabUrl(activeTab.url);
-            setCurrentTabTitle(activeTab.title || null);
-          }
-        } catch (error) {
-          Logger.error('Failed to get current tab', toError(error));
-        }
-      })();
+  // The form gives its pick up, closed (resetPickerState) or gone with Settings, left for another Section:
+  // the pick under way, if any, ends with it, on the page too, and that one alone. Its picker stayed on the
+  // page, and the element clicked was dropped with no word (My-Prompt-Manager-nzbl)
+  const endPick = useCallback(() => {
+    givenUp.current += 1;
+    if (pickId.current !== null) {
+      chrome.runtime.sendMessage({ type: 'STOP_ELEMENT_PICKER', data: { pickId: pickId.current } }).catch((error: unknown) => {
+        Logger.warn('Could not end the pick its form gave up', { component: 'usePickerWindow', error: toError(error).message });
+      });
+      pickId.current = null;
     }
-  }, [isPickerWindow]);
+  }, []);
+  useEffect(() => endPick, [endPick]);
+
+  // The current tab, the active one of this page's window (not in the picker window, which is for its
+  // original tab): its address and title, no title while its page has none, or neither on a page Chrome
+  // keeps extensions out of, which no site can be added from (My-Prompt-Manager-fou2), and with no address
+  // yet, its page not there. The side panel stays open as the user goes from tab to tab, so it reads the tab
+  // again as another is activated, a tab closed among them, and as the active one's address or title changes;
+  // `currentWindow` keeps it to its own window. Read afresh each time rather than from the event, and the last
+  // read asked for wins, so an older answer never brings back a tab already left (My-Prompt-Manager-uhbg)
+  useEffect(() => {
+    if (isPickerWindow) {
+      return undefined;
+    }
+    let reads = 0;
+    const readCurrentTab = async () => {
+      const read = ++reads;
+      let url: string | null = null;
+      let title: string | null = null;
+      try {
+        const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }) as (chrome.tabs.Tab | undefined)[];
+        if (activeTab?.url && hostnameOf(activeTab.url) !== null && isOpenToExtensions(new URL(activeTab.url))) {
+          url = activeTab.url;
+          title = activeTab.title && !isAddressAsTitle(activeTab.title, url) ? activeTab.title : null;
+        }
+      } catch (error) {
+        Logger.error('Failed to get current tab', toError(error));
+      }
+      if (read === reads) {
+        setCurrentTabUrl(url);
+        setCurrentTabTitle(title);
+      }
+    };
+    void readCurrentTab();
+    if (context !== 'sidepanel') {
+      return undefined;
+    }
+
+    const handleActivated = () => { void readCurrentTab(); };
+    const handleUpdated = (_tabId: number, change: { url?: string; title?: string }, tab: chrome.tabs.Tab) => {
+      if (tab.active && (change.url !== undefined || change.title !== undefined)) {
+        void readCurrentTab();
+      }
+    };
+    chrome.tabs.onActivated.addListener(handleActivated);
+    chrome.tabs.onUpdated.addListener(handleUpdated);
+    return () => {
+      chrome.tabs.onActivated.removeListener(handleActivated);
+      chrome.tabs.onUpdated.removeListener(handleUpdated);
+    };
+  }, [isPickerWindow, context]);
 
   const currentTabHostname = hostnameOf(currentTabUrl);
   const currentSiteHostname = currentTabHostname ?? 'this website';
@@ -213,21 +332,20 @@ export function usePickerWindow({
     setPickedHostname(null);
     setPickingElement(false);
     setPickerError(null);
-  }, []);
+    endPick();
+  }, [endPick]);
 
   /**
-   * Initiates the element picker to select a DOM element for custom positioning.
-   * Determines the target tab (original tab in picker window mode, or active tab otherwise),
-   * refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking Chrome
-   * nothing, requests site permission if needed, and sends the appropriate message to start the picker.
-   * In popup mode, opens a dedicated picker window and closes the popup.
-   * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
-   * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
-   * new alert (My-Prompt-Manager-b5qn).
+   * Starts the element picker. Determines the target tab (original tab in picker window mode, or active
+   * tab otherwise), refuses a page Chrome keeps extensions out of with `PICKER_PAGE_OUT_OF_REACH`, asking
+   * Chrome nothing, requests site permission if needed, and sends the appropriate message to start the
+   * picker. In popup mode, opens a dedicated picker window and closes the popup.
    */
-  const startElementPicker = useCallback(() => runPickerStart(async (): Promise<BusyResult> => {
+  const startThePicker = useCallback(async (): Promise<BusyResult> => {
     setPickingElement(true);
     setPickerError(null);
+    pickId.current = null;
+    const givenUpBefore = givenUp.current;
 
     try {
       let targetTabId: number | null = null;
@@ -276,6 +394,11 @@ export function usePickerWindow({
           const hasPermission = await checkPermissionForOrigin(origin);
 
           if (!hasPermission) {
+            // Its form given up during that look: Chrome's prompt would open for no form, and the other
+            // requests would wait for its answer
+            if (givenUp.current !== givenUpBefore) {
+              return undefined;
+            }
             const granted = await requestPermissionForOrigin(origin);
 
             if (!granted) {
@@ -285,31 +408,43 @@ export function usePickerWindow({
         }
       }
 
-      // Now that permission is handled, start the element picker
-      if (isPickerWindow) {
+      // Its form given up meanwhile: no form is left to take the element, and the action popup opens no
+      // picker window for it, nor closes
+      if (givenUp.current !== givenUpBefore) {
+        return undefined;
+      }
+
+      // Now that permission is handled, start the element picker. Its pick named first, by this page: the
+      // picker can be cancelled on the page before the service worker has answered this start
+      if (isPickerWindow || interfaceMode === 'sidepanel') {
+        const ownPick = crypto.randomUUID();
+        pickId.current = ownPick;
         const response = (await chrome.runtime.sendMessage({
           type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId },
+          data: { tabId: targetTabId, pickId: ownPick },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
         if (!response?.success) {
           throw new Error(response?.error || 'Failed to start element picker');
         }
-      } else if (interfaceMode === 'sidepanel') {
-        const response = (await chrome.runtime.sendMessage({
-          type: 'START_ELEMENT_PICKER',
-          data: { tabId: targetTabId },
-        })) as unknown as { success?: boolean; error?: string } | undefined;
-
-        if (!response?.success) {
-          throw new Error(response?.error || 'Failed to start element picker');
+        // Held from now on, unless it has ended already: this page closed, its picker leaves the tab, and
+        // the tab's page left, this page picks no more
+        if (pickId.current === ownPick) {
+          holdPick(targetTabId, ownPick, () => { endedOnItsTab(ownPick); });
         }
       } else {
+        // Named too, for the service worker to open no window once its form is given up (endPick)
+        pickId.current = crypto.randomUUID();
         const response = (await chrome.runtime.sendMessage({
           type: 'OPEN_PICKER_WINDOW',
-          data: { tabId: targetTabId },
+          data: { tabId: targetTabId, pickId: pickId.current },
         })) as unknown as { success?: boolean; error?: string } | undefined;
 
+        // Whatever the answer, the popup stays: the user has gone on in it
+        if (givenUp.current !== givenUpBefore) {
+          return undefined;
+        }
+        pickId.current = null;
         if (response?.success) {
           window.close();
         } else {
@@ -320,6 +455,7 @@ export function usePickerWindow({
       // Started: it picks until the page sends the element (ELEMENT_PICKER_RESULT)
       return undefined;
     } catch (error) {
+      pickId.current = null;
       Logger.error('Failed to start element picker', toError(error));
       const errorMessage = error instanceof Error ? error.message : 'Failed to start element picker';
       return () => {
@@ -327,11 +463,28 @@ export function usePickerWindow({
         setPickingElement(false);
       };
     }
-  }), [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin, runPickerStart]);
+  }, [isPickerWindow, originalTabId, interfaceMode, checkPermissionForOrigin, requestPermissionForOrigin, endedOnItsTab]);
+
+  /**
+   * Initiates the element picker to select a DOM element for custom positioning (startThePicker).
+   * Busy from the press (useBusyButton): a press while it starts does nothing, and a failure shows no
+   * sooner than RETRY_FAILURE_HOLD_MS after it. Each start clears the error first, so each failure is a
+   * new alert (My-Prompt-Manager-b5qn).
+   * The start is this page's request for a site's permission (runPermissionRequest) until it has ended:
+   * it starts nothing while another control asks Chrome, and the others ask nothing while it runs
+   * (My-Prompt-Manager-nzbl).
+   */
+  const startElementPicker = useCallback(async (): Promise<void> => {
+    if (permissionRequestUnderWay()) {
+      return;
+    }
+    await runPickerStart(() => runPermissionRequest(startThePicker));
+  }, [runPickerStart, startThePicker]);
 
   return {
     pickerWindowState,
     pickerState: {
+      startingPicker,
       pickingElement: startingPicker || pickingElement,
       pickerError,
       customSelector,

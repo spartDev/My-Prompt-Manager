@@ -27,6 +27,7 @@ import { useToast } from './hooks/useToast';
 import { isAddFailure, useWelcomeExit } from './hooks/useWelcomeExit';
 import { ALL_PROMPTS } from './services/libraryFilter';
 import { onLibraryReviewRequested, takePendingLibraryReview } from './services/libraryReview';
+import { onSiteAccessNotice, takeSiteAccessNotice } from './services/siteAccessNotice';
 import { PromptChangedError } from './services/storage';
 import { MOTION } from './theme/motion';
 import { type AppError, type Category, DEFAULT_CATEGORY, type DeletedCategory, type LibraryFilter, type Prompt, type PromptIdAsRead } from './types';
@@ -232,11 +233,16 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
   const searchWithDebounce = useSearchWithDebounce(shownPrompts);
 
   const openEditor = (next: EditorState) => {
+    // New, Edit or "Create" pressed with Enter, still held as the editor's title takes the keyboard: a repeat
+    // there would save at once, "Content is required" on a new Prompt (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     editorTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     // In the side panel the exit Notification of the Welcome (`whole`) leaves as the editor opens: it is
     // about the Library the user has moved on from, and its 6 s, over twice a confirmation's, would keep
-    // it in the editor long after (My-Prompt-Manager-h1dh). Every other Notification, and the popup, keep
-    // theirs: they move into the editor's room under its bar (My-Prompt-Manager-apyz)
+    // it in the editor long after (My-Prompt-Manager-h1dh); so does the other one read whole, a refused
+    // click's, about the page the user has moved on from (My-Prompt-Manager-qsy6). Every other
+    // Notification, and the popup, keep theirs: they move into the editor's room under its bar
+    // (My-Prompt-Manager-apyz)
     if (context === 'sidepanel' && toast?.whole === true) {
       hideToast(toast.id);
     }
@@ -827,12 +833,33 @@ const App: FC<AppProps> = ({ context = 'popup' }) => {
     return onLibraryReviewRequested(apply);
   }, [context, handleReviewPrompts]);
 
+  // A click on the toolbar icon that Chrome refused on the http page of a Custom site that is on, granted
+  // over https alone: the side panel it opens, or finds open, says how to give access. Turned on again, the
+  // site asks Chrome for the origin of its open page (requestOpenTabOrigins, My-Prompt-Manager-v3hk). Only
+  // once the Notifications switch is read: before that, it would show with them off
+  useEffect(() => {
+    if (context !== 'sidepanel' || !settingsLoaded) { return; }
+    const say = (): void => {
+      takeSiteAccessNotice()
+        .then(refused => {
+          if (refused) {
+            showToast('No access to this site over http', 'warning', { sub: 'Turn it off and on in Settings', whole: true });
+          }
+        })
+        .catch((err: unknown) => { Logger.warn('Could not ask whether a click was refused', { component: 'App', error: toError(err).message }); });
+    };
+    say();
+    return onSiteAccessNotice(say);
+  }, [context, settingsLoaded, showToast]);
+
   // "Import a backup" of the empty Library: Settings opens with the keyboard on its Import button,
   // where the import's report and the storage warning already show. The button leaves with the Library, so
   // the tab of Settings holds the keyboard while Settings is read (My-Prompt-Manager-brkf)
   const [focusImport, setFocusImport] = useState(false);
   const handleImportFocused = useCallback(() => { setFocusImport(false); }, []);
   const handleImportBackup = useCallback(() => {
+    // Held, the Enter would open the file chooser from Import at each repeat (My-Prompt-Manager-2vqm)
+    ignoreHeldEnter();
     handleSelectSection('settings');
     setFocusSectionTab(true);
     setFocusImport(true);

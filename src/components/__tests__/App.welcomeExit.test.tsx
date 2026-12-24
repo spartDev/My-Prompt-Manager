@@ -1494,6 +1494,24 @@ describe('App: leaving the Welcome for a ready Library', () => {
       expect(document.activeElement).toBe(title);
     });
 
+    // My-Prompt-Manager-2vqm: a repeat in the title field submitted the form, "Content is required" on a new Prompt
+    it('S3 with Enter held on Start empty: its repeats submit nothing in the editor it opens; a fresh Enter does', async () => {
+      await openingOver({ welcome: { status: 'pending', step: 2, packs: [] } });
+      await openWelcome(2);
+      act(() => { primary().focus(); });
+      // 20 keydowns, one every 50 ms: the title has the keyboard 250 ms after the first
+      const user = userEvent.setup({ delay: 50 });
+
+      await user.keyboard('{Enter>20/}');
+      const title = within(await screen.findByTestId('editor-sheet')).getByLabelText(/title/i);
+      expect(title).toHaveFocus();
+      await settle(60);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      await user.keyboard('{Enter}');
+      expect(await screen.findByRole('alert')).toHaveTextContent('Content is required');
+    });
+
     it('Debug mode: What\'s new over the Library keeps the keyboard, and gives it back to the first Prompt\'s Copy as it closes', async () => {
       await openingOver({ welcome: { status: 'done' }, installedVersion: '1.9.0', lastSeenVersion: '1.9.0', debugMode: true });
       await openWelcome(0);
