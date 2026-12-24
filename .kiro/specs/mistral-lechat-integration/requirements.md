@@ -40,7 +40,7 @@ This feature adds support for Le Chat by Mistral (https://chat.mistral.ai/chat) 
 2. WHEN the strategy is created THEN it SHALL implement all required methods: getInsertionPoint(), createPromptIcon(), insertPrompt()
 3. WHEN the strategy is registered THEN it SHALL be added to the PlatformManager with appropriate priority
 4. WHEN the UI factory creates Mistral icons THEN it SHALL follow the same security and DOM construction patterns as existing implementations
-5. WHEN the strategy handles DOM insertion THEN it SHALL use DOMPurify for content sanitization and follow CSP-compliant practices
+5. WHEN the strategy handles DOM insertion THEN it SHALL insert the Prompt text Verbatim through text sinks only (never `innerHTML`) and follow CSP-compliant practices
 
 ### Requirement 4
 
