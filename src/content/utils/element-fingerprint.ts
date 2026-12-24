@@ -10,7 +10,7 @@ import type { ElementFingerprint } from '../../types';
 import { holdsAddressOrCardNumber, isHashClass, keepsAttribute, keepsIdentifier, keepsLabel } from '../../utils/pickedValues';
 
 import { debug, warn } from './logger';
-import { own } from './own';
+import { countsBeside, own } from './own';
 
 /**
  * Element Matching Scoring System
@@ -479,7 +479,7 @@ export class ElementFingerprintGenerator {
       }
 
       // Sibling information (position among same-type siblings)
-      const siblings = Array.from(parent.children).filter(
+      const siblings = Array.from(parent.children).filter(countsBeside(element)).filter(
         child => child.tagName === element.tagName
       );
       context.siblingCount = siblings.length;

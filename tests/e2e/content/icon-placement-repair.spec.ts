@@ -11,7 +11,9 @@
  * Place the icon, reached with the keyboard, draws its focus ring whole and 3:1 or more against the
  * warning notice it sits on, read back from the pixels (My-Prompt-Manager-t4c9), in the popup and a
  * 320px side panel. A pick 2.0.1 stored whose selector matches a hidden button before the one shown puts the
- * icon by the one shown (My-Prompt-Manager-891m). Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
+ * icon by the one shown (My-Prompt-Manager-891m). Place again, on a toolbar the icon already stands in, puts it by
+ * the button clicked, told from its neighbours by a label with an address or a card number, a class made of a
+ * token, an ordinary label or nothing (My-Prompt-Manager-j6ge). Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
  * row-overlay-focused-<surface>-<theme>.png with the ring.
  */
 
@@ -83,10 +85,10 @@ const claudePage = /* html */ `
   </body>
 </html>`;
 
-const openClaude = async (context: BrowserContext, url = 'https://claude.ai/new'): Promise<Page> => {
+const openClaude = async (context: BrowserContext, url = 'https://claude.ai/new', body = claudePage): Promise<Page> => {
   await context.route('https://claude.ai/**', async (route) => {
     if (route.request().resourceType() === 'document') {
-      await route.fulfill({ status: 200, contentType: 'text/html', body: claudePage });
+      await route.fulfill({ status: 200, contentType: 'text/html', body });
     } else {
       await route.abort();
     }
@@ -307,6 +309,62 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
     await expect(claude.locator(`[data-e2e="picked"] span:nth-of-type(1) > ${ICON_ROOT} + button`)).toHaveCount(1);
     await expect(icon).toBeInViewport({ ratio: 1 });
   });
+
+  // My-Prompt-Manager-j6ge: the pick counted the Prompts button, which stood in the toolbar already, and went by the next button
+  const TOOLS: Record<string, (place: number) => string> = {
+    'an e-mail address in its label': (place) => `aria-label="Send to ${[['ana', 'bo', 'cleo', 'dan'][place], 'example.org'].join('@')}"`,
+    'a card number in its label': (place) => `aria-label="Pay with ${['4111', '1111', '1111', ['1111', '1129', '1137', '1145'][place]].join(' ')}"`,
+    'a class made of a token': (place) => `class="${['a8f3c2e1', 'b7d94e0'].join('')}${String(place)}"`,
+    'an ordinary label': (place) => `aria-label="Tool ${String(place)}"`,
+    'nothing of its own': () => ''
+  };
+  for (const [name, attributes] of Object.entries(TOOLS)) {
+    test(`Place again puts the icon by the button clicked, one of four with ${name}`, async ({ context, storage, extensionId }) => {
+      await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
+      await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] } });
+      const tools = [0, 1, 2, 3].map((place) => `<button type="button" ${attributes(place)}>x</button>`).join('');
+      const claude = await openClaude(context, undefined, claudePage.replace('<div id="toolbar-slot"></div>', `<div class="toolbar">${tools}</div>`).replace(/<script>[\s\S]*<\/script>/, ''));
+      const icon = claude.locator(ICON_ROOT);
+      await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
+      const settings = await context.newPage();
+      await settings.goto(`chrome-extension://${extensionId}/src/popup.html`);
+      await settings.getByTestId('tab-settings').click();
+
+      /** Clicks this one of the toolbar's own buttons in the Element picker */
+      const pick = async (start: string, place: number) => {
+        await settings.bringToFront();
+        await claudeRow(settings).getByRole('button', { name: start }).click();
+        await claude.bringToFront();
+        const overlay = claude.locator('#mpm-element-picker-overlay');
+        await expect(overlay).toHaveCount(1);
+        const box = await claude.locator(`.toolbar > button:not(${ICON_ROOT})`).nth(place).boundingBox();
+        if (!box) {
+          throw new Error('The button to pick has no box');
+        }
+        await claude.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await claude.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await expect(overlay).toHaveCount(0);
+      };
+      /** Where the icon stands: before which of the toolbar's own buttons */
+      const stands = () => icon.evaluate((element) =>
+        Array.from(document.querySelectorAll('.toolbar > button')).filter((button) => button !== element).indexOf(element.nextElementSibling as Element));
+
+      const storedSelector = async () => (await repairsOf(storage))['claude.ai']?.override?.selector;
+
+      await pick('Place the icon', 0);
+      await expect(icon).toHaveAttribute('data-mpm-placement', 'override');
+      expect(await stands()).toBe(0);
+      const first = await storedSelector();
+
+      await pick('Place again', 2);
+      await expect.poll(storedSelector, 'the new pick is stored').not.toBe(first);
+      await expect.poll(stands, 'at once').toBe(2);
+
+      await claude.reload();
+      await expect(icon).toHaveAttribute('data-mpm-placement', 'override');
+      expect(await stands(), 'at the next visit').toBe(2);
+    });
+  }
 
   test('a pick holds while another tab of the Platform shows the toolbar the chain knows', async ({ context, storage, extensionId }) => {
     await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });

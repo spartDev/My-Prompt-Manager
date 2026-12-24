@@ -526,7 +526,10 @@ describe('ConfigurationEncoder', () => {
       ['a name in lowercase', '#jane doe', 'doe'],
       ['words that are tags, then a name', '#Main section Doe', 'Doe'],
       ['a name after two spaces', '#Jane  Doe', 'Doe'],
-      ['an e-mail address', `#Message ${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`, 'jane']
+      ['an e-mail address', `#Message ${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`, 'jane'],
+      ['an e-mail address with a dash, as the tag of a site\'s own element has', `#Message ${['jane\\.doe', 'team-notes\\.example'].join('\\@')}`, 'jane'],
+      ['a name, the id starting with that space', '# Jane Doe', 'Doe'],
+      ['one word, the id starting with that space', '# jane', 'jane']
     ])('leaves out a selector made of an id that holds a space, then %s', async (_name, selector, word) => {
       const encoded = await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint));
 
@@ -572,6 +575,14 @@ describe('ConfigurationEncoder', () => {
       await expect(ConfigurationEncoder.encode(storedSite('textarea[data-draft="hello"]', undefined))).rejects.toMatchObject({
         code: 'VALIDATION_ERROR',
         message: 'positioning.selector: The CSS selector names a value taken from the page, such as a draft or an ID made for one visitor, which a configuration code never carries. Pick the element on the site with the Element picker instead.'
+      });
+    });
+
+    // It threw "trim is not a function" before the message
+    it.each([42, {}, ['#chat'], true, null])('asks for a selector or a pick when the stored selector is %j, not text', async (selector) => {
+      await expect(ConfigurationEncoder.encode(storedSite(selector as unknown as string, undefined))).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        message: expect.stringContaining('Provide a CSS selector')
       });
     });
 

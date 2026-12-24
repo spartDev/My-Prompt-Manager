@@ -338,8 +338,9 @@ const validateConfiguration = (config: CustomSiteConfiguration): ConfigurationVa
     const hasSelector = typeof selectorValue === 'string' && selectorValue.trim().length > 0;
     const hasFingerprint = Boolean(sanitizedConfig.positioning.fingerprint);
 
-    // The selector was there, and named a value a code does not carry (sanitizePositioning)
-    const selectorLeftOut = !hasSelector && Boolean(config.positioning?.selector?.trim());
+    // The selector was there, and named a value a code does not carry (sanitizePositioning). Storage can hold one that is not text
+    const stored: unknown = config.positioning?.selector;
+    const selectorLeftOut = !hasSelector && typeof stored === 'string' && stored.trim() !== '';
 
     if (selectorLeftOut && !hasFingerprint) {
       issues.push({

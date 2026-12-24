@@ -59,10 +59,10 @@ export function keepsLabel(value: string | null | undefined): value is string {
 
 /**
  * An e-mail address, its `@` escaped too (`%40`), as an address's query holds it: a letter, a digit, `_`, `+`
- * or `-`, the `@`, then names set apart by dots, the last of two letters or more. `@claude` and `/@jane.doe`
- * are none
+ * or `-`, the `@`, then names set apart by dots, the last of two letters or more, a letter with its marks, as
+ * the vowels of Hindi are. `@claude` and `/@jane.doe` are none
  */
-const EMAIL_ADDRESS = /[\p{L}\p{N}_+-](?:@|%40)(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}{2,}/iu;
+const EMAIL_ADDRESS = /[\p{L}\p{M}\p{N}_+-](?:@|%40)(?:[\p{L}\p{M}\p{N}-]+\.)+(?:\p{L}\p{M}*){2,}/iu;
 
 /**
  * The digits of a card number, 13 to 19, undivided or in the groups a card prints them in, set apart by a space

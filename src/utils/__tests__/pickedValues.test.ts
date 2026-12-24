@@ -93,6 +93,9 @@ describe('holdsAddressOrCardNumber', () => {
     ['an address in capitals', EMAIL.toUpperCase()],
     ['an address with a tag', EMAIL.replace('@', '+notes@')],
     ['an address of another alphabet', ['жанна', 'пример.рф'].join('@')],
+    ['an address in Hindi, whose vowels are marks', ['संपर्क', 'डाटामेल.भारत'].join('@')],
+    ['an address whose last letter before the @ carries a mark', ['सेवा', 'example.org'].join('@')],
+    ['an address whose accents are marks', ['jane.doé', 'exemplé.org'].join('@').normalize('NFD')],
     ['a card number in fours', `Pay with ${cardNumber(' ', ...VISA)}`],
     ['a card number in fours, with non-breaking spaces', cardNumber('\u00A0', ...VISA)],
     ['a card number in fours, with dashes', cardNumber('-', ...VISA)],
@@ -134,7 +137,7 @@ describe('holdsAddressOrCardNumber', () => {
   });
 
   // A page writes a label of any length: the time must grow with it, not with its square
-  it.each(['a', 'a@', '@a.', 'a@a.', '1', '1 ', '1111 ', 'a%40'])('reads a label made of 200,000 characters of %j at once', (unit) => {
+  it.each(['a', 'a@', '@a.', 'a@a.', '1', '1 ', '1111 ', 'a%40', 'a@\u093E', 'a@a\u093E.', '@a.\u093E', 'a@a.a\u093E'])('reads a label made of 200,000 characters of %j at once', (unit) => {
     const label = unit.repeat(200_000 / unit.length);
     expect(runInNewContext('read()', { read: () => typeof holdsAddressOrCardNumber(label) }, { timeout: 2000 })).toBe('boolean');
   });

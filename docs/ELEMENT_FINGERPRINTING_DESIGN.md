@@ -476,7 +476,8 @@ if (referenceElement) {
 
 - **A label with an address, a class made of a token** (My-Prompt-Manager-j6ge). A new pick leaves them out,
   measured on the same generated pages with such values written in them, against the picks made without the rule.
-  On a page unchanged since the pick, none of 60,774 is lost, on a Platform or on a Custom site. On a changed one:
+  On a page unchanged since the pick, none of 60,774 is lost, on a Platform or on a Custom site: pages complete
+  when the content script first looks, with no Prompts button in the toolbar at the pick. On a changed one:
   - of 32,434 picks whose label holds an address or a card number, 881 more are right on a Platform and 538 fewer
     (885 and 535 on a Custom site): on a page that names other people since, 467 and 17; on one that names the
     same people, 414 and 521. The loss is on pages where several elements are told apart by their address alone;
@@ -485,6 +486,20 @@ if (referenceElement) {
   - of 150,342 picks on the pages with no such value, none differs;
   - `type` and `role` are kept as written: of 32,984 picks near one that holds an address, leaving it out gave 116
     and lost 138 on a Platform, all on pages that name the same people; with the sensitive words, 248 and 270.
+
+  **A limit**: an element told from its neighbors by such a label or class alone now goes by its path alone.
+  - The pick is made on the finished page, so its path counts a notice the page adds above the composer a second
+    later. At its first look, the content script does not find that path. On a Platform it looks again as the page
+    renders; on a Custom site it does not, and the Prompts button stays on the text field. At worst, with such a
+    value in every label or class, on the same page rendered in parts, a Custom site loses 16 picks of 2,265
+    (labels) and 25 of 2,250 (classes), a Platform 4 of 1,829 and 19 of 1,676.
+  - When the page also makes its ids anew at each load, a path that starts at one finds nothing: at worst again,
+    a Platform loses 93 picks of 1,257 (labels) and 192 (classes), a Custom site 105 of 1,551 and 196.
+- **The Prompts button in the toolbar** (My-Prompt-Manager-j6ge). At "Place again" it stands among the buttons, and
+  the content script takes it out before it looks for the pick: a pick does not count it, in its path nor in its
+  siblings ([ELEMENT_PICKER_IMPLEMENTATION.md](./ELEMENT_PICKER_IMPLEMENTATION.md)). Counted, as up to 2.0.1,
+  3,795 of 36,362 picks on an unchanged page did not come back to their element, such as one of four like buttons,
+  whose neighbor was taken; all do now. A pick stored so stays as it is until the user picks again.
 
 ### 4. No Matches
 

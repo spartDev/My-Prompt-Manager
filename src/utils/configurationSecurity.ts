@@ -492,15 +492,15 @@ const KNOWN_TAGS: ReadonlySet<string> = new Set((
   + 'template textarea tfoot th thead time title tr track tt u ul var video wbr circle g line path polygon polyline rect use'
 ).split(' '));
 
-/** The tag of a site's own element, which always has a dash and no capital */
-const CUSTOM_ELEMENT_TAG = /^[a-z][^A-Z]*-[^A-Z]*$/;
+/** The tag of a site's own element, which always has a dash and no capital: an address with a dash is none */
+const CUSTOM_ELEMENT_TAG = /^[a-z][^A-Z@]*-[^A-Z@]*$/;
 
 /**
  * Whether a selector goes on with words that are no tag, set apart from an id by a space: the rest of an id that
  * holds a space (`#Jane Doe`). 1.3.0 to 2.0.1 escaped the punctuation of an id, not its spaces, so such a
  * selector never found the element, but names what the page wrote in its id: a person, or an address, whose
- * escapes are read here (My-Prompt-Manager-j6ge). The other combinators and the punctuation of a selector end
- * the id: `#chat > message` is a path
+ * escapes are read here (My-Prompt-Manager-j6ge). An id that starts with a space left a `#` alone (`# Jane Doe`).
+ * The other combinators and the punctuation of a selector end the id: `#chat > message` is a path
  */
 export const holdsRestOfId = (tokens: readonly CssToken[]): boolean => {
   let afterId = false;
@@ -522,7 +522,7 @@ export const holdsRestOfId = (tokens: readonly CssToken[]): boolean => {
         if (isApart && isDelim(token, '-')) {
           return true;
         }
-        afterId = false;
+        afterId = isDelim(token, '#');
         return false;
     }
   });
