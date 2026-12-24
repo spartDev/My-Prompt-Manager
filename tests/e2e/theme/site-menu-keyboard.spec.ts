@@ -34,6 +34,7 @@ import type { Locator, Page } from '@playwright/test';
 
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { giveAccessToSites } from '../fixtures/site-access';
 import { SettingsPage } from '../pages/SettingsPage';
 import { animationsDone, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { expectNeverOnTheDocument, watchTheKeyboard } from '../utils/keyboardProbe';
@@ -78,6 +79,7 @@ const openSettings = async (
 ): Promise<void> => {
   await seedLibrary(storage, { settings: { theme } });
   await storage.seed({ promptLibrarySettings: { enabledSites: ['chatgpt.com'], customSites } });
+  await giveAccessToSites(page.context(), extensionId, customSites);
   await page.setViewportSize({ width: surface.width, height: surface.height });
   await page.goto(`chrome-extension://${extensionId}/src/${surface.file}.html`);
   await expect(page.locator('html')).toHaveClass(theme === 'dark' ? /dark/ : /^(?!.*dark)/);

@@ -28,7 +28,7 @@ import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { HOSTS_TO_GRANT_EXTENSION_PATH } from '../fixtures/hosts-to-grant-build';
 import { openPlatform, promptSelector, promptsButton } from '../fixtures/platform-pages';
-import { allowSiteAccessWhenAsked, removeSiteAccess } from '../fixtures/site-access';
+import { allowSiteAccessWhenAsked, giveSiteAccess, removeSiteAccess } from '../fixtures/site-access';
 import { animationsDone, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { isGranted, launchWithOptionalGrant, type OptionalGrantInstall, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
 import { seedLibrary } from '../utils/storage';
@@ -66,11 +66,6 @@ const start = async (context: BrowserContext, storage: ExtensionStorage, theme: 
     contentType: 'text/html',
     body: '<!DOCTYPE html><title>Team notes</title><textarea id="notes" aria-label="Message"></textarea><button id="send" type="button">Send</button>'
   }));
-};
-/** The user's Allow, as Chrome holds the origins from then on */
-const allow = async (context: BrowserContext, extensionId: string, page: Page, ...origins: string[]): Promise<void> => {
-  await allowSiteAccessWhenAsked(context, extensionId, origins);
-  expect(await page.evaluate((asked) => chrome.permissions.request({ origins: asked }), origins), 'Chrome grants the origins').toBe(true);
 };
 /** Takes origins back, which Chrome gives again when asked, as after the user's Allow */
 const takeBack = async (page: Page, ...origins: string[]): Promise<void> => {
@@ -168,7 +163,7 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
       const before = await stored();
       const popup = await context.newPage();
       const rows = { popup: await openSettings(popup, extensionId, 'popup'), sidepanel: await openSettings(page, extensionId, 'sidepanel') };
-      await allow(context, extensionId, page, HTTPS);
+      await giveSiteAccess(context, extensionId, [HTTPS]);
       const site = await openSite(context);
       await expect(site.locator(ICON)).toHaveCount(1);
       await expectAsBefore(rows.popup);
@@ -269,7 +264,7 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
     test(`an imported site, its https access alone taken back: the row names that address, and asks for it alone (${theme})`, async ({ context, page, storage, extensionId }) => {
       await start(context, storage, theme, NOTES, [HTTPS, HTTP]);
       const row = await openSettings(page, extensionId, 'sidepanel');
-      await allow(context, extensionId, page, HTTPS, HTTP);
+      await giveSiteAccess(context, extensionId, [HTTPS, HTTP]);
       const site = await openSite(context);
       await expect(site.locator(ICON)).toHaveCount(1);
       await expectAsBefore(row);
@@ -313,7 +308,7 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
     const row = await openSettings(page, extensionId, 'sidepanel');
     await expectAccessOff(row);
 
-    await allow(context, extensionId, page, ...allSites);
+    await giveSiteAccess(context, extensionId, allSites);
     await expectAsBefore(row);
 
     await takeBack(page, ...allSites);
