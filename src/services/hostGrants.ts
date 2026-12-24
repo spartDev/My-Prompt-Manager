@@ -111,7 +111,7 @@ async function notHeld(origins: string[]): Promise<string[]> {
  * The origins of a Custom site the user allowed when the extension asked (`grantedPermissions`, which the
  * service worker keeps) and has taken back in Chrome since. Rejects when Chrome cannot be read
  */
-export async function originsTakenBack(hostname: string): Promise<string[]> {
+async function originsTakenBack(hostname: string): Promise<string[]> {
   const { grantedPermissions: allowed } = await chrome.storage.local.get('grantedPermissions');
   return Array.isArray(allowed) ? notHeld(originsOfSite(hostname).filter((origin) => allowed.includes(origin))) : [];
 }

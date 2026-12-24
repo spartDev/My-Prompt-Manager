@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { Logger } from '../../utils';
 import { useHostGrants } from '../useHostGrants';
 
 /**
@@ -147,5 +148,23 @@ describe('useHostGrants', () => {
     await act(async () => { read = await result.current.readAgain(); });
     expect(read).toEqual({ 'copilot.com': false, 'copilot.cloud.microsoft': false });
     expect(result.current.readFailed).toBe(false);
+  });
+
+  // My-Prompt-Manager-tr4z: the row of a Custom site reads its own access, not the hosts to grant
+  it.each([
+    ['the hosts to grant', undefined, "Couldn't read the grants of the hosts to grant"],
+    ['a Custom site', () => Promise.reject(new Error('Extension context invalidated')), "Couldn't read the access to a Custom site"]
+  ])('a failed read of %s is logged as such, as it mounts and after a change', async (_what, readGrants, message) => {
+    const logged = vi.spyOn(Logger, 'error').mockImplementation(() => undefined);
+    contains().mockRejectedValue(new Error('Extension context invalidated'));
+    const { result } = renderHook(() => useHostGrants(readGrants));
+    await waitFor(() => { expect(result.current.readFailed).toBe(true); });
+    expect(logged.mock.calls.map(([said]) => said)).toEqual([message]);
+
+    const listener = onAdded().addListener.mock.calls[0][0] as () => void;
+    act(() => { listener(); });
+
+    await waitFor(() => { expect(logged).toHaveBeenCalledTimes(3); });
+    expect(new Set(logged.mock.calls.map(([said]) => said))).toEqual(new Set([message]));
   });
 });

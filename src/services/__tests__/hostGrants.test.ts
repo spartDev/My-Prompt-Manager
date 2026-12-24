@@ -4,7 +4,6 @@ import {
   grantOrigin,
   isHostGranted,
   onHostGrantsChanged,
-  originsTakenBack,
   reachableHostnames,
   readHostGrants,
   readLostSiteAccess,
@@ -101,14 +100,6 @@ describe('readLostSiteAccess', () => {
 
     vi.mocked(chrome.permissions.contains).mockRejectedValue(new Error('unavailable') as never);
     await expect(readLostSiteAccess(HOST)).rejects.toThrow('unavailable');
-  });
-
-  it('originsTakenBack gives only what was allowed and is held no more', async () => {
-    await given([HTTPS, 'https://chat.example.com/*'], []);
-    expect(await originsTakenBack(HOST)).toEqual([HTTPS]);
-
-    await given(undefined, []);
-    expect(await originsTakenBack(HOST)).toEqual([]);
   });
 });
 

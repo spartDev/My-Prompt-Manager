@@ -9,7 +9,7 @@
  *   Both times the page open since the start has its Prompts button and // again with no reload, and the Site
  *   settings stored never change.
  * - Refused, and pressed again while Chrome asks; a site that is off, then turned on; an imported site, which
- *   holds https and http, one of them taken back; "On all sites".
+ *   holds https and http, one of them taken back; a site removed, then added again; "On all sites".
  * - Kept at copilot.com, whose access the Microsoft Copilot row shares: written by the reviewer of
  *   My-Prompt-Manager-1k9a. Taken away in chrome://extensions, given back from the host's switch, from the
  *   site's own row, or in chrome://extensions, the pages on every port follow both times, with the site's switch
@@ -29,6 +29,7 @@ import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { HOSTS_TO_GRANT_EXTENSION_PATH } from '../fixtures/hosts-to-grant-build';
 import { openPlatform, promptSelector, promptsButton } from '../fixtures/platform-pages';
 import { allowSiteAccessWhenAsked, giveSiteAccess, removeSiteAccess } from '../fixtures/site-access';
+import { fillAddress } from '../utils/customSiteAddress';
 import { animationsDone, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { isGranted, launchWithOptionalGrant, type OptionalGrantInstall, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
 import { seedLibrary } from '../utils/storage';
@@ -283,7 +284,7 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
     });
   }
 
-  test('off, it says nothing of it; turned on with its page open, its own switch asks for all that was taken back', async ({ context, page, storage, extensionId }) => {
+  test('off, it says nothing of it; turned on with its page open, its own switch asks for that page alone, and the row says what is still off', async ({ context, page, storage, extensionId }) => {
     await start(context, storage, 'light', { ...NOTES, enabled: false }, [HTTPS, HTTP]);
     const site = await openSite(context);
     const row = await openSettings(page, extensionId, 'sidepanel');
@@ -296,10 +297,46 @@ test.describe('A Custom site whose access the user takes back in Chrome', () => 
     await page.bringToFront();
     await ownSwitch(row).click();
 
+    // The user can have taken http back on purpose: nothing asks for it but the switch that names it
+    await expectAccessOff(row, `http://${HOST}`);
+    expect(await heldOrigins(page)).toEqual([HTTPS]);
+    await expect(site.locator(ICON)).toHaveCount(1);
+
+    await accessSwitch(row, `http://${HOST}`).click();
     await expectAsBefore(row);
     expect(await heldOrigins(page)).toEqual([HTTPS, HTTP]);
     await expect(site.locator(ICON)).toHaveCount(1);
     await isAsOpened(site);
+  });
+
+  test('removed with both its accesses, taken back since, then added again by its https address: the row says nothing of http, which that add never asked for', async ({ context, page, storage, extensionId }) => {
+    await start(context, storage, 'light', NOTES, [HTTPS, HTTP]);
+    await giveSiteAccess(context, extensionId, [HTTPS, HTTP]);
+    const section = page.getByRole('region', { name: 'AI sites' });
+    const removed = await openSettings(page, extensionId, 'sidepanel');
+    await removed.getByRole('button', { name: `More actions for ${NOTES.displayName}` }).click();
+    await page.getByRole('menuitem', { name: 'Remove' }).click();
+    await expect(removed).toHaveCount(0);
+    await takeBack(page, HTTPS, HTTP);
+
+    await allowSiteAccessWhenAsked(context, extensionId, [HTTPS]);
+    await page.bringToFront();
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await section.getByRole('button', { name: /Manual Configuration/ }).click();
+    await fillAddress(section.getByLabel('Website URL *'), `https://${HOST}/`);
+    await section.getByLabel('Display Name').fill(NOTES.displayName);
+    await section.getByRole('button', { name: 'Add Site', exact: true }).click();
+
+    const added = section.getByTestId('site-row').filter({ has: page.getByRole('switch', { name: NOTES.displayName, exact: true }) });
+    await expect(added).toBeVisible();
+    // Long enough for the row to have read the access
+    await page.waitForTimeout(500);
+    expect(await heldOrigins(page)).toEqual([HTTPS]);
+    await expectAsBefore(added);
+
+    // What that add asked for is said, once taken back
+    await takeBack(page, HTTPS);
+    await expectAccessOff(added);
   });
 
   test('"On all sites" covers it: the row says nothing until that is taken back too', async ({ context, page, storage, extensionId }) => {

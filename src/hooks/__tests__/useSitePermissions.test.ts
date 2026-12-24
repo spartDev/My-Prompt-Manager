@@ -85,27 +85,6 @@ describe('useSitePermissions', () => {
       await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(true);
     });
 
-    // My-Prompt-Manager-tr4z: with https alone given back, the site's row still said its http access was off
-    it('asks in the same request for what the user took back of the site in Chrome', async () => {
-      await chrome.storage.local.set({ grantedPermissions: ['https://ollama.lan/*', 'http://ollama.lan/*', 'https://chat.example.com/*'] });
-      tabsOpen(['https://ollama.lan/']);
-      const { result } = renderHook(() => useSitePermissions());
-
-      await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(true);
-
-      expect((chrome.permissions.request as unknown as Mock).mock.calls).toEqual([[{ origins: ['https://ollama.lan/*', 'http://ollama.lan/*'] }]]);
-    });
-
-    it('still asks for the open tabs when the record of what was allowed cannot be read', async () => {
-      (chrome.storage.local.get as unknown as Mock).mockRejectedValueOnce(new Error('storage unavailable'));
-      tabsOpen(['http://ollama.lan/']);
-      const { result } = renderHook(() => useSitePermissions());
-
-      await expect(result.current.requestOpenTabOrigins('ollama.lan')).resolves.toBe(true);
-
-      expect((chrome.permissions.request as unknown as Mock).mock.calls).toEqual([[{ origins: ['http://ollama.lan/*'] }]]);
-    });
-
     it('asks for nothing with no tab open, or every one granted', async () => {
       const { result } = renderHook(() => useSitePermissions());
 

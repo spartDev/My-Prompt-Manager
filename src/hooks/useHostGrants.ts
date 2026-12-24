@@ -15,6 +15,10 @@ export interface UseHostGrantsReturn {
   readAgain: () => Promise<HostGrants | null>;
 }
 
+/** What a failed read is logged as: the hosts to grant's, or the access to a Custom site its row reads */
+const readFailure = (readGrants: () => Promise<HostGrants>): string =>
+  readGrants === readHostGrants ? "Couldn't read the grants of the hosts to grant" : "Couldn't read the access to a Custom site";
+
 /**
  * The grants of the hosts to grant (copilot.com, copilot.cloud.microsoft), as Chrome holds them:
  * read when the component mounts, then again each time Chrome adds or removes a permission, whoever
@@ -48,7 +52,7 @@ export function useHostGrants(readGrants: () => Promise<HostGrants> = readHostGr
       }
       return next;
     } catch (error) {
-      Logger.error("Couldn't read the grants of the hosts to grant", toError(error), { component: 'useHostGrants' });
+      Logger.error(readFailure(readGrants), toError(error), { component: 'useHostGrants' });
       if (current()) {
         setReadFailed(true);
       }
@@ -65,7 +69,7 @@ export function useHostGrants(readGrants: () => Promise<HostGrants> = readHostGr
         setReadFailed(false);
       },
       (error) => {
-        Logger.error("Couldn't read the grants of the hosts to grant", toError(error), { component: 'useHostGrants' });
+        Logger.error(readFailure(readGrants), toError(error), { component: 'useHostGrants' });
         void readAgain();
       },
       readGrants

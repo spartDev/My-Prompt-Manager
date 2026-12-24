@@ -144,6 +144,21 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
     expect(injectedTabs()).toEqual([loadingAFrame.id]);
   });
 
+  // My-Prompt-Manager-tr4z: the row of a Custom site says that an access allowed, and held no more, is off
+  it.each([
+    ['added again, removed since: afresh', [], ['https://notes.example.com/*', 'https://chat.example.com/*']],
+    ['stored: with what was allowed before', [CUSTOM_SITE], ['http://chat.example.com/*', 'https://notes.example.com/*', 'https://chat.example.com/*']]
+  ])('records the origins allowed of a site %s, another site\'s kept', async (_site, sites, recorded) => {
+    await givenSites(sites);
+    await chrome.storage.local.set({ grantedPermissions: ['http://chat.example.com/*', 'https://notes.example.com/*'] });
+    givenChrome([], ['https://chat.example.com/*']);
+    const { send } = await startServiceWorker();
+
+    await send('REQUEST_PERMISSION', { origins: ['https://chat.example.com/*'] });
+
+    expect((await chrome.storage.local.get('grantedPermissions')).grantedPermissions).toEqual(recorded);
+  });
+
   it('origins Chrome does not hold: nothing is asked, no tab is touched and no error is logged', async () => {
     givenChrome(TABS, []);
     const { send, Logger } = await startServiceWorker();

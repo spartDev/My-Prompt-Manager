@@ -1521,10 +1521,16 @@ async function handleRequestPermission(
         }
       }
 
+      // A hostname no stored site has is that of a site being added: what was allowed there before was for a site
+      // removed since, and the row of the new one would say it is off (My-Prompt-Manager-tr4z)
+      const { customSites } = await readSiteSettings();
+      const isBeingAdded = (hostname: string) =>
+        origins.some((origin) => origin.split("/")[2] === hostname) && !customSites.some((site) => site.hostname === hostname);
+
       // Store the permission grant for tracking: last, so a write that fails costs the tabs nothing
       const settings = await chrome.storage.local.get(["grantedPermissions"]);
       const grantedPermissions =
-        (settings.grantedPermissions as string[] | undefined) || [];
+        ((settings.grantedPermissions as string[] | undefined) || []).filter((origin) => !isBeingAdded(origin.split("/")[2]));
 
       for (const origin of origins) {
         if (!grantedPermissions.includes(origin)) {

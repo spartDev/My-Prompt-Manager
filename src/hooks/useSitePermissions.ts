@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 
-import { originsTakenBack, readLostSiteAccess } from '../services/hostGrants';
+import { readLostSiteAccess } from '../services/hostGrants';
 import { Logger, toError } from '../utils';
 import { hostnameOriginPatterns, originPatternOf } from '../utils/originPattern';
 import { showsAPageThatStays } from '../utils/pageOfTab';
@@ -12,9 +12,7 @@ export interface UseSitePermissionsReturn {
   /**
    * Asks Chrome for the origin of each open tab of `hostname` that is not granted yet, and for
    * nothing when there is none; once granted, the service worker adds the content script to those
-   * tabs. For a Custom site granted https only, used over http (My-Prompt-Manager-v3hk). What the user
-   * took back of the site in Chrome comes in the same request, as the site's row would still say it is off
-   * (My-Prompt-Manager-tr4z)
+   * tabs. For a Custom site granted https only, used over http (My-Prompt-Manager-v3hk)
    */
   requestOpenTabOrigins: (hostname: string) => Promise<boolean>;
   /**
@@ -109,11 +107,7 @@ export function useSitePermissions(): UseSitePermissionsReturn {
         }));
         const missing = (await Promise.all([...origins].map(async (origin) => ((await checkPermissionForOrigin(origin)) ? [] : [origin])))).flat();
 
-        if (missing.length === 0) {
-          return false;
-        }
-        const takenBack = await originsTakenBack(hostname).catch(() => []);
-        return await requestPermissionForOrigins([...new Set([...missing, ...takenBack])]);
+        return missing.length > 0 && (await requestPermissionForOrigins(missing));
       } catch (error) {
         Logger.error('Failed to request the permission of open tabs', toError(error));
         return false;
