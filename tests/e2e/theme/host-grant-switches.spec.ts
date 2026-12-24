@@ -53,7 +53,7 @@ const WORK = 'copilot.cloud.microsoft';
 const REFUSED = "You didn't allow it in Chrome. Turn it on to ask again.";
 /** A Custom site kept at copilot.com, and what the host's line says with the grant, then without it */
 const KEPT_SITE: CustomSite = { hostname: PERSONAL, displayName: 'Copilot (mine)', enabled: true, dateAdded: 1_760_000_000_000 };
-const KEPT = 'Your custom site copilot.com needs this access. To turn this switch off, first remove that site from the list below.';
+const KEPT = 'Your custom site copilot.com uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.';
 const KEPT_NO_GRANT = 'Your custom site copilot.com needs this access to work. Turn this switch on to allow it.';
 /** An on switch that is unavailable (bg-accent-unavailable, its knob in on-accent-unavailable) */
 const UNAVAILABLE = {

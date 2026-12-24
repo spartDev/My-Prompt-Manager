@@ -135,7 +135,7 @@ describe('SiteIntegrationSection - AI sites group', () => {
       const work = await hostSwitch('copilot.cloud.microsoft');
       expect(work).toHaveAttribute('aria-checked', 'true');
       expect(work).toHaveAttribute('aria-disabled', 'true');
-      expect(work).toHaveAccessibleDescription(expect.stringContaining('Your custom site copilot.cloud.microsoft needs this access.'));
+      expect(work).toHaveAccessibleDescription(expect.stringContaining('Your custom site copilot.cloud.microsoft uses this access, and its own switch decides there.'));
       const personal = screen.getByRole('switch', { name: 'copilot.com' });
       expect(personal).not.toHaveAttribute('aria-disabled');
       expect(personal).not.toHaveAccessibleDescription(expect.stringContaining('custom site'));

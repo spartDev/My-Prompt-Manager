@@ -1035,8 +1035,9 @@ host. A Custom site the user kept at the host decides there and runs on the same
 kept, its own switch on or off, the host's switch stays on, unavailable
 ([Unavailable State](#unavailable-state)), and one info line, the accent family's
 (`bg-accent-subtle border-accent text-accent-strong`, with the info glyph), says why and what frees it:
-"Your custom site copilot.com needs this access. To turn this switch off, first remove that site from the
-list below." (My-Prompt-Manager-64ld). The site removed, from any window, the switch is free at once, still
+"Your custom site copilot.com uses this access, and its own switch decides there. To turn this switch off,
+first remove that site from the list below." (My-Prompt-Manager-64ld). True with that site on or off: with
+it off and Microsoft Copilot on, the line is what explains that nothing runs there. The site removed, from any window, the switch is free at once, still
 on. It never says on where Chrome holds no grant: with the grant taken away in Chrome, it is off and free,
 and the line says "Your custom site copilot.com needs this access to work. Turn this switch on to allow
 it." The lines show once Chrome has been read, so a granted switch never slides on as Settings opens.

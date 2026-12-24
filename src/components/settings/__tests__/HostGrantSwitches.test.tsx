@@ -357,7 +357,7 @@ describe('HostGrantSwitches', () => {
    * host's switch took it away, and the Custom site's own switch stayed on where nothing ran any more
    */
   describe('while a Custom site is kept at a host', () => {
-    const LOCKED = 'Your custom site copilot.com needs this access. To turn this switch off, first remove that site from the list below.';
+    const LOCKED = 'Your custom site copilot.com uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.';
     const MISSING = 'Your custom site copilot.com needs this access to work. Turn this switch on to allow it.';
     const workSwitch = () => screen.getByRole('switch', { name: 'copilot.cloud.microsoft' });
 
@@ -495,7 +495,7 @@ describe('HostGrantSwitches', () => {
       expect(personal).not.toHaveAttribute('aria-disabled');
       expect(workSwitch()).toHaveAttribute('aria-disabled', 'true');
       expect(workSwitch()).toHaveAccessibleDescription(
-        'Work account Your custom site copilot.cloud.microsoft needs this access. To turn this switch off, first remove that site from the list below.'
+        'Work account Your custom site copilot.cloud.microsoft uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.'
       );
     });
   });

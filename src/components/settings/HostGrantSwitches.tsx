@@ -27,12 +27,13 @@ const OUTCOME_TEXT: Readonly<Record<OutcomeKind, string>> = {
 
 /**
  * What a host says of the Custom site the user kept there, which runs on the host's grant
- * (My-Prompt-Manager-64ld): with the grant, why its switch stays on and what frees it, the site's Remove, in
- * its row's menu further down the list; without, why to turn the switch on
+ * (My-Prompt-Manager-64ld): with the grant, why its switch stays on, that the site's own switch decides
+ * there, whatever the Platform's says, and what frees the host's: the site's Remove, in its row's menu
+ * further down the list; without, why to turn the switch on
  */
 const keptSiteText = (host: string, granted: boolean): string =>
   granted
-    ? `Your custom site ${host} needs this access. To turn this switch off, first remove that site from the list below.`
+    ? `Your custom site ${host} uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.`
     : `Your custom site ${host} needs this access to work. Turn this switch on to allow it.`;
 
 /** An outcome, with the grant Chrome held once it was read: it stays only while Chrome still holds that */
