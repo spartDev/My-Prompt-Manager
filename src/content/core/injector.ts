@@ -12,6 +12,7 @@ import type { CustomSite } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
 import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
+import { heardOn, replacementOf, slashTargets } from '../selector/loadingField';
 import type { SelectorLibrary } from '../selector/selectorData';
 import type { InsertionResult, Prompt } from '../types/index';
 import { BAR_SEARCH_DEPTH, fitPromptsPill, syncPromptsPillTheme, UIElementFactory } from '../ui/element-factory';
@@ -123,7 +124,7 @@ export class PromptLibraryInjector {
       insert: (prompt, content, target) => this.insertSelectedPrompt(prompt, content, target),
       restore: (text, target) => this.restoreInputText(text, target),
       onOpenChange: (open, trigger) => { this.markIconOpen(open, trigger); }
-    });
+    }, (field) => heardOn(field, hostname));
 
     // Initialize platform manager
     this.platformManager = new PlatformInsertionManager({
@@ -400,6 +401,8 @@ export class PromptLibraryInjector {
   private openFromTyping(field: HTMLElement, removed: () => void): void {
     let dropped = false;
     const teardowns = this.teardowns;
+    const page = heardOn(field, this.state.hostname);
+    const findReplacement = replacementOf(field, this.state.hostname);
     this.typedOpenings++;
     // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
     // field takes the focus): the user's own actions only, which are trusted events
@@ -407,7 +410,7 @@ export class PromptLibraryInjector {
       if (!event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return;
       }
-      if (event.type === 'pointerdown' || event.composedPath().includes(field)) {
+      if (event.type === 'pointerdown' || event.composedPath().includes(field) || (findReplacement && !field.isConnected)) {
         debug('The user went on while the prompt selector was loading, opening dropped', { action: event.type });
         dropped = true;
         this.selector.close(false);
@@ -416,7 +419,7 @@ export class PromptLibraryInjector {
     const actions = ['keydown', 'paste', 'drop', 'compositionstart', 'pointerdown'] as const;
     const stop = (): void => {
       for (const type of actions) {
-        document.removeEventListener(type, onUserAction, true);
+        page.removeEventListener(type, onUserAction, true);
       }
       // Called by a cleanup and at the end of the opening: counted once
       if (this.pending.delete(stop)) {
@@ -424,7 +427,7 @@ export class PromptLibraryInjector {
       }
     };
     for (const type of actions) {
-      document.addEventListener(type, onUserAction, true);
+      page.addEventListener(type, onUserAction, true);
     }
     // A cleanup takes these listeners away at once, whatever the opening still waits for
     this.pending.add(stop);
@@ -439,9 +442,10 @@ export class PromptLibraryInjector {
         removed();
       }
       // The site turned off or the injector cleaned up meanwhile: no selector over that page. Nor
-      // for a field the Platform replaced, or when the Prompts button opened the selector
-      if (!dropped && teardowns === this.teardowns && field.isConnected && !this.selector.isOpen) {
-        await this.selector.open(field, this.state.icon);
+      // for a field the Platform replaced, unless it is ChatGPT's loading one (loadingField.ts), or
+      // when the Prompts button opened the selector
+      if (!dropped && teardowns === this.teardowns && (field.isConnected || findReplacement) && !this.selector.isOpen) {
+        await this.selector.open(field, this.state.icon, findReplacement);
       }
     };
     // Once the selector shows, what the user does is its own business: the listeners go
@@ -491,12 +495,12 @@ export class PromptLibraryInjector {
     // While the // is taken out, and until the reads the slash's other events set have run, those
     // reads do nothing: the // they see is the one being removed, or one that could not be
     let removing = false;
-    const onSlash = (event: Event): void => {
+    const onSlash = (page: EventTarget, event: Event): void => {
       if (this.standDownIfOrphaned() || this.selector.isOpen) {
         return;
       }
       const field = this.triggerField(event);
-      if (!field) {
+      if (!field || page !== heardOn(field, this.state.hostname)) {
         return;
       }
       // An editor that handles typing itself sends no input event: the key is heard as well, and so
@@ -534,9 +538,12 @@ export class PromptLibraryInjector {
     };
     // In the capture phase: a Platform's own slash menu (Microsoft 365 Copilot opens one on a /)
     // may stop the slash's events at its editor, before they reach the document
-    this.eventManager.addTrackedEventListener(document, 'keydown', onSlash, true);
-    this.eventManager.addTrackedEventListener(document, 'beforeinput', onSlash, true);
-    this.eventManager.addTrackedEventListener(document, 'input', onSlash, true);
+    for (const page of slashTargets(this.state.hostname)) {
+      const listener = (event: Event): void => { onSlash(page, event); };
+      this.eventManager.addTrackedEventListener(page, 'keydown', listener, true);
+      this.eventManager.addTrackedEventListener(page, 'beforeinput', listener, true);
+      this.eventManager.addTrackedEventListener(page, 'input', listener, true);
+    }
   }
 
   /** Stops listening for the element picker's selector test; null while the injector does not listen */
