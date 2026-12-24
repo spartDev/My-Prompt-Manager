@@ -529,7 +529,8 @@ describe('ConfigurationEncoder', () => {
       ['an e-mail address', `#Message ${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`, 'jane'],
       ['an e-mail address with a dash, as the tag of a site\'s own element has', `#Message ${['jane\\.doe', 'team-notes\\.example'].join('\\@')}`, 'jane'],
       ['a name, the id starting with that space', '# Jane Doe', 'Doe'],
-      ['one word, the id starting with that space', '# jane', 'jane']
+      ['one word, the id starting with that space', '# jane', 'jane'],
+      ['a surname that is a tag of MathML too', '#Jane Mo', 'Mo']
     ])('leaves out a selector made of an id that holds a space, then %s', async (_name, selector, word) => {
       const encoded = await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint));
 
@@ -552,6 +553,19 @@ describe('ConfigurationEncoder', () => {
       const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(storedSite(selector, storedFingerprint)));
 
       expect(decoded.positioning?.selector).toBe(selector);
+    });
+
+    // CodeRabbit on PR #953: the tags of SVG were those of an icon's drawing alone, so these were read as the rest of an id
+    describe.each([['with a fingerprint', storedFingerprint], ['with no fingerprint', undefined]])('%s', (_name, fingerprint) => {
+      it.each(['#chat svg text', '#chat svg ellipse', '#chat svg linearGradient stop', '#chat math mrow'])('keeps %s, a path to a tag of SVG or MathML', async (selector) => {
+        const decoded = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(storedSite(selector, fingerprint)));
+
+        expect(decoded.positioning?.selector).toBe(selector);
+      });
+    });
+
+    it('refuses to export a site whose only selector goes on after its id with a name', async () => {
+      await expect(ConfigurationEncoder.encode(storedSite('#Jane Doe', undefined))).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     });
 
     // My-Prompt-Manager-j6ge: a new pick leaves such a label out; the code of a stored one keeps it, as it did. Without

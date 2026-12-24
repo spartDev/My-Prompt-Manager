@@ -323,7 +323,9 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
       await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
       await storage.seed({ promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] } });
       const tools = [0, 1, 2, 3].map((place) => `<button type="button" ${attributes(place)}>x</button>`).join('');
-      const claude = await openClaude(context, undefined, claudePage.replace('<div id="toolbar-slot"></div>', `<div class="toolbar">${tools}</div>`).replace(/<script>[\s\S]*<\/script>/, ''));
+      // The stand-in up to its script, which would draw the toolbar over this one
+      const page = `${claudePage.slice(0, claudePage.indexOf('<script>'))}</body></html>`;
+      const claude = await openClaude(context, undefined, page.replace('<div id="toolbar-slot"></div>', `<div class="toolbar">${tools}</div>`));
       const icon = claude.locator(ICON_ROOT);
       await expect(icon).toHaveAttribute('data-mpm-placement', 'overlay');
       const settings = await context.newPage();

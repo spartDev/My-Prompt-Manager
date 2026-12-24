@@ -482,14 +482,26 @@ const withoutCommentsAndUrls = (selector: string): string =>
     .map((token) => (token.type === 'comment' || token.type === 'url' || token.type === 'bad-url' ? ' ' : token.source))
     .join('');
 
-/** The tags of HTML, and those of an icon's drawing */
+/**
+ * The tags of HTML, SVG and MathML, in lower case. Not MathML's `mi`, `mn`, `mo` and `ms`, which are names too
+ * (`#Jane Mo`), nor its content markup, which is made of ordinary words (`real`, `card`)
+ */
 const KNOWN_TAGS: ReadonlySet<string> = new Set((
   'a abbr acronym address applet area article aside audio b base basefont bdi bdo big blink blockquote body br button canvas caption '
   + 'center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset figcaption figure font '
   + 'footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main '
   + 'map mark marquee menu meta meter nav nobr noframes noscript object ol optgroup option output p param picture pre progress q rp '
   + 'rt ruby s samp script search section select slot small source span strike strong style sub summary sup svg table tbody td '
-  + 'template textarea tfoot th thead time title tr track tt u ul var video wbr circle g line path polygon polyline rect use'
+  + 'template textarea tfoot th thead time title tr track tt u ul var video wbr '
+  + 'altglyph altglyphdef altglyphitem animate animatecolor animatemotion animatetransform circle clippath cursor defs desc discard '
+  + 'ellipse feblend fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting fedisplacementmap '
+  + 'fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr fegaussianblur feimage femerge femergenode femorphology '
+  + 'feoffset fepointlight fespecularlighting fespotlight fetile feturbulence filter foreignobject g glyph glyphref hkern image line '
+  + 'lineargradient marker mask metadata mpath path pattern polygon polyline radialgradient rect set stop switch symbol text textpath '
+  + 'tref tspan use view vkern '
+  + 'annotation maction maligngroup malignmark math menclose merror mfenced mfrac mglyph mlabeledtr mlongdiv mmultiscripts mover '
+  + 'mpadded mphantom mprescripts mroot mrow mscarries mscarry msgroup msline mspace msqrt msrow mstack mstyle msub msubsup msup '
+  + 'mtable mtd mtext mtr munder munderover none semantics'
 ).split(' '));
 
 /** The tag of a site's own element, which always has a dash and no capital: an address with a dash is none */
