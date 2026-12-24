@@ -19,6 +19,7 @@ import {
   removeTypedTrigger,
   selectInsertionPoint,
   takesPrompt,
+  takesPromptByKind,
   textAround,
   textBeforeCaret
 } from '../inputText';
@@ -1165,6 +1166,16 @@ describe('takesPrompt', () => {
     expect([takesPrompt(disabled), takesPrompt(readOnly)]).toEqual([false, false]);
   });
 
+  // My-Prompt-Manager-ljuc: a // is not taken from a field for good because the page locks it for now
+  it('tells a text field locked for now, which takes a Prompt by its kind, from one that never takes any', () => {
+    const readOnly = Object.assign(inputOf('text'), { readOnly: true });
+    const password = inputOf('password');
+
+    expect([takesPromptByKind(readOnly), takesPromptByKind(password)]).toEqual([true, false]);
+    password.type = 'text';
+    expect(takesPromptByKind(password)).toBe(true);
+  });
+
   it('refuses an element that is neither a text field nor editable: a <button>, a <div>', () => {
     const button = document.createElement('button');
     button.textContent = 'Send';
@@ -1328,6 +1339,29 @@ describe('insertionPointOf and selectInsertionPoint', () => {
     selectInsertionPoint(field, point);
 
     expect(textBeforeCaret(field)).toBe('rebuilt');
+  });
+});
+
+// My-Prompt-Manager-ljuc: a page masks a field again at any time, between two of these calls too
+describe('a password', () => {
+  it('has neither its value nor its caret read, nor its caret moved', () => {
+    const field = document.createElement('input');
+    field.type = 'password';
+    document.body.append(field);
+    const touched: string[] = [];
+    for (const name of ['value', 'selectionStart', 'selectionEnd', 'selectionDirection']) {
+      Object.defineProperty(field, name, { get: () => { touched.push(name); return null; } });
+    }
+    field.setSelectionRange = () => { touched.push('setSelectionRange'); };
+
+    expect(textBeforeCaret(field)).toBeNull();
+    expect(insertionPointOf(field)).toBeNull();
+    selectInsertionPoint(field, { start: 1, end: 2 });
+    selectInsertionPoint(field, null);
+    focusAtEnd(field);
+
+    expect(document.activeElement).toBe(field);
+    expect(touched).toEqual([]);
   });
 });
 

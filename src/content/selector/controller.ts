@@ -17,7 +17,7 @@ import { ThemeManager } from '../utils/theme-manager';
 
 import { loadSelectorFont } from './font';
 import type { FieldBox } from './InsertionFeedback';
-import { focusAtEnd, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt } from './inputText';
+import { focusAtEnd, type InsertionPoint, insertionPointOf, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt, takesPromptByKind } from './inputText';
 import { DURATION, prefersReducedMotion } from './motion';
 import { type AnchorRect, chooseSide, computePlacement, type Side } from './position';
 import type { SelectorRoot } from './render';
@@ -624,12 +624,14 @@ export class PromptSelectorController {
    * selector opened, with its Variables filled in when the user filled some, then confirms it: the
    * focus is in the input field with the caret after the Prompt, and the pill offers Undo. A
    * failed Insertion is said, with nothing to undo; the focus goes back to the input field, or to
-   * another control when the field takes no Prompt (focusInstead). Never throws.
+   * another control when the field takes no Prompt (focusInstead). A field that takes none by its kind,
+   * such as a password, fails at once: nothing of it is read, and no strategy is asked. Never throws.
    */
   private async insert(prompt: Prompt, pending: PendingInsertion, session: OpenSession, movedOnAlready: boolean): Promise<void> {
     const { target, point } = session;
     const destructions = this.destructions;
-    const previous = readInputText(target);
+    // What Undo puts back; null for a field that takes no Prompt by its kind, which is not read
+    const previous = takesPromptByKind(target) ? readInputText(target) : null;
     // Where the field is now: the Platform may replace it while it takes the text
     const lastField = boxOf(target);
     // What the user does while the Platform takes the text: a paste, a drop or a composed
@@ -664,9 +666,11 @@ export class PromptSelectorController {
     try {
       // A Prompt inserted as saved arrives Verbatim; filling its Variables in is the user's own change
       const content = pending.values === null ? prompt.content : fillVariables(prompt.content, pending.values);
-      // The field takes the Prompt where its caret was when the selector opened
-      selectInsertionPoint(target, point);
-      inserted = await this.callbacks.insert(prompt, content, target);
+      if (previous !== null) {
+        // The field takes the Prompt where its caret was when the selector opened
+        selectInsertionPoint(target, point);
+        inserted = await this.callbacks.insert(prompt, content, target);
+      }
     } catch (err) {
       logError('Failed to insert the chosen prompt', err instanceof Error ? err : new Error(String(err)), { promptId: prompt.id });
     } finally {
@@ -709,7 +713,7 @@ export class PromptSelectorController {
       title: prompt.title,
       target: there ? target : null,
       field: there ? boxOf(target) : lastField,
-      previous
+      previous: previous ?? ''
     });
   }
 
@@ -787,8 +791,15 @@ export class PromptSelectorController {
     // the inserted text out again right after the Insertion (paragraphs for line breaks), so only
     // the characters other than spaces and line breaks are compared; one that has not shown the
     // text yet gives its baseline at the first tick where it has
-    const characters = (text: string): string => text.replace(/\s+/g, '');
-    let baseline: string | null = target ? characters(readInputText(target)) || null : null;
+    // A field that takes no Prompt by its kind is not read, nor one the page has made a password of
+    // since the Insertion. An editor that took the Prompt is, though the page locks it: it may as the
+    // message is sent
+    const characters = (): string | null => {
+      const readable = target !== null
+        && (takesPromptByKind(target) || (feedback.kind !== 'failed' && !(target instanceof HTMLInputElement)));
+      return readable ? readInputText(target).replace(/\s+/g, '') : null;
+    };
+    let baseline: string | null = characters() || null;
     const watch = window.setInterval(() => {
       if (!target) {
         return;
@@ -797,7 +808,10 @@ export class PromptSelectorController {
         leave();
         return;
       }
-      const now = characters(readInputText(target));
+      const now = characters();
+      if (now === null) {
+        return;
+      }
       if (baseline === null) {
         baseline = now || null;
       } else if (now !== baseline) {
