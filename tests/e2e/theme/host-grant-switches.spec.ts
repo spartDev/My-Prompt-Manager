@@ -3,10 +3,11 @@
  * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b, owner decisions of 2026-12-07). Under the row,
  * "Allow in Chrome" lists copilot.com (personal account) and copilot.cloud.microsoft (work account),
  * each with a switch named by its host that shows whether Chrome holds the host's grant. Turning one
- * on asks Chrome for the host in the user's gesture; turning it off gives the grant back. A Custom site
- * the user kept at one of them shows one info line there. A page asks Chrome for one site's permission at a
- * time, whichever control asks (My-Prompt-Manager-nzbl): a host's switch and a Custom site's wait for each
- * other.
+ * on asks Chrome for the host in the user's gesture; turning it off gives the grant back. While a Custom
+ * site is kept at one of them, on or off, its switch stays on, unavailable, and one info line says why and
+ * what frees it; with no grant, it is off and free, and the line says why to turn it on
+ * (My-Prompt-Manager-64ld). A page asks Chrome for one site's permission at a time, whichever control asks
+ * (My-Prompt-Manager-nzbl): a host's switch and a Custom site's wait for each other.
  *
  * Playwright cannot accept Chrome's permission prompt (tests/e2e/fixtures/hosts-to-grant-build.ts), so:
  * - before the grant, on dist/ as built, the request is replaced in the page by one that records what
@@ -14,9 +15,12 @@
  *   the refusal, and what waits while Chrome asks are proven; Chrome's own prompt and an accepted grant
  *   from it are not;
  * - granted, from launchWithOptionalGrant (dist/ as built holding both grants as optional ones, as after
- *   the user's grant): the revoke from the Settings switch is Chrome's own, and every open Settings follows it;
+ *   the user's grant): the revoke from the Settings switch is Chrome's own, and every open Settings follows
+ *   it; with a Custom site kept at copilot.com, no press of the host's switch takes the grant, and the
+ *   Custom site's switch, the host's and the pages open there agree at each step, on every port;
  * - on the test build loaded as is, the grant the user takes away and gives back in chrome://extensions
- *   (setHostGrant): the switch follows it both ways, with no reload.
+ *   (setHostGrant): the switch follows it both ways, with no reload, with a Custom site kept there too; and
+ *   the unavailable switch as drawn: its colors, its ring, and forced colors.
  *
  * Light and dark, in the popup (400 x 500) and a 320px side panel. Screenshots of each state in
  * HOST_GRANT_SCREENSHOTS (test-results/host-grant-switches when unset; Playwright empties test-results
@@ -28,7 +32,9 @@ import type { Locator, Page } from '@playwright/test';
 import type { CustomSite } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { HOSTS_TO_GRANT_EXTENSION_PATH } from '../fixtures/hosts-to-grant-build';
-import { focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
+import { openPlatform, promptsButton } from '../fixtures/platform-pages';
+import { animationsDone, focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
+import { emulateForcedColors, holdForcedColors, systemColors } from '../utils/forcedColors';
 import { isGranted, launchWithOptionalGrant, revokeAsSettingsDoes, setHostGrant } from '../utils/hostGrants';
 import { seedLibrary } from '../utils/storage';
 
@@ -45,7 +51,15 @@ type Theme = 'light' | 'dark';
 const PERSONAL = 'copilot.com';
 const WORK = 'copilot.cloud.microsoft';
 const REFUSED = "You didn't allow it in Chrome. Turn it on to ask again.";
-const KEPT = 'A Custom site you added decides here';
+/** A Custom site kept at copilot.com, and what the host's line says with the grant, then without it */
+const KEPT_SITE: CustomSite = { hostname: PERSONAL, displayName: 'Copilot (mine)', enabled: true, dateAdded: 1_760_000_000_000 };
+const KEPT = 'Your custom site copilot.com uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.';
+const KEPT_NO_GRANT = 'Your custom site copilot.com needs this access to work. Turn this switch on to allow it.';
+/** An on switch that is unavailable (bg-accent-unavailable, its knob in on-accent-unavailable) */
+const UNAVAILABLE = {
+  light: { track: 'rgb(189, 158, 238)', knob: 'rgb(255, 255, 255)' },
+  dark: { track: 'rgb(79, 49, 138)', knob: 'rgb(134, 130, 143)' }
+} as const;
 /** WCAG 1.4.11: a focus indicator against what is beside it */
 const FOCUS_CONTRAST = 3;
 
@@ -69,6 +83,26 @@ const openCopilotRow = async (page: Page, extensionId: string, surface: Surface,
 };
 
 const hostSwitch = (row: Locator, host: string): Locator => row.getByRole('switch', { name: host, exact: true });
+const keptSiteSwitch = (page: Page): Locator => page.getByRole('switch', { name: KEPT_SITE.displayName, exact: true });
+
+/** The host's switch held on by the Custom site kept there: unavailable, never disabled, and it says why */
+const expectLocked = async (row: Locator): Promise<void> => {
+  const control = hostSwitch(row, PERSONAL);
+  await expect(control).toHaveAttribute('aria-checked', 'true');
+  await expect(control).toHaveAttribute('aria-disabled', 'true');
+  await expect(control).toHaveJSProperty('disabled', false);
+  await expect(control).toHaveAccessibleDescription(`Personal account ${KEPT}`);
+  await expect(row.getByTestId('host-grant-kept')).toHaveText(KEPT);
+};
+
+/** Presses a switch as a user does with the pointer, Space and Enter; forced: Playwright waits for a control that is aria-disabled */
+const pressEveryWay = async (page: Page, control: Locator): Promise<void> => {
+  await control.click({ force: true });
+  await control.press('Space');
+  await control.press('Enter');
+  // What a press would have started has long ended
+  await page.waitForTimeout(500);
+};
 
 /** The view at rest, pointer away and transitions over; a busy switch's spinner never ends, and turns on */
 const shoot = async (page: Page, name: string): Promise<void> => {
@@ -267,24 +301,34 @@ test.describe('The switches of the hosts to grant, as built, before any grant', 
       }
     });
 
-    test(`a Custom site kept at copilot.com shows one info line on that host, and no other action (${theme})`, async ({ page, storage, extensionId }) => {
-      const kept: CustomSite = { hostname: PERSONAL, displayName: 'Copilot (mine)', enabled: true, dateAdded: 1_760_000_000_000 };
-      await seedSettings(storage, theme, [kept]);
+    test(`a Custom site kept at copilot.com, Chrome holding no grant: the switch is off and free, says why to turn it on, and asks Chrome (${theme})`, async ({ page, storage, extensionId }) => {
+      await seedSettings(storage, theme, [KEPT_SITE]);
       for (const surface of ['popup', 'sidepanel'] as const) {
         const row = await openCopilotRow(page, extensionId, surface, theme);
+        await refuseChromePrompt(page);
+        const personal = hostSwitch(row, PERSONAL);
 
         const line = row.getByTestId('host-grant-kept');
         await expect(line).toHaveCount(1);
-        await expect(line).toHaveText(KEPT);
+        await expect(line).toHaveText(KEPT_NO_GRANT);
         const keptHost = row.getByTestId('host-grant').filter({ has: page.getByTestId('host-grant-kept') });
         await expect(keptHost).toHaveAttribute('data-host', PERSONAL);
-        await expect(hostSwitch(row, PERSONAL)).toHaveAccessibleDescription(`Personal account ${KEPT}`);
+        // Never on while Chrome holds no grant, the Custom site's own switch on
+        await expect(personal).toHaveAttribute('aria-checked', 'false');
+        await expect(personal).not.toHaveAttribute('aria-disabled');
+        await expect(personal).toHaveAccessibleDescription(`Personal account ${KEPT_NO_GRANT}`);
         await expect(hostSwitch(row, WORK)).toHaveAccessibleDescription('Work account');
-        await expect(keptHost.getByRole('button')).toHaveCount(0);
-        // The Custom site is still listed with the others, its switch its own
-        await expect(page.getByRole('switch', { name: 'Copilot (mine)', exact: true })).toHaveAttribute('aria-checked', 'true');
+        await expect(keptSiteSwitch(page)).toHaveAttribute('aria-checked', 'true');
         await expectWhole(page, row);
-        await shoot(page, `kept-custom-site-${surface}-${theme}`);
+        await shoot(page, `kept-custom-site-no-grant-${surface}-${theme}`);
+
+        await personal.focus();
+        await page.keyboard.press('Space');
+        await expect.poll(() => askedOfChrome(page)).toEqual([{ origins: [`https://${PERSONAL}/*`], activation: true }]);
+        await expect(personal).toHaveAccessibleDescription(`Personal account ${KEPT_NO_GRANT} ${REFUSED}`);
+        await expect(personal).toHaveAttribute('aria-checked', 'false');
+        await expect(personal).not.toHaveAttribute('aria-disabled');
+        await expect(personal).toBeFocused();
       }
     });
   }
@@ -346,6 +390,92 @@ test.describe('The switches of the hosts to grant, granted as after the user\'s 
   }
 });
 
+test.describe('A Custom site kept at copilot.com, granted as after the user\'s grant (My-Prompt-Manager-64ld)', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    test(`no press of the host's switch takes the grant; the Custom site's switch and the pages there agree; the site removed in another window, the host's switch is free at once and turns the access off (${theme})`, async () => {
+      test.setTimeout(240_000);
+      const install = await launchWithOptionalGrant();
+      try {
+        const { context, extensionId, storage } = install;
+        await storage.reset();
+        await seedSettings(storage, theme, [KEPT_SITE]);
+        // The Custom site is its host's, whatever the port: the grant and its switch cover both pages
+        const chats = [
+          await openPlatform(context, 'copilot', { url: `https://${PERSONAL}/` }),
+          await openPlatform(context, 'copilot', { url: `https://${PERSONAL}:8443/` })
+        ];
+        const expectRunning = async (running: boolean, when: string): Promise<void> => {
+          for (const chat of chats) {
+            await expect(promptsButton(chat), `${chat.url()}, ${when}`).toHaveCount(running ? 1 : 0, { timeout: 30_000 });
+          }
+        };
+        await expectRunning(true, 'the Custom site on');
+
+        const panel = await context.newPage();
+        const row = await openCopilotRow(panel, extensionId, 'sidepanel', theme);
+        const personal = hostSwitch(row, PERSONAL);
+        const mine = keptSiteSwitch(panel);
+        await expect(personal).toHaveAttribute('aria-checked', 'true');
+
+        // The host's switch pressed: Chrome keeps the grant, and the Custom site, still on, still runs
+        await pressEveryWay(panel, personal);
+        expect(await isGranted(context, PERSONAL), 'the grant, after the presses').toBe(true);
+        await expect(mine).toHaveAttribute('aria-checked', 'true');
+        await expectRunning(true, 'after the presses');
+        await expectLocked(row);
+        await expect(personal).toBeFocused();
+        await expectWhole(panel, row);
+        await shoot(panel, `kept-custom-site-pressed-sidepanel-${theme}`);
+
+        // The Platform's own switch says nothing there
+        await row.getByRole('switch', { name: 'Microsoft Copilot', exact: true }).click();
+        await expect(row.getByRole('switch', { name: 'Microsoft Copilot', exact: true })).toHaveAttribute('aria-checked', 'false');
+        await expectRunning(true, 'the Platform off');
+        await expectLocked(row);
+        await row.getByRole('switch', { name: 'Microsoft Copilot', exact: true }).click();
+        await expect(row.getByRole('switch', { name: 'Microsoft Copilot', exact: true })).toHaveAttribute('aria-checked', 'true');
+
+        // The Custom site's own switch stops it and starts it; the host's stays on, the site still kept there
+        await mine.click();
+        await expect(mine).toHaveAttribute('aria-checked', 'false');
+        await expectRunning(false, 'the Custom site off');
+        await expectLocked(row);
+        expect(await isGranted(context, PERSONAL), 'the grant, the Custom site off').toBe(true);
+        await shoot(panel, `kept-custom-site-off-sidepanel-${theme}`);
+        await mine.click();
+        await expect(mine).toHaveAttribute('aria-checked', 'true');
+        await expectRunning(true, 'the Custom site on again');
+
+        // Removed from its menu in another window, as the line says: free at once here, still on
+        const popup = await context.newPage();
+        const popupRow = await openCopilotRow(popup, extensionId, 'popup', theme);
+        await expectLocked(popupRow);
+        await popup.getByRole('button', { name: `More actions for ${KEPT_SITE.displayName}`, exact: true }).click();
+        await popup.getByRole('menuitem', { name: 'Remove', exact: true }).click();
+        await expect(mine).toHaveCount(0);
+        for (const [surface, page, copilotRow] of [['sidepanel', panel, row], ['popup', popup, popupRow]] as const) {
+          await expect(hostSwitch(copilotRow, PERSONAL)).not.toHaveAttribute('aria-disabled');
+          await expect(hostSwitch(copilotRow, PERSONAL)).toHaveAttribute('aria-checked', 'true');
+          await expect(hostSwitch(copilotRow, PERSONAL)).toHaveAccessibleDescription('Personal account');
+          await expect(copilotRow.getByTestId('host-grant-kept')).toHaveCount(0);
+          await page.bringToFront();
+          await copilotRow.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+          await shoot(page, `kept-custom-site-removed-${surface}-${theme}`);
+        }
+        await expectRunning(true, 'the site removed, the Platform on');
+
+        await panel.bringToFront();
+        await personal.click();
+        await expect(personal).toHaveAttribute('aria-checked', 'false');
+        expect(await isGranted(context, PERSONAL), 'the grant, turned off').toBe(false);
+        await expectRunning(false, 'the access off');
+      } finally {
+        await install.close();
+      }
+    });
+  }
+});
+
 test.describe('The switches of the hosts to grant, changed in chrome://extensions', () => {
   test.use({ extensionPath: HOSTS_TO_GRANT_EXTENSION_PATH });
 
@@ -363,4 +493,63 @@ test.describe('The switches of the hosts to grant, changed in chrome://extension
     await setHostGrant(context, extensionId, PERSONAL, true);
     await expect(hostSwitch(row, PERSONAL)).toHaveAttribute('aria-checked', 'true');
   });
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`with a Custom site kept at copilot.com, the switch is on and unavailable by its colors, its ring whole, in forced colors too; taken away there, the grant leaves it off and free, given back, on and unavailable again (${theme})`, async ({ page, storage, extensionId, context }) => {
+      test.setTimeout(120_000);
+      await seedSettings(storage, theme, [KEPT_SITE]);
+      for (const surface of ['popup', 'sidepanel'] as const) {
+        const row = await openCopilotRow(page, extensionId, surface, theme);
+        const personal = hostSwitch(row, PERSONAL);
+        const knob = personal.locator('> span');
+        await expectLocked(row);
+        await expect(hostSwitch(row, WORK)).not.toHaveAttribute('aria-disabled');
+        await expectWhole(page, row);
+        const line = row.getByTestId('host-grant-kept');
+        expect(await line.evaluate((element) => element.scrollWidth <= element.clientWidth), 'the line whole in its box').toBe(true);
+        await shoot(page, `kept-custom-site-${surface}-${theme}`);
+        await expect(personal).toHaveCSS('background-color', UNAVAILABLE[theme].track);
+        await expect(knob).toHaveCSS('background-color', UNAVAILABLE[theme].knob);
+        await expect(personal).toHaveCSS('cursor', 'default');
+
+        // The keyboard reaches it in its place, its ring at full strength
+        await row.getByRole('switch', { name: 'Microsoft Copilot', exact: true }).focus();
+        await page.keyboard.press('Tab');
+        await expect(personal).toBeFocused();
+        const { ring, sides, contrast, opacity } = await focusedAsDrawn(page);
+        expect.soft(opacity, `${surface}: its opacity times its ancestors'`).toBe(1);
+        expect.soft(contrast.lowest, `${surface}: its ring ${contrast.ring} against ${contrast.surface}`).toBeGreaterThanOrEqual(FOCUS_CONTRAST);
+        for (const side of sides) {
+          expect.soft(side.worst, `${surface}: its ring's ${side.side} side, drawn in ${ring.color}`).toBeLessThanOrEqual(RING_TOLERANCE);
+        }
+        await shoot(page, `kept-custom-site-keyboard-${surface}-${theme}`);
+        await page.keyboard.press('Tab');
+        await expect(hostSwitch(row, WORK)).toBeFocused();
+
+        // Forced colors: GrayText, as Chrome draws a disabled button, beside the other host's Highlight
+        await hostSwitch(row, WORK).blur();
+        await emulateForcedColors(page, theme);
+        const palette = await systemColors(page);
+        await animationsDone(page);
+        await expect(personal).toHaveCSS('background-color', palette.grayText);
+        await expect(personal).toHaveCSS('outline-color', palette.grayText);
+        await expect(knob).toHaveCSS('background-color', palette.canvas);
+        await expect(hostSwitch(row, WORK)).toHaveCSS('background-color', palette.highlight);
+        await holdForcedColors(page);
+        await shoot(page, `kept-custom-site-forced-colors-${surface}-${theme}`);
+        await page.emulateMedia({ forcedColors: null, colorScheme: null });
+      }
+
+      const row = await openCopilotRow(page, extensionId, 'sidepanel', theme);
+      const personal = hostSwitch(row, PERSONAL);
+      await setHostGrant(context, extensionId, PERSONAL, false);
+      await expect(personal).toHaveAttribute('aria-checked', 'false');
+      await expect(personal).not.toHaveAttribute('aria-disabled');
+      await expect(personal).toHaveAccessibleDescription(`Personal account ${KEPT_NO_GRANT}`);
+      await expect(keptSiteSwitch(page)).toHaveAttribute('aria-checked', 'true');
+
+      await setHostGrant(context, extensionId, PERSONAL, true);
+      await expectLocked(row);
+    });
+  }
 });

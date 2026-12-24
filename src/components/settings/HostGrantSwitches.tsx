@@ -25,16 +25,32 @@ const OUTCOME_TEXT: Readonly<Record<OutcomeKind, string>> = {
   kept: "Chrome kept access. Change it in the extension's site access in Chrome."
 };
 
+/**
+ * What a host says of the Custom site the user kept there, which runs on the host's grant
+ * (My-Prompt-Manager-64ld): with the grant, why its switch stays on, that the site's own switch decides
+ * there, whatever the Platform's says, and what frees the host's: the site's Remove, in its row's menu
+ * further down the list; without, why to turn the switch on
+ */
+const keptSiteText = (host: string, granted: boolean): string =>
+  granted
+    ? `Your custom site ${host} uses this access, and its own switch decides there. To turn this switch off, first remove that site from the list below.`
+    : `Your custom site ${host} needs this access to work. Turn this switch on to allow it.`;
+
 /** An outcome, with the grant Chrome held once it was read: it stays only while Chrome still holds that */
 interface Outcome {
   kind: OutcomeKind;
   granted: boolean | undefined;
+  /** False while the busy switch holds it back (useBusyButtons): not shown yet, but it goes with the grant all the same */
+  said: boolean;
 }
 
 interface HostGrantSwitchesProps {
   /** The hosts to grant of the row (getLinkedPlatformHostnames(row).filter(isHostToGrant)) */
   hosts: readonly string[];
-  /** The hosts where a Custom site the user kept decides (keptCustomSite of src/services/siteSettings.ts) */
+  /**
+   * The hosts where the user kept a Custom site, turned on or off (keptCustomSite of
+   * src/services/siteSettings.ts): the site decides there, and needs the host's grant
+   */
   keptHosts?: readonly string[];
 }
 
@@ -72,14 +88,17 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, b
           onChange={(next) => { onChange(host, next); }}
           busy={busy}
           waiting={waiting}
+          // The Custom site kept here runs on this grant: given back, that site's own switch would stay on
+          // where nothing runs (My-Prompt-Manager-64ld). With no grant, the switch is off, and free to ask for it
+          unavailable={kept && granted}
           labelledBy={nameId}
           describedBy={[account ? accountId : null, kept ? keptId : null, outcome ? outcomeId : null].filter(Boolean).join(' ')}
         />
       </div>
       {kept && (
-        <p id={keptId} data-testid="host-grant-kept" className="mt-1.5 py-1.5 px-2 bg-accent-subtle border border-accent rounded-lg flex items-center gap-2 text-xs text-accent-strong">
-          <DebugInfoIcon className="size-3 shrink-0" />
-          A Custom site you added decides here
+        <p id={keptId} data-testid="host-grant-kept" className="mt-1.5 py-1.5 px-2 bg-accent-subtle border border-accent rounded-lg flex items-start gap-2 text-xs text-accent-strong">
+          <DebugInfoIcon className="size-3 mt-0.5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{keptSiteText(host, granted)}</span>
         </p>
       )}
       {/* In the document from the start, so a screen reader hears what is put in it */}
@@ -104,6 +123,11 @@ const HostGrantLine: FC<HostGrantLineProps> = ({ host, granted, kept, outcome, b
  * My-Prompt-Manager-1c88 and My-Prompt-Manager-j74b. The extension works at a host once Chrome holds
  * its grant and the row's switch is on, or, where the user kept a Custom site, that site's switch.
  *
+ * While a Custom site is kept at a host, on or off, the host's switch stays on, unavailable, as that site
+ * runs on the same grant, and its line says what frees it: the site removed (owner decision of 2026-12-22,
+ * My-Prompt-Manager-64ld). It still shows what Chrome holds: with the grant taken away in Chrome, it is off
+ * and free, and turned on it asks Chrome for the grant again.
+ *
  * Turned on, a switch is this page's request for a site's permission until Chrome answers
  * (usePermissionRequest, My-Prompt-Manager-nzbl): it waits while another control's is under way, and the
  * others wait for it, the other host's switch too while it is off. Turned off, it asks Chrome nothing and
@@ -118,12 +142,11 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
   const requestUnderWay = usePermissionRequestUnderWay();
 
   // Once Chrome holds something else for a host, whoever changed it, its outcome was about an
-  // earlier ask: it goes, and does not come back if the grant returns to what it was
-  const [grantsSeen, setGrantsSeen] = useState(grants);
-  if (grants !== grantsSeen) {
-    setGrantsSeen(grants);
-    setOutcomes((previous) => Object.fromEntries(
-      Object.entries(previous).map(([host, outcome]) => [host, outcome && outcome.granted === grants?.[host] ? outcome : null])
+  // earlier ask: it goes, said or not, and does not come back if the grant returns to what it was
+  const isPast = (host: string, outcome: Outcome | null): boolean => outcome !== null && outcome.granted !== grants?.[host];
+  if (Object.entries(outcomes).some(([host, outcome]) => isPast(host, outcome))) {
+    setOutcomes(Object.fromEntries(
+      Object.entries(outcomes).map(([host, outcome]) => [host, isPast(host, outcome) ? null : outcome])
     ));
   }
 
@@ -151,7 +174,16 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
       // A wider grant (every site) still covers the host, or Chrome refused to remove it
       kind = done instanceof Error || granted === true ? 'kept' : null;
     }
-    return kind ? () => { setOutcomes((previous) => ({ ...previous, [host]: { kind, granted } })); } : undefined;
+    if (!kind) {
+      return undefined;
+    }
+    setOutcomes((previous) => ({ ...previous, [host]: { kind, granted, said: false } }));
+    return () => {
+      setOutcomes((previous) => {
+        const outcome = previous[host];
+        return outcome ? { ...previous, [host]: { ...outcome, said: true } } : previous;
+      });
+    };
   }, [readAgain]);
 
   const change = (host: string, grant: boolean): void => {
@@ -177,15 +209,13 @@ const HostGrantSwitches: FC<HostGrantSwitchesProps> = ({ hosts, keptHosts = [] }
         <ul aria-labelledby={headingId}>
           {hosts.map((host) => {
             const outcome = outcomes[host];
-            // An outcome goes once Chrome holds something else for the host, whoever changed it
-            const current = outcome && outcome.granted === grants[host] ? outcome.kind : null;
             return (
               <HostGrantLine
                 key={host}
                 host={host}
                 granted={grants[host] ?? false}
                 kept={keptHosts.includes(host)}
-                outcome={current}
+                outcome={outcome?.said ? outcome.kind : null}
                 busy={busy.has(host)}
                 waiting={requestUnderWay && !grants[host]}
                 onChange={change}
