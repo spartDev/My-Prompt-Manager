@@ -411,6 +411,16 @@ if (referenceElement) {
   chooses when the selector stored with the pick matches the element at that place. Up to 2.0.1 the
   picker stored the ID as the selector though two elements had it (`#action`): such a selector tells
   them apart no better, and the place decides, as it did (Copilot on PR #639)
+- The place does not decide when the selector finds nothing because the page makes its IDs anew at
+  each load (`#ember123 > button:nth-of-type(2)`, that ancestor `ember456` at the next visit): of two
+  twins under it, neither is taken, and the button is placed as on a site with no pick. Such a page
+  reads the same as one that no longer shows the picked toolbar but shows another like it
+  (My-Prompt-Manager-891m)
+- After a tie, the selector's element is taken even when it scores below the elements that tie: the
+  picked one may have changed since (its label from Send to Stop, a button added to its toolbar) while
+  its twins have not. Refusing it was measured on generated chat pages (My-Prompt-Manager-891m): of
+  66,266 picks looked for again on a page changed since, the button left the picked element in 1,837
+  that were right, to spare 838 that were wrong
 
 ### 4. No Matches
 

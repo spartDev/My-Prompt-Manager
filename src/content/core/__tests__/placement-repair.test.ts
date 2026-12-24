@@ -550,4 +550,26 @@ describe('PlacementRepair.findAnchor', () => {
       swapped.dispose();
     }
   });
+
+  // My-Prompt-Manager-891m: Send of the third form is now Stop, so it scores below the two others, which tie.
+  // The selector still names it: refusing it for its score would take the icon from the element picked
+  it('finds the picked element by its selector after a tie, though it now scores below the ones that tie', async () => {
+    document.body.innerHTML = `<main>${'<form><button type="button" aria-label="Send"></button></form>'.repeat(3)}</main>`;
+    const [, , third] = Array.from(document.querySelectorAll('button'));
+    const fingerprint = getElementFingerprintGenerator().generate(third);
+    third.setAttribute('aria-label', 'Stop');
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': { status: 'override', override: { ...PICK, selector: 'main > form:nth-of-type(3) > button', fingerprint } }
+      }
+    });
+    const stopping = new PlacementRepair('claude.ai', vi.fn());
+    await stopping.load();
+
+    try {
+      expect(stopping.findAnchor()).toBe(third);
+    } finally {
+      stopping.dispose();
+    }
+  });
 });
