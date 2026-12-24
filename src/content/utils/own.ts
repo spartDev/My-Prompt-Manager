@@ -10,3 +10,6 @@ export const own = <Name extends keyof Element>(element: Element, name: Name): E
 
 /** Whether the page lays the element out: one it hides (`display: none`), or in a part it hides, has no box */
 export const isShown = (element: Element): boolean => own(element, 'getClientRects')().length > 0;
+
+/** The tag of the element the extension puts over one of the page (AnchoredOverlay): no page has it */
+export const STAND_IN_TAG = 'mpm-anchor';

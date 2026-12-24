@@ -10,6 +10,9 @@
  * the picked button, on the text field, out of sight, or anywhere else, the bottom left of the page or a look-alike
  * (the toolbar of the note above the field is the same as the field's). Screenshots light and dark, by the picked
  * button and on the text field: test-results/custom-site-lost-anchor/.
+ *
+ * A page can also keep the element and take off it the style the Prompts button is anchored by: the button is then
+ * where Chrome puts it, as in 2.0.1, and never out of sight.
  */
 
 import type { BrowserContext, Page } from '@playwright/test';
@@ -33,6 +36,8 @@ type Place = 'by the picked button' | 'on the text field' | 'out of sight' | 'el
 interface Stage {
   /** Where the Prompts button was, each place it had since the last `watch` */
   seen: Place[];
+  /** How many frames it was elsewhere since then */
+  elsewhere: number;
   place: () => Place;
   watch: () => void;
   /** Takes the toolbar away, and renders it again `after` ms, or never */
@@ -66,8 +71,9 @@ const stage = () => {
   };
   const page: Stage = {
     seen: [],
+    elsewhere: 0,
     place,
-    watch: () => { page.seen = [place()]; },
+    watch: () => { page.seen = [place()]; page.elsewhere = 0; },
     render: (after, { ids = 'tool', hidden = false, inParts = false, stop = false } = {}) => {
       slot.replaceChildren();
       const add = (): void => {
@@ -91,6 +97,7 @@ const stage = () => {
   const look = (): void => {
     const now = place();
     if (page.seen.at(-1) !== now) { page.seen.push(now); }
+    if (now === 'elsewhere') { page.elsewhere++; }
     requestAnimationFrame(look);
   };
   requestAnimationFrame(look);
@@ -155,21 +162,26 @@ const pickedSite: CustomSite = {
 
 const summarize = createPromptSeed({ id: 'summarize', title: 'Summarize', content: 'Summarize  this thread,\n  in <b>three</b> lines.', category: DEFAULT_CATEGORY });
 
+const { positioning: _, ...siteWithNoPick } = pickedSite;
+
 const seedSite = async (storage: ExtensionStorage, site: CustomSite) => {
   await storage.seed({ promptLibrarySettings: { platformChoices: {}, customSites: [site], debugMode: false } });
 };
 
 /** The site, whose toolbar is hidden as it opens with `hidden`, with the Prompts button placed */
-const open = async (context: BrowserContext, storage: ExtensionStorage, theme: 'light' | 'dark' = 'light', hidden = false): Promise<Page> => {
+const open = async (
+  context: BrowserContext, storage: ExtensionStorage,
+  { theme = 'light', hidden = false, site = pickedSite }: { theme?: 'light' | 'dark'; hidden?: boolean; site?: CustomSite } = {}
+): Promise<Page> => {
   await seedLibrary(storage, { prompts: [summarize], settings: { theme } });
-  await seedSite(storage, pickedSite);
+  await seedSite(storage, site);
   const page = await context.newPage();
   await page.setViewportSize({ width: 800, height: 600 });
   await page.route(`${CUSTOM_SITE_URL}**`, async (route) => {
     await route.fulfill({ status: 200, contentType: 'text/html', body: pageBody(theme) });
   });
   await page.goto(`${CUSTOM_SITE_URL}${hidden ? '#hidden' : ''}`);
-  await expectPlace(page, hidden ? 'on the text field' : 'by the picked button');
+  await expectPlace(page, hidden || !site.positioning ? 'on the text field' : 'by the picked button');
   await page.evaluate(() => { (window as unknown as { stage: Stage }).stage.watch(); });
   return page;
 };
@@ -183,6 +195,7 @@ const seenSince = (page: Page) => page.evaluate(() => {
   stage.watch();
   return seen;
 });
+const framesElsewhere = (page: Page) => page.evaluate(() => (window as unknown as { stage: Stage }).stage.elsewhere);
 const render = (page: Page, ...how: Parameters<Stage['render']>) =>
   page.evaluate((args) => { (window as unknown as { stage: Stage }).stage.render(...args); }, how);
 const showToolbar = (page: Page, shown: boolean) =>
@@ -227,7 +240,7 @@ test.describe('A Custom site whose page renders its toolbar again', () => {
 
   for (const theme of ['light', 'dark'] as const) {
     test(`it is on the text field while there is no picked button, and by it again once the page shows it (${theme})`, async ({ context, storage }) => {
-      const page = await open(context, storage, theme);
+      const page = await open(context, storage, { theme });
 
       // The toolbar does not come back
       await render(page, null);
@@ -248,12 +261,14 @@ test.describe('A Custom site whose page renders its toolbar again', () => {
       await expectPlace(page, 'on the text field');
       await showToolbar(page, true);
       await expectPlace(page, 'by the picked button');
-      expect(await seenSince(page)).toEqual(['by the picked button', 'out of sight', 'on the text field', 'by the picked button']);
+      // Chrome tells that an element is hidden once it has painted the page: the button is elsewhere for that frame
+      expect(await framesElsewhere(page)).toBeLessThanOrEqual(2);
+      expect((await seenSince(page)).filter((place) => place !== 'elsewhere')).toEqual(['by the picked button', 'out of sight', 'on the text field', 'by the picked button']);
     });
   }
 
   test('it is on the text field of a page that opens with its toolbar hidden, until the page shows it', async ({ context, storage }) => {
-    const page = await open(context, storage, 'light', true);
+    const page = await open(context, storage, { hidden: true });
     await page.waitForTimeout(1500);
     await showToolbar(page, true);
     await expectPlace(page, 'by the picked button');
@@ -357,17 +372,60 @@ test.describe('A Custom site whose page renders its toolbar again', () => {
     }
   });
 
-  test('a page that renders its toolbar again each time the button is placed there keeps running, the button on its text field', async ({ context, storage }) => {
+  for (const [observed, pace, delay] of [['#slot', 'at once', null], ['#slot', '50 ms later', 50], ['body', 'at once', null]] as const) {
+    test(`a page that renders its toolbar again ${pace}, each time the Prompts button writes in its ${observed}, stops, the button by the picked one`, async ({ context, storage }) => {
+      const page = await open(context, storage);
+
+      await page.evaluate(([root, after]) => {
+        const { stage: { render: again } } = window as unknown as { stage: Stage };
+        Object.assign(window, { renders: 0 });
+        const answer = (): void => { (window as unknown as { renders: number }).renders++; again(0); };
+        new MutationObserver(() => { if (after === null) { answer(); } else { setTimeout(answer, after); } })
+          .observe(document.querySelector(root) as Element, { subtree: true, attributes: true });
+      }, [observed, delay] as const);
+      const renders = () => page.evaluate(() => (window as unknown as { renders: number }).renders);
+      await render(page, 0);
+      await page.waitForTimeout(4000);
+      const rendered = await renders();
+      await page.waitForTimeout(1500);
+
+      expect(await renders()).toBe(rendered);
+      expect(rendered).toBeLessThan(60);
+      expect(await seenSince(page)).toEqual(['by the picked button']);
+    });
+  }
+
+  test('a page that writes the style of its text field at each key does not hide the Prompts button of a site with no element picked', async ({ context, storage }) => {
+    const page = await open(context, storage, { site: siteWithNoPick });
+
+    await page.evaluate(() => {
+      const field = document.querySelector('#notes') as HTMLElement;
+      field.addEventListener('input', () => { field.setAttribute('style', `height: ${String(Math.max(120, field.scrollHeight))}px`); });
+    });
+    await page.locator('#notes').click();
+    await page.keyboard.type('hello');
+    await page.waitForTimeout(1500);
+
+    expect(await seenSince(page)).not.toContain('out of sight');
+    await expect(page.locator(ICON)).toBeInViewport({ ratio: 1 });
+  });
+
+  test('a page that takes off the attributes it did not write does not hide the Prompts button that stands by the picked one', async ({ context, storage }) => {
     const page = await open(context, storage);
 
     await page.evaluate(() => {
-      const { stage: { render: again } } = window as unknown as { stage: Stage };
-      new MutationObserver(() => { again(0); }).observe(document.querySelector('#slot') as Element, { subtree: true, attributes: true });
+      for (const element of document.querySelectorAll('main *')) {
+        for (const { name } of Array.from(element.attributes)) {
+          if (name === 'style' || name.startsWith('data-mpm')) { element.removeAttribute(name); }
+        }
+      }
     });
-    await render(page, 0);
+    await page.waitForTimeout(1500);
 
-    await expectPlace(page, 'on the text field');
-    await page.waitForTimeout(500);
-    expect(await placeOf(page)).toBe('on the text field');
+    expect(await seenSince(page)).not.toContain('out of sight');
+    await expect(page.locator(ICON)).toBeInViewport({ ratio: 1 });
+    // By the picked button again once the page renders it
+    await render(page, 0);
+    await expectPlace(page, 'by the picked button');
   });
 });

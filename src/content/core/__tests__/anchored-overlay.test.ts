@@ -101,28 +101,8 @@ describe('AnchoredOverlay', () => {
       expect(reference.getAttribute('data-mpm-anchor')).toBe('kept-id');
     });
 
-    it('with hideWithoutReference, takes the icon off the window through its margin while the reference has no box', () => {
-      expect(overlay.placeWithCSSAnchor(icon, reference, { placement: 'after', offset: { x: 4, y: -2 }, hideWithoutReference: true })).toBe(true);
-      expect(icon.style.marginLeft).toBe('4px');
-      expect(icon.style.marginTop).toBe('calc(-2px + min(0px, anchor-size(height, -99999px)))');
-
-      const onField = document.createElement('button');
-      expect(overlay.placeWithCSSAnchor(onField, reference, { placement: 'inside-bottom-end', hideWithoutReference: true })).toBe(true);
-      expect(onField.style.marginBottom).toBe(`calc(${String(INSIDE_CORNER_INSET)}px - min(0px, anchor-size(height, -99999px)))`);
-    });
-
-    it('with hideWithoutReference, declines a reference Chrome shows but does not anchor on, and leaves no mark on it', () => {
-      sized(icon, 32, 32);
-      icon.getBoundingClientRect = () => new DOMRect(0, -99999, 32, 32);
-
-      expect(overlay.placeWithCSSAnchor(icon, reference, { placement: 'after', hideWithoutReference: true })).toBe(false);
-
-      expect(reference.style.anchorName).toBe('');
-      expect(reference.hasAttribute('data-mpm-anchor-name')).toBe(false);
-    });
-
     it('lift() undoes the placement and keeps the icon in the page, out of sight, until it is placed again', () => {
-      overlay.placeWithCSSAnchor(icon, reference, { placement: 'after', offset: { x: 4, y: -2 }, hideWithoutReference: true });
+      overlay.placeWithCSSAnchor(icon, reference, { placement: 'after', offset: { x: 4, y: -2 } });
 
       overlay.lift(icon);
 
@@ -134,9 +114,90 @@ describe('AnchoredOverlay', () => {
 
       const field = document.createElement('div');
       document.body.appendChild(field);
-      overlay.placeWithCSSAnchor(icon, field, { placement: 'inside-bottom-end', hideWithoutReference: true });
+      overlay.placeWithCSSAnchor(icon, field, { placement: 'inside-bottom-end' });
       expect(icon.style.top).toBe('');
       expect(icon.style.positionAnchor).toBe(field.style.anchorName);
+    });
+
+    it('lift() writes nothing on a reference the page has removed: its observers still hear of it', () => {
+      overlay.placeWithCSSAnchor(icon, reference, { placement: 'after' });
+      reference.remove();
+      const written = reference.outerHTML;
+
+      overlay.lift(icon);
+
+      expect(reference.outerHTML).toBe(written);
+    });
+
+    describe('unmarked', () => {
+      const box = (left: number, top: number): (() => DOMRect) => () => new DOMRect(left, top, 80, 32);
+      const over = (): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElement>('mpm-anchor'));
+      const options = { placement: 'after', unmarked: true } as const;
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+        document.body.append(icon);
+        reference.getBoundingClientRect = box(100, 200);
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      });
+
+      it('writes nothing on the reference: the icon is anchored on an element over it, before the icon, which follows it', async () => {
+        const written = reference.outerHTML;
+
+        expect(await overlay.place(icon, reference, options)).toBe('css-anchor');
+
+        expect(reference.outerHTML).toBe(written);
+        expect(over()).toHaveLength(1);
+        expect(icon.previousElementSibling).toBe(over()[0]);
+        expect(icon.style.positionAnchor).toBe(over()[0].style.anchorName);
+        expect([over()[0].style.left, over()[0].style.top, over()[0].style.width, over()[0].style.height]).toEqual(['100px', '200px', '80px', '32px']);
+
+        reference.getBoundingClientRect = box(100, 260);
+        vi.advanceTimersToNextFrame();
+        expect(over()[0].style.top).toBe('260px');
+      });
+
+      it('goes on another element with nothing written, not even on the icon', async () => {
+        await overlay.place(icon, reference, options);
+        const written = document.body.innerHTML;
+        const other = document.createElement('button');
+        other.getBoundingClientRect = box(100, 200);
+
+        expect(overlay.follow(icon, other)).toBe(true);
+        vi.advanceTimersToNextFrame();
+        expect(document.body.innerHTML).toBe(written);
+
+        other.getBoundingClientRect = box(300, 200);
+        vi.advanceTimersToNextFrame();
+        expect(over()[0].style.left).toBe('300px');
+      });
+
+      it('does the same where Floating UI places the icon', async () => {
+        supportsCSSAnchor.mockReturnValue(false);
+        // happy-dom lays nothing out: the element over the reference has a size in a browser only
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(box(100, 200));
+        const written = reference.outerHTML;
+
+        expect(await overlay.place(icon, reference, options)).toBe('floating-ui');
+
+        expect(reference.outerHTML).toBe(written);
+        expect(computePosition).toHaveBeenLastCalledWith(over()[0], icon, expect.anything());
+        expect(overlay.follow(icon, document.createElement('button'))).toBe(true);
+        overlay.lift(icon);
+        expect(over()).toEqual([]);
+      });
+
+      it.each(['lift', 'release'] as const)('leaves no element and no frame asked for after %s()', async (end) => {
+        await overlay.place(icon, reference, options);
+        overlay[end](icon);
+        expect(over()).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(overlay.follow(icon, reference)).toBe(false);
+      });
     });
 
     it('does not append the icon a second time when it is already in the document', () => {

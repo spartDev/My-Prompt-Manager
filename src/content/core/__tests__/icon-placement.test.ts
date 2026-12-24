@@ -497,7 +497,7 @@ describe('IconPlacementController', () => {
     const HOLD = IconPlacementController.SUPPORT_GRACE_MS;
     let support: HTMLElement;
     let back: boolean;
-    let onGone: ReturnType<typeof vi.fn<(changes: MutationRecord[]) => void>>;
+    let onGone: ReturnType<typeof vi.fn<(changes: MutationRecord[]) => boolean>>;
     const boxes: { watched: Element[]; tell: () => void; stopped: boolean }[] = [];
 
     /** Lets the MutationObserver deliver */
@@ -518,7 +518,7 @@ describe('IconPlacementController', () => {
       support = document.createElement('button');
       document.body.append(support, icon);
       back = false;
-      onGone = vi.fn();
+      onGone = vi.fn<(changes: MutationRecord[]) => boolean>(() => false);
       controller.track(icon, editor, 'custom');
       controller.standOn(support, () => back, onGone);
     });
@@ -540,6 +540,24 @@ describe('IconPlacementController', () => {
       expect(onLost).toHaveBeenCalledTimes(1);
       expect(onLost).toHaveBeenCalledWith(editor);
       expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('asks for nothing when the icon already stands on another element, and watches that one', async () => {
+      const other = document.createElement('button');
+      document.body.append(other);
+      onGone.mockImplementationOnce(() => {
+        controller.standOn(other, () => back, onGone);
+        return true;
+      });
+      support.remove();
+      await vi.advanceTimersByTimeAsync(HOLD * 10);
+      expect(onLost).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+
+      other.remove();
+      await vi.advanceTimersByTimeAsync(HOLD);
+      expect(onGone).toHaveBeenCalledTimes(2);
+      expect(onLost).toHaveBeenCalledTimes(1);
     });
 
     it('asks as soon as a change brings the element back, or once the wait is over', async () => {

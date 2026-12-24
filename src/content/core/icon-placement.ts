@@ -79,7 +79,7 @@ export class IconPlacementController {
   private graceTimer: number | null = null;
   /** The page took away what the icon stands by: whether it is back, asked at once, and at each change (standOn) */
   private supportBack: (() => boolean) | null = null;
-  private onSupportLost: ((changes: MutationRecord[]) => void) | null = null;
+  private onSupportLost: ((changes: MutationRecord[]) => boolean) | null = null;
   /** Tells when the page shows or hides an element, which changes no element of the page */
   private boxes: IntersectionObserver | null = null;
   private readonly onLost: (editor: HTMLElement) => void;
@@ -170,9 +170,9 @@ export class IconPlacementController {
    * Called right after a Custom site's icon is tracked: it is on the page's body, and stands by this element, or
    * on it. When the page removes the element, or hides it, `onGone` gets the changes, and `isBack` is read at once,
    * before the page is painted, then at each change during SUPPORT_GRACE_MS. As soon as it is true, or at the end,
-   * the icon is placed again.
+   * the icon is placed again. Not when `onGone` returns true: the icon already stands on another element.
    */
-  standOn(support: HTMLElement, isBack: () => boolean, onGone: (changes: MutationRecord[]) => void): void {
+  standOn(support: HTMLElement, isBack: () => boolean, onGone: (changes: MutationRecord[]) => boolean): void {
     const record = this.record;
     if (!record) {
       return;
@@ -281,7 +281,9 @@ export class IconPlacementController {
   private loseSupport(record: PlacementRecord, changes: MutationRecord[] = []): void {
     this.stopAwaitingToolbar();
     record.support = undefined;
-    this.onSupportLost?.(changes);
+    if (this.onSupportLost?.(changes)) {
+      return;
+    }
     if (record.editor.isConnected && this.supportBack?.()) {
       this.moveIntoToolbar(record);
       return;
@@ -312,7 +314,7 @@ export class IconPlacementController {
     this.stopAwaitingToolbar();
     this.stopWatchingBoxes();
     this.record = null;
-    info('What the icon waited for showed, it is placed again', { kind: record.kind });
+    info('Placing the icon again: what it waited for shows, or the wait is over', { kind: record.kind });
     this.onLost(record.editor);
   }
 

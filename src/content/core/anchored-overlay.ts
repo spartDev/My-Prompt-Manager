@@ -12,6 +12,7 @@
 
 import { DOMUtils } from '../utils/dom';
 import { debug, error, info, warn } from '../utils/logger';
+import { STAND_IN_TAG } from '../utils/own';
 
 /**
  * Where the icon goes relative to its reference. The first four are a custom site's choices;
@@ -27,11 +28,6 @@ export interface OverlayOptions {
   zIndex?: number;
   /** A custom site's tracking id for the reference element, kept on data-mpm-anchor */
   anchorId?: string;
-  /**
-   * The page can take the reference away and leave the icon, which is on the body: the icon then shows
-   * nowhere until it is placed again, where Chrome would show it at the end of the page (a Custom site)
-   */
-  hideWithoutReference?: boolean;
 }
 
 export type OverlayMethod = 'css-anchor' | 'floating-ui';
@@ -40,14 +36,8 @@ export type OverlayMethod = 'css-anchor' | 'floating-ui';
 export const INSIDE_CORNER_INSET = 6;
 
 const DEFAULT_Z_INDEX = 999999;
-/**
- * Added to a margin of the icon, it takes the icon far off the window while Chrome has no box to anchor it on, and is
- * 0 while it has one. A margin, since an inset would change where Chrome puts the icon by a reference at the window's
- * edge. In a Chrome that does not take anchor-size() in a margin (before 2025), the icon is at the end of the page
- * for the frame in which the page hides its reference, before it is lifted
- */
-const FAR_OFF_PX = 99999;
-const FAR_WITHOUT_REFERENCE = `min(0px, anchor-size(height, -${String(FAR_OFF_PX)}px))`;
+/** Where a lifted icon is: far above the window */
+const LIFTED_TOP = '-99999px';
 /** What a placement writes on the icon, but its position and its top */
 const PLACED_STYLES = [
   'position-anchor', 'position-area', 'z-index', 'justify-self', 'align-self', 'left', 'visibility',
@@ -86,16 +76,20 @@ export class AnchoredOverlay {
   private readonly cleanups = new WeakMap<HTMLElement, () => void>();
   /** The reference CSS Anchor Positioning keeps each icon on */
   private readonly references = new WeakMap<HTMLElement, HTMLElement>();
+  /** Of each icon placed unmarked, the element of the page it follows, and what ends that (standIn) */
+  private readonly followed = new WeakMap<HTMLElement, { reference: HTMLElement; end: () => void }>();
 
   /**
-   * Places the icon on its reference, CSS Anchor first, Floating UI second.
+   * Places the icon on its reference, CSS Anchor first, Floating UI second. Unmarked, nothing is written on the
+   * reference, and the icon, already in the page, can go on another with nothing written at all (follow).
    * @returns the tier that placed it, or null when neither could
    */
-  async place(icon: HTMLElement, reference: HTMLElement, options: OverlayOptions): Promise<OverlayMethod | null> {
-    if (this.placeWithCSSAnchor(icon, reference, options)) {
+  async place(icon: HTMLElement, reference: HTMLElement, { unmarked, ...options }: OverlayOptions & { unmarked?: boolean }): Promise<OverlayMethod | null> {
+    const on = unmarked ? this.standIn(icon, reference) : reference;
+    if (this.placeWithCSSAnchor(icon, on, options)) {
       return 'css-anchor';
     }
-    if (await this.placeWithFloatingUI(icon, reference, options)) {
+    if (await this.placeWithFloatingUI(icon, on, options)) {
       return 'floating-ui';
     }
     return null;
@@ -107,17 +101,48 @@ export class AnchoredOverlay {
    */
   lift(icon: HTMLElement): void {
     this.release(icon);
+    // Off the page, it is left as it is: an observer of the page still hears of an element just removed
     const reference = this.references.get(icon);
-    if (reference) {
+    if (reference?.isConnected) {
       reference.style.anchorName = '';
       reference.removeAttribute('data-mpm-anchor-name');
-      this.references.delete(icon);
     }
+    this.references.delete(icon);
     for (const property of PLACED_STYLES) {
       icon.style.removeProperty(property);
     }
     icon.style.position = 'fixed';
-    icon.style.top = `${String(-FAR_OFF_PX)}px`;
+    icon.style.top = LIFTED_TOP;
+  }
+
+  /**
+   * An icon placed unmarked stands by this element from now on: nothing is written, on the page nor on the icon
+   * @returns false when the icon is not placed so
+   */
+  follow(icon: HTMLElement, reference: HTMLElement): boolean {
+    const followed = this.followed.get(icon);
+    if (followed) {
+      followed.reference = reference;
+    }
+    return followed !== undefined;
+  }
+
+  /** An element of ours, over the one the icon follows at each frame until the icon is released */
+  private standIn(icon: HTMLElement, reference: HTMLElement): HTMLElement {
+    const over = document.createElement(STAND_IN_TAG);
+    over.style.cssText = 'position: fixed; pointer-events: none;';
+    let frame = 0;
+    const followed = { reference, end: () => { cancelAnimationFrame(frame); over.remove(); } };
+    const follow = (): void => {
+      const { left, top, width, height } = followed.reference.getBoundingClientRect();
+      Object.assign(over.style, { left: `${String(left)}px`, top: `${String(top)}px`, width: `${String(width)}px`, height: `${String(height)}px` });
+      frame = requestAnimationFrame(follow);
+    };
+    follow();
+    // Chrome anchors a fixed element on one that comes before it only
+    icon.before(over);
+    this.followed.set(icon, followed);
+    return over;
   }
 
   /**
@@ -150,6 +175,9 @@ export class AnchoredOverlay {
       // The injector's cleanup clears the anchor name through this attribute
       reference.setAttribute('data-mpm-anchor-name', cssAnchorName);
 
+      if (icon.style.top === LIFTED_TOP) {
+        icon.style.top = '';
+      }
       icon.style.position = 'fixed';
       icon.style.positionAnchor = cssAnchorName;
       icon.style.positionArea = positionArea;
@@ -170,27 +198,10 @@ export class AnchoredOverlay {
         }
       }
 
-      if (options.hideWithoutReference) {
-        // Lifted off another reference
-        icon.style.top = '';
-        // Chrome keeps the margins as they are above when it cannot read these
-        const top = placement === 'inside-bottom-end' ? 0 : options.offset?.y ?? 0;
-        icon.style.marginTop = `calc(${String(top)}px + ${FAR_WITHOUT_REFERENCE})`;
-        if (placement === 'inside-bottom-end') {
-          icon.style.marginBottom = `calc(${String(options.offset?.y ?? INSIDE_CORNER_INSET)}px - ${FAR_WITHOUT_REFERENCE})`;
-        }
-      }
-
       if (!icon.parentNode) {
         document.body.appendChild(icon);
       }
       this.references.set(icon, reference);
-      if (options.hideWithoutReference && icon.getBoundingClientRect().bottom < -FAR_OFF_PX / 2) {
-        // Shown, but no anchor to Chrome: a shape inside an SVG icon, an element of a dialog above the page
-        debug('CSS Anchor positioning has no box for this reference', describe(reference));
-        this.lift(icon);
-        return false;
-      }
       icon.setAttribute('data-positioning-method', 'css-anchor');
 
       debug('CSS Anchor positioning applied (Tier 0)', {
@@ -335,10 +346,12 @@ export class AnchoredOverlay {
   }
 
   /**
-   * Stops following the reference for an icon Floating UI placed.
+   * Stops following the reference for an icon Floating UI placed, or placed unmarked.
    * @returns true when a subscription was stopped
    */
   release(icon: HTMLElement): boolean {
+    this.followed.get(icon)?.end();
+    this.followed.delete(icon);
     const cleanup = this.cleanups.get(icon);
     if (!cleanup) {
       return false;

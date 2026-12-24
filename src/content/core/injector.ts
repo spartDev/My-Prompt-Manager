@@ -125,11 +125,7 @@ export class PromptLibraryInjector {
       loadLibrary: () => this.loadSelectorLibrary(),
       insert: (prompt, content, target, asRead) => this.insertSelectedPrompt(prompt, content, target, asRead),
       restore: (text, target) => this.restoreInputText(text, target),
-      onOpenChange: (open, trigger) => {
-        this.markIconOpen(open, trigger);
-        // On a Custom site, the icon may have waited for the user to be done with it
-        if (!open && this.platformManager.getCustomSiteConfig()) {this.lookForPicked();}
-      }
+      onOpenChange: (open, trigger) => { this.markIconOpen(open, trigger); }
     });
 
     // Initialize platform manager
@@ -1207,9 +1203,9 @@ export class PromptLibraryInjector {
         if (positioning) {
           try {
             const referenceElement = this.picked.onStart(positioning, textarea);
+            if (referenceElement) {this.picked.standsBy(referenceElement);}
             // In a part of the page that is hidden: the icon waits for it on the text field
             if (referenceElement && !isShown(referenceElement)) {
-              this.picked.standsBy(referenceElement);
               await this.placeOnEditor(icon, textarea, iconPlacement);
               return;
             }
@@ -1222,7 +1218,7 @@ export class PromptLibraryInjector {
               const supportsCSSAnchor = DOMUtils.supportsCSSAnchorPositioning();
 
               if (supportsCSSAnchor) {
-                customPositioned = this.overlay.placeWithCSSAnchor(icon, referenceElement, { ...positioning, hideWithoutReference: true });
+                customPositioned = this.overlay.placeWithCSSAnchor(icon, referenceElement, positioning);
                 if (customPositioned) {
                   debug('Icon positioned successfully with CSS Anchor (Tier 0 - Native)', {
                     browser: 'chrome-125+',
@@ -1369,7 +1365,7 @@ export class PromptLibraryInjector {
       // need the repair, and a Toolbar in another tab must not drop it
       this.repair.report('waiting');
     }
-    const method = await this.overlay.place(icon, textarea, { placement: 'inside-bottom-end', hideWithoutReference: !iconPlacement });
+    const method = await this.overlay.place(icon, textarea, { placement: 'inside-bottom-end' });
     if (this.dropIfStale(icon, textarea)) {
       return;
     }
@@ -1404,9 +1400,12 @@ export class PromptLibraryInjector {
         // late
         { keepWatching: () => resolveIconPlacement(textarea, iconPlacement)?.index === 0 || this.pickShowsBeside(icon, true) }
       );
-    } else {
+    } else if (this.platformManager.getCustomSiteConfig()?.positioning) {
       this.placement.awaitToolbar(this.pickedIsBack, undefined, { keepWatching: this.pickedIsBack });
-      this.placement.standOn(textarea, this.pickedIsBack, () => { this.overlay.lift(icon); });
+      this.placement.standOn(textarea, this.pickedIsBack, () => {
+        this.overlay.lift(icon);
+        return false;
+      });
     }
     debug('Icon anchored on the editor', { method: method ?? 'static' });
   }
@@ -1414,10 +1413,22 @@ export class PromptLibraryInjector {
   /** The icon of a Custom site was just placed by the picked element */
   private standByPicked(icon: HTMLElement, textarea: HTMLElement, element: HTMLElement): void {
     this.placement.track(icon, textarea, 'custom');
-    this.picked.standsBy(element);
+    this.keepBy(icon, textarea, element);
+  }
+
+  private keepBy(icon: HTMLElement, textarea: HTMLElement, element: HTMLElement): void {
     this.placement.standOn(element, this.pickedIsBack, (changes) => {
       this.picked.lost(changes);
+      // A page that may be answering the button: it stands by the element rendered again with nothing written
+      const positioning = this.platformManager.getCustomSiteConfig()?.positioning;
+      const again = this.picked.mayAnswer && positioning ? this.picked.again(positioning, textarea) : null;
+      if (again && isShown(again) && this.overlay.follow(icon, again)) {
+        this.picked.standsBy(again);
+        this.keepBy(icon, textarea, again);
+        return true;
+      }
       this.overlay.lift(icon);
+      return false;
     });
   }
 
@@ -1457,7 +1468,9 @@ export class PromptLibraryInjector {
     const element = positioning ? this.picked.again(positioning, textarea) : null;
     if (positioning && element && isShown(element)) {
       icon.removeAttribute('data-prompt-library-floating');
-      const method = await this.overlay.place(icon, element, { ...positioning, hideWithoutReference: true });
+      const unmarked = this.picked.mayAnswer;
+      this.picked.standsBy(element);
+      const method = await this.overlay.place(icon, element, { ...positioning, unmarked });
       if (this.dropIfStale(icon, textarea)) {return;}
       if (method) {
         this.standByPicked(icon, textarea, element);

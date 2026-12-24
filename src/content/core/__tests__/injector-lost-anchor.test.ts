@@ -6,9 +6,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { CustomSitePositioning } from '../../../types';
 import { DOMUtils } from '../../utils/dom';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { ThemeManager } from '../../utils/theme-manager';
+import { AnchoredOverlay } from '../anchored-overlay';
 import { IconPlacementController } from '../icon-placement';
 import { PromptLibraryInjector } from '../injector';
 
@@ -35,7 +37,8 @@ const icons = (): HTMLElement[] => Array.from(document.querySelectorAll<HTMLElem
 const anchor = (): Element | null => document.querySelector('[data-mpm-anchor-name]');
 const render = (html: string): void => { at('#slot').innerHTML = html; };
 
-const siteSettings = (enabled: boolean) => ({
+/** Without a pick, the site as the Element picker was not used on it */
+const siteSettings = (enabled: boolean, positioning?: CustomSitePositioning) => ({
   promptLibrarySettings: {
     platformChoices: {},
     debugMode: false,
@@ -44,15 +47,28 @@ const siteSettings = (enabled: boolean) => ({
       displayName: 'Notes',
       enabled,
       dateAdded: 1,
-      positioning: { mode: 'custom', placement: 'after', selector: '[aria-label="Send"]', fingerprint: getElementFingerprintGenerator().generate(document.createElement('button')) }
+      positioning
     }]
   }
 });
 
 describe('the Prompts button of a Custom site whose page takes its element away', () => {
   let injector: PromptLibraryInjector;
+  /** The parts of the page that are hidden */
+  let hidden: string;
   /** The observers that observe now */
   let observing: Set<object>;
+
+  const sendPicked = (): CustomSitePositioning => ({
+    mode: 'custom', placement: 'after', selector: '[aria-label="Send"]',
+    fingerprint: getElementFingerprintGenerator().generate(at('[aria-label="Send"]'))
+  });
+  const start = async (positioning?: CustomSitePositioning): Promise<void> => {
+    await chrome.storage.local.set({ prompts: [], ...siteSettings(true, positioning) });
+    injector = new PromptLibraryInjector();
+    await injector.initialize();
+    await vi.advanceTimersByTimeAsync(2000);
+  };
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -61,7 +77,10 @@ describe('the Prompts button of a Custom site whose page takes its element away'
     // happy-dom lays nothing out: each element shows
     const box = new DOMRect(100, 100, 400, 50);
     vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(box);
-    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([box] as unknown as DOMRectList);
+    hidden = '#none';
+    vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+      return (this.closest(hidden) ? [] : [box]) as unknown as DOMRectList;
+    });
     observing = new Set();
     vi.stubGlobal('MutationObserver', class extends window.MutationObserver {
       override observe(target: Node, options?: MutationObserverInit): void { observing.add(this); super.observe(target, options); }
@@ -72,12 +91,7 @@ describe('the Prompts button of a Custom site whose page takes its element away'
       disconnect(): void { observing.delete(this); }
     });
     document.body.innerHTML = `<form><textarea></textarea><div id="slot">${TOOLBAR}</div></form>`;
-    const settings = siteSettings(true);
-    settings.promptLibrarySettings.customSites[0].positioning.fingerprint = getElementFingerprintGenerator().generate(at('[aria-label="Send"]'));
-    await chrome.storage.local.set({ prompts: [], ...settings });
-    injector = new PromptLibraryInjector();
-    await injector.initialize();
-    await vi.advanceTimersByTimeAsync(2000);
+    await start(sendPicked());
     expect(anchor()).toBe(at('[aria-label="Send"]'));
   });
 
@@ -155,5 +169,120 @@ describe('the Prompts button of a Custom site whose page takes its element away'
 
     expect(icons()).toHaveLength(1);
     expect(anchor()).toBe(at('#new'));
+  });
+
+  // A page that observes its whole body, where the button is: in the e2e, since happy-dom tells of a style written as it was
+  it.each([['at once', null], ['after 50 ms', 50]] as const)('ends the loop of a page that answers %s what the button writes in its toolbar', async (_, delay) => {
+    let renders = 0;
+    const answer = (): void => {
+      // A page that cannot stop would freeze the test
+      if (++renders < 200) {render(TOOLBAR);}
+    };
+    const page = new window.MutationObserver(() => { if (delay === null) {answer();} else {setTimeout(answer, delay);} });
+    page.observe(at('#slot'), { subtree: true, attributes: true });
+    const [icon] = icons();
+
+    render(TOOLBAR);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const rendered = renders;
+    await vi.advanceTimersByTimeAsync(20_000);
+    page.disconnect();
+
+    expect(rendered).toBeGreaterThan(5);
+    expect(rendered).toBeLessThan(60);
+    expect(renders).toBe(rendered);
+    // By the element still, over which the extension has an element of its own, and nothing of that once turned off
+    expect(icons()).toEqual([icon]);
+    expect(icon.getAttribute('data-mpm-placement')).toBe('custom');
+    expect(anchor()?.tagName.toLowerCase()).toBe('mpm-anchor');
+    await chrome.storage.local.set(siteSettings(false));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('mpm-anchor')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stands by the element at each time, marked again, on a page that renders its toolbar at each key', async () => {
+    let marked = 0;
+    let silent = 0;
+    let written = 0;
+    const observer = new window.MutationObserver((changes) => { written += changes.length; });
+    observer.observe(icons()[0], { attributes: true });
+    for (let key = 0; key < 100; key++) {
+      written = 0;
+      render(TOOLBAR);
+      await vi.advanceTimersByTimeAsync(33);
+      expect(icons()[0].getAttribute('data-mpm-placement')).toBe('custom');
+      marked += Number(anchor() === at('[aria-label="Send"]'));
+      silent += Number(written === 0);
+    }
+    observer.disconnect();
+    expect(marked).toBeGreaterThan(70);
+    // Now and then it is moved with nothing written, not even on the button, to tell this page from one that answers
+    expect(silent).toBeGreaterThan(5);
+  });
+
+  it('is on the text field of a page that opens with the element hidden, and by the element once shown', async () => {
+    injector.cleanup();
+    hidden = '#slot';
+    await start(sendPicked());
+    expect(anchor()).toBe(at('textarea'));
+
+    hidden = '#none';
+    document.body.append(document.createElement('p'));
+    await vi.advanceTimersByTimeAsync(IconPlacementController.LATE_TOOLBAR_CHECK_MS);
+    expect(anchor()).toBe(at('[aria-label="Send"]'));
+  });
+
+  it('is out of sight while the page shows neither the element nor the text field, then on the one it shows', async () => {
+    const timers = vi.getTimerCount();
+    hidden = 'form';
+    render('');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(anchor()).toBeNull();
+    expect(icons()[0].style.top).toBe('-99999px');
+    expect(vi.getTimerCount()).toBe(timers);
+
+    hidden = '#none';
+    render('<p>No toolbar</p>');
+    await vi.advanceTimersByTimeAsync(IconPlacementController.LATE_TOOLBAR_CHECK_MS);
+    expect(anchor()).toBe(at('textarea'));
+  });
+
+  it('is on the page no more when it takes the text field away as well', async () => {
+    at('form').innerHTML = '';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(icons()).toEqual([]);
+  });
+
+  it('tries once an element it cannot be placed by, and stays on the text field', async () => {
+    const place = AnchoredOverlay.prototype.place;
+    const tried = vi.spyOn(AnchoredOverlay.prototype, 'place').mockImplementation(function (this: AnchoredOverlay, icon, reference, options) {
+      return reference.matches('textarea') ? place.call(this, icon, reference, options) : Promise.resolve(null);
+    });
+
+    render(TOOLBAR);
+    for (let i = 0; i < 10; i++) {
+      document.body.append(document.createElement('p'));
+      await vi.advanceTimersByTimeAsync(2000);
+    }
+
+    expect(anchor()).toBe(at('textarea'));
+    expect(tried.mock.calls.filter(([, reference]) => reference === at('[aria-label="Send"]'))).toHaveLength(1);
+  });
+
+  it('watches nothing of this on a site with no element picked', async () => {
+    injector.cleanup();
+    observing.clear();
+    await start();
+    expect(anchor()).toBe(at('textarea'));
+    const before = [observing.size, vi.getTimerCount()];
+    expect([...observing].some((observer) => observer instanceof IntersectionObserver)).toBe(false);
+
+    hidden = 'form';
+    render('');
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(anchor()).toBe(at('textarea'));
+    expect([observing.size, vi.getTimerCount()]).toEqual(before);
   });
 });

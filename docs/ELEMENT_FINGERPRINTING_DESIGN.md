@@ -507,23 +507,41 @@ Prompts button dropped to the bottom left of the page and stayed there (My-Promp
   pointer that is on it, nor an open Prompt selector: it goes once the user is done
 - The page is looked at when it changes: at each change during that second, at most every 100 ms during the 5
   seconds after, then at most once a second. An `IntersectionObserver` tells when the page shows or hides the
-  element with a style alone. All of it stops when the site is turned off or the content script cleaned up
+  element with a style alone: Chrome tells it once the page is painted, so the button is at the bottom left for
+  that one frame. All of it stops when the site is turned off or the content script cleaned up
+- A page can also keep the element and take the anchor name off it (it writes the `style` attribute anew, or takes
+  off the attributes it did not write), or move it where Chrome does not anchor on it (a dialog above the page).
+  Nothing tells the content script, and the button is where Chrome puts it, as in 2.0.1: at a wrong place, but
+  visible
 - The best match of a fingerprint is a look-alike while the page is rendering, so the fingerprint is not used
   here. When the button is placed, the content script remembers what the element shows (its type, role, name,
-  labels and test id, the text and the icon of the button; its classes and its ID without the numbers only when
-  they tell it from others), its place, what stands beside it, and which other elements of its tag are on the
-  page. This stays in memory while the site is on: nothing of it is stored, exported or logged
-- The picked element rendered again is a new element that shows the same, in the part of the page where no other
-  did; or, when another did, the one that shows the same at the same place. What stands at its place and shows
+  labels and test id, and those, the text and the icon of the button that holds it), its place, what stands
+  beside it, and which other elements of its tag are on the page. What the user writes in an editable part is
+  not read. All this stays in memory while the site is on: nothing of it is stored, exported or logged
+- The picked element rendered again is an element that shows the same, in the part of the page where no other did;
+  or, when another did, the one that shows the same at the same place. What stands at its place and shows
   something else (Stop in the place of Send) counts too, when all that stands beside it is as it was. A toolbar
-  rendered in part has neither. When two fit, or none, the button stays on the text field
-- An element that was not on the page as the site started, or that comes back after a navigation inside the
-  page, is held to more: the first is taken only when the selector names one element without a place
-  (`:nth-of-type`) and the fingerprint agrees, the second only when the fingerprint agrees
-- A page that renders its toolbar again at each placement of the button, 20 times in 100 ms, keeps the button on
-  its text field until the content script starts over
-- When the text field is rendered again as well, nothing of this applies: the button is placed as when the site
-  starts, by the rules of section 3 (Multiple Matches)
+  rendered in part has neither. When two fit, or none, the button stays on the text field. An element with a look
+  that others share stays told by its place alone, whichever of them the page has rendered again so far
+- An element that was not on the page as the site started is taken only when its selector names one element, and
+  tells no place (`:nth-of-type`). A pick made up to 2.0.1 (`meta.url`) never is, since its selector could name
+  several: the button stays on the text field until the content script starts over, or the text field is rendered
+  again. An element that comes back after a navigation inside the page is taken when the fingerprint gives it too
+- Each placement writes on the element, and a page that observes its toolbar can answer by rendering it again, on
+  and on, at its own pace. After 20 placements by the element (`MARKED_PLACEMENTS`), the button is anchored on an
+  element of the extension, `mpm-anchor`, which follows the picked one at each frame, and nothing is written on the
+  page: such a page renders no more. One that renders 5 times more (`UNMARKED_PLACEMENTS`) does so by itself, at
+  each key for instance, and the count starts again
+- When the text field is rendered again as well, the button is placed as when the site starts, by the rules of
+  section 3 (Multiple Matches), but for one: an element that stood beside the picked one is not taken for it,
+  unless the selector names it
+
+**Known limits**:
+- With two composers on the page, when the one with the picked element closes, the button stays in the corner of
+  the other's text field, also after a navigation inside the page, until the first is back or the page is loaded
+  again: the like button there stood beside the picked one. Up to 2.0.1 it went by that button
+- A toolbar that comes back with one more button, when several buttons of it show the same, leaves the button on
+  the text field: neither what the picked one shows nor its place tells it
 
 A built-in Platform is not concerned: its button is in the Platform's toolbar, and leaves the page with it
 (`IconPlacementController`).

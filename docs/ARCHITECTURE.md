@@ -487,7 +487,7 @@ src/content/
 | `PromptLibraryInjector` | Detect inputs, inject icons, manage lifecycle | Orchestrator |
 | `IconPlacementController` | Remember which icon was placed for which editor, ask for a new placement when the Platform removes it, or when the toolbar it waited for renders within a grace period, after which the overlay is reported and an icon on the overlay keeps looking for the chain's first anchor or the user's pick, once a second at most. On a Custom site, the same when the page takes away or hides the element the icon stands by, or shows it again | Controller |
 | `PickedElement` | On a Custom site, find the element the user picked: the best match of its fingerprint as the site starts, then the one that shows the same, or stands at its place, once the page has rendered it again | Matcher |
-| `AnchoredOverlay` | Keep the icon on its reference element when no toolbar holds it: CSS Anchor Positioning, then Floating UI | Strategy |
+| `AnchoredOverlay` | Keep the icon on its reference element when no toolbar holds it: CSS Anchor Positioning, then Floating UI. On a page that may be answering what the icon writes on the reference, on an element of the extension kept over it (`mpm-anchor`) | Strategy |
 | `PlatformInsertionManager` | Coordinate strategy selection and insertion | Mediator |
 | `PlatformManager` | Manage strategy registry and instantiation | Factory |
 | `UIElementFactory` | Create platform-specific UI elements | Factory |
