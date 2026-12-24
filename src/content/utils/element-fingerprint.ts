@@ -412,7 +412,7 @@ export class ElementFingerprintGenerator {
     const context: ElementFingerprint['context'] = {};
 
     // Parent information
-    const parent = element.parentElement;
+    const parent = own(element, 'parentElement');
     if (parent) {
       context.parentTagName = own(parent, 'tagName').toLowerCase();
 
@@ -627,7 +627,7 @@ export class ElementFingerprintGenerator {
     }
 
     // Context matching
-    const parent = element.parentElement;
+    const parent = own(element, 'parentElement');
     if (parent) {
       if (fingerprint.context.parentId && parent.id === fingerprint.context.parentId) {
         score += MATCH_WEIGHTS.parentId;
@@ -686,11 +686,11 @@ export class ElementFingerprintGenerator {
    */
   private getElementDepth(element: Element): number {
     let depth = 0;
-    let current = element.parentElement;
+    let current = own(element, 'parentElement');
     
     while (current && depth < MAX_DOM_DEPTH) {
       depth++;
-      current = current.parentElement;
+      current = own(current, 'parentElement');
     }
     
     return depth;

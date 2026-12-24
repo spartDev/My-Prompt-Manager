@@ -817,7 +817,7 @@ export class ElementPicker {
     const { element, box, at, shown } = this.press;
     // A still mouse is on it even out of its box, on a text wider than it say
     const onIt = (x === at.x && y === at.y) || (x >= box.left && x < box.right && y >= box.top && y < box.bottom);
-    const hidden = !own(element, 'isConnected') || (shown && !this.isShown(element));
+    const hidden = !element.isConnected || (shown && !this.isShown(element));
     return onIt && !hidden && document.elementFromPoint(at.x, at.y) !== element ? element : null;
   }
 
@@ -1249,7 +1249,7 @@ export class ElementPicker {
    * other elements too: to look would search the whole page at each move of the pointer
    */
   private shortPath(element: Element): string {
-    return this.pathOf(element, SELECTOR_PATH_DEPTH, (level) => this.idSelector(level)).join(' > ') || own(element, 'tagName').toLowerCase();
+    return this.pathOf(element, SELECTOR_PATH_DEPTH, (level) => this.idSelector(level)).join(' > ') || element.tagName.toLowerCase();
   }
 
   /**
@@ -1306,7 +1306,7 @@ export class ElementPicker {
     const unique = [longest, ['body', ...longest]].find(names);
     if (!unique) {
       // It left the page before the click, or its twin differs above the last level
-      return longest.slice(-SELECTOR_PATH_DEPTH).join(' > ') || own(element, 'tagName').toLowerCase();
+      return longest.slice(-SELECTOR_PATH_DEPTH).join(' > ') || element.tagName.toLowerCase();
     }
     // A level more never makes a unique path match another element, nor does a `*` less
     let path = unique.slice(highestThat(unique.length - Math.min(longest.length, SELECTOR_PATH_DEPTH), (count) => names(unique.slice(count))));

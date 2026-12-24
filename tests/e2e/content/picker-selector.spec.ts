@@ -15,6 +15,15 @@ import { seedLibrary } from '../utils/storage';
 const SITE_URL = 'https://chat.example.com/';
 const UUID = ['9b1deb4d', '3b7d', '4bad', '9bdd', '2b0d7b3dcb6d'].join('-');
 
+/**
+ * A form whose fields have the names of what the picker reads of it. Not `getAttribute`, with which a click on
+ * the form is lost, in its fingerprint; nor the two that Playwright calls too: picker-highlight.spec.ts has them
+ */
+const formOfFields = (attributes = '') => `<form style="height: 40px" ${attributes}>${[
+  'id', 'parentElement', 'parentElement', 'children', 'tagName', 'localName', 'className', 'classList', 'attributes', 'textContent', 'isConnected',
+  'getAttributeNames', 'matches', 'closest', 'querySelectorAll',
+].map((field) => `<input type="hidden" name="${field}">`).join('')}</form>`;
+
 /** Each picks the element of `picked`; `selector` is the one the form receives, whole */
 const ROWS = [
   { name: 'an id that starts with a digit', html: '<textarea></textarea><textarea id="1abc"></textarea>', picked: '[id^="1"]', selector: 'textarea:nth-of-type(2)' },
@@ -25,6 +34,9 @@ const ROWS = [
   { name: 'a tag that holds a colon at each level of a path that goes past five', html: ['Attach', 'Send'].map((label) => `${'<o:p>'.repeat(5)}<button>${label}</button>${'</o:p>'.repeat(5)}`).join(''), picked: 'text=Send', selector: 'o\\:p:nth-of-type(2) > o\\:p > o\\:p > o\\:p > o\\:p > button' },
   { name: 'what is in a form whose fields are named as what the DOM answers of it', html: ['Attach', 'Send'].map((label) => `<form>${['id', 'parentElement', 'children', 'tagName', 'localName', 'classList', 'attributes', 'getAttribute'].map((field) => `<input name="${field}">`).join('')}<p>${label}</p></form>`).join(''), picked: 'text=Send', selector: 'form:nth-of-type(2) > p' },
   { name: 'what is in a form with an id, and a field named "id"', html: '<form id="composer"><input name="id"><p>Send</p></form>', picked: 'text=Send', selector: '#composer > p' },
+  { name: 'a form whose fields are named as what the DOM answers of it', html: formOfFields().repeat(2), picked: 'form >> nth=1', selector: 'form:nth-of-type(2)' },
+  { name: 'such a form, by its test id', html: formOfFields() + formOfFields('data-testid="composer"'), picked: 'form >> nth=1', selector: 'form[data-testid="composer"]' },
+  { name: 'a form with a field named "classList", by its class', html: '<form class="composer" style="height: 40px"><input type="hidden" name="classList"></form><form></form>', picked: '.composer', selector: 'form.composer' },
 ];
 
 test.describe('Element picker: the selector of a pick finds its element', () => {
@@ -48,7 +60,12 @@ test.describe('Element picker: the selector of a pick finds its element', () => 
       // By its place: Playwright's own click climbs by `parentElement`, and never ends in a form with a field of that name
       const box = await element.boundingBox();
       if (!box) { throw new Error(`${picked} is not shown`); }
-      await site.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+      await site.mouse.move(...at);
+      await expect(site.locator('#mpm-element-info')).toContainText('Selector:');
+      // As a field reads, where the form's id should be
+      await expect(site.locator('#mpm-element-info')).not.toContainText('[object');
+      await site.mouse.click(...at);
 
       const css = await pick();
       expect(await element.evaluate((clicked, query) => {

@@ -89,7 +89,7 @@ const hasAShadowRoot = (element: Element): boolean => {
 
 /** Whether a field, or an element of the site's own, can be a sensitive one, by the name of its tag and its attributes */
 const canBeSensitive = (field: Element): boolean =>
-  SENSITIVE_WORDS.test(own(field, 'localName')) || FORM_WORDS.test(own(field, 'localName'))
+  SENSITIVE_WORDS.test(field.localName) || FORM_WORDS.test(field.localName)
   || attributeWithAWord(field, { ordinary: false }) !== null || saysAFormField(field);
 
 /** Whether what holds this element, or is its label, is around a field that can be sensitive, seen or out of sight */

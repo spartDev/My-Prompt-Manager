@@ -81,6 +81,11 @@ const onPress = (event: 'pointerdown' | 'mousedown', change: string) => `<script
   const plus = document.getElementById('plus');
   plus.addEventListener('${event}', () => { ${change} });
 }</script>`;
+/** A button, and a form whose fields have the names of what the picker reads of it at a press */
+const PRESSED = {
+  button: '<button id="plus">+</button>',
+  'form with fields named as what the DOM answers of it': `<form id="plus">${['isConnected', 'checkVisibility', 'getBoundingClientRect', 'localName'].map((name) => `<input type="hidden" name="${name}">`).join('')}</form>`,
+};
 const covering = "const cover = document.createElement('div'); cover.style.cssText = 'position: absolute; inset: 0'";
 const LIST = '#list { position: fixed; left: 200px; top: 100px; width: 300px; height: 300px; overflow: auto; background: #eee; } #list div { height: 40px; }';
 const openList = "const list = document.createElement('div'); list.id = 'list'; list.innerHTML = '<div>Option</div>'.repeat(40); document.body.append(list); list.scrollTop = 400";
@@ -90,6 +95,7 @@ const CHANGED_ON_PRESS = {
   // MUI Select: a backdrop over the window
   'puts a backdrop over itself': { css: '', body: `<div id="plus" role="combobox">Model</div>${onPress('mousedown', `${covering}; document.body.append(cover);`)}` },
   'draws a ripple in the button': { css: '', body: `<button id="plus">+</button>${onPress('mousedown', `${covering}; plus.append(cover); setTimeout(() => { cover.remove(); }, 600);`)}` },
+  'puts a backdrop over itself, a form with fields named as what the DOM answers of it': { css: '', body: `${PRESSED['form with fields named as what the DOM answers of it']}${onPress('pointerdown', `${covering}; document.body.append(cover);`)}` },
   // Before any element of the page hears the press: a library that listens on the document
   'opens a menu from the document': { css: '', body: `<button id="plus">+</button><script>document.addEventListener('pointerdown', () => { ${covering}; document.body.append(cover); }, true);</script>` },
   // Radix Select, MUI Select: the list opens over the button, and scrolls to its option
@@ -402,11 +408,11 @@ test.describe("Element picker: its highlight", () => {
     });
   }
 
-  test('the first click picks a button the page has drawn again, with a new node, under the pointer', async ({ context, page, background, extensionId }) => {
-    const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS}`, body: '<div id="row"><button id="plus">+</button></div>' });
+  for (const [name, html] of Object.entries(PRESSED)) test(`the first click picks a ${name} the page has drawn again, with a new node, under the pointer`, async ({ context, page, background, extensionId }) => {
+    const { site, form } = await openWithPicker(context, page, background, extensionId, { css: `${RESET} ${PLUS}`, body: `<div id="row">${html}</div>` });
     const picked = await listenForPick(form);
     await site.mouse.move(330, 220);
-    await site.locator('#row').evaluate((row) => { row.innerHTML = '<button id="plus">+</button>'; });
+    await site.locator('#row').evaluate((row, again) => { row.innerHTML = again; }, html);
 
     await site.mouse.down();
     await site.mouse.up();
