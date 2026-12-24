@@ -5,8 +5,8 @@
  * Pick Element picks on the active tab (side panel) or on the picker window's original tab (action
  * popup), while the address is a field of its own. On chat.example.com, the address changed to
  * http://www.example.org and the chat box picked, Add Site saved www.example.org with chat.example.com's
- * selector, which finds nothing on www.example.org, and its fingerprint, which holds chat.example.com's
- * whole page address. It refuses that pair now, before Chrome is asked: the reason shows beside Add
+ * selector, which finds nothing on www.example.org, and its fingerprint, which describes
+ * chat.example.com's chat box. It refuses that pair now, before Chrome is asked: the reason shows beside Add
  * Site, in view with it, describing it, the keyboard kept on it, the address not marked, nothing stored.
  * Set back to the site picked on, the address saves with the same pick, its selector and fingerprint
  * with it, and the keyboard goes to the switch of the site added.
@@ -273,7 +273,9 @@ test.describe('Add a custom site: an element picked on another site\'s page', ()
           enabled: true,
           positioning: { mode: 'custom', selector: '#notes', placement: 'before' }
         });
-        expect(saved?.positioning?.fingerprint?.meta.url, 'the fingerprint\'s page').toBe(SITE_URL);
+        // The pick's fingerprint saves with it, and names no page (My-Prompt-Manager-je37)
+        expect(saved?.positioning?.fingerprint).toMatchObject({ primary: { id: 'notes' }, secondary: { tagName: 'textarea' } });
+        expect(saved?.positioning?.fingerprint?.meta).not.toHaveProperty('url');
         expect(await permissionRequests(page)).toEqual([[SITE_ORIGIN], [SITE_ORIGIN]]);
         await page.mouse.move(0, 0);
         await page.screenshot({ path: `${SCREENSHOT_DIR}/saved-${surface}-${theme}.png` });

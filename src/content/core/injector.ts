@@ -1203,7 +1203,7 @@ export class PromptLibraryInjector {
               const fpData = positioning.fingerprint;
               const fingerprintGenerator = getElementFingerprintGenerator();
                
-              referenceElement = fingerprintGenerator.findElement(fpData);
+              referenceElement = fingerprintGenerator.findElement(fpData, positioning.selector);
 
               if (referenceElement) {
                 debug('Found element using fingerprint matching', {

@@ -1,0 +1,296 @@
+/**
+ * @vitest-environment node
+ *
+ * The rules of what a pick keeps of an element (My-Prompt-Manager-je37). Token-shaped values and the
+ * e-mail address are built from parts, so no such string is written whole.
+ */
+import { runInNewContext } from 'node:vm';
+
+import { describe, expect, it } from 'vitest';
+
+import { isIdentifierShaped, keepsAttribute, keepsIdentifier, keepsLabel, MAX_SELECTOR_LENGTH, selectorKeepsOnlyKeptValues } from '../pickedValues';
+
+const EMAIL = ['jane.doe', 'example.org'].join('@');
+const UUID = ['e5f6a7b8', '1c2d', '4e5f', '8a9b', '0c1d2e3f4a5b'].join('-');
+const JWT = [['eyJhbGciOiJIUzI1', 'NiJ9'].join(''), ['eyJzdWIiOiIx', 'MjM0NTY3ODkwIn0'].join(''), 'SflKxwRJSMeKKF2QT4fw'].join('.');
+
+describe('isIdentifierShaped', () => {
+  it.each([
+    'prompt-textarea',
+    'chatInput',
+    'PromptTextarea',
+    'send_button',
+    'mat-input-0',
+    'conversation-turn-3',
+    'composer_v2',
+    'h2',
+    'q',
+    'ID',
+    'gb-main'
+  ])('keeps %s, written by the page to name an element', (value) => {
+    expect(isIdentifierShaped(value)).toBe(true);
+  });
+
+  it.each([
+    ['an e-mail address', EMAIL],
+    ['a UUID', UUID],
+    ['a JWT', JWT],
+    ['a hex token', ['a8f3c2e1', 'b7d94e06'].join('')],
+    ['a token that mixes capitals and lowercase letters', ['Xkf', 'QmZvBnLp'].join('')],
+    ['a base64 token', ['dGhpcyBp', 'cyBh'].join('')],
+    ['a user id', 'user-90210731'],
+    ['a number alone', '4815162342'],
+    ['text with a space', 'message body'],
+    ['an address', 'https://notes.example.com/chat'],
+    ['an id React generates', ':r1:'],
+    ['a value that starts with a digit', '2fa-field'],
+    ['a value over 48 characters', `composer-${'field-'.repeat(8)}end`],
+    ['a part over 24 letters', `composer-${'a'.repeat(25)}`],
+    ['an empty value', '']
+  ])('refuses %s', (_name, value) => {
+    expect(isIdentifierShaped(value)).toBe(false);
+  });
+});
+
+describe('keepsIdentifier and keepsLabel', () => {
+  it('refuses an identifier with a sensitive word, and a missing one', () => {
+    expect(keepsIdentifier('session-panel')).toBe(false);
+    expect(keepsIdentifier('rapid-input')).toBe(false); // holds "api": the pattern is unanchored
+    expect(keepsIdentifier(null)).toBe(false);
+    expect(keepsIdentifier(undefined)).toBe(false);
+    expect(keepsIdentifier('composer')).toBe(true);
+  });
+
+  it("keeps a label in the page's own words, unless it holds a sensitive word", () => {
+    expect(keepsLabel('Write a message')).toBe(true);
+    expect(keepsLabel('Enter your password')).toBe(false);
+    expect(keepsLabel('')).toBe(false);
+    expect(keepsLabel(null)).toBe(false);
+  });
+});
+
+describe('keepsAttribute', () => {
+  it.each([
+    ['data-testid', 'chat-input'],
+    ['data-qa', 'composer-field'],
+    ['data-cy', 'send'],
+    ['data-id', 'checkout-submit'],
+    ['data-lexical-editor', 'true'],
+    ['data-gramm', 'false'],
+    ['data-v-7ba5bd90', ''],
+    ['aria-multiline', 'true'],
+    ['aria-haspopup', 'menu'],
+    ['aria-describedby', 'composer-hint composer-count'],
+    ['aria-controls', 'mentions-list']
+  ])('keeps %s="%s"', (name, value) => {
+    expect(keepsAttribute(name, value)).toBe(true);
+  });
+
+  it.each([
+    ['a draft copied into data-draft', 'data-draft', 'hello'],
+    ['a draft copied into data-value', 'data-value', 'Draft: merger closes Friday'],
+    ['a JWT in data-state', 'data-state', JWT],
+    ['a token in data-id', 'data-id', ['a8f3c2e1', 'b7d94e06'].join('')],
+    ['an e-mail address in a test id', 'data-testid', EMAIL],
+    ['a sensitive name used as a switch', 'data-token', 'true'],
+    ['a name the old rule left out', 'data-sensitive', 'true'],
+    ['aria-label, kept with the labels', 'aria-label', 'true'],
+    ['an ARIA attribute holding text', 'aria-valuetext', 'Draft saved'],
+    ['an ARIA reference to a token', 'aria-controls', UUID],
+    ["Angular's copy of a model", 'ng-reflect-model', 'hello'],
+    ['an attribute of no kept kind', 'title', 'Message']
+  ])('refuses %s', (_name, name, value) => {
+    expect(keepsAttribute(name, value)).toBe(false);
+  });
+});
+
+describe('selectorKeepsOnlyKeptValues', () => {
+  it.each([
+    '#prompt-textarea',
+    'textarea[data-testid="chat-input"]',
+    'div[data-lexical-editor="true"]',
+    'textarea.composer.box',
+    '#chat > div:nth-of-type(2) > textarea',
+    'main > div > div:nth-child(3)',
+    'textarea[data-v-7ba5bd90=""]',
+    'textarea[placeholder="Ask #1 question"][data-testid="send"]'
+  ])('keeps %s, which a pick makes now', (selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  it.each([
+    ['a draft in data-draft', 'input[data-draft="hello"]'],
+    ['a draft holding a sensitive word', 'input[data-draft="session notes"]'],
+    ['a token in data-id', `textarea[data-id='${['a8f3c2e1', 'b7d94e06'].join('')}']`],
+    ['a session id on an ancestor', `#${UUID} > div > div > textarea`],
+    ['a user id as the id', '#user-90210731'],
+    ['an escaped e-mail address as the id', `#${EMAIL.replace(/[.@]/g, (character) => `\\${character}`)}`],
+    ['a hex-escaped id', '#\\32 fa-field'],
+    ['a value without quotes', 'input[data-draft=hello]'],
+    // Review of je37: an attribute selector the rule cannot read is refused, not let through
+    ['an attribute with a namespace, which the rule does not read', 'input[*|data-draft="x"]'],
+    ['an attribute with no closing bracket', 'input[data-draft="x"']
+  ])('refuses %s, which a pick could store before je37', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  // CodeRabbit on PR #639 (pickedValues.ts:161): the name was read as typed, so an escape in it hid a
+  // sensitive word, and an escaped `]` hid the value. Chrome matches the element by each of these
+  it.each([
+    ['an escaped ] in the name, before a draft', 'textarea[data-x\\]="Draft: merger closes Friday"]'],
+    ['a sensitive name with a character escaped', '[data-se\\ssion="true"]'],
+    ['a sensitive name with a hex escape', '[data-se\\73sion="true"]'],
+    ['a sensitive name with a hex escape and its space', '[data-se\\73 sion="true"]'],
+    ['a sensitive name with a hex escape of six digits', '[data-se\\000073sion="true"]'],
+    ['a sensitive name that ends with a hex escape', '[data-sessio\\6e="true"]'],
+    ['a sensitive name that ends with a hex escape and its space', '[data-sessio\\6e ="true"]'],
+    ['a sensitive name without a value, a character escaped', '[data-se\\ssion]'],
+    ['a sensitive name without a value, that ends with a hex escape and its space', '[data-sessio\\6e ]'],
+    ['an escaped ] at the end, which closes nothing', '[data-draft\\]']
+  ])('refuses %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  // The value side of the same: an escaped `]` ended a value without quotes, and what follows was not read.
+  // The browser reads each of these as one value, which holds the word
+  it.each([
+    ['an escaped ] before the sensitive word', '[aria-label=Send\\]session]'],
+    ['an escaped ] first', '[aria-label=\\]session]'],
+    ['an escaped backslash, then an escaped ]', '[aria-label=Send\\\\\\]session]'],
+    ['an escaped ], the value compared in any case', '[aria-label=Send\\]session i]'],
+    ['an escaped ] in a placeholder', '[placeholder=Ask\\]token]'],
+    ['an escaped ] written in hex', '[aria-label=Send\\5dsession]'],
+    ['an escaped ] written in hex, with its space', '[aria-label=Send\\5d session]'],
+    ['an escaped space', '[aria-label=Send\\ session]'],
+    ['an escaped [', '[aria-label=Send\\[session]'],
+    ['an escaped quote', '[aria-label=Send\\"session]'],
+    ['an escape in the word itself', '[aria-label=se\\ssion]'],
+    ['an escaped ] between quotes', '[aria-label="Send\\]session"]']
+  ])('refuses a value with %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  it.each([
+    'textarea[data-testid=chat-input]',
+    'button[aria-label=Send]',
+    'button[aria-label=Envoyé i]',
+    'button[type=submit][aria-expanded=false]',
+    'textarea[data-draft=true]',
+    'button[aria-label=Send].w-\\[10px\\]',
+    '[aria-label="Send\\]message"]',
+    "[placeholder='Ask \\[anything\\]']"
+  ])('keeps %s, whose value is an ordinary one', (selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  // Not read, so not checked: refused whole, as any attribute selector the rule cannot read. The picker
+  // writes its values between quotes
+  it('refuses a value without quotes that holds an escape, a harmless one too', () => {
+    expect(selectorKeepsOnlyKeptValues('textarea[data-testid=chat\\-input]')).toBe(false);
+  });
+
+  it.each([
+    ['a character escaped', 'textarea[data-te\\stid="chat-input"]'],
+    ['a hex escape', 'textarea[data-te\\73tid="chat-input"]'],
+    ['a hex escape and its space', 'textarea[data-test\\69 d="chat-input"]'],
+    ['a hex escape at its end', 'textarea[data-testi\\64="chat-input"]'],
+    ['a hex escape and its space at its end', 'textarea[data-testi\\64 ="chat-input"]']
+  ])('keeps an attribute a pick keeps, its name written with %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  it('keeps an escaped bracket in a class, which opens no attribute selector', () => {
+    expect(selectorKeepsOnlyKeptValues('textarea.w-\\[10px\\]')).toBe(true);
+    expect(selectorKeepsOnlyKeptValues('.w-\\[10px\\] textarea[data-testid="chat-input"]')).toBe(true);
+    expect(selectorKeepsOnlyKeptValues('.w-\\[10px\\] textarea[data-draft="hello"]')).toBe(false);
+    // An escaped backslash, then a bracket that does open one
+    expect(selectorKeepsOnlyKeptValues('.w\\\\[*|data-draft="hello"]')).toBe(false);
+  });
+
+  // Copilot on PR #639 (pickedValues.ts:168): the browser reads U+00A0, and any space of Unicode but its own
+  // five, as a character of a name, where `\s` ended the name there and the rest was not checked
+  it.each([
+    ['an id', '#composer\u00A0session-send'],
+    ['an id whose words alone would each be kept', '#composer\u00A0send'],
+    ['an id, U+3000', '#composer\u3000session-send'],
+    ['the end of an attribute name', '[data-testid\u00A0="merger"]'],
+    ['the start of an attribute name', '[\u00A0data-testid="merger"]'],
+    ['a value without quotes, before an s', '[data-testid=merger\u00A0s]'],
+    ['the ids an attribute names', '[aria-describedby="merger\u00A0closes"]'],
+    ['the end of the ids an attribute names', '[aria-describedby="merger\u00A0"]']
+  ])('refuses %s, with a space the browser reads as part of it', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  it.each([' ', '\t', '\n', '\r', '\f'])('reads %j between names, as the browser does', (space) => {
+    expect(selectorKeepsOnlyKeptValues(`#composer${space}textarea[${space}data-testid${space}=${space}"chat-input"${space}i${space}]`)).toBe(true);
+    expect(selectorKeepsOnlyKeptValues(`textarea[aria-describedby="${space}composer-hint${space}composer-count${space}"]`)).toBe(true);
+    expect(selectorKeepsOnlyKeptValues(`#composer${space}#session-send`)).toBe(false);
+    expect(selectorKeepsOnlyKeptValues(`textarea[${space}data-draft${space}=${space}"hello"${space}]`)).toBe(false);
+  });
+
+  // Copilot on PR #639 (pickedValues.ts:217): an escaped `#` of a class was read as an id. Tailwind writes
+  // such classes
+  it.each([
+    '.bg-\\[\\#fff\\]',
+    'div.bg-\\[\\#1a73e8\\] > textarea.composer',
+    // An escaped backslash, then an escaped `#`: the class `box\#session-send`
+    '.box\\\\\\#session-send'
+  ])('keeps %s, whose # is a character of a class', (selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(true);
+  });
+
+  it.each([
+    ['after a class with an escaped #', '.bg-\\[\\#fff\\] #session-send'],
+    ['on the element of that class', '.bg-\\[\\#fff\\]#session-send'],
+    ['after an escaped backslash', '.box\\\\#session-send'],
+    ['after a backslash escaped in hex', '.box\\5c#session-send'],
+    ['that holds an escaped #', '#composer\\#session-send']
+  ])('refuses the id %s', (_name, selector) => {
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  it('reads a hex escape as CSS does', () => {
+    expect(selectorKeepsOnlyKeptValues('#\\63 omposer')).toBe(true);
+  });
+
+  // Review of je37: String.fromCodePoint threw a RangeError past U+10FFFF
+  it.each([
+    ['past U+10FFFF', '#\\FFFFFF'],
+    ['of zero', '#\\0 composer'],
+    ['of a surrogate', '#\\D800 composer']
+  ])('reads an escape %s as U+FFFD, and refuses the id, without throwing', (_name, selector) => {
+    expect(() => selectorKeepsOnlyKeptValues(selector)).not.toThrow();
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  // Review of je37: a run of `[` made the expression backtrack, 14.5 s to decode 32,000 of them.
+  // Each case runs in a millisecond; before the fix, the first one outlasted the test's timeout
+  const RUN_LENGTH = 32_000;
+  const runOf = (unit: string): string => unit.repeat(Math.ceil(RUN_LENGTH / unit.length)).slice(0, RUN_LENGTH);
+
+  it.each(['[', '[a="', '[a='])(`refuses at once a run of %s ${RUN_LENGTH.toLocaleString('en-US')} characters long`, (unit) => {
+    const selector = runOf(unit);
+
+    expect(selector).toHaveLength(RUN_LENGTH);
+    expect(selectorKeepsOnlyKeptValues(selector)).toBe(false);
+  });
+
+  // Each escape of a name must be read one way only: with several ways to split the digits of `\abcdef`,
+  // 9 of them took 0.4 s and each one more six times that. The rows are as long as a selector that is
+  // read, since a longer one is refused unread. runInNewContext stops an expression that does not end
+  it.each(['\\abcdef', '\\abcdef ', '\\a ', '\\a', '\\[', '[\\[', '\\]'])(`refuses at once a name of ${String(MAX_SELECTOR_LENGTH)} characters made of %j, with no closing bracket`, (unit) => {
+    const selector = `[${unit.repeat(MAX_SELECTOR_LENGTH)}`.slice(0, MAX_SELECTOR_LENGTH);
+
+    expect(selector).toHaveLength(MAX_SELECTOR_LENGTH);
+    expect(runInNewContext('read()', { read: () => selectorKeepsOnlyKeptValues(selector) }, { timeout: 4000 })).toBe(false);
+  });
+
+  it(`reads a selector up to ${String(MAX_SELECTOR_LENGTH)} characters, the longest a configuration code accepts, and refuses a longer one unread`, () => {
+    const longest = `textarea.${'x'.repeat(MAX_SELECTOR_LENGTH - 'textarea.'.length)}`;
+
+    expect(longest).toHaveLength(MAX_SELECTOR_LENGTH);
+    expect(selectorKeepsOnlyKeptValues(longest)).toBe(true);
+    expect(selectorKeepsOnlyKeptValues(`${longest}x`)).toBe(false);
+  });
+});

@@ -10,9 +10,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isSelectorSafe } from '../configurationSecurity';
 
 /**
- * A "<" in a selector (My-Prompt-Manager-13zv). The Element picker writes one inside a quoted attribute
- * value (`[data-placeholder="Ask <anything>"]`) or escaped in an id (`#a\<b`): a character of the value,
- * as the browser reads it. Anywhere else a selector has none, so a "<" there is markup, refused.
+ * A "<" in a selector (My-Prompt-Manager-13zv). The Element picker wrote one, before
+ * My-Prompt-Manager-je37, inside a quoted attribute value (`[data-placeholder="Ask <anything>"]`) or
+ * escaped in an id (`#a\<b`): a character of the value, as the browser reads it. Anywhere else a
+ * selector has none, so a "<" there is markup, refused.
  */
 describe('isSelectorSafe: a "<" in a selector', () => {
   afterEach(() => {
@@ -20,7 +21,7 @@ describe('isSelectorSafe: a "<" in a selector', () => {
   });
 
   it.each([
-    ['escaped, as the Element picker escapes an id', '#a\\<b', '<div id="a&lt;b"></div>'],
+    ['escaped, as the Element picker escaped an id before My-Prompt-Manager-je37', '#a\\<b', '<div id="a&lt;b"></div>'],
     ['in a double-quoted attribute value', 'textarea[data-placeholder="Ask <anything>"]', '<textarea data-placeholder="Ask &lt;anything&gt;"></textarea>'],
     ['in a single-quoted attribute value', "textarea[data-placeholder='Ask <anything>']", '<textarea data-placeholder="Ask &lt;anything&gt;"></textarea>'],
     ['in a quoted value after an escaped quote', 'p[title="x\\"<y"]', '<p title="x&quot;&lt;y"></p>'],
@@ -91,13 +92,41 @@ describe('isSelectorSafe: a "<" in a selector', () => {
 });
 
 /**
- * Selectors the Element picker writes, refused before My-Prompt-Manager-b9sb: My-Prompt-Manager-13zv
+ * Each script pattern and an event handler, in a class, a pseudo-class or a url(), where a configuration
+ * code keeps the selector: it leaves out one that names an attribute's value a pick does not keep before
+ * this check reads it (My-Prompt-Manager-je37), so `a[href="vbscript:run"]` never reaches these patterns
+ * from a code, and these do.
+ */
+describe('isSelectorSafe: each script pattern, in a selector a configuration code keeps', () => {
+  it.each([
+    ['javascript:', 'a.javascript:hover'],
+    ['vbscript:', 'a.vbscript:hover'],
+    ['expression(', 'div:not(.expression(1))'],
+    ['behaviour:', 'p behaviour:x'],
+    ['javascript: in a url()', 'p.x url(javascript:y)'],
+    ['a backtick', 'p.x`y`'],
+    ['an on…= handler', 'div.onclick=run']
+  ])('%s: refused', (_, selector) => {
+    expect(isSelectorSafe(selector)).toBe(false);
+  });
+
+  it('the same selectors without the unsafe text: taken', () => {
+    for (const selector of ['a.javascript-link:hover', 'a.vbscript-link:hover', 'div:not(.expression)', 'p.behaviour-x:hover', 'p.x', 'div.onclick']) {
+      expect(isSelectorSafe(selector), selector).toBe(true);
+    }
+  });
+});
+
+/**
+ * Selectors the Element picker wrote before My-Prompt-Manager-je37, and Custom sites still hold, refused
+ * before My-Prompt-Manager-b9sb (but the comment, which only a user types): My-Prompt-Manager-13zv
  * refused "/*" and "url(" anywhere, inside a quoted value or an escaped id too, so the site's
  * configuration code could not be exported, and a code of it from an earlier Release was refused at
  * import; and the pattern of an event handler, on…=, which every Release had, matched "ontent=" inside
  * data-content=, and "onversation=" inside a value. The browser reads no comment, no url(), no script and
  * no event handler in any of them, and finds the element by it. An id is read as typed for script: the
- * picker escapes its punctuation (`#javascript\:void\(0\)`), and an id names an element, never runs.
+ * picker escaped its punctuation (`#javascript\:void\(0\)`), and an id names an element, never runs. A
+ * pick still writes `[data-component="composer"]`, whose name holds "onent=".
  *
  * Refused after My-Prompt-Manager-b9sb (My-Prompt-Manager-t917): a path through a custom element whose name
  * ends in "behavior", which the picker writes with a pseudo-class when the element has siblings of its
@@ -105,7 +134,7 @@ describe('isSelectorSafe: a "<" in a selector', () => {
  * handler. Release 2.0.1 took those paths, but for one spelled "behaviour", and refused the placeholder
  * for its "<".
  */
-describe('isSelectorSafe: what the Element picker writes', () => {
+describe('isSelectorSafe: what the Element picker writes, or wrote before My-Prompt-Manager-je37', () => {
   afterEach(() => {
     document.body.replaceChildren();
   });
@@ -113,8 +142,9 @@ describe('isSelectorSafe: what the Element picker writes', () => {
   it.each([
     ['a quoted value holding "/*"', 'textarea[data-placeholder="/api/*"]', '<textarea data-placeholder="/api/*" data-target></textarea>'],
     ['a quoted value holding "url("', 'textarea[data-placeholder="url(x)"]', '<textarea data-placeholder="url(x)" data-target></textarea>'],
-    ['an id holding "url(", escaped as the Element picker escapes it', '#curl\\(1\\)', '<div id="curl(1)" data-target></div>'],
+    ['an id holding "url(", escaped as the Element picker did before My-Prompt-Manager-je37', '#curl\\(1\\)', '<div id="curl(1)" data-target></div>'],
     ['an attribute named data-content', 'div[data-content="composer"]', '<div data-content="composer" data-target></div>'],
+    ['an attribute named data-component', 'div[data-component="composer"]', '<div data-component="composer" data-target></div>'],
     ['an attribute named data-control', 'div[data-control="chat"]', '<div data-control="chat" data-target></div>'],
     ['an attribute named aria-controls', 'div[aria-controls="composer"]', '<div aria-controls="composer" data-target></div>'],
     ['a comment between two compound selectors', 'main /* the composer */ textarea', '<main><textarea data-target></textarea></main>'],
@@ -304,7 +334,7 @@ describe('isSelectorSafe: script patterns', () => {
     ['a value that holds "on" before no "="', 'div[data-x="content"]'],
     ['an event handler in a value with no "<"', 'div[data-x="onclick=run"]'],
     ['an event handler in a comment with no "<"', 'div /* onclick=run */'],
-    ['an id holding "onclick=", as the Element picker escapes it', '#onclick\\=run'],
+    ['an id holding "onclick=", as the Element picker escaped it before My-Prompt-Manager-je37', '#onclick\\=run'],
     ['an id holding markup with an event handler, escaped: an id names an element', '#\\<b\\ onclick\\=run\\>'],
     ['an id holding a script word spelled with hex escapes, read as typed', '#\\6a avascript\\3a x'],
     ['an id holding a backtick spelled with a hex escape, read as typed', '#a\\60 b'],

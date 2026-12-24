@@ -6,11 +6,11 @@ import type {
 } from '../types';
 
 import { type CssToken, tokenizeCss } from './cssTokenizer';
+import { keepsAttribute, keepsIdentifier, keepsLabel, MAX_SELECTOR_LENGTH, selectorKeepsOnlyKeptValues } from './pickedValues';
 
 const MAX_OFFSET = 500;
 const MAX_Z_INDEX = 2147483647;
 export const HOSTNAME_PATTERN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
-const MAX_SELECTOR_LENGTH = 300;
 /** Script in a selector: a javascript: or vbscript: url, the expression() of old Internet Explorer, a backtick */
 const SCRIPT_PATTERNS: readonly RegExp[] = [/javascript\s*:/i, /vbscript\s*:/i, /expression\s*\(/i, /`/];
 /**
@@ -20,8 +20,8 @@ const SCRIPT_PATTERNS: readonly RegExp[] = [/javascript\s*:/i, /vbscript\s*:/i, 
  * after a code point of a name (a letter, a digit, "-", "_", or one from U+0080 on), which makes it the end
  * of a longer name, such as a custom element's that the Element picker writes in a path
  * (`x-behavior:nth-of-type(2) > textarea`, `x-ms-behavior`, My-Prompt-Manager-t917). Chrome never reads the
- * property; it is refused outside a quoted value only, where a placeholder the Element picker writes can
- * hold the word (`[data-placeholder="Expected behavior: it works"]`)
+ * property; it is refused outside a quoted value only, where a placeholder can hold the word
+ * (`[placeholder="Expected behavior: it works"]`)
  */
 const IE_BEHAVIOR = /(?<![-\w\u0080-\u{10FFFF}])(?:-ms-|[-_])*behaviou?r\s*:/iu;
 /**
@@ -67,8 +67,9 @@ const NULL_CHARACTER = String.fromCharCode(0);
  * browser's recovery from an error keeps out of markup: inside a quoted value, a url() or a comment that
  * the end of the selector ends rather than its own closing quote, ")" or "*\/", or inside one the browser
  * reads as broken (a bad-string, which a line break ends; a bad-url, which a quote, a space, a "(" or a
- * control character inside spoils). A "<" escaped (`#a\<b`, as the Element picker escapes an id), or
- * inside a quoted value, a url() or a comment that closes, is a character of it.
+ * control character inside spoils). A "<" escaped (`#a\<b`, as the Element picker escaped an id before
+ * My-Prompt-Manager-je37), or inside a quoted value, a url() or a comment that closes, is a character of
+ * it.
  */
 const holdsMarkup = (token: CssToken): boolean => {
   switch (token.type) {
@@ -91,8 +92,8 @@ const holdsMarkup = (token: CssToken): boolean => {
 /**
  * The token as the browser reads it where script could be: its escapes read, a comment as nothing,
  * whitespace as one space. An id (a hash) is read as typed: it names an element and runs nothing, and the
- * Element picker escapes the punctuation of one (`#javascript\:void\(0\)`), where reading the escapes
- * would make a script word of it. A hash is never a value: the browser takes no hash in an attribute
+ * Element picker escaped the punctuation of one before My-Prompt-Manager-je37
+ * (`#javascript\:void\(0\)`), where reading the escapes would make a script word of it. A hash is never a value: the browser takes no hash in an attribute
  * selector
  */
 const readingOf = (token: CssToken): string => {
@@ -122,7 +123,7 @@ const readingOf = (token: CssToken): string => {
 /**
  * The text a value can hold, escapes read but in a comment, where none is one: a quoted value, a value
  * not quoted (an ident, `[title=\<b\>]`), a url() or a comment; none for the other tokens. Not an id's:
- * the Element picker writes `#onclick\=x` for the id onclick=x
+ * the Element picker wrote `#onclick\=x` for the id onclick=x before My-Prompt-Manager-je37
  */
 const textOf = (token: CssToken): string | undefined => {
   switch (token.type) {
@@ -165,8 +166,8 @@ const startsMatcher = (first: CssToken | undefined, second: CssToken | undefined
  * whitespace and comments between them read as nothing; or an event handler written as markup, after a
  * "<", inside a value or a comment (`[title="<img src=x onerror=alert(1)>"]`). Without a "<" such text is
  * no markup, and a selector goes to `querySelector` and to React text, never to HTML: the Element picker
- * writes `[data-href="/c?conversation=1"]`, and after a "<" "on" inside a word starts no event handler's
- * name (`[data-placeholder="Use < 1 and month=12"]`). A name that only holds "on"
+ * wrote `[data-href="/c?conversation=1"]` before My-Prompt-Manager-je37, and after a "<" "on" inside a word
+ * starts no event handler's name (`[placeholder="Use < 1 and month=12"]`). A name that only holds "on"
  * (`[data-content="composer"]`, `[aria-controls="chat"]`) names no event handler.
  */
 const namesEventHandler = (tokens: readonly CssToken[]): boolean => {
@@ -226,6 +227,40 @@ const sanitizeTextValue = (value: unknown, maxLength = 200): string | undefined 
   return sanitized.length > 0 ? sanitized : undefined;
 };
 
+/**
+ * A value that a rule of src/utils/pickedValues.ts decides on, sanitized whole and left out when
+ * longer than maxLength, never cut: a cut could drop the word the rule refuses, as a label's
+ * `session` after its first 160 characters. The matcher compares such a value whole with the page's
+ * (calculateMatchScore in src/content/utils/element-fingerprint.ts), so a cut one never found the
+ * element either.
+ */
+const sanitizeWholeValue = (value: string, maxLength: number): string | undefined => {
+  const sanitized = sanitizeText(value);
+  return sanitized.length > 0 && sanitized.length <= maxLength ? sanitized : undefined;
+};
+
+/**
+ * An identifier (an `id`, a test id, a `name`) keepsIdentifier keeps, read as stored and again once
+ * sanitized: sanitizing trims, so ` composer ` would become `composer`, a value the
+ * page never gave the element, which the matcher would look for on another one
+ */
+const keptIdentifier = (value: unknown): string | undefined => {
+  if (typeof value !== 'string' || !keepsIdentifier(value)) {
+    return undefined;
+  }
+  const sanitized = sanitizeText(value);
+  return keepsIdentifier(sanitized) ? sanitized : undefined;
+};
+
+/** A label (`aria-label`, `placeholder`) keepsLabel keeps, read as stored and again once sanitized */
+const keptLabel = (value: unknown, maxLength: number): string | undefined => {
+  if (typeof value !== 'string' || !keepsLabel(value)) {
+    return undefined;
+  }
+  const sanitized = sanitizeWholeValue(value, maxLength);
+  return keepsLabel(sanitized) ? sanitized : undefined;
+};
+
 const sanitizeNumericValue = (value: unknown): number | undefined => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return undefined;
@@ -233,9 +268,18 @@ const sanitizeNumericValue = (value: unknown): number | undefined => {
   return value;
 };
 
+/**
+ * The attributes `keeps` keeps, each name and value read as stored and again once sanitized, whole
+ * (sanitizeWholeValue)
+ */
 const sanitizeStringRecord = (
   value: unknown,
-  { maxEntries, maxKeyLength, maxValueLength }: { maxEntries: number; maxKeyLength: number; maxValueLength: number }
+  { maxEntries, maxKeyLength, maxValueLength, keeps }: {
+    maxEntries: number;
+    maxKeyLength: number;
+    maxValueLength: number;
+    keeps: (name: string, value: string) => boolean;
+  }
 ): Record<string, string> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return {};
@@ -245,10 +289,13 @@ const sanitizeStringRecord = (
     .filter(([key]) => typeof key === 'string')
     .slice(0, maxEntries)
     .map(([key, rawValue]) => {
-      const sanitizedKey = sanitizeTextValue(key, maxKeyLength);
-      const sanitizedValue = sanitizeTextValue(rawValue, maxValueLength);
+      if (typeof rawValue !== 'string' || !keeps(key, rawValue)) {
+        return null;
+      }
+      const sanitizedKey = sanitizeWholeValue(key, maxKeyLength);
+      const sanitizedValue = sanitizeWholeValue(rawValue, maxValueLength);
 
-      if (!sanitizedKey || !sanitizedValue) {
+      if (!sanitizedKey || !sanitizedValue || !keeps(sanitizedKey, sanitizedValue)) {
         return null;
       }
 
@@ -279,6 +326,12 @@ const sanitizeStringArray = (
   return Array.from(new Set(sanitized)).sort();
 };
 
+/**
+ * The fingerprint a configuration code holds, going out or coming in: only what a pick keeps now
+ * (src/utils/pickedValues.ts). A fingerprint stored or shared before ticket My-Prompt-Manager-je37
+ * can hold the page's address, the element's text (which can be the user's draft) and values that
+ * are not identifiers: none of them is kept.
+ */
 const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefined => {
   if (!fingerprint || typeof fingerprint !== 'object' || Array.isArray(fingerprint)) {
     return undefined;
@@ -309,53 +362,50 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
     attributes: {},
     meta: {
       generatedAt: Date.now(),
-      url: '',
       confidence: 'low'
     }
   };
 
   const primarySource: Partial<ElementFingerprint['primary']> = input.primary ?? {};
-  const primaryKeys = ['id', 'dataTestId', 'dataId', 'name', 'ariaLabel'] as const;
+  const primaryKeys = ['id', 'dataTestId', 'dataId', 'name'] as const;
   for (const key of primaryKeys) {
-    const value = sanitizeTextValue(primarySource[key], 160);
+    const value = keptIdentifier(primarySource[key]);
     if (value) {
       sanitized.primary[key] = value;
     }
   }
+  const ariaLabel = keptLabel(primarySource.ariaLabel, 160);
+  if (ariaLabel) {
+    sanitized.primary.ariaLabel = ariaLabel;
+  }
 
   const secondarySource: Partial<ElementFingerprint['secondary']> = input.secondary ?? {};
-  const secondaryKeys = ['type', 'role', 'placeholder'] as const;
+  const secondaryKeys = ['type', 'role'] as const;
   for (const key of secondaryKeys) {
     const value = sanitizeTextValue(secondarySource[key], 120);
     if (value) {
       sanitized.secondary[key] = value;
     }
   }
-
-  const contentSource: Partial<ElementFingerprint['content']> = input.content ?? {};
-  const contentEntries: Array<[keyof ElementFingerprint['content'], number]> = [
-    ['textContent', 200],
-    ['textHash', 128]
-  ];
-  for (const [key, maxLength] of contentEntries) {
-    const value = sanitizeTextValue(contentSource[key], maxLength);
-    if (value) {
-      sanitized.content[key] = value;
-    }
+  const placeholder = keptLabel(secondarySource.placeholder, 120);
+  if (placeholder) {
+    sanitized.secondary.placeholder = placeholder;
   }
+
+  // The element's text is never kept: `content` stays empty
 
   if (input.context) {
     const context: Partial<ElementFingerprint['context']> = input.context;
-    const contextStringEntries: Array<[Extract<keyof ElementFingerprint['context'], 'parentId' | 'parentDataTestId' | 'parentTagName'>, number]> = [
-      ['parentId', 160],
-      ['parentDataTestId', 160],
-      ['parentTagName', 40]
-    ];
-    for (const [key, maxLength] of contextStringEntries) {
-      const value = sanitizeTextValue(context[key], maxLength);
+    const contextIdentifierKeys = ['parentId', 'parentDataTestId'] as const;
+    for (const key of contextIdentifierKeys) {
+      const value = keptIdentifier(context[key]);
       if (value) {
         sanitized.context[key] = value;
       }
+    }
+    const parentTagName = sanitizeTextValue(context.parentTagName, 40);
+    if (parentTagName) {
+      sanitized.context.parentTagName = parentTagName;
     }
 
     const contextNumberKeys = ['siblingIndex', 'siblingCount', 'depth'] as const;
@@ -370,7 +420,8 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
   sanitized.attributes = sanitizeStringRecord(input.attributes, {
     maxEntries: 20,
     maxKeyLength: 60,
-    maxValueLength: 160
+    maxValueLength: 160,
+    keeps: keepsAttribute
   });
 
   const classPatterns = sanitizeStringArray(input.classPatterns, {
@@ -381,14 +432,13 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
     sanitized.classPatterns = classPatterns;
   }
 
+  // The page's address is never kept: `meta` holds no `url`
   const meta: Partial<ElementFingerprint['meta']> = input.meta ?? {};
   const generatedAt = sanitizeNumericValue(meta.generatedAt);
-  const metaUrl = sanitizeTextValue(meta.url, 2048);
   const confidence = meta.confidence;
 
   sanitized.meta = {
     generatedAt: generatedAt ?? Date.now(),
-    url: metaUrl ?? '',
     confidence: confidence === 'high' || confidence === 'medium' || confidence === 'low' ? confidence : 'low'
   };
 
@@ -402,8 +452,24 @@ const clampNumber = (value: number, min: number, max: number): number => {
   return Math.min(Math.max(value, min), max);
 };
 
+/**
+ * The selector as selectorKeepsOnlyKeptValues reads it: each comment and each url() not quoted as one
+ * space. The browser reads no id and no attribute in either, and a quote there opens no quoted value,
+ * while that rule reads characters: `main /* box #1 *\/ textarea` would name the id 1, and a quote in a
+ * comment could hide the value after it. isSelectorSafe takes both since My-Prompt-Manager-b9sb
+ */
+const withoutCommentsAndUrls = (selector: string): string =>
+  tokenizeCss(selector)
+    .map((token) => (token.type === 'comment' || token.type === 'url' || token.type === 'bad-url' ? ' ' : token.source))
+    .join('');
+
 const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePositioning => {
-  const selector = sanitizeSelector(positioning.selector);
+  const typed = sanitizeSelector(positioning.selector);
+  // A selector a pick stored before ticket My-Prompt-Manager-je37 can name a value of the page (an id
+  // that is a token, a draft copied into an attribute): it is left out, and only the fingerprint can
+  // place the button. With no fingerprint either, the configuration has no element and is refused.
+  // A selector longer than isSelectorSafe allows is kept as it is, unread, and refused as unsafe
+  const selector = typed.length > MAX_SELECTOR_LENGTH || selectorKeepsOnlyKeptValues(withoutCommentsAndUrls(typed)) ? typed : '';
   const sanitized: CustomSitePositioning = {
     mode: 'custom',
     selector,
@@ -552,9 +618,11 @@ const holdsIeBehavior = (tokens: readonly CssToken[]): boolean => {
  * - an event handler (`namesEventHandler`).
  *
  * A comment or a url() is no fault in itself: the tokens say where each starts and ends, and that a quote
- * inside either opens no quoted value. So the Element picker's `textarea[data-placeholder="/api/*"]`,
- * `textarea[data-placeholder="url(x)"]`, `#curl\(1\)` and `#javascript\:void\(0\)` are taken, and a "<"
- * after a quote inside a comment is refused, bare as the browser reads it.
+ * inside either opens no quoted value. So `textarea[data-placeholder="/api/*"]`,
+ * `textarea[data-placeholder="url(x)"]`, `#curl\(1\)` and `#javascript\:void\(0\)`, which the Element
+ * picker wrote before My-Prompt-Manager-je37, are taken, and a "<" after a quote inside a comment is
+ * refused, bare as the browser reads it. A configuration code leaves out those four all the same, before
+ * this check: they name an id or a value a pick no longer keeps (sanitizePositioning).
  */
 export const isSelectorSafe = (selector: string): boolean => {
   if (!selector || selector.trim().length === 0) {

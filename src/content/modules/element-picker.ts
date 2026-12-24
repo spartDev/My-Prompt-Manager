@@ -3,8 +3,11 @@
  * Provides visual element selection functionality for custom positioning
  */
 
+import { repairablePlatformHostname } from '../../services/iconPlacementRepairs';
+import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
+import { own } from '../utils/own';
 
 // Interface for audit log details
 interface AuditDetails {
@@ -18,12 +21,41 @@ interface AuditDetails {
   [key: string]: unknown; // Allow additional properties while maintaining type safety
 }
 
+/** Whether the picker refuses an element, and what it tells the user */
+interface BlockCheck {
+  blocked: boolean;
+  reason?: string;
+  /** What to pick instead, for an element refused for another reason than what it may hold */
+  advice?: string;
+}
+
+/**
+ * On a Platform, the page itself: the icon goes before the element picked, and before the page it would
+ * leave the chat box for the page's corner, and push the page down. Its pick is refused in the service
+ * worker too (overrideFromPick)
+ */
+const WHOLE_PAGE: BlockCheck = {
+  blocked: true,
+  reason: 'It is the whole page',
+  advice: 'Click the chat box, or a button beside it'
+};
+
 // Constants for element picker configuration
 const MAX_DOM_DEPTH = 50; // Maximum depth to prevent infinite loops when traversing DOM
 const MAX_AUDIT_ENTRIES = 50; // Maximum audit log entries to store in memory
 const WARNING_DISMISS_TIMEOUT = 3000; // Auto-dismiss timeout for warning messages (ms)
-const MAX_SELECTOR_PATH_DEPTH = 5; // Maximum depth for CSS selector path generation
+const SELECTOR_PATH_DEPTH = 5; // Levels of the path the information box shows; a pick's goes further up, to MAX_DOM_DEPTH, until it names the element
 const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
+
+/** The highest count up to `most` that `holds`: 0 does, and none past the first that does not. By halves: each look can search the whole page */
+const highestThat = (most: number, holds: (count: number) => boolean): number => {
+  let [yes, no] = [0, most + 1];
+  while (no - yes > 1) {
+    const half = Math.floor((yes + no) / 2);
+    if (holds(half)) { yes = half; } else { no = half; }
+  }
+  return yes;
+};
 
 // Sensitive field selectors that should be blocked
 const BLOCKED_SELECTORS = [
@@ -107,9 +139,13 @@ export class ElementPicker {
   }
 
   /**
-   * Check if an element is blocked for security reasons
+   * Check if an element is blocked for security reasons, or is the whole page of a Platform
    */
-  private isElementBlocked(element: Element): { blocked: boolean; reason?: string } {
+  private isElementBlocked(element: Element): BlockCheck {
+    if ((element === document.body || element === document.documentElement) && repairablePlatformHostname(window.location.href) !== null) {
+      return WHOLE_PAGE;
+    }
+
     // Check if element matches blocked selectors
     for (const selector of BLOCKED_SELECTORS) {
       try {
@@ -244,7 +280,7 @@ export class ElementPicker {
     // Log attempt for audit
     this.logAudit('blocked_selection', {
       reason: message,
-      selector: this.generateSelector(element),
+      selector: this.shortPath(element),
       domain: window.location.hostname
     });
 
@@ -629,7 +665,7 @@ export class ElementPicker {
       if (blockCheck.blocked) {
         this.showWarning(
           `Cannot select this element: ${blockCheck.reason ?? 'Unknown reason'}. ` +
-          `For security reasons, sensitive fields cannot be selected.`,
+          `${blockCheck.advice ?? 'For security reasons, sensitive fields cannot be selected'}.`,
           this.currentElement
         );
         return;
@@ -664,7 +700,7 @@ export class ElementPicker {
       
       // Also generate selector as fallback
       const selector = this.generateSelector(this.currentElement);
-      const elementInfo = this.getElementInfo(this.currentElement);
+      const elementInfo = this.getElementInfo(this.currentElement, selector);
       
       debug('[ElementPicker] Element selected:', { 
         fingerprint, 
@@ -748,10 +784,10 @@ export class ElementPicker {
   /**
    * Update info box with element details
    */
-  private updateInfoBox(element: Element, blockCheck?: { blocked: boolean; reason?: string }): void {
+  private updateInfoBox(element: Element, blockCheck?: BlockCheck): void {
     if (!this.infoBox) {return;}
     
-    const selector = this.generateSelector(element);
+    const selector = this.shortPath(element);
     const tagName = element.tagName.toLowerCase();
     // Handle both string className (HTML) and SVGAnimatedString (SVG)
     const classNameValue = element.className;
@@ -784,7 +820,7 @@ export class ElementPicker {
 
       const warningTitle = document.createElement('span');
       warningTitle.style.fontWeight = '600';
-      warningTitle.textContent = '⚠️ Sensitive Field';
+      warningTitle.textContent = blockCheck.advice ? '⚠️ Cannot Be Picked' : '⚠️ Sensitive Field';
 
       const warningReason = document.createElement('span');
       warningReason.style.fontSize = '11px';
@@ -861,7 +897,7 @@ export class ElementPicker {
       marginTop: '8px'
     });
     footer.textContent = blockCheck?.blocked
-      ? 'Element blocked for security • ESC to cancel'
+      ? `${blockCheck.advice ?? 'Element blocked for security'} • ESC to cancel`
       : 'Click to select • ESC to cancel';
     this.infoBox.appendChild(footer);
   }
@@ -899,109 +935,155 @@ export class ElementPicker {
   }
 
   /**
-   * Generate a unique selector for an element
+   * Whether this selector matches this element, and no other element of the page. One match is not
+   * enough: a selector that matches only another element names that one (CodeRabbit on PR #639)
+   */
+  private matchesOnlyOne(selector: string, element: Element): boolean {
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === element;
+    } catch {
+      // Invalid selector
+      return false;
+    }
+  }
+
+  /** The `#id` selector of this element's id, when the fingerprint would keep the id (src/utils/pickedValues.ts) */
+  private idSelector(element: Element): string | null {
+    return keepsIdentifier(element.id) ? `#${this.escapeCSSIdentifier(element.id)}` : null;
+  }
+
+  /**
+   * The same, when no other element of the page has the id: a pick keeps no text, so two elements that share
+   * an id often fit its fingerprint as well, and the content script then places the button by the selector,
+   * which must name the element picked (CodeRabbit on PR #639)
+   */
+  private uniqueIdSelector(element: Element): string | null {
+    const selector = this.idSelector(element);
+    return selector && this.matchesOnlyOne(selector, element) ? selector : null;
+  }
+
+  /**
+   * The path of tags and places from below the body down to this element, of its `depth` lowest levels at
+   * most: none for the body itself, which goes by its tag. It starts at the lowest id `idOf` gives in the
+   * five lowest levels, as far as privacy-policy.md says a selector takes one. No page makes the climb
+   * endless: it reads the real parent, not a form's field of that name, and it has a last level
+   */
+  private pathOf(element: Element, depth: number, idOf: (element: Element) => string | null): string[] {
+    const path: string[] = [];
+    let current: Element | null = element;
+    while (current && current !== document.body && path.length < depth) {
+      const id = path.length < SELECTOR_PATH_DEPTH ? idOf(current) : null;
+      if (id) {
+        return [id, ...path];
+      }
+      const tagName = own(current, 'tagName');
+      const parent: Element | null = own(current, 'parentElement');
+      const siblings = parent ? Array.from(own(parent, 'children')) : [];
+      const alike = siblings.filter(el => own(el, 'tagName') === tagName);
+      let place = '';
+      if (alike.length > 1) {
+        place = `:nth-of-type(${String(alike.indexOf(current) + 1)})`;
+      } else if (current === element && parent === document.body) {
+        // Its tag alone would be all of the path
+        place = `:nth-child(${String(siblings.indexOf(current) + 1)})`;
+      }
+      path.unshift(tagName.toLowerCase() + place);
+      current = parent;
+    }
+    return path;
+  }
+
+  /**
+   * The element's path of at most five levels, for the information box and the log of a warning. It can match
+   * other elements too: to look would search the whole page at each move of the pointer
+   */
+  private shortPath(element: Element): string {
+    return this.pathOf(element, SELECTOR_PATH_DEPTH, (level) => this.idSelector(level)).join(' > ') || element.tagName.toLowerCase();
+  }
+
+  /**
+   * The selector of a pick, made once, at its click: it can search the whole page several times. It names
+   * an id or a `data-` attribute only when the fingerprint would keep it (src/utils/pickedValues.ts), an
+   * ancestor's id included: a page's token, or a draft it copies into `data-draft`, goes into the selector
+   * only in a shape those rules keep (a token such as `deadbeef123`, a draft that is only `true` or
+   * `false`). An id is used only when no other element of the page has it, the element's and an ancestor's
+   * alike. With none of them, it is a path of tags and places, five levels long, or longer, up to
+   * MAX_DOM_DEPTH, until it matches the element alone
    */
   private generateSelector(element: Element): string {
     // Try ID first
-    if (element.id) {
-      // Escape special characters in ID
-      return `#${this.escapeCSSIdentifier(element.id)}`;
+    const idSelector = this.uniqueIdSelector(element);
+    if (idSelector) {
+      return idSelector;
     }
     
-    // Try data attributes as they're often more stable
+    // Try data attributes as they're often more stable: a test id, or a switch
     const dataAttrs = Array.from(element.attributes)
-      .filter(attr => attr.name.startsWith('data-'))
-      .filter(attr => {
-        // Skip data attributes that might contain sensitive information based on name only
-        // This avoids reading potentially sensitive values into memory
-        const sensitiveDataPattern = /token|key|secret|password|credential|private|session|auth|api|csrf|nonce/i;
-        return !sensitiveDataPattern.test(attr.name);
-      })
+      .filter(attr => attr.name.startsWith('data-') && keepsAttribute(attr.name, attr.value))
       .map(attr => `[${attr.name}="${attr.value}"]`);
     
     if (dataAttrs.length > 0) {
       const dataSelector = `${element.tagName.toLowerCase()}${dataAttrs[0]}`;
-      try {
-        const matches = document.querySelectorAll(dataSelector);
-        if (matches.length === 1) {
-          return dataSelector;
-        }
-      } catch {
-        // Invalid selector, continue
+      if (this.matchesOnlyOne(dataSelector, element)) {
+        return dataSelector;
       }
     }
     
-    // Try simple class names (avoid complex ones with special characters)
-    if (element.className && typeof element.className === 'string') {
-      const classes = element.className.trim().split(/\s+/)
-        .filter(c => c && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
-        .slice(0, MAX_CLASS_NAMES); // Limit to first 2 classes to avoid overly complex selectors
+    // Try simple class names (avoid complex ones with special characters). classList reads the class
+    // attribute as CSS does, split on ASCII whitespace only: `foo<U+00A0>bar` is one class, not a
+    // simple one, where split(/\s+/) made `foo` and `bar` of it
+    if (typeof element.className === 'string') {
+      const classes = Array.from(element.classList)
+        .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
+        .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
       if (classes.length > 0) {
         const classSelector = `${element.tagName.toLowerCase()}.${classes.join('.')}`;
-        try {
-          const matches = document.querySelectorAll(classSelector);
-          if (matches.length === 1) {
-            return classSelector;
-          }
-        } catch {
-          // Invalid selector, continue
+        if (this.matchesOnlyOne(classSelector, element)) {
+          return classSelector;
         }
       }
     }
     
-    // Generate path-based selector with nth-child
-    const path: string[] = [];
-    let current: Element | null = element;
-    
-    while (current && current !== document.body && path.length < MAX_SELECTOR_PATH_DEPTH) { // Limit depth
-      let selector = current.tagName.toLowerCase();
-      
-      if (current.id && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(current.id)) {
-        // Only use ID if it's a simple identifier
-        selector = `#${this.escapeCSSIdentifier(current.id)}`;
-        path.unshift(selector);
-        break;
-      }
-      
-      // Add nth-child for specificity
-      const parent = current.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children).filter(el => el.tagName === current?.tagName);
-        if (siblings.length > 1) {
-          const index = siblings.indexOf(current) + 1;
-          selector += `:nth-of-type(${String(index)})`;
-        }
-      }
-      
-      path.unshift(selector);
-      current = current.parentElement;
+    // The path, further up than its five levels, or from the body, when they match another element too: the
+    // fingerprints of two such elements tie, and the content script then places the button by the first
+    // element the selector matches (Codex on PR #639)
+    const names = (levels: string[]): boolean => this.matchesOnlyOne(levels.join(' > '), element);
+    const longest = this.pathOf(element, MAX_DOM_DEPTH, (level) => (level === element ? null : this.uniqueIdSelector(level)));
+    const unique = [longest, ['body', ...longest]].find(names);
+    if (!unique) {
+      // It left the page before the click, a tag above it is no CSS name, or its twin differs above the last level
+      return longest.slice(-SELECTOR_PATH_DEPTH).join(' > ') || element.tagName.toLowerCase();
     }
-    
-    // If path is too generic, add more specificity
-    if (path.length === 1 && path[0] === element.tagName.toLowerCase()) {
-      const parent = element.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children);
-        const index = siblings.indexOf(element) + 1;
-        path[0] += `:nth-child(${String(index)})`;
-      }
+    // A level more never makes a unique path match another element, nor does a `*` less
+    let path = unique.slice(highestThat(unique.length - Math.min(longest.length, SELECTOR_PATH_DEPTH), (count) => names(unique.slice(count))));
+    // In a path longer than a configuration code takes, `*` stands for each level it can do without above the
+    // five lowest, from below the top, which it needs. One that needs many stays too long, and Export refuses it
+    const tooLong = (levels: string[]) => levels.join(' > ').length > MAX_SELECTOR_LENGTH;
+    const free = path.length - SELECTOR_PATH_DEPTH;
+    for (let from = 1; from < free && tooLong(path); from++) {
+      const starred = (count: number) => path.map((level, at) => (at >= from && at < from + count ? '*' : level));
+      let enough = 1;
+      while (from + enough < free && tooLong(starred(enough))) { enough++; }
+      const count = highestThat(enough, (some) => names(starred(some)));
+      path = starred(count);
+      from += count;
     }
-    
     return path.join(' > ');
   }
 
   /**
    * Get minimal information about an element (no sensitive data extraction)
    */
-  private getElementInfo(element: Element): Record<string, unknown> {
+  private getElementInfo(element: Element, selector: string): Record<string, unknown> {
     const rect = element.getBoundingClientRect();
     const domainSecurity = this.isDomainSensitive();
     
     return {
       // Only structural information, no content
       tagName: element.tagName.toLowerCase(),
-      selector: this.generateSelector(element),
+      selector,
       position: {
         x: rect.left,
         y: rect.top,

@@ -309,8 +309,8 @@ const AddCustomSiteForm: FC<AddCustomSiteFormProps> = ({
 
     // An element picked on another site's page, or on a page the pick does not name, is refused before
     // Chrome is asked, rather than saved with a warning: saved, the site would hold that page's selector,
-    // which finds nothing on its own pages, and its fingerprint, which holds that page's whole address,
-    // and its configuration code would carry both (My-Prompt-Manager-79c8). Compared as the site is
+    // which finds nothing on its own pages, and its fingerprint, which describes that page's element, and
+    // its configuration code would carry both (My-Prompt-Manager-79c8). Compared as the site is
     // matched to a page, on the exact hostname: any scheme, port or page of the site picks for it
     if (customSelector && pickedHostname !== hostname) {
       refuse(

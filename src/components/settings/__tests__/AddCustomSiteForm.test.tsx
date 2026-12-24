@@ -992,23 +992,23 @@ describe('AddCustomSiteForm', () => {
   // its own, and Add Site saved the pick whatever page it was made on. On chat.example.com, the address
   // changed to http://www.example.org and the chat box picked, www.example.org was saved with
   // chat.example.com's selector, which finds nothing on www.example.org, and its fingerprint, which
-  // holds chat.example.com's whole page address and goes whole into the site's configuration code
+  // describes chat.example.com's chat box and goes into the site's configuration code
   describe('An element picked on another site\'s page', () => {
-    /** A fingerprint as the Element picker makes it, on the page at `url` */
-    const fingerprintAt = (url: string): ElementFingerprint => ({
+    /** A fingerprint as the Element picker makes it: it does not name the page (My-Prompt-Manager-je37) */
+    const fingerprint: ElementFingerprint = {
       primary: { id: 'notes' },
       secondary: { tagName: 'textarea' },
       content: {},
       context: { parentTagName: 'main', siblingIndex: 0, siblingCount: 1, depth: 2 },
       attributes: {},
-      meta: { generatedAt: 1_760_000_000_000, url, confidence: 'high' },
-    });
+      meta: { generatedAt: 1_760_000_000_000, confidence: 'high' },
+    };
 
     /** What the form holds once the Element picker has sent the chat box picked on `hostname`'s page */
     const pickedOn = (hostname: string | null) => ({
       ...defaultPickerState,
       customSelector: '#notes',
-      elementFingerprint: fingerprintAt(`https://${hostname ?? 'chat.example.com'}/c/42?draft=1`),
+      elementFingerprint: fingerprint,
       pickedHostname: hostname,
     });
 
