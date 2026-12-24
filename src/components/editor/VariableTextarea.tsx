@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import type { FC, Ref } from 'react';
 import { useMemo } from 'react';
 
 import { cn } from '../../utils/cn';
@@ -16,6 +16,8 @@ export interface VariableTextareaProps {
   invalid?: boolean;
   describedBy?: string;
   ariaLabel: string;
+  /** The textarea, for the editor to hand it the keyboard (Keep both, as "This looks familiar" leaves) */
+  ref?: Ref<HTMLTextAreaElement>;
 }
 
 // Mirror and textarea share every rule that decides where a line wraps, so each Variable's mark
@@ -37,7 +39,8 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
   readOnly = false,
   invalid = false,
   describedBy,
-  ariaLabel
+  ariaLabel,
+  ref
 }) => {
   // Each segment keyed by where it starts in the text
   const segments = useMemo(() => {
@@ -72,6 +75,7 @@ const VariableTextarea: FC<VariableTextareaProps> = ({
         {'\u200b'}
       </div>
       <textarea
+        ref={ref}
         id={id}
         name={name}
         defaultValue={value}

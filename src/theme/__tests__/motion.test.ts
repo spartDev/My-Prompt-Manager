@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { EASE, MOTION } from '../motion';
+import { EASE, LIST_RISE_KEYFRAMES, MOTION } from '../motion';
 
 const tokens = readFileSync(path.resolve(__dirname, '../tokens.css'), 'utf8');
 
@@ -40,8 +40,8 @@ describe('motion tokens', () => {
     ['card-rise', `card-rise ${MOTION.cardRise}ms var(--ease-spring) both`],
     ['rank-fill', `fill-grow ${MOTION.rankFill}ms var(--ease-spring) both`],
     ['clear-pop', `pop ${MOTION.clearPop}ms var(--ease-spring) both`],
-    ['list-rise', `card-rise ${MOTION.listRise}ms var(--ease-spring) both`],
-    ['list-rise-again', `card-rise-again ${MOTION.listRise}ms var(--ease-spring) both`],
+    ['list-rise', `${LIST_RISE_KEYFRAMES.first} ${MOTION.listRise}ms var(--ease-spring) both`],
+    ['list-rise-again', `${LIST_RISE_KEYFRAMES.again} ${MOTION.listRise}ms var(--ease-spring) both`],
     ['empty-rise', `card-rise ${MOTION.emptyRise}ms var(--ease-spring) both`],
     ['float', `float ${MOTION.float}ms ease-in-out`],
     ['badge-pop', `pop ${MOTION.badgePop}ms var(--ease-spring) ${MOTION.badgePopDelay}ms both`],
@@ -73,6 +73,12 @@ describe('motion tokens', () => {
     for (const name of ['sheet-in', 'sheet-out', 'recede-in', 'recede-out', 'scrim-in', 'scrim-out', 'pop', 'toast-in', 'backdrop-in', 'backdrop-out']) {
       expect(tokens).toContain(`@keyframes ${name}`);
     }
+  });
+
+  it('gives the twins of the Library cards\' rise, which LibraryView names on their end, the same keyframes', () => {
+    const body = (name: string) => new RegExp(`@keyframes ${name} \\{([^}]*\\}[^}]*\\})`).exec(tokens)?.[1];
+    expect(body(LIST_RISE_KEYFRAMES.first)).toMatch(/from \{ opacity: 0; transform: translateY\(12px\); \}\s*to \{ opacity: 1; transform: none; \}/);
+    expect(body(LIST_RISE_KEYFRAMES.again)).toBe(body(LIST_RISE_KEYFRAMES.first));
   });
 
   it('lets the sheet rise in 400ms, gently, and leave a little faster', () => {

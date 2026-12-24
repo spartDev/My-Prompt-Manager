@@ -47,7 +47,7 @@ jobs:
           fetch-depth: 0
 
       - name: 🟢 Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           # A release never reads the Actions cache: an entry another run wrote
@@ -95,6 +95,12 @@ jobs:
           echo "📦 Package.json version: $package_version"
           echo "🏷️ Release version: $release_version"
 
+          # Three integers only: softprops publishes a prerelease before its zip, and an immutable Release can never receive it
+          if ! [[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$release_version is not three integers (X.Y.Z). Nothing was published: delete the tag if one was pushed, on GitHub and locally, then release a version without a suffix (docs/RELEASE_WORKFLOW.md, Troubleshooting)."
+            exit 1
+          fi
+
           if [ "$package_version" != "$release_version" ]; then
             echo "❌ Version mismatch between package.json ($package_version) and release ($release_version)"
             echo "🔧 Please update package.json version to match the release tag"
@@ -139,7 +145,7 @@ jobs:
           persist-credentials: false
 
       - name: 🟢 Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           # A release never reads the Actions cache: an entry another run wrote
@@ -429,7 +435,7 @@ jobs:
             exit 0
           fi
           if [ "$assets" != "$ZIP: sha256:$SHA256" ]; then
-            echo "::error::The GitHub Release of $TAG already holds another $ZIP (${assets//$'\n'/, }), not this run's ($ZIP: sha256:$SHA256). Either a Re-run all jobs built a new zip: rerun a tag run with Re-run failed jobs only; or an earlier upload was cut off, leaving an empty $ZIP: delete it, then Re-run failed jobs; or $TAG has a second Release, such as a leftover draft: delete the leftover, then Re-run failed jobs; or an asset of another name is labelled $ZIP, so the Release page shows it as the zip: delete it, then Re-run failed jobs (docs/RELEASE_WORKFLOW.md, Troubleshooting)."
+            echo "::error::The GitHub Release of $TAG already holds another $ZIP (${assets//$'\n'/, }), not this run's ($ZIP: sha256:$SHA256). Nothing was changed. If the Release is still a draft, delete the asset in the way (an empty $ZIP left by an upload that was cut off, an asset of another name labelled $ZIP, or the first zip after a Re-run all jobs), then Re-run failed jobs. If $TAG has a published Release and a leftover draft, delete the draft on the Releases page, then Re-run failed jobs. If it has a published Release only, that Release is immutable, so no rerun can pass: docs/RELEASE_WORKFLOW.md, Troubleshooting, says what is left to do."
             exit 1
           fi
           echo "The GitHub Release of $TAG already holds this run's $ZIP."
@@ -449,7 +455,7 @@ jobs:
       - name: 🏷️ Create GitHub Release
         id: create-release
         # zizmor: ignore[superfluous-actions] kept on purpose: unlike gh release create, it updates the release when the tag already has one, and uploads the asset in the same step
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: v${{ needs.validate-release.outputs.version }}
           name: 🚀 My Prompt Manager v${{ needs.validate-release.outputs.version }}
@@ -481,7 +487,7 @@ jobs:
           persist-credentials: false
 
       - name: 🟢 Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false # see build-release: a release never reads the Actions cache
@@ -519,7 +525,7 @@ jobs:
       # publishing scope from the same service account, so approving this job trusts main's code as a Submission does.
       - name: 🔑 Authenticate to Google Cloud
         id: auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
@@ -555,7 +561,7 @@ jobs:
           persist-credentials: false
 
       - name: 🟢 Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false # see build-release: a release never reads the Actions cache
@@ -591,7 +597,7 @@ jobs:
       # Workload Identity Federation: no store secret in GitHub. upload and publish need the chromewebstore scope.
       - name: 🔑 Authenticate to Google Cloud
         id: auth
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}

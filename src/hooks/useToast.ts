@@ -42,7 +42,8 @@ export const useToast = (): UseToastReturn => {
   // showToast reads the latest switch, so turning Notifications on can show one at once
   const enabledRef = useRef(DEFAULT_SETTINGS.enabled);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const shownIdRef = useRef<string | null>(null);
+  // The Notification shown, as showToast and hideToast leave it, at once: `toast` changes only as React renders
+  const shownRef = useRef<Toast | null>(null);
   // When the Notification on screen ends; and while it is paused, the time it had left
   const deadlineRef = useRef(0);
   const remainingRef = useRef<number | null>(null);
@@ -75,8 +76,8 @@ export const useToast = (): UseToastReturn => {
   }, [clearTimer]);
 
   const hideToast = useCallback((id: string) => {
-    if (shownIdRef.current !== id) {return;}
-    shownIdRef.current = null;
+    if (shownRef.current?.id !== id) {return;}
+    shownRef.current = null;
     remainingRef.current = null;
     clearTimer();
     setToast(null);
@@ -98,7 +99,7 @@ export const useToast = (): UseToastReturn => {
 
     // A new Notification replaces the one on screen, and its own time starts
     clearTimer();
-    shownIdRef.current = next.id;
+    shownRef.current = next;
     remainingRef.current = null;
     setToast(next);
     if (next.duration > 0) {
@@ -107,9 +108,13 @@ export const useToast = (): UseToastReturn => {
     }
   }, [clearTimer, hideToast]);
 
+  // A key pressed after showToast, before React renders what it set, sees the Notification here, where
+  // `toast` still holds the one before (My-Prompt-Manager-f39l)
+  const latestToast = useCallback((): Toast | null => shownRef.current, []);
+
   // Hovered or focused, the Notification on screen keeps its time: its action (Undo) stays within reach
   const pauseToast = useCallback((id: string) => {
-    if (shownIdRef.current !== id || timerRef.current === null) {return;}
+    if (shownRef.current?.id !== id || timerRef.current === null) {return;}
     clearTimer();
     remainingRef.current = Math.max(0, deadlineRef.current - Date.now());
   }, [clearTimer]);
@@ -117,7 +122,7 @@ export const useToast = (): UseToastReturn => {
   // Left alone again, it runs out the time it had left
   const resumeToast = useCallback((id: string) => {
     const remaining = remainingRef.current;
-    if (shownIdRef.current !== id || remaining === null) {return;}
+    if (shownRef.current?.id !== id || remaining === null) {return;}
     remainingRef.current = null;
     deadlineRef.current = Date.now() + remaining;
     timerRef.current = setTimeout(() => { hideToast(id); }, remaining);
@@ -127,8 +132,8 @@ export const useToast = (): UseToastReturn => {
     const updated: ToastSettings = { enabled: changes.enabled ?? enabledRef.current };
     enabledRef.current = updated.enabled;
     setSettings(updated);
-    if (!updated.enabled && shownIdRef.current) {
-      hideToast(shownIdRef.current);
+    if (!updated.enabled && shownRef.current) {
+      hideToast(shownRef.current.id);
     }
     chrome.storage.local.set({ [TOAST_SETTINGS_KEY]: updated }).catch((error: unknown) => {
       Logger.error('Failed to save toast settings', toError(error));
@@ -141,6 +146,7 @@ export const useToast = (): UseToastReturn => {
     settingsLoaded,
     showToast,
     hideToast,
+    latestToast,
     pauseToast,
     resumeToast,
     updateSettings

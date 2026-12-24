@@ -85,6 +85,19 @@ const renderImport = (onImport: (data: { prompts: Prompt[]; categories: Category
   return { fileInput, onShowToast, importButton: screen.getByRole('button', { name: 'Import' }) };
 };
 
+// My-Prompt-Manager-2vqm: each repeat of the Enter opened the file chooser again
+it('DataStorageSection Import with Enter held opens one file chooser; a fresh Enter opens another', async () => {
+  const { container } = renderSection([], []);
+  const openFileChooser = vi.spyOn(container.querySelector('input[type="file"]') as HTMLInputElement, 'click');
+  act(() => { screen.getByRole('button', { name: 'Import' }).focus(); });
+
+  await userEvent.keyboard('{Enter>10/}');
+  expect(openFileChooser).toHaveBeenCalledTimes(1);
+
+  await userEvent.keyboard('{Enter}');
+  expect(openFileChooser).toHaveBeenCalledTimes(2);
+});
+
 describe('DataStorageSection Import busy', () => {
   afterEach(() => { vi.useRealTimers(); });
 

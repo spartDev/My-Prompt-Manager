@@ -3,8 +3,14 @@
  * Provides visual element selection functionality for custom positioning
  */
 
+import { repairablePlatformHostname } from '../../services/iconPlacementRepairs';
+import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../utils/pickedValues';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
+import { isOrphaned } from '../utils/orphan';
+import { own } from '../utils/own';
+
+import { sensitiveAttributeOf } from './sensitive-attributes';
 
 // Interface for audit log details
 interface AuditDetails {
@@ -18,12 +24,50 @@ interface AuditDetails {
   [key: string]: unknown; // Allow additional properties while maintaining type safety
 }
 
+/** Whether the picker refuses an element, and what it tells the user */
+interface BlockCheck {
+  blocked: boolean;
+  reason?: string;
+  /** What to pick instead, for an element refused for another reason than what it may hold */
+  advice?: string;
+}
+
+/**
+ * On a Platform, the page itself: the icon goes before the element picked, and before the page it would
+ * leave the chat box for the page's corner, and push the page down. Its pick is refused in the service
+ * worker too (overrideFromPick)
+ */
+const WHOLE_PAGE: BlockCheck = {
+  blocked: true,
+  reason: 'It is the whole page',
+  advice: 'Click the chat box, or a button beside it'
+};
+
 // Constants for element picker configuration
 const MAX_DOM_DEPTH = 50; // Maximum depth to prevent infinite loops when traversing DOM
 const MAX_AUDIT_ENTRIES = 50; // Maximum audit log entries to store in memory
 const WARNING_DISMISS_TIMEOUT = 3000; // Auto-dismiss timeout for warning messages (ms)
-const MAX_SELECTOR_PATH_DEPTH = 5; // Maximum depth for CSS selector path generation
+const SELECTOR_PATH_DEPTH = 5; // Levels of the path the information box shows; a pick's goes further up, to MAX_DOM_DEPTH, until it names the element
 const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
+const LOOK_INTERVAL = 1000; // How often the picker looks whether what started it is still there (ms)
+const LOOKS_BEFORE_HELD = 5; // Looks given to the page that asked for a pick to hold it (holdPick)
+
+/** Sets what no rule of the page wins over: inline, and `!important` */
+const keepStyle = (element: HTMLElement, style: Record<string, string>): void => {
+  for (const [property, value] of Object.entries(style)) {
+    element.style.setProperty(property, value, 'important');
+  }
+};
+
+/** The highest count up to `most` that `holds`: 0 does, and none past the first that does not. By halves: each look can search the whole page */
+const highestThat = (most: number, holds: (count: number) => boolean): number => {
+  let [yes, no] = [0, most + 1];
+  while (no - yes > 1) {
+    const half = Math.floor((yes + no) / 2);
+    if (holds(half)) { yes = half; } else { no = half; }
+  }
+  return yes;
+};
 
 // Sensitive field selectors that should be blocked
 const BLOCKED_SELECTORS = [
@@ -74,26 +118,55 @@ const SENSITIVE_DOMAINS = [
   /citibank\./i
 ];
 
-/** `attempt` names the start of the service worker an activation came from; a deactivation that names one ends only that activation */
-type ElementPickerMessage = { source?: string; type?: string; attempt?: string };
-type RuntimeMessageListener = Parameters<typeof chrome.runtime.onMessage.addListener>[0];
+/**
+ * `attempt` names the start of the service worker an activation came from; a deactivation that names one
+ * ends only that activation. `pickId`, on an activation, names the pick of a page that waits on it
+ */
+type ElementPickerMessage = { source?: string; type?: string; attempt?: string; pickId?: string };
 
 interface ElementPickerListeners {
+  pointerdown?: EventListener;
+  /** Of both a pointerup and a pointercancel */
+  release?: EventListener;
   mousemove?: EventListener;
+  scroll?: EventListener;
   click?: EventListener;
   keydown?: EventListener;
   pagehide?: EventListener;
-  message?: RuntimeMessageListener;
 }
+
+/**
+ * Whether this click is the user's own on what the pointer is on: of a mouse, a pen or a finger, or of an
+ * assistive tool that activates an element, which Chrome sends as a mouse's press and click. Neither the
+ * page's script (not trusted) nor a key on the control that has the focus (trusted, no `detail`) says
+ * anything of the element highlighted (My-Prompt-Manager-2hxy).
+ *
+ * Both are needed against the page's script, which can click a label: Chrome answers with a click of its own
+ * on the label's control. Up to Chrome 147 that one is trusted, and has no `detail` whatever the script's
+ * had; from 148 on it is not trusted, and has the script's `detail` (simulated_event_util.cc)
+ */
+const isPointerClick = (event: MouseEvent): boolean => event.isTrusted && event.detail > 0;
 
 export class ElementPicker {
   private isActive = false;
   /** The start of the service worker this activation came from, if any */
   private attempt: string | undefined;
+  /** The name of the pick when a page of the extension waits on it, and holds it (src/utils/holdPick.ts) */
+  private pickId: string | undefined;
+  /** The port by which that page holds the pick: Chrome closes it with the page, and with the extension */
+  private hold: chrome.runtime.Port | null = null;
+  private looksUnheld = 0;
+  private lookInterval: ReturnType<typeof setInterval> | undefined;
   private overlay: HTMLDivElement | null = null;
   private highlightBox: HTMLDivElement | null = null;
   private infoBox: HTMLDivElement | null = null;
   private currentElement: Element | null = null;
+  /** Where the pointer last moved to, in the window */
+  private pointer: { x: number; y: number } | null = null;
+  /** The press under way, of the mouse's main button or of a pen: the element it was made on, that element's box and whether it was shown then, and its place */
+  private press: { by: string; element: Element; box: DOMRect; at: { x: number; y: number }; shown: boolean } | null = null;
+  /** Whether the user's last press was on another element than the highlighted one (handlePress) */
+  private pressedElsewhere = false;
   private originalCursor: string = '';
   private listeners: ElementPickerListeners = {};
   private auditLog: Array<{
@@ -106,17 +179,20 @@ export class ElementPicker {
     this.handleMouseMove = this.handleMouseMove.bind(this);
     this.handleClick = this.handleClick.bind(this);
     this.handleKeyDown = this.handleKeyDown.bind(this);
-    this.handleMessage = this.handleMessage.bind(this);
   }
 
   /**
-   * Check if an element is blocked for security reasons
+   * Check if an element is blocked for security reasons, or is the whole page of a Platform
    */
-  private isElementBlocked(element: Element): { blocked: boolean; reason?: string } {
+  private isElementBlocked(element: Element): BlockCheck {
+    if ((element === document.body || element === document.documentElement) && repairablePlatformHostname(window.location.href) !== null) {
+      return WHOLE_PAGE;
+    }
+
     // Check if element matches blocked selectors
     for (const selector of BLOCKED_SELECTORS) {
       try {
-        if (element.matches(selector)) {
+        if (own(element, 'matches')(selector)) {
           return {
             blocked: true,
             reason: `Sensitive field detected: ${selector}`
@@ -131,7 +207,7 @@ export class ElementPicker {
 
     // Check if element is within a blocked container
     try {
-      const sensitiveParent = element.closest(BLOCKED_SELECTORS.join(','));
+      const sensitiveParent = own(element, 'closest')(BLOCKED_SELECTORS.join(','));
       if (sensitiveParent) {
         return {
           blocked: true,
@@ -143,42 +219,14 @@ export class ElementPicker {
       debug('[ElementPicker] Error checking parent containers:', { error: String(error) });
     }
 
-    // Check element attributes for sensitive patterns
-    const attributes = element.getAttributeNames();
-    const sensitivePatterns = /password|secret|token|key|credential|private|ssn|credit|card|cvv|pin|bank|account/i;
-    
-    for (const attr of attributes) {
-      if (sensitivePatterns.test(attr)) {
-        return {
-          blocked: true,
-          reason: `Sensitive attribute detected: ${attr}`
-        };
-      }
-      
-      const attrValue = element.getAttribute(attr);
-      if (attrValue && sensitivePatterns.test(attrValue)) {
-        return {
-          blocked: true,
-          reason: `Sensitive attribute value detected: ${attr}="[REDACTED]"`
-        };
-      }
-    }
-
-    // Check placeholder text for sensitive patterns
-    const placeholder = element.getAttribute('placeholder');
-    if (placeholder && sensitivePatterns.test(placeholder)) {
+    // Check the words of its attributes
+    const sensitive = sensitiveAttributeOf(element, BLOCKED_SELECTORS.join(','));
+    if (sensitive) {
       return {
         blocked: true,
-        reason: 'Sensitive placeholder text detected'
-      };
-    }
-
-    // Check ARIA labels for sensitive patterns
-    const ariaLabel = element.getAttribute('aria-label');
-    if (ariaLabel && sensitivePatterns.test(ariaLabel)) {
-      return {
-        blocked: true,
-        reason: 'Sensitive ARIA label detected'
+        reason: sensitive.in === 'name'
+          ? `Sensitive attribute detected: ${sensitive.name}`
+          : `Sensitive attribute value detected: ${sensitive.name}="[REDACTED]"`
       };
     }
 
@@ -222,6 +270,7 @@ export class ElementPicker {
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
+      pointer-events: none;
       background: #dc2626;
       color: white;
       padding: 16px 24px;
@@ -247,7 +296,7 @@ export class ElementPicker {
     // Log attempt for audit
     this.logAudit('blocked_selection', {
       reason: message,
-      selector: this.generateSelector(element),
+      selector: this.shortPath(element),
       domain: window.location.hostname
     });
 
@@ -365,7 +414,7 @@ export class ElementPicker {
    * Check if element is visible
    */
   private isElementVisible(element: Element): boolean {
-    const rect = element.getBoundingClientRect();
+    const rect = own(element, 'getBoundingClientRect')();
     const style = window.getComputedStyle(element);
     
     return (
@@ -378,11 +427,16 @@ export class ElementPicker {
   }
 
   /**
-   * Activate the element picker
+   * Activate the element picker. `pickId` names the pick of a page that waits on it: that page holds it
+   * from then on (`holdBy`). A pick with no name, "Place the icon"'s from the action popup, which closes
+   * as it starts, is held by none
    */
-  activate(attempt?: string): void {
-    // A start that activates the picker again takes it over: its deactivation is now the one that ends it
+  activate(attempt?: string, pickId?: string): void {
+    // A start that activates the picker again takes it over: its deactivation is now the one that ends
+    // it, and the page that asked for the earlier pick holds it no more
     this.attempt = attempt;
+    this.letGo();
+    this.pickId = pickId;
     if (this.isActive) {return;}
     
     info('[ElementPicker] Activating element picker mode');
@@ -398,6 +452,7 @@ export class ElementPicker {
     
     // Add event listeners
     this.attachEventListeners();
+    this.lookInterval = setInterval(() => { this.look(); }, LOOK_INTERVAL);
     
     // Set cursor style
     document.body.style.cursor = 'crosshair';
@@ -413,6 +468,7 @@ export class ElementPicker {
     
     info('[ElementPicker] Deactivating element picker mode');
     this.isActive = false;
+    clearInterval(this.lookInterval);
     
     // Remove UI elements
     this.removeUI();
@@ -425,23 +481,115 @@ export class ElementPicker {
     
     // Clear current element
     this.currentElement = null;
+    this.pointer = null;
+    this.press = null;
+    this.pressedElsewhere = false;
+    
+    // Last, as what tells the extension comes once the picker has left the page (tell)
+    this.letGo();
   }
 
   /**
-   * Create overlay for visual feedback
+   * Holds the pick by this port of the page that waits on it, until Chrome closes it: the side panel or
+   * the picker window closed, or the extension updated, turned off or removed. The picker then leaves. A
+   * port of a pick that has ended, or that another has replaced, is refused
+   */
+  holdBy(port: chrome.runtime.Port): void {
+    if (!this.isActive || this.pickId === undefined || port.name !== this.pickId) {
+      this.release(port);
+      return;
+    }
+    this.letGo();
+    this.hold = port;
+    port.onDisconnect.addListener(() => {
+      if (this.hold === port) {
+        this.hold = null;
+        this.cancel();
+      }
+    });
+  }
+
+  /**
+   * Closes the port of a pick that has ended, or that another has replaced, with a word first: the service
+   * worker tells that page how. A port that closes with none is of a page left (src/utils/holdPick.ts)
+   */
+  private release(port: chrome.runtime.Port): void {
+    port.postMessage({ type: 'PICK_ENDED' });
+    port.disconnect();
+  }
+
+  /** Closes the port that holds the pick, if any, and waits for another from the start */
+  private letGo(): void {
+    // In an orphaned script Chrome has closed it already
+    if (this.hold && !isOrphaned()) {
+      this.release(this.hold);
+    }
+    this.hold = null;
+    this.looksUnheld = 0;
+  }
+
+  /**
+   * Whether what started the pick is still there, for what no port tells: the extension gone from under a
+   * pick no page holds, and a page closed before it could hold its own. The picker leaves if not
+   */
+  private look(): void {
+    if (this.pickId !== undefined && !this.hold) {
+      this.looksUnheld++;
+    }
+    if (isOrphaned() || this.looksUnheld > LOOKS_BEFORE_HELD) {
+      this.cancel();
+    }
+  }
+
+  /**
+   * Ends the pick with no element, whatever ends it: Escape, the page left, a sensitive site, or what
+   * started it gone. The service worker, if the extension is still there, forgets the pick and tells the
+   * page that asked, by the start it names: it may have stored a later one's since
+   */
+  private cancel(): void {
+    this.deactivate();
+    this.tell({ type: 'PICKER_CANCELLED', attempt: this.attempt });
+  }
+
+  /**
+   * Tells the service worker how the pick ended, once the picker has left the page: the extension updated,
+   * turned off or removed under the page leaves this script with no chrome.runtime, or one that throws, and
+   * nothing to tell. The picker told it first, and kept every click (My-Prompt-Manager-nzbl)
+   */
+  private tell(message: object): void {
+    try {
+      chrome.runtime.sendMessage(message).catch((error: unknown) => {
+        debug('[ElementPicker] The service worker was not told:', { error: String(error) });
+      });
+    } catch (error) {
+      debug('[ElementPicker] The extension is gone:', { error: String(error) });
+    }
+  }
+
+  /**
+   * Create overlay for visual feedback. What it holds is placed from its corner, so its size only gives the
+   * scale it is drawn at: in per cent it would have the height of a transformed body, which can be 0.
+   *
+   * For the overlay and the highlight, no rule of the page for its divs places, sizes, clips or hides them:
+   * `all` takes every property from it but `direction` and `unicode-bidi`, which place no box that has its
+   * left, top, width and height. The page acts on them through its `<html>` and `<body>` alone, whose zoom and
+   * scale placeHighlight reads, though not a rotation. In a contrast theme they keep their own colors or take
+   * the system's, as the page does (`forced-color-adjust`)
    */
   private createOverlay(): void {
     this.overlay = document.createElement('div');
     this.overlay.id = 'mpm-element-picker-overlay';
-    this.overlay.style.cssText = `
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 2147483646;
-    `;
+    keepStyle(this.overlay, {
+      all: 'initial',
+      'forced-color-adjust': 'inherit',
+      position: 'fixed',
+      top: '0',
+      left: '0',
+      width: '100px',
+      height: '100px',
+      'pointer-events': 'none',
+      'z-index': '2147483646'
+    });
     document.body.appendChild(this.overlay);
   }
 
@@ -451,15 +599,17 @@ export class ElementPicker {
   private createHighlightBox(): void {
     this.highlightBox = document.createElement('div');
     this.highlightBox.id = 'mpm-element-highlight';
-    this.highlightBox.style.cssText = `
-      position: absolute;
-      border: 2px solid #7c3aed;
-      background: rgba(124, 58, 237, 0.1);
-      pointer-events: none;
-      transition: all 0.1s ease;
-      z-index: 2147483647;
-      box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.3);
-    `;
+    keepStyle(this.highlightBox, {
+      all: 'initial',
+      'forced-color-adjust': 'inherit',
+      position: 'absolute',
+      'box-sizing': 'border-box',
+      border: '2px solid #7c3aed',
+      background: 'rgba(124, 58, 237, 0.1)',
+      'pointer-events': 'none',
+      'z-index': '2147483647',
+      'box-shadow': '0 0 0 1px rgba(124, 58, 237, 0.3)'
+    });
     
     if (this.overlay) {
       this.overlay.appendChild(this.highlightBox);
@@ -524,44 +674,76 @@ export class ElementPicker {
     const boundHandleMouseMove: EventListener = (event: Event) => {
       this.handleMouseMove(event as MouseEvent);
     };
+    const boundHandleScroll: EventListener = (event: Event) => {
+      // The page's script scrolls nothing by an event it makes
+      if (event.isTrusted) {
+        this.pointAt({ glide: false });
+      }
+    };
+    const boundHandlePress: EventListener = (event: Event) => {
+      this.handlePress(event as PointerEvent);
+    };
+    // With no move after it, what scrolls under the mouse is then highlighted again
+    const boundHandleRelease: EventListener = (event: Event) => {
+      if (event.isTrusted) {
+        this.press = null;
+      }
+    };
     const boundHandleClick: EventListener = (event: Event) => {
       this.handleClick(event as MouseEvent);
     };
     const boundHandleKeyDown: EventListener = (event: Event) => {
       this.handleKeyDown(event as KeyboardEvent);
     };
-    // The page unloads (a reload, a navigation): the pick can no longer come, so the service
-    // worker forgets the session, as for Escape
+    // The page unloads (a reload, a navigation): the pick can no longer come. Chrome closes the port, with no
+    // word of the picker's, and that tells the page that holds the pick: what is sent to a service worker
+    // Chrome has stopped is lost, as it starts none for a page that goes (My-Prompt-Manager-34hd)
     const boundHandlePageHide: EventListener = () => {
-      void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt }).catch(() => undefined);
-      this.deactivate();
-    };
-    const boundHandleMessage: RuntimeMessageListener = (message, sender, sendResponse) => {
-      this.handleMessage(message as ElementPickerMessage, sender, sendResponse);
+      this.hold = null;
+      this.cancel();
     };
     
     document.addEventListener('mousemove', boundHandleMouseMove, true);
+    // Captured on the document, it hears the window scroll and every container of the page, but for those
+    // in a shadow root, whose scroll events stay in it (handlePress)
+    document.addEventListener('scroll', boundHandleScroll, { capture: true, passive: true });
+    // On the window, before the page's own handlers on the document: what they change on the press comes after
+    window.addEventListener('pointerdown', boundHandlePress, true);
+    window.addEventListener('pointerup', boundHandleRelease, true);
+    // A drag of what the page lets drag, say
+    window.addEventListener('pointercancel', boundHandleRelease, true);
     document.addEventListener('click', boundHandleClick, true);
     document.addEventListener('keydown', boundHandleKeyDown, true);
     window.addEventListener('pagehide', boundHandlePageHide);
-    chrome.runtime.onMessage.addListener(boundHandleMessage);
     
     // Store listeners for cleanup
     this.listeners.mousemove = boundHandleMouseMove;
+    this.listeners.scroll = boundHandleScroll;
+    this.listeners.pointerdown = boundHandlePress;
+    this.listeners.release = boundHandleRelease;
     this.listeners.click = boundHandleClick;
     this.listeners.keydown = boundHandleKeyDown;
     this.listeners.pagehide = boundHandlePageHide;
-    this.listeners.message = boundHandleMessage;
   }
 
   /**
    * Detach event listeners
    */
   private detachEventListeners(): void {
-    const { mousemove, click, keydown, pagehide, message } = this.listeners;
+    const { mousemove, scroll, pointerdown, release, click, keydown, pagehide } = this.listeners;
 
     if (mousemove) {
       document.removeEventListener('mousemove', mousemove, true);
+    }
+    if (scroll) {
+      document.removeEventListener('scroll', scroll, true);
+    }
+    if (pointerdown) {
+      window.removeEventListener('pointerdown', pointerdown, true);
+    }
+    if (release) {
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
     }
     if (click) {
       document.removeEventListener('click', click, true);
@@ -571,9 +753,6 @@ export class ElementPicker {
     }
     if (pagehide) {
       window.removeEventListener('pagehide', pagehide);
-    }
-    if (message) {
-      chrome.runtime.onMessage.removeListener(message);
     }
 
     this.listeners = {};
@@ -588,9 +767,28 @@ export class ElementPicker {
     // Prevent default to avoid interference
     event.stopPropagation();
     
-    const element = document.elementFromPoint(event.clientX, event.clientY);
+    // The page's script moves no pointer (My-Prompt-Manager-2hxy)
+    if (!event.isTrusted) {return;}
     
-    if (element && element !== this.currentElement) {
+    this.pointer = { x: event.clientX, y: event.clientY };
+    // Released, or a pen, which takes what it is on as it moves
+    if ((event.buttons & 1) === 0 || this.press?.by === 'pen') {
+      this.press = null;
+    }
+    this.pointAt({ glide: true });
+  }
+
+  /**
+   * Takes the element under the pointer, which a click then picks, and draws the highlight on it: as the
+   * pointer moves, where the highlight glides to it, and as the page scrolls under a pointer that stays
+   * still. Pressed, the mouse keeps the element it was pressed on, as either happens (stillPressed)
+   */
+  private pointAt({ glide }: { glide: boolean }): void {
+    if (!this.pointer) {return;}
+    const element = this.stillPressed(this.pointer) ?? document.elementFromPoint(this.pointer.x, this.pointer.y);
+    if (!element) {return;}
+
+    if (element !== this.currentElement) {
       this.currentElement = element;
       
       // Check if element is blocked for visual feedback
@@ -599,6 +797,67 @@ export class ElementPicker {
       this.highlightElement(element, blockCheck.blocked);
       this.updateInfoBox(element, blockCheck);
     }
+    if (!glide) {
+      this.placeHighlight(element, { glide });
+    }
+  }
+
+  /**
+   * The element the pointer was pressed on, as long as the press lasts, the pointer is in that element's box, and
+   * the page has put something else at the place of the press since: a menu that takes the pointer, a
+   * backdrop, a ripple, a list that then scrolls to its option. A hand moves the mouse a little between the
+   * press and the release of a click, which picked what the page had put there (My-Prompt-Manager-34hd).
+   * Where the page has put nothing, the user has moved the mouse onto what is under it. None once the page
+   * has removed the element, drawn it again, or hidden it, as a placeholder over a chat box: the user sees
+   * it no more. Hidden is what `isShown` tells of an element shown at the press; one the page moves away,
+   * clips or covers with something opaque counts as covered, which a menu does too
+   */
+  private stillPressed({ x, y }: { x: number; y: number }): Element | null {
+    if (!this.press) {return null;}
+    const { element, box, at, shown } = this.press;
+    // A still mouse is on it even out of its box, on a text wider than it say
+    const onIt = (x === at.x && y === at.y) || (x >= box.left && x < box.right && y >= box.top && y < box.bottom);
+    const hidden = !element.isConnected || (shown && !this.isShown(element));
+    return onIt && !hidden && document.elementFromPoint(at.x, at.y) !== element ? element : null;
+  }
+
+  /** Whether an element has a box of some size, visible, and neither it nor what holds it is transparent */
+  private isShown(element: Element): boolean {
+    const { width, height } = own(element, 'getBoundingClientRect')();
+    return width > 0 && height > 0 && own(element, 'checkVisibility')({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+
+  /**
+   * Whether the user presses the mouse on another element than the highlighted one: the page has changed
+   * under a pointer that stayed still, with no event the picker hears, a container scrolled in a shadow
+   * root say. The highlight then goes to that element, and the click of this press picks nothing. Looked
+   * for at the press, before the page hears it, never at the click: the page changes on the press too, a
+   * menu that opens or a button that shrinks, and the user meant the element they saw highlighted. An
+   * element the page has drawn again on its place, a new node of the same tag, is the one they saw. A
+   * finger has no place before its press: the browser moves the pointer there after it, before the click
+   */
+  private handlePress(event: PointerEvent): void {
+    if (!event.isTrusted) {return;}
+    this.pressedElsewhere = false;
+    this.press = null;
+    if (event.pointerType === 'touch') {return;}
+    const highlighted = this.currentElement;
+    const place = this.highlightPlace();
+    this.pointAt({ glide: false });
+    const drawnAgain = highlighted !== null && this.currentElement !== null && !own(highlighted, 'isConnected')
+      && own(highlighted, 'localName') === own(this.currentElement, 'localName') && place === this.highlightPlace();
+    this.pressedElsewhere = this.currentElement !== highlighted && !drawnAgain;
+    // No other button makes a click, and the menu a right one opens can keep its release from the page
+    if (event.button === 0 && this.currentElement && this.pointer) {
+      this.press = { by: event.pointerType, element: this.currentElement, box: own(this.currentElement, 'getBoundingClientRect')(), at: this.pointer, shown: this.isShown(this.currentElement) };
+    }
+  }
+
+  /** Whether the user's click is of a press on another element than the highlighted one (handlePress) */
+  private clickedElsewhere(): boolean {
+    const elsewhere = this.pressedElsewhere;
+    this.pressedElsewhere = false;
+    return elsewhere;
   }
 
   /**
@@ -606,11 +865,35 @@ export class ElementPicker {
    */
   private handleClick(event: MouseEvent): void {
     if (!this.isActive) {return;}
+    // The extension went since the last look: the click is the page's
+    if (isOrphaned()) {
+      this.cancel();
+      return;
+    }
     
     // Prevent default and stop propagation
     event.preventDefault();
     event.stopPropagation();
     event.stopImmediatePropagation();
+    
+    // Another's click is kept from the page too, and picks, refuses and logs nothing
+    if (!isPointerClick(event)) {return;}
+    
+    // The site first: a click on a sensitive one ends the picker, whatever it is on
+    const domainCheck = this.isDomainSensitive();
+    if (this.currentElement && domainCheck.sensitive) {
+      this.showWarning(
+        'Warning: You are on a sensitive website. ' +
+        'Element picker has been disabled for security reasons.',
+        this.currentElement
+      );
+      // No pick comes from this site: the form that asked is told, as on Escape
+      this.cancel();
+      return;
+    }
+
+    // The user picks what they saw highlighted, so the next click is the one that picks
+    if (this.clickedElsewhere()) {return;}
     
     if (this.currentElement) {
       // Check if element is blocked
@@ -618,21 +901,9 @@ export class ElementPicker {
       if (blockCheck.blocked) {
         this.showWarning(
           `Cannot select this element: ${blockCheck.reason ?? 'Unknown reason'}. ` +
-          `For security reasons, sensitive fields cannot be selected.`,
+          `${blockCheck.advice ?? 'For security reasons, sensitive fields cannot be selected'}.`,
           this.currentElement
         );
-        return;
-      }
-
-      // Check if domain requires special handling
-      const domainCheck = this.isDomainSensitive();
-      if (domainCheck.sensitive) {
-        this.showWarning(
-          'Warning: You are on a sensitive website. ' +
-          'Element picker has been disabled for security reasons.',
-          this.currentElement
-        );
-        this.deactivate();
         return;
       }
 
@@ -652,7 +923,7 @@ export class ElementPicker {
       
       // Also generate selector as fallback
       const selector = this.generateSelector(this.currentElement);
-      const elementInfo = this.getElementInfo(this.currentElement);
+      const elementInfo = this.getElementInfo(this.currentElement, selector);
       
       debug('[ElementPicker] Element selected:', { 
         fingerprint, 
@@ -664,27 +935,30 @@ export class ElementPicker {
       // Log successful selection
       this.logAudit('element_selected', {
         selector,
-        elementType: this.currentElement.tagName.toLowerCase(),
+        elementType: own(this.currentElement, 'tagName').toLowerCase(),
         domain: window.location.hostname,
-        secure: !domainCheck.requiresConfirmation && !domainCheck.sensitive,
+        secure: !domainCheck.requiresConfirmation,
         hasFingerprintId: !!fingerprint.primary.id,
         fingerprintConfidence: fingerprint.meta.confidence
       });
       
-      // Send selection to background script with both fingerprint and fallback selector
-      void chrome.runtime.sendMessage({
+      // The selection for the background script, with both fingerprint and fallback selector. Names the start
+      // whose picker it comes from, as a cancel does: the service worker gives it to that start's pick alone
+      const selected = {
         type: 'ELEMENT_SELECTED',
+        attempt: this.attempt,
         data: {
           fingerprint, // NEW: Robust fingerprint
           selector, // Legacy fallback
-          elementType: this.currentElement.tagName.toLowerCase(),
+          elementType: own(this.currentElement, 'tagName').toLowerCase(),
           elementInfo,
           hostname: window.location.hostname
         }
-      });
+      };
       
-      // Deactivate picker
+      // Deactivate picker, then send
       this.deactivate();
+      this.tell(selected);
     }
   }
 
@@ -699,68 +973,77 @@ export class ElementPicker {
       event.preventDefault();
       event.stopPropagation();
       
-      // Names the start whose picker it cancels: the service worker may have stored a later one's since
-      void chrome.runtime.sendMessage({ type: 'PICKER_CANCELLED', attempt: this.attempt });
-      this.deactivate();
+      this.cancel();
     }
   }
 
   /**
-   * Handle messages from background script
+   * Places the highlight on the element. It glides to what the pointer moves onto; as the page scrolls it
+   * would trail behind, so it is there at once
    */
-  private handleMessage(message: ElementPickerMessage, _sender: chrome.runtime.MessageSender, _sendResponse: (response?: unknown) => void): void {
-    if (message.source !== 'background') {return;}
+  private placeHighlight(element: Element, { glide }: { glide: boolean }): void {
+    if (!this.highlightBox || !this.overlay) {return;}
     
-    switch (message.type) {
-      case 'ACTIVATE_ELEMENT_PICKER':
-        this.activate(message.attempt);
-        break;
-      case 'DEACTIVATE_ELEMENT_PICKER':
-        this.deactivate(message.attempt);
-        break;
-    }
+    const rect = own(element, 'getBoundingClientRect')();
+    // From the overlay's own corner: the window's, unless the page's body has a transform or a filter,
+    // which its fixed descendants are then placed in, and scroll with (My-Prompt-Manager-uydl)
+    const origin = this.overlay.getBoundingClientRect();
+    // The window's pixels for one of the overlay's: not 1 where the page zooms or scales its body, and not
+    // the same across as down where it scales one axis more than the other
+    const across = origin.width / this.overlay.offsetWidth || 1;
+    const down = origin.height / this.overlay.offsetHeight || 1;
+    
+    keepStyle(this.highlightBox, {
+      transition: glide ? 'all 0.1s ease' : 'none',
+      left: `${String((rect.left - origin.left) / across)}px`,
+      top: `${String((rect.top - origin.top) / down)}px`,
+      width: `${String(rect.width / across)}px`,
+      height: `${String(rect.height / down)}px`
+    });
+  }
+
+  /** Where the highlight is drawn, or on its way to */
+  private highlightPlace(): string {
+    const { left, top, width, height } = this.highlightBox?.style ?? {};
+    return [left, top, width, height].join(' ');
   }
 
   /**
-   * Highlight the given element
+   * Highlight the given element: red when the picker would refuse it, purple otherwise
    */
-  private highlightElement(element: Element, isBlocked = false): void {
+  private highlightElement(element: Element, isBlocked: boolean): void {
     if (!this.highlightBox) {return;}
     
-    const rect = element.getBoundingClientRect();
-    
-    this.highlightBox.style.left = `${String(rect.left + window.scrollX)}px`;
-    this.highlightBox.style.top = `${String(rect.top + window.scrollY)}px`;
-    this.highlightBox.style.width = `${String(rect.width)}px`;
-    this.highlightBox.style.height = `${String(rect.height)}px`;
+    this.placeHighlight(element, { glide: true });
     
     // Update highlight style based on block status
-    if (isBlocked) {
-      this.highlightBox.style.backgroundColor = 'rgba(239, 68, 68, 0.3)'; // Red for blocked
-      this.highlightBox.style.borderColor = '#dc2626';
-      this.highlightBox.style.cursor = 'not-allowed';
-      this.highlightBox.style.boxShadow = '0 0 0 1px rgba(220, 38, 38, 0.5)';
-    } else {
-      this.highlightBox.style.backgroundColor = 'rgba(124, 58, 237, 0.1)'; // Purple for allowed
-      this.highlightBox.style.borderColor = '#7c3aed';
-      this.highlightBox.style.cursor = 'pointer';
-      this.highlightBox.style.boxShadow = '0 0 0 1px rgba(124, 58, 237, 0.3)';
-    }
+    keepStyle(this.highlightBox, isBlocked ? {
+      'background-color': 'rgba(239, 68, 68, 0.3)', // Red for blocked
+      'border-color': '#dc2626',
+      cursor: 'not-allowed',
+      'box-shadow': '0 0 0 1px rgba(220, 38, 38, 0.5)'
+    } : {
+      'background-color': 'rgba(124, 58, 237, 0.1)', // Purple for allowed
+      'border-color': '#7c3aed',
+      cursor: 'pointer',
+      'box-shadow': '0 0 0 1px rgba(124, 58, 237, 0.3)'
+    });
   }
 
   /**
    * Update info box with element details
    */
-  private updateInfoBox(element: Element, blockCheck?: { blocked: boolean; reason?: string }): void {
+  private updateInfoBox(element: Element, blockCheck?: BlockCheck): void {
     if (!this.infoBox) {return;}
     
-    const selector = this.generateSelector(element);
-    const tagName = element.tagName.toLowerCase();
+    const selector = this.shortPath(element);
+    const tagName = own(element, 'tagName').toLowerCase();
     // Handle both string className (HTML) and SVGAnimatedString (SVG)
     const classNameValue = element.className;
     const classNameStr = typeof classNameValue === 'string' ? classNameValue : (classNameValue as SVGAnimatedString | undefined)?.baseVal || '';
     const className = classNameStr ? `.${classNameStr.split(' ').join('.')}` : '';
-    const id = element.id ? `#${element.id}` : '';
+    const ownId = own(element, 'id');
+    const id = ownId ? `#${ownId}` : '';
     
     // Clear any existing warning
     const existingWarning = this.infoBox.querySelector('.warning');
@@ -787,7 +1070,7 @@ export class ElementPicker {
 
       const warningTitle = document.createElement('span');
       warningTitle.style.fontWeight = '600';
-      warningTitle.textContent = '⚠️ Sensitive Field';
+      warningTitle.textContent = blockCheck.advice ? '⚠️ Cannot Be Picked' : '⚠️ Sensitive Field';
 
       const warningReason = document.createElement('span');
       warningReason.style.fontSize = '11px';
@@ -864,7 +1147,7 @@ export class ElementPicker {
       marginTop: '8px'
     });
     footer.textContent = blockCheck?.blocked
-      ? 'Element blocked for security • ESC to cancel'
+      ? `${blockCheck.advice ?? 'Element blocked for security'} • ESC to cancel`
       : 'Click to select • ESC to cancel';
     this.infoBox.appendChild(footer);
   }
@@ -894,117 +1177,165 @@ export class ElementPicker {
   }
 
   /**
-   * Escape special characters in CSS identifiers
+   * The type selector of an element, escaped: a tag can hold a colon or a dot (`o:p`)
    */
-  private escapeCSSIdentifier(identifier: string): string {
-    // CSS identifier escape rules
-    return identifier.replace(/([!"#$%&'()*+,./:;<=>?@[\\\]^`{|}~])/g, '\\$1');
+  private typeSelector(element: Element): string {
+    return CSS.escape(own(element, 'tagName').toLowerCase());
   }
 
   /**
-   * Generate a unique selector for an element
+   * Whether this selector matches this element, and no other element of the page. One match is not
+   * enough: a selector that matches only another element names that one (CodeRabbit on PR #639)
+   */
+  private matchesOnlyOne(selector: string, element: Element): boolean {
+    try {
+      const matches = document.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === element;
+    } catch {
+      // Invalid selector
+      return false;
+    }
+  }
+
+  /** The `#id` selector of this element's id, when the fingerprint would keep the id (src/utils/pickedValues.ts) */
+  private idSelector(element: Element): string | null {
+    const id = own(element, 'id');
+    return keepsIdentifier(id) ? `#${CSS.escape(id)}` : null;
+  }
+
+  /**
+   * The same, when no other element of the page has the id: a pick keeps no text, so two elements that share
+   * an id often fit its fingerprint as well, and the content script then places the button by the selector,
+   * which must name the element picked (CodeRabbit on PR #639)
+   */
+  private uniqueIdSelector(element: Element): string | null {
+    const selector = this.idSelector(element);
+    return selector && this.matchesOnlyOne(selector, element) ? selector : null;
+  }
+
+  /**
+   * The path of tags and places from below the body down to this element, of its `depth` lowest levels at
+   * most: none for the body itself, which goes by its tag. It starts at the lowest id `idOf` gives in the
+   * five lowest levels, as far as privacy-policy.md says a selector takes one. No page makes the climb
+   * endless: it reads the real parent, not a form's field of that name, and it has a last level
+   */
+  private pathOf(element: Element, depth: number, idOf: (element: Element) => string | null): string[] {
+    const path: string[] = [];
+    let current: Element | null = element;
+    while (current && current !== document.body && path.length < depth) {
+      const id = path.length < SELECTOR_PATH_DEPTH ? idOf(current) : null;
+      if (id) {
+        return [id, ...path];
+      }
+      const tagName = own(current, 'tagName');
+      const parent: Element | null = own(current, 'parentElement');
+      const siblings = parent ? Array.from(own(parent, 'children')) : [];
+      const alike = siblings.filter(el => own(el, 'tagName') === tagName);
+      let place = '';
+      if (alike.length > 1) {
+        place = `:nth-of-type(${String(alike.indexOf(current) + 1)})`;
+      } else if (current === element && parent === document.body) {
+        // Its tag alone would be all of the path
+        place = `:nth-child(${String(siblings.indexOf(current) + 1)})`;
+      }
+      path.unshift(this.typeSelector(current) + place);
+      current = parent;
+    }
+    return path;
+  }
+
+  /**
+   * The element's path of at most five levels, for the information box and the log of a warning. It can match
+   * other elements too: to look would search the whole page at each move of the pointer
+   */
+  private shortPath(element: Element): string {
+    return this.pathOf(element, SELECTOR_PATH_DEPTH, (level) => this.idSelector(level)).join(' > ') || element.tagName.toLowerCase();
+  }
+
+  /**
+   * The selector of a pick, made once, at its click: it can search the whole page several times. It names
+   * an id or a `data-` attribute only when the fingerprint would keep it (src/utils/pickedValues.ts), an
+   * ancestor's id included: a page's token, or a draft it copies into `data-draft`, goes into the selector
+   * only in a shape those rules keep (a token such as `deadbeef123`, a draft that is only `true` or
+   * `false`). An id is used only when no other element of the page has it, the element's and an ancestor's
+   * alike. Every name and value the page wrote is escaped (`CSS.escape`), so the selector parses and matches
+   * the element (My-Prompt-Manager-y3v6). An id, a `data-` attribute or classes that match another element
+   * too leave it to the next route; the last one is a path of tags and places, five levels long, or longer,
+   * up to MAX_DOM_DEPTH, until it matches the element alone (docs/ELEMENT_PICKER_SECURITY.md, section 3)
    */
   private generateSelector(element: Element): string {
     // Try ID first
-    if (element.id) {
-      // Escape special characters in ID
-      return `#${this.escapeCSSIdentifier(element.id)}`;
+    const idSelector = this.uniqueIdSelector(element);
+    if (idSelector) {
+      return idSelector;
     }
     
-    // Try data attributes as they're often more stable
-    const dataAttrs = Array.from(element.attributes)
-      .filter(attr => attr.name.startsWith('data-'))
-      .filter(attr => {
-        // Skip data attributes that might contain sensitive information based on name only
-        // This avoids reading potentially sensitive values into memory
-        const sensitiveDataPattern = /token|key|secret|password|credential|private|session|auth|api|csrf|nonce/i;
-        return !sensitiveDataPattern.test(attr.name);
-      })
-      .map(attr => `[${attr.name}="${attr.value}"]`);
+    // Try data attributes as they're often more stable: a test id, or a switch
+    const dataAttrs = Array.from(own(element, 'attributes'))
+      .filter(attr => attr.name.startsWith('data-') && keepsAttribute(attr.name, attr.value))
+      .map(attr => `[${CSS.escape(attr.name)}="${CSS.escape(attr.value)}"]`);
     
     if (dataAttrs.length > 0) {
-      const dataSelector = `${element.tagName.toLowerCase()}${dataAttrs[0]}`;
-      try {
-        const matches = document.querySelectorAll(dataSelector);
-        if (matches.length === 1) {
-          return dataSelector;
-        }
-      } catch {
-        // Invalid selector, continue
+      const dataSelector = `${this.typeSelector(element)}${dataAttrs[0]}`;
+      if (this.matchesOnlyOne(dataSelector, element)) {
+        return dataSelector;
       }
     }
     
-    // Try simple class names (avoid complex ones with special characters)
-    if (element.className && typeof element.className === 'string') {
-      const classes = element.className.trim().split(/\s+/)
-        .filter(c => c && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
-        .slice(0, MAX_CLASS_NAMES); // Limit to first 2 classes to avoid overly complex selectors
+    // Try simple class names (avoid complex ones with special characters). classList reads the class
+    // attribute as CSS does, split on ASCII whitespace only: `foo<U+00A0>bar` is one class, not a
+    // simple one, where split(/\s+/) made `foo` and `bar` of it
+    if (typeof element.className === 'string') {
+      const classes = Array.from(own(element, 'classList'))
+        .filter(c => /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(c)) // Only simple class names
+        .slice(0, MAX_CLASS_NAMES); // The first 2 simple ones, to avoid overly complex selectors
       
       if (classes.length > 0) {
-        const classSelector = `${element.tagName.toLowerCase()}.${classes.join('.')}`;
-        try {
-          const matches = document.querySelectorAll(classSelector);
-          if (matches.length === 1) {
-            return classSelector;
-          }
-        } catch {
-          // Invalid selector, continue
+        const classSelector = `${this.typeSelector(element)}.${classes.join('.')}`;
+        if (this.matchesOnlyOne(classSelector, element)) {
+          return classSelector;
         }
       }
     }
     
-    // Generate path-based selector with nth-child
-    const path: string[] = [];
-    let current: Element | null = element;
-    
-    while (current && current !== document.body && path.length < MAX_SELECTOR_PATH_DEPTH) { // Limit depth
-      let selector = current.tagName.toLowerCase();
-      
-      if (current.id && /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(current.id)) {
-        // Only use ID if it's a simple identifier
-        selector = `#${this.escapeCSSIdentifier(current.id)}`;
-        path.unshift(selector);
-        break;
-      }
-      
-      // Add nth-child for specificity
-      const parent = current.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children).filter(el => el.tagName === current?.tagName);
-        if (siblings.length > 1) {
-          const index = siblings.indexOf(current) + 1;
-          selector += `:nth-of-type(${String(index)})`;
-        }
-      }
-      
-      path.unshift(selector);
-      current = current.parentElement;
+    // The path, further up than its five levels, or from the body, when they match another element too: the
+    // fingerprints of two such elements tie, and the content script then places the button by the first
+    // element the selector matches (Codex on PR #639)
+    const names = (levels: string[]): boolean => this.matchesOnlyOne(levels.join(' > '), element);
+    const longest = this.pathOf(element, MAX_DOM_DEPTH, (level) => (level === element ? null : this.uniqueIdSelector(level)));
+    const unique = [longest, ['body', ...longest]].find(names);
+    if (!unique) {
+      // It left the page before the click, or its twin differs above the last level
+      return longest.slice(-SELECTOR_PATH_DEPTH).join(' > ') || element.tagName.toLowerCase();
     }
-    
-    // If path is too generic, add more specificity
-    if (path.length === 1 && path[0] === element.tagName.toLowerCase()) {
-      const parent = element.parentElement;
-      if (parent) {
-        const siblings = Array.from(parent.children);
-        const index = siblings.indexOf(element) + 1;
-        path[0] += `:nth-child(${String(index)})`;
-      }
+    // A level more never makes a unique path match another element, nor does a `*` less
+    let path = unique.slice(highestThat(unique.length - Math.min(longest.length, SELECTOR_PATH_DEPTH), (count) => names(unique.slice(count))));
+    // In a path longer than a configuration code takes, `*` stands for each level it can do without above the
+    // five lowest, from below the top, which it needs. One that needs many stays too long, and Export refuses it
+    const tooLong = (levels: string[]) => levels.join(' > ').length > MAX_SELECTOR_LENGTH;
+    const free = path.length - SELECTOR_PATH_DEPTH;
+    for (let from = 1; from < free && tooLong(path); from++) {
+      const starred = (count: number) => path.map((level, at) => (at >= from && at < from + count ? '*' : level));
+      let enough = 1;
+      while (from + enough < free && tooLong(starred(enough))) { enough++; }
+      const count = highestThat(enough, (some) => names(starred(some)));
+      path = starred(count);
+      from += count;
     }
-    
     return path.join(' > ');
   }
 
   /**
    * Get minimal information about an element (no sensitive data extraction)
    */
-  private getElementInfo(element: Element): Record<string, unknown> {
-    const rect = element.getBoundingClientRect();
+  private getElementInfo(element: Element, selector: string): Record<string, unknown> {
+    const rect = own(element, 'getBoundingClientRect')();
     const domainSecurity = this.isDomainSensitive();
     
     return {
       // Only structural information, no content
-      tagName: element.tagName.toLowerCase(),
-      selector: this.generateSelector(element),
+      tagName: own(element, 'tagName').toLowerCase(),
+      selector,
       position: {
         x: rect.left,
         y: rect.top,
@@ -1041,7 +1372,7 @@ chrome.runtime.onMessage.addListener((message: ElementPickerMessage) => {
     
     switch (message.type) {
       case 'ACTIVATE_ELEMENT_PICKER':
-        picker.activate(message.attempt);
+        picker.activate(message.attempt, message.pickId);
         break;
       case 'DEACTIVATE_ELEMENT_PICKER':
         picker.deactivate(message.attempt);
@@ -1049,3 +1380,6 @@ chrome.runtime.onMessage.addListener((message: ElementPickerMessage) => {
     }
   }
 });
+
+// The page that asked for the pick, once its start is answered: it holds it (src/utils/holdPick.ts)
+chrome.runtime.onConnect.addListener((port) => { getElementPicker().holdBy(port); });

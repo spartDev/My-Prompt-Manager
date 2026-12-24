@@ -408,17 +408,17 @@ export const analyticsAssertions = {
   },
 
   /**
-   * Expect "View Full Dashboard" expand button to be visible
+   * Expect the "Full Dashboard" expand button to be visible
    */
   expandButtonVisible: async (page: Page): Promise<void> => {
-    await expect(page.getByRole('button', { name: 'View full analytics dashboard' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Full Dashboard', exact: true })).toBeVisible();
   },
 
   /**
-   * Expect "View Full Dashboard" expand button to be hidden
+   * Expect the "Full Dashboard" expand button to be hidden
    */
   expandButtonHidden: async (page: Page): Promise<void> => {
-    await expect(page.getByRole('button', { name: 'View full analytics dashboard' })).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Full Dashboard', exact: true })).toBeHidden();
   },
 };
 

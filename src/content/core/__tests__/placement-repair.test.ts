@@ -279,6 +279,31 @@ describe('PlacementRepair.report', () => {
     expect(sent()).toEqual(['override']);
   });
 
+  it('drops a read still going on when it was disposed of: loaded again, it keeps what the newer read says', async () => {
+    const repairs = (selector: string) => ({ [ICON_PLACEMENT_REPAIRS_KEY]: { 'claude.ai': { status: 'override', override: { ...PICK, selector } } } });
+    const read = vi.mocked(chrome.storage.local.get).getMockImplementation() as unknown as (keys: unknown) => Promise<unknown>;
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await chrome.storage.local.set(repairs('#old'));
+    vi.mocked(chrome.storage.local.get).mockImplementationOnce((async (keys: unknown) => {
+      const result = await read(keys);
+      await held;
+      return result;
+    }) as never);
+    const old = repair.load();
+    await flush();
+
+    // The page's injector is cleaned up, the user picks another element in another tab, the injector starts again
+    repair.dispose();
+    await chrome.storage.local.set(repairs('#new'));
+    await repair.load();
+    expect(repair.positioning?.selector).toBe('#new');
+    answer();
+    await old;
+
+    expect(repair.positioning?.selector).toBe('#new');
+  });
+
   it('keeps a storage change made during the read of a back/forward cache restore', async () => {
     vi.mocked(chrome.storage.onChanged.addListener).mockClear();
     await chrome.storage.local.set({ [ICON_PLACEMENT_REPAIRS_KEY]: { 'claude.ai': { status: 'override', override: PICK } } });
@@ -457,5 +482,72 @@ describe('PlacementRepair.findAnchor', () => {
 
     expect(repair.findAnchor({ bySelectorOnly: true })).toBe(document.getElementById('send'));
     expect(scored).not.toHaveBeenCalled();
+  });
+
+  // CodeRabbit on PR #639: a pick keeps no text, so twins that differ only by their text fit its
+  // fingerprint as well; the first must not take the icon, the selector names the one picked
+  it('finds the picked element by its selector when its fingerprint fits another element as well', async () => {
+    document.body.innerHTML = '<div><button type="button" name="action">Summarize</button></div>'
+      + '<div><button type="button" name="action">Translate</button></div>';
+    const [, translate] = Array.from(document.querySelectorAll('button'));
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': {
+          status: 'override',
+          override: { ...PICK, selector: 'div:nth-of-type(2) > button', fingerprint: getElementFingerprintGenerator().generate(translate) }
+        }
+      }
+    });
+    const twins = new PlacementRepair('claude.ai', vi.fn());
+    await twins.load();
+
+    try {
+      expect(twins.findAnchor()).toBe(translate);
+    } finally {
+      twins.dispose();
+    }
+  });
+
+  // Copilot on PR #639: `#action`, stored by a release before je37, matches both icon buttons, and the
+  // first took the icon of a pick of the second
+  it('finds the second of two buttons with the same id, picked before, whose selector matches both', async () => {
+    document.body.innerHTML = '<div><button type="button" id="action"></button><button type="button" id="action"></button></div>';
+    const second = document.querySelectorAll('button')[1];
+    const fingerprint = getElementFingerprintGenerator().generate(second);
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: { 'claude.ai': { status: 'override', override: { ...PICK, selector: '#action', fingerprint } } }
+    });
+    const before = new PlacementRepair('claude.ai', vi.fn());
+    await before.load();
+
+    try {
+      expect(before.findAnchor()).toBe(second);
+    } finally {
+      before.dispose();
+    }
+  });
+
+  // CodeRabbit on PR #639, pass 2: picked second of two siblings that differ only by their text and
+  // its class `SendAction`, Send is put first by the page; Attach now stands at the place picked, and
+  // that place alone must not take the icon there
+  it('finds the picked element by its selector when another one now stands at the place it was picked at', async () => {
+    document.body.innerHTML = '<div><button type="button" name="action">Attach</button>'
+      + '<button type="button" name="action" class="SendAction">Send</button></div>';
+    const fingerprint = getElementFingerprintGenerator().generate(document.querySelectorAll('button')[1]);
+    document.body.innerHTML = '<div><button type="button" name="action" class="SendAction">Send</button>'
+      + '<button type="button" name="action">Attach</button></div>';
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': { status: 'override', override: { ...PICK, selector: 'button.SendAction', fingerprint } }
+      }
+    });
+    const swapped = new PlacementRepair('claude.ai', vi.fn());
+    await swapped.load();
+
+    try {
+      expect(swapped.findAnchor()?.textContent).toBe('Send');
+    } finally {
+      swapped.dispose();
+    }
   });
 });

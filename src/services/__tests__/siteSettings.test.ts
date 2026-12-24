@@ -6,6 +6,7 @@ import { getChromeMock } from '../../test/mocks';
 import type { CustomSite } from '../../types';
 import {
   applySiteSettingsChange,
+  CustomSiteExistsError,
   changeSiteSettings,
   defaultSiteSettings,
   enabledCustomSite,
@@ -419,6 +420,35 @@ describe('readSiteSettings', () => {
 
     await expect(readSiteSettings()).rejects.toThrow('storage unavailable');
   });
+
+  // My-Prompt-Manager-je37, AC3: a pick stored before the change is not rewritten. Its page address and
+  // text stay on the device, where nothing reads the address and only the matcher reads the text; a
+  // configuration code leaves both out (configurationEncoder.test.ts)
+  it('reads a Custom site picked before je37 as stored, through the upgrade pass too: its page address and text are kept', async () => {
+    const pickedBefore = customSite({
+      positioning: {
+        mode: 'custom',
+        placement: 'before',
+        selector: 'textarea[data-draft="Draft: merger closes Friday"]',
+        fingerprint: {
+          primary: { name: 'message' },
+          secondary: { tagName: 'textarea', placeholder: 'Write a note' },
+          content: { textContent: 'Draft: merger closes Friday', textHash: 'icuibp' },
+          context: { parentTagName: 'div', siblingIndex: 0, siblingCount: 1, depth: 4 },
+          attributes: { 'data-draft': 'Draft: merger closes Friday' },
+          meta: { generatedAt: 1_760_000_000_000, url: 'https://chat.example.com/notes/42?draft=1#reply', confidence: 'high' }
+        }
+      }
+    });
+    // As a release before the Platform choices stored it: the upgrade pass writes it back
+    await chrome.storage.local.set({ [SITE_SETTINGS_KEY]: { enabledSites: ['claude.ai'], customSites: [pickedBefore] } });
+
+    expect(await upgradeStoredSiteSettings()).toBe(true);
+
+    expect((await readSiteSettings()).customSites).toEqual([pickedBefore]);
+    const stored = (await chrome.storage.local.get(SITE_SETTINGS_KEY))[SITE_SETTINGS_KEY] as { customSites: CustomSite[] };
+    expect(stored.customSites).toEqual([pickedBefore]);
+  });
 });
 
 describe('applySiteSettingsChange', () => {
@@ -470,12 +500,56 @@ describe('applySiteSettingsChange', () => {
     expect(after.customSites).toEqual([settings.customSites[0], { ...site, dateAdded: 42 }]);
   });
 
-  it('replaces the Custom site of the same hostname when one is added again', () => {
+  it('replaces the Custom site of the same hostname when told to', () => {
     const { dateAdded: _dateAdded, ...site } = customSite({ hostname: 'on.example.com', displayName: 'Renamed' });
+
+    const after = applySiteSettingsChange(settings, { type: 'addCustomSite', site, replace: true }, 42);
+
+    expect(after.customSites).toEqual([{ ...site, dateAdded: 42 }]);
+  });
+
+  // My-Prompt-Manager-w52f, ADR-001 "Custom site names": the one write both ways of adding a site go through
+  it('cleans the name and the description of a Custom site it adds of Hidden characters and of the spaces around them', () => {
+    const site = {
+      hostname: 'new.example.com',
+      displayName: ' \u202ENew\u200B site ',
+      enabled: true,
+      positioning: { mode: 'custom' as const, selector: '#composer', placement: 'after' as const, description: '\uFEFFBy the\u2066 composer ' }
+    };
+
+    const added = applySiteSettingsChange(settings, { type: 'addCustomSite', site }, 42).customSites.at(-1);
+
+    expect(added).toEqual({
+      ...site,
+      displayName: 'New site',
+      positioning: { ...site.positioning, description: 'By the composer' },
+      dateAdded: 42
+    });
+  });
+
+  it('a name that the cleaning empties is the hostname, since a stored site with no name is left out at the read; a description it empties is none', () => {
+    const site = {
+      hostname: 'new.example.com',
+      displayName: '\u200B \u202E',
+      enabled: true,
+      positioning: { mode: 'custom' as const, selector: '#composer', placement: 'after' as const, description: '\u200B' }
+    };
 
     const after = applySiteSettingsChange(settings, { type: 'addCustomSite', site }, 42);
 
-    expect(after.customSites).toEqual([{ ...site, dateAdded: 42 }]);
+    expect(after.customSites.at(-1)).toMatchObject({ displayName: 'new.example.com' });
+    expect(after.customSites.at(-1)?.positioning).toEqual({ mode: 'custom', selector: '#composer', placement: 'after' });
+    expect(parseSiteSettings(after).customSites).toHaveLength(after.customSites.length);
+  });
+
+  it('leaves the name of a Custom site already stored as it is, whatever is changed', () => {
+    const stored = { ...settings, customSites: [customSite({ hostname: 'on.example.com', displayName: 'On\u200B' })] };
+    const { dateAdded: _dateAdded, ...site } = customSite({ hostname: 'new.example.com' });
+
+    expect(applySiteSettingsChange(stored, { type: 'addCustomSite', site }, 42).customSites[0].displayName).toBe('On\u200B');
+    expect(
+      applySiteSettingsChange(stored, { type: 'setCustomSiteEnabled', hostname: 'on.example.com', enabled: false }, 0).customSites[0].displayName
+    ).toBe('On\u200B');
   });
 
   it('turns a Custom site off, and removes one', () => {
@@ -850,6 +924,61 @@ describe('changeSiteSettings', () => {
     expect(enabledPlatforms(after)).toEqual(['chatgpt.com']);
   });
 
+  // My-Prompt-Manager-uml4: the surface that adds the site shows the sites as it last read them, so only the
+  // read made under the lock knows of one another surface has just added
+  it('refuses to add a Custom site at a hostname another surface has added, unless told to replace it, and leaves it as it was', async () => {
+    const theirs = customSite({ displayName: 'Theirs', positioning: { mode: 'custom', selector: '#picked', placement: 'after' } });
+    await store({ platformChoices: {}, customSites: [theirs], debugMode: false });
+    const before = await stored();
+    const { dateAdded: _dateAdded, positioning: _positioning, ...mine } = { ...theirs, displayName: 'Mine' };
+
+    const refused = await changeSiteSettings({ type: 'addCustomSite', site: mine }).catch((error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(CustomSiteExistsError);
+    expect(await stored()).toEqual(before);
+
+    const saved = await changeSiteSettings({ type: 'addCustomSite', site: mine, replace: true });
+    expect(saved.customSites).toEqual([{ ...mine, dateAdded: expect.any(Number) as number }]);
+  });
+
+  // My-Prompt-Manager-uml4 with My-Prompt-Manager-w52f: a site is known by its hostname, never by its name, and
+  // only one that is added is cleaned
+  it('a name that is, once cleaned, the one another surface has just added: refused at its hostname, cleaned when told to replace it, and a site of its own at another hostname', async () => {
+    const theirs = customSite({ displayName: 'Team chat' });
+    await store({ platformChoices: {}, customSites: [theirs], debugMode: false });
+    const before = await stored();
+    const { dateAdded: _dateAdded, ...site } = customSite({
+      displayName: ' \u202ETeam\u200B chat ',
+      positioning: { mode: 'custom', selector: '#composer', placement: 'after', description: '\u200BBy the composer' }
+    });
+    const dated = { dateAdded: expect.any(Number) as number };
+
+    const refused = await changeSiteSettings({ type: 'addCustomSite', site }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(CustomSiteExistsError);
+    expect(await stored()).toEqual(before);
+
+    const elsewhere = await changeSiteSettings({ type: 'addCustomSite', site: { ...site, hostname: 'other.example.com' } });
+    expect(elsewhere.customSites.map(({ hostname, displayName }) => [hostname, displayName])).toEqual([['chat.example.com', 'Team chat'], ['other.example.com', 'Team chat']]);
+
+    const replaced = await changeSiteSettings({ type: 'addCustomSite', site, replace: true });
+    expect(replaced.customSites).toContainEqual({ ...site, displayName: 'Team chat', positioning: { ...site.positioning, description: 'By the composer' }, ...dated });
+    expect(replaced.customSites).toHaveLength(2);
+  });
+
+  it('two surfaces adding a site of one hostname at once: the first is kept, the second refused', async () => {
+    await store({ platformChoices: {}, customSites: [], debugMode: false });
+    const { dateAdded: _dateAdded, ...site } = customSite();
+
+    const [first, second] = await Promise.allSettled([
+      changeSiteSettings({ type: 'addCustomSite', site: { ...site, displayName: 'First' } }),
+      changeSiteSettings({ type: 'addCustomSite', site: { ...site, displayName: 'Second' } })
+    ]);
+
+    expect(first.status).toBe('fulfilled');
+    expect(second).toMatchObject({ status: 'rejected', reason: expect.any(CustomSiteExistsError) as CustomSiteExistsError });
+    expect(await stored()).toMatchObject({ customSites: [{ displayName: 'First' }] });
+  });
+
   it('loses neither change when two surfaces change the Site settings at once', async () => {
     await store({ platformChoices: {}, customSites: [], debugMode: false });
     const { dateAdded: _dateAdded, ...site } = customSite();
@@ -897,7 +1026,7 @@ describe('changeSiteSettings', () => {
   // My-Prompt-Manager-tvd: the content script follows the key in storage, so no tab is listed or told
   it.each([
     ['a Platform switch', { type: 'setPlatformEnabled', hostname: 'claude.ai', enabled: false }],
-    ['a Custom site added', { type: 'addCustomSite', site: { hostname: 'chat.example.com', displayName: 'Example chat', enabled: true } }],
+    ['a Custom site added', { type: 'addCustomSite', site: { hostname: 'new.example.com', displayName: 'Example chat', enabled: true } }],
     ['a Custom site turned off', { type: 'setCustomSiteEnabled', hostname: 'chat.example.com', enabled: false }],
     ['a Custom site removed', { type: 'removeCustomSite', hostname: 'chat.example.com' }],
     ['the debug switch', { type: 'setDebugMode', enabled: true }],

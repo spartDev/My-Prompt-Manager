@@ -350,6 +350,92 @@ describe('background: the content script in the open tabs of the Platforms, on i
     expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan|refresh|reload/i);
   });
 
+  /**
+   * A page runs no script while an alert() of it is open, and Chrome settles nothing asked of it until
+   * it is closed (My-Prompt-Manager-uyew)
+   */
+  describe('a tab whose page answers no script', () => {
+    /** Holds every script asked of the Claude tab until the test lets its page answer */
+    const holdTheClaudeTab = (): (() => void) => {
+      const runScript = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: { target: { tabId: number } }) => Promise<unknown>;
+      let letItAnswer: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { letItAnswer = resolve; });
+      vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { target: { tabId: number } }) => {
+        if (injection.target.tabId === CLAUDE_TAB.id) {
+          await held;
+        }
+        return runScript(injection);
+      }) as never);
+      return letItAnswer;
+    };
+
+    it.each(LOG_CASES)("'%s' gives the other tabs the content script meanwhile, and that one once it answers", async (_reason, details) => {
+      openTabs([CLAUDE_TAB, CHATGPT_TAB]);
+      const letItAnswer = holdTheClaudeTab();
+      const { onInstalled } = await loadBackground();
+
+      onInstalled(details);
+
+      await vi.waitFor(() => {
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id]);
+      });
+      letItAnswer();
+      await vi.waitFor(() => {
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id, CLAUDE_TAB.id]);
+      });
+    });
+
+    it.each(LOG_CASES)("'%s' adds nothing to it when its Platform is turned off before it answers, and logs no failure", async (reason, details) => {
+      openTabs([CLAUDE_TAB, CHATGPT_TAB]);
+      const letItAnswer = holdTheClaudeTab();
+      const { onInstalled, Logger } = await loadBackground();
+      onInstalled(details);
+      await vi.waitFor(() => {
+        expect(vi.mocked(chrome.scripting.executeScript).mock.calls.map(([injection]) => injection.target.tabId)).toContain(CLAUDE_TAB.id);
+      });
+
+      await chrome.storage.local.set({ promptLibrarySettings: { platformChoices: { 'claude.ai': false }, customSites: [] } });
+      letItAnswer();
+
+      await vi.waitFor(() => {
+        expect(Logger.info).toHaveBeenCalledWith(`Content script ready in 1 open tabs after extension ${reason}`, {
+          component: 'ContentScriptInjector',
+          totalTabs: 1
+        });
+      });
+      expect(injectedTabs()).toEqual([CHATGPT_TAB.id]);
+      expect(Logger.warn).not.toHaveBeenCalled();
+    });
+
+    it.each(LOG_CASES)("'%s' logs it after 10 s, with every other tab that failed", async (reason, details) => {
+      openTabs([CLAUDE_TAB, CHATGPT_TAB, { ...LOADING_CHATGPT_TAB, id: 12 }]);
+      holdTheClaudeTab();
+      const { onInstalled, Logger } = await loadBackground();
+      vi.useFakeTimers();
+      try {
+        onInstalled(details);
+
+        await vi.advanceTimersByTimeAsync(9_900);
+        expect(injectedTabs()).toEqual([CHATGPT_TAB.id]);
+        expect(Logger.warn).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(Logger.warn).toHaveBeenCalledExactlyOnceWith(`Could not inject the content script into 2 of 3 open tabs after extension ${reason}`, {
+          component: 'ContentScriptInjector',
+          failedCount: 2,
+          totalTabs: 3,
+          failedTabs: [
+            { tabId: CLAUDE_TAB.id, hostname: 'claude.ai', status: 'complete', discarded: false, cause: 'The page has run no script in 10 s' },
+            { tabId: 12, hostname: 'chatgpt.com', status: 'loading', discarded: false, cause: 'Cannot inject into tab 12 for chatgpt.com - tab access denied' }
+          ]
+        });
+        expect(passLogs(Logger)).not.toMatch(/re-?inject|orphan|refresh|reload/i);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it.each([
     { reason: 'chrome_update' },
     { reason: 'shared_module_update', id: 'shared-module-id' }
@@ -391,7 +477,8 @@ describe('background: stored data on browser startup', () => {
       [WELCOME_KEY]: { status: 'done' }
     });
     vi.mocked(chrome.storage.local.set).mockClear();
-    vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('QUOTA_EXCEEDED'));
+    // Not for lack of room, which the pass answers by writing less (My-Prompt-Manager-pj9s)
+    vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('IO error: the disk is gone'));
     const { onInstalled, onStartup, Logger } = await loadBackground();
 
     onInstalled(UPDATE);

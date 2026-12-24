@@ -89,6 +89,38 @@ describe('SearchBar', () => {
     expect(field).toHaveFocus();
   });
 
+  // My-Prompt-Manager-yvip: the repeats found the field emptied, where Escape lets go of the keyboard, then went
+  // on to the window, where the Notification closes on Escape, and to the browser, which closes the popup
+  it('keeps the keyboard in the field Escape cleared while the key is held: its repeats reach nothing, the window none of them, until it is let go', () => {
+    const onClear = vi.fn();
+    render(<Harness initial="email" onClear={onClear} />);
+    const field = screen.getByRole('searchbox');
+    field.focus();
+    const heardByTheWindow = vi.fn();
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      fireEvent.keyDown(field, { key: 'Escape' });
+      expect(field).toHaveValue('');
+      for (let repeat = 0; repeat < 2; repeat += 1) {
+        const passedOn = fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape', repeat: true });
+        expect(passedOn).toBe(false);
+        expect(field).toHaveFocus();
+      }
+      fireEvent.keyUp(field, { key: 'Escape' });
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+    }
+
+    expect(onClear).toHaveBeenCalledTimes(1);
+    expect(heardByTheWindow).not.toHaveBeenCalled();
+    expect(field).toHaveFocus();
+
+    // Let go, the next Escape finds the field empty, and lets go of the keyboard
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(field).not.toHaveFocus();
+  });
+
   it('lets go of the keyboard on Escape in an empty field, and leaves the key to the browser', () => {
     const onClear = vi.fn();
     render(<Harness onClear={onClear} />);
@@ -100,6 +132,30 @@ describe('SearchBar', () => {
     expect(passedOn).toBe(true);
     expect(onClear).not.toHaveBeenCalled();
     expect(field).not.toHaveFocus();
+  });
+
+  // My-Prompt-Manager-rwsc: the Escape that let go of the keyboard went on to the window, where the Notification
+  // closes on Escape, and so did its repeats, from the document
+  it('keeps the Escape of an empty field from the window, and its repeats while it is held; the next Escape reaches it', () => {
+    render(<Harness />);
+    const field = screen.getByRole('searchbox');
+    field.focus();
+    const heardByTheWindow = vi.fn();
+    window.addEventListener('keydown', heardByTheWindow);
+
+    try {
+      fireEvent.keyDown(field, { key: 'Escape' });
+      expect(field).not.toHaveFocus();
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true });
+      fireEvent.keyDown(document.body, { key: 'Escape', repeat: true });
+      fireEvent.keyUp(document.body, { key: 'Escape' });
+      expect(heardByTheWindow).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(heardByTheWindow).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('keydown', heardByTheWindow);
+    }
   });
 
   it('names Command K on an Apple device: a decorative badge, and the shortcut announced on the field', () => {

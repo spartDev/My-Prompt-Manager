@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { useAnimatedPresence } from '../../../hooks/useAnimatedPresence';
 import { MOTION, motionDuration } from '../../../theme/motion';
+import type { Toast } from '../../../types/hooks';
+import ToastContainer from '../../ToastContainer';
 import WhatsNewSheet, { type WhatsNewCloseReason } from '../WhatsNewSheet';
 
 /** Two tile buttons, as the grid of the Tiles ticket renders them, and a tile that is not a button */
@@ -129,6 +131,30 @@ describe('WhatsNewSheet', () => {
 
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledWith('escape');
+    });
+
+    // My-Prompt-Manager-lvsq: one Escape, one layer. The Notification, which shows above What's new, closes on
+    // an Escape that reaches the window: the Escape that closes What's new from inside it goes no further
+    it('Escape from inside it closes What\'s new alone: a Notification showing with it stays, its Undo with it', async () => {
+      const onClose = vi.fn<(reason: WhatsNewCloseReason) => void>();
+      const onDismiss = vi.fn<(id: string) => void>();
+      const toast: Toast = { id: 'deleted', message: 'Category deleted', sub: 'Work', type: 'success', duration: 6000, action: { label: 'Undo', onClick: vi.fn() } };
+      const user = userEvent.setup();
+      render(
+        <>
+          <WhatsNewSheet version="2.0.0" open onClose={onClose}>
+            <Tiles />
+          </WhatsNewSheet>
+          <ToastContainer toast={toast} onDismiss={onDismiss} />
+        </>
+      );
+      expect(screen.getByRole('button', { name: 'Got it' })).toHaveFocus();
+
+      await user.keyboard('{Escape}');
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledWith('escape');
+      expect(onDismiss).not.toHaveBeenCalled();
     });
 
     it('Enter calls onClose once with enter, on Got it too (its click is not fired as well)', async () => {

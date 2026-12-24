@@ -3,16 +3,21 @@ import userEvent from '@testing-library/user-event';
 import type { Mock } from 'vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
+import { CUSTOM_SITE_ADDED_MEANWHILE, RETRY_FAILURE_HOLD_MS } from '../../../constants/ui';
 import { useBusyButton } from '../../../hooks/useBusyButton';
+import { runPermissionRequest } from '../../../hooks/usePermissionRequest';
+import { CustomSiteExistsError } from '../../../services/siteSettings';
+import { enterRepeatOn } from '../../../test/helpers/held-keys';
 import type { CustomSite, ElementFingerprint } from '../../../types';
 import AddCustomSiteForm from '../AddCustomSiteForm';
 
 const defaultPickerState = {
+  startingPicker: false,
   pickingElement: false,
   pickerError: null as string | null,
   customSelector: '',
   elementFingerprint: null as ElementFingerprint | null,
+  pickedHostname: null as string | null,
 };
 
 const defaultPickerWindowState = {
@@ -797,6 +802,7 @@ describe('AddCustomSiteForm', () => {
           ...defaultPickerState,
           customSelector: '#my-input',
           elementFingerprint: fingerprint,
+          pickedHostname: 'newsite.com',
         },
       });
 
@@ -846,6 +852,7 @@ describe('AddCustomSiteForm', () => {
           ...defaultPickerState,
           customSelector: '.some-class',
           elementFingerprint: null,
+          pickedHostname: 'newsite.com',
         },
       });
 
@@ -872,6 +879,7 @@ describe('AddCustomSiteForm', () => {
         pickerState: {
           ...defaultPickerState,
           customSelector: '.some-class',
+          pickedHostname: 'newsite.com',
         },
       });
 
@@ -906,7 +914,7 @@ describe('AddCustomSiteForm', () => {
       fireEvent.click(addButton);
 
       await waitFor(() => {
-        expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://newsite.com/*' });
+        expect(chrome.tabs.query).toHaveBeenCalledWith({ url: '*://newsite.com/*', status: 'complete' });
       });
 
       await waitFor(() => {
@@ -977,6 +985,167 @@ describe('AddCustomSiteForm', () => {
       await waitFor(() => {
         expect(props.onAdded).toHaveBeenCalledWith('newsite.com');
       });
+    });
+  });
+
+  // My-Prompt-Manager-79c8: the Element picker picks on the active tab, while the address is a field of
+  // its own, and Add Site saved the pick whatever page it was made on. On chat.example.com, the address
+  // changed to http://www.example.org and the chat box picked, www.example.org was saved with
+  // chat.example.com's selector, which finds nothing on www.example.org, and its fingerprint, which
+  // describes chat.example.com's chat box and goes into the site's configuration code
+  describe('An element picked on another site\'s page', () => {
+    /** A fingerprint as the Element picker makes it: it does not name the page (My-Prompt-Manager-je37) */
+    const fingerprint: ElementFingerprint = {
+      primary: { id: 'notes' },
+      secondary: { tagName: 'textarea' },
+      content: {},
+      context: { parentTagName: 'main', siblingIndex: 0, siblingCount: 1, depth: 2 },
+      attributes: {},
+      meta: { generatedAt: 1_760_000_000_000, confidence: 'high' },
+    };
+
+    /** What the form holds once the Element picker has sent the chat box picked on `hostname`'s page */
+    const pickedOn = (hostname: string | null) => ({
+      ...defaultPickerState,
+      customSelector: '#notes',
+      elementFingerprint: fingerprint,
+      pickedHostname: hostname,
+    });
+
+    const refusalFor = (picked: string, address: string) =>
+      `The element was picked on ${picked}, not on ${address}. Pick it again on ${address}, or change the URL.`;
+
+    it('is refused before Chrome is asked, nothing saved: the reason beside Add Site, which it describes and which keeps the keyboard, scrolled into view with it; the address kept and not marked', async () => {
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
+      const { props } = renderForm({ pickerState: pickedOn('chat.example.com') });
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: 'http://www.example.org' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
+
+      fireEvent.click(addSite);
+
+      const message = refusalFor('chat.example.com', 'www.example.org');
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      expect(alert.nextElementSibling).toBe(addSite);
+      expect(addSite).toHaveAttribute('aria-describedby', alert.id);
+      expect(addSite).toHaveAccessibleDescription(message);
+      expect(addSite).toHaveFocus();
+      // Never busy: shown at once, as a refusal made before Chrome is asked
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).not.toHaveAttribute('aria-disabled');
+      // The address and the pick are each valid: it is the two together that are refused
+      expect(url).not.toHaveAttribute('aria-invalid');
+      expect(url).not.toHaveAttribute('aria-describedby');
+      expect(url).toHaveClass('border-input');
+      expect(url).toHaveValue('http://www.example.org');
+      const scrolled = scroll.mock.contexts.filter((element): element is HTMLElement => element instanceof HTMLElement && element.contains(alert) && element.contains(addSite));
+      expect(scrolled).toHaveLength(1);
+      scroll.mockRestore();
+
+      // Nothing asked, nothing saved, the form still open
+      await act(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); });
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
+      expect(props.onAdded).not.toHaveBeenCalled();
+      expect(props.onCancel).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the site the ticket names', 'chat.example.com', 'http://www.example.org', 'www.example.org'],
+      ['the site picked on, under www.', 'example.org', 'https://www.example.org/', 'www.example.org'],
+      ['the site picked on, without its www.', 'www.example.org', 'example.org', 'example.org'],
+      ['a subdomain of the site picked on', 'example.org', 'chat.example.org', 'chat.example.org'],
+    ])('is refused for %s', (_case, picked, address, hostname) => {
+      const { props } = renderForm({ pickerState: pickedOn(picked) });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: address } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor(picked, hostname));
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
+    });
+
+    it('is refused when the page it was picked on is not known, as one of another site', () => {
+      const { props } = renderForm({ pickerState: pickedOn(null) });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'chat.example.com' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor('another site', 'chat.example.com'));
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(props.onAddCustomSite).not.toHaveBeenCalled();
+    });
+
+    // The address said first: a site already added is refused whatever was picked
+    it('says a site already added first, beside Add Site, the address marked', () => {
+      const existing: CustomSite = { hostname: 'www.example.org', displayName: 'Example', enabled: true, dateAdded: 0 };
+      renderForm({ customSites: [existing], pickerState: pickedOn('chat.example.com') });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'http://www.example.org' } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('This site is already added');
+      expect(alert.nextElementSibling).toBe(screen.getByRole('button', { name: 'Add Site' }));
+      expect(screen.getByLabelText('Website URL *')).toHaveAttribute('aria-invalid', 'true');
+    });
+
+    it.each([
+      ['typed with no scheme', 'chat.example.com'],
+      ['a page of the site', 'https://chat.example.com/c/42'],
+      ['in http, on another port', 'http://chat.example.com:8080/'],
+      ['in capitals', 'HTTPS://Chat.Example.COM'],
+    ])('picked on the address\'s own site, it saves as before, its selector and fingerprint with it: %s', async (_case, address) => {
+      const picked = pickedOn('chat.example.com');
+      const { props } = renderForm({ pickerState: picked });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: address } });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+
+      await waitFor(() => { expect(props.onAdded).toHaveBeenCalledWith('chat.example.com'); });
+      expect(props.onAddCustomSite).toHaveBeenCalledWith({
+        hostname: 'chat.example.com',
+        displayName: 'chat.example.com',
+        enabled: true,
+        positioning: {
+          mode: 'custom',
+          fingerprint: picked.elementFingerprint,
+          selector: '#notes',
+          placement: 'before',
+          offset: { x: 0, y: 0 },
+          zIndex: 1000,
+          description: undefined,
+        },
+      });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('its reason goes as the address is edited, or as Pick Element is pressed to pick again; refused again, it is a new alert', () => {
+      const { props } = renderForm({ pickerState: pickedOn('chat.example.com') });
+      const url = screen.getByLabelText('Website URL *');
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      fireEvent.change(url, { target: { value: 'http://www.example.org' } });
+
+      fireEvent.click(addSite);
+      const first = screen.getByRole('alert');
+      fireEvent.click(addSite);
+      expect(first).not.toBeInTheDocument();
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor('chat.example.com', 'www.example.org'));
+
+      fireEvent.change(url, { target: { value: 'http://www.example.or' } });
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(addSite).not.toHaveAttribute('aria-describedby');
+
+      fireEvent.click(addSite);
+      expect(screen.getByRole('alert')).toHaveTextContent(refusalFor('chat.example.com', 'www.example.or'));
+      fireEvent.click(screen.getByRole('button', { name: 'Pick Element' }));
+      expect(props.onStartElementPicker).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(addSite).not.toHaveAttribute('aria-describedby');
     });
   });
 
@@ -1138,7 +1307,7 @@ describe('AddCustomSiteForm', () => {
 
     it('while Chrome asks, the positioning fields wait too: the offsets, Z-Index and Description readOnly, Placement aria-disabled, a change of it doing nothing', async () => {
       const answer = holdThePermission();
-      const { props } = renderForm({ pickerState: { ...defaultPickerState, customSelector: '#composer' } });
+      const { props } = renderForm({ pickerState: { ...defaultPickerState, customSelector: '#composer', pickedHostname: 'newsite.com' } });
       const user = userEvent.setup();
       const placement = screen.getByLabelText('Placement');
       expect(placement).not.toHaveAttribute('aria-disabled');
@@ -1211,18 +1380,39 @@ describe('AddCustomSiteForm', () => {
       scroll.mockRestore();
     });
 
-    it('a refusal before Chrome is asked shows under the address, as before, and scrolls nothing', () => {
+    // My-Prompt-Manager-nzbl: a refusal made before Chrome is asked still showed under the address, so in
+    // the popup it could be out of view as Chrome's was (My-Prompt-Manager-rifi), the keyboard on Add Site
+    // at the bottom of the form. It shows beside Add Site too, at once, and marks the address it refuses
+    it.each([
+      ['no address', '', 'Please enter a URL'],
+      ['an address the form refuses', 'https//chat.example.com', 'Please enter a valid URL'],
+      ['a site already added', 'https://mysite.com', 'This site is already added'],
+    ])('a refusal before Chrome is asked, %s: shown at once beside Add Site, just before it, describing it and the address, which it marks; scrolled into view with Add Site, which keeps the keyboard', (_case, address, message) => {
       const scroll = vi.spyOn(Element.prototype, 'scrollIntoView');
-      renderForm();
-      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https//chat.example.com' } });
+      renderForm({ customSites: [{ hostname: 'mysite.com', displayName: 'My Site', enabled: true, dateAdded: 0 }] });
+      const url = screen.getByLabelText('Website URL *');
+      fireEvent.change(url, { target: { value: address } });
       const addSite = screen.getByRole('button', { name: 'Add Site' });
+      act(() => { addSite.focus(); });
 
       fireEvent.click(addSite);
 
       const alert = screen.getByRole('alert');
-      expect(alert.previousElementSibling).toBe(screen.getByLabelText('Website URL *'));
-      expect(addSite).not.toHaveAttribute('aria-describedby');
-      expect(scroll).not.toHaveBeenCalled();
+      expect(alert).toHaveTextContent(message);
+      expect(alert).toHaveClass('bg-danger-subtle', 'border-danger');
+      expect(alert.nextElementSibling).toBe(addSite);
+      expect(addSite).toHaveAttribute('aria-describedby', alert.id);
+      expect(addSite).toHaveAccessibleDescription(message);
+      expect(addSite).toHaveFocus();
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).not.toHaveAttribute('aria-disabled');
+      expect(url).toHaveAttribute('aria-invalid', 'true');
+      expect(url).toHaveAttribute('aria-describedby', alert.id);
+      expect(url).toHaveClass('border-error');
+      const scrolled = scroll.mock.contexts.filter((element): element is HTMLElement => element instanceof HTMLElement && element.contains(alert) && element.contains(addSite));
+      expect(scrolled).toHaveLength(1);
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
       scroll.mockRestore();
     });
 
@@ -1276,6 +1466,153 @@ describe('AddCustomSiteForm', () => {
       expect(first).not.toBeInTheDocument();
       expect(screen.getAllByRole('alert')).toHaveLength(1);
       expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save the site. Please try again.");
+    });
+  });
+
+  // My-Prompt-Manager-uml4: the form checks the sites Settings shows as Add Site is pressed. The other surface can
+  // add one of the same hostname while Chrome asks, which the save then refuses to replace
+  it('a site of the same hostname added while Chrome asks: says so beside Add Site, marks the address, and is done with nothing', async () => {
+    const user = userEvent.setup();
+    (chrome.permissions.request as unknown as Mock).mockResolvedValue(true);
+    const { props } = renderForm({ onAddCustomSite: vi.fn(() => Promise.reject(new CustomSiteExistsError('chat.example.com'))) });
+    const url = screen.getByLabelText('Website URL *');
+    fireEvent.change(url, { target: { value: 'chat.example.com' } });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+
+    await user.keyboard('{Enter}');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('A custom site for this hostname was added meanwhile. Nothing was saved.');
+    expect(addSite).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
+    expect(addSite).toHaveFocus();
+    expect(url).toHaveValue('chat.example.com');
+    expect(url).toHaveAttribute('aria-invalid', 'true');
+    expect(props.onAdded).not.toHaveBeenCalled();
+    expect(chrome.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'REQUEST_INJECTION' }));
+  });
+
+  // My-Prompt-Manager-2vqm: a key held is one refusal, read out once. Each refusal is a new alert
+  it('an Enter held on Add Site with an address the form refuses is one refusal; a fresh Enter is another', async () => {
+    const user = userEvent.setup();
+    renderForm();
+    fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https//chat.example.com' } });
+    const addSite = screen.getByRole('button', { name: 'Add Site' });
+    act(() => { addSite.focus(); });
+
+    await user.keyboard('{Enter>}');
+    const refusal = await screen.findByRole('alert');
+    expect(refusal).toHaveTextContent('Please enter a valid URL');
+    act(() => { enterRepeatOn(addSite); });
+    act(() => { enterRepeatOn(addSite); });
+    await user.keyboard('{/Enter}');
+    expect(screen.getByRole('alert')).toBe(refusal);
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('alert')).not.toBe(refusal);
+  });
+
+  // My-Prompt-Manager-nzbl: while Pick Element's start waited for Chrome, Add Site and Cancel stayed
+  // live, so Add Site could start a second permission request
+  describe('While Pick Element starts', () => {
+    it('Add Site and Cancel wait: aria-disabled and never disabled, the busy cursor, no spinner and no hover change; a press or Enter does nothing', async () => {
+      const user = userEvent.setup();
+      const { props } = renderForm({ pickerState: { ...defaultPickerState, startingPicker: true, pickingElement: true } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const addSite = screen.getByRole('button', { name: 'Add Site' });
+      const cancel = screen.getByRole('button', { name: 'Cancel' });
+
+      for (const waiting of [addSite, cancel]) {
+        expect(waiting).toHaveAttribute('aria-disabled', 'true');
+        expect(waiting).toBeEnabled();
+        expect(waiting).toHaveClass('cursor-wait');
+        // One class each: not.toHaveClass(a, b) fails only when both are there
+        expect(waiting).not.toHaveClass('hover:bg-accent-hover');
+        expect(waiting).not.toHaveClass('hover:text-primary');
+        expect(waiting.querySelector('.animate-spin')).toBeNull();
+        await user.click(waiting);
+        act(() => { waiting.focus(); });
+        await user.keyboard('{Enter}');
+        expect(waiting).toHaveFocus();
+      }
+
+      expect(addSite).toHaveAccessibleName('Add Site');
+      expect(addSite).toHaveClass('bg-accent');
+      expect(chrome.permissions.request).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(props.onCancel).not.toHaveBeenCalled();
+    });
+
+    // Copilot on PR #892: never disabled, a waiting button keeps the keyboard, so the repeats of an Enter
+    // held through the wait would press it once the wait ends: Cancel would close the form, the fields
+    // typed with it
+    it.each([
+      ['Cancel, while Pick Element starts', 'Cancel', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Add Site, while Pick Element starts', 'Add Site', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Pick Element, while it picks', 'Picking...', { pickingElement: true }, { pickingElement: false }]
+    ] as const)('an Enter held on %s presses nothing once the wait ends; a fresh Enter does', async (_case, name, during, after) => {
+      const user = userEvent.setup();
+      const { props, rerender } = renderForm({ pickerState: { ...defaultPickerState, ...during } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const waiting = screen.getByRole('button', { name });
+      const pressed = () => ({
+        Cancel: props.onCancel,
+        'Add Site': chrome.permissions.request,
+        'Picking...': props.onStartElementPicker
+      })[name];
+      act(() => { waiting.focus(); });
+      await user.keyboard('{Enter>}');
+
+      rerender(<FormWithItsBusyState {...props} pickerState={{ ...defaultPickerState, ...after }} />);
+      expect(waiting).not.toHaveAttribute('aria-disabled');
+      let repeat: KeyboardEvent | undefined;
+      act(() => { repeat = enterRepeatOn(waiting); });
+      await user.keyboard('{/Enter}');
+
+      expect(pressed()).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://newsite.com');
+      expect(repeat?.defaultPrevented).toBe(true);
+
+      await user.keyboard('{Enter}');
+      await waitFor(() => { expect(pressed()).toHaveBeenCalledTimes(1); });
+    });
+
+    // Copilot on PR #892: Space presses a button on its keyup, so one pressed during the wait and let go
+    // after it would press the button: Cancel would close the form, the fields typed with it
+    it.each([
+      ['Cancel, while Pick Element starts', 'Cancel', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Add Site, while Pick Element starts', 'Add Site', { startingPicker: true, pickingElement: true }, { startingPicker: false, pickingElement: true }],
+      ['Pick Element, while it picks', 'Picking...', { pickingElement: true }, { pickingElement: false }]
+    ] as const)('a Space held on %s and let go once the wait ends presses nothing; a fresh Space does', async (_case, name, during, after) => {
+      const user = userEvent.setup();
+      const { props, rerender } = renderForm({ pickerState: { ...defaultPickerState, ...during } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'https://newsite.com' } });
+      const waiting = screen.getByRole('button', { name });
+      const pressed = {
+        Cancel: props.onCancel,
+        'Add Site': chrome.permissions.request,
+        'Picking...': props.onStartElementPicker
+      }[name];
+      act(() => { waiting.focus(); });
+      await user.keyboard('[Space>]');
+
+      rerender(<FormWithItsBusyState {...props} pickerState={{ ...defaultPickerState, ...after }} />);
+      expect(waiting).not.toHaveAttribute('aria-disabled');
+      await user.keyboard('[/Space]');
+
+      expect(pressed).not.toHaveBeenCalled();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://newsite.com');
+
+      await user.keyboard('[Space]');
+      await waitFor(() => { expect(pressed).toHaveBeenCalledTimes(1); });
+    });
+
+    it('started, it picks on the page: Add Site and Cancel are free, however long the pick takes', () => {
+      renderForm({ pickerState: { ...defaultPickerState, startingPicker: false, pickingElement: true } });
+
+      for (const name of ['Add Site', 'Cancel']) {
+        expect(screen.getByRole('button', { name })).not.toHaveAttribute('aria-disabled');
+      }
+      expect(screen.getByRole('button', { name: 'Picking...' })).toHaveAttribute('aria-disabled', 'true');
     });
   });
 
@@ -1390,6 +1727,356 @@ describe('AddCustomSiteForm', () => {
       });
 
       expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+    });
+
+    // The current tab is read async (usePickerWindow), so it can come once an address is typed. Once the
+    // field holds text the form no longer fills it, which fillAddress of tests/e2e/utils/customSiteAddress.ts
+    // relies on: one fill more at most (My-Prompt-Manager-pyvt)
+    it('keeps an address typed before the current tab is read, and fills no name', async () => {
+      const user = userEvent.setup();
+      const { rerender, props } = renderForm();
+      const url = screen.getByLabelText('Website URL *');
+      await user.type(url, 'chat.example.com');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site Title', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(url).toHaveValue('chat.example.com');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('');
+    });
+
+    // My-Prompt-Manager-uhbg: only an address typed stopped the fill, so the current tab's title took the
+    // place of a name typed before the tab was read
+    it('keeps a name typed before the current tab is read, and fills no address', async () => {
+      const user = userEvent.setup();
+      const { rerender, props } = renderForm();
+      const name = screen.getByLabelText('Display Name');
+      await user.type(name, 'Team chat');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://chat.example.com/', currentTabTitle: 'Chat Example', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(name).toHaveValue('Team chat');
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+    });
+
+    // My-Prompt-Manager-nzbl: the auto-fill ran whenever the address was empty, so an address emptied
+    // to type another filled itself again at once with the current tab's, and the name with it
+    it('an address the user empties stays empty, and the name they typed stays theirs: the auto-fill runs only as the form opens', async () => {
+      const user = userEvent.setup();
+      renderForm({ currentTabState: { currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site', isCurrentSiteIntegrated: false } });
+      const url = screen.getByLabelText('Website URL *');
+      const name = screen.getByLabelText('Display Name');
+      expect(url).toHaveValue('https://somesite.com/path');
+      await user.clear(name);
+      await user.type(name, 'Mine');
+
+      await user.clear(url);
+
+      expect(url).toHaveValue('');
+      expect(name).toHaveValue('Mine');
+      await user.type(url, 'other.example.com');
+      expect(url).toHaveValue('other.example.com');
+    });
+
+    it('the current tab read once the user has typed an address: the address and the name stay as typed', () => {
+      const { rerender, props } = renderForm();
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: 'other.example.com' } });
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: '' } });
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site', isCurrentSiteIntegrated: false }}
+        />
+      );
+
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('');
+    });
+
+    it('the current tab read after the form opened, the address untouched: the form fills it then, once', () => {
+      const { rerender, props } = renderForm();
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+
+      rerender(
+        <FormWithItsBusyState
+          {...props}
+          currentTabState={{ currentTabUrl: 'https://somesite.com/path', currentTabTitle: 'Some Site', isCurrentSiteIntegrated: false }}
+        />
+      );
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('https://somesite.com/path');
+
+      fireEvent.change(screen.getByLabelText('Website URL *'), { target: { value: '' } });
+      expect(screen.getByLabelText('Website URL *')).toHaveValue('');
+    });
+
+    it('in the picker window, an address the user empties stays empty too', async () => {
+      const user = userEvent.setup();
+      renderForm({ pickerWindowState: { isPickerWindow: true, originalUrl: 'https://example.com/page', originalHostname: 'example.com' } });
+      const url = screen.getByLabelText('Website URL *');
+      expect(url).toHaveValue('https://example.com/page');
+
+      await user.clear(url);
+
+      expect(url).toHaveValue('');
+      expect(screen.getByLabelText('Display Name')).toHaveValue('Example');
+    });
+  });
+
+  // My-Prompt-Manager-uhbg: the side panel follows its window's active tab (usePickerWindow). The form is
+  // filled in once, then no tab changes it
+  describe('The active tab changes while the form is open', () => {
+    const WIKI = { currentTabUrl: 'https://wiki.example.com/start', currentTabTitle: 'Wiki', isCurrentSiteIntegrated: false };
+    const NOTES = { currentTabUrl: 'https://notes.example.com/', currentTabTitle: 'Notes', isCurrentSiteIntegrated: false };
+    const ACME = { currentTabUrl: 'https://acme.example.com/app/c/123?model=x', currentTabTitle: 'Acme Chat', isCurrentSiteIntegrated: false };
+    const CLAUDE = { currentTabUrl: 'https://claude.ai/new', currentTabTitle: 'Claude', isCurrentSiteIntegrated: true };
+    const NO_ADDRESS = { currentTabUrl: null, currentTabTitle: null, isCurrentSiteIntegrated: false };
+
+    const renderOn = (currentTabState: FormProps['currentTabState'], overrides: Partial<FormProps> = {}) => {
+      const { rerender, props } = renderForm({ currentTabState, ...overrides });
+      return {
+        props,
+        /** The form's props change: another tab activated, a pick started */
+        change: (changed: Partial<FormProps>) => { rerender(<FormWithItsBusyState {...props} {...overrides} {...changed} />); }
+      };
+    };
+    const expectForm = (address: string, name: string) => {
+      expect(screen.getByLabelText('Website URL *')).toHaveValue(address);
+      expect(screen.getByLabelText('Display Name')).toHaveValue(name);
+    };
+
+    it('filled from the tab it opened on, it stays that site\'s, untouched or not: neither its fields nor a note change', () => {
+      const { change } = renderOn(WIKI);
+
+      change({ currentTabState: NOTES });
+      expectForm('https://wiki.example.com/start', 'Wiki');
+      change({ currentTabState: CLAUDE });
+      expectForm('https://wiki.example.com/start', 'Wiki');
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      change({ currentTabState: { ...WIKI, currentTabTitle: '(1) Wiki' } });
+      expectForm('https://wiki.example.com/start', 'Wiki');
+    });
+
+    it('opened with nothing to offer, it is filled once, from the first tab at a site it can add', () => {
+      const { change } = renderOn(NO_ADDRESS);
+      expectForm('', '');
+      change({ currentTabState: CLAUDE });
+      expectForm('', '');
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (claude.ai) is already integrated');
+
+      change({ currentTabState: NOTES });
+      expectForm('https://notes.example.com/', 'Notes');
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+
+      change({ currentTabState: WIKI });
+      expectForm('https://notes.example.com/', 'Notes');
+    });
+
+    // The hook gives no title while Chrome has the address alone to show for one
+    it('filled before its page has a title, it is named after the site; the page\'s first title takes that name\'s place, once', () => {
+      const { change } = renderOn(NO_ADDRESS);
+      change({ currentTabState: { ...ACME, currentTabTitle: null } });
+      expectForm(ACME.currentTabUrl, 'Acme.example');
+
+      // Another tab's title is not its own
+      change({ currentTabState: NOTES });
+      expectForm(ACME.currentTabUrl, 'Acme.example');
+
+      change({ currentTabState: ACME });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+      change({ currentTabState: { ...ACME, currentTabTitle: '(1) Acme Chat' } });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+
+      fireEvent.change(screen.getByLabelText('Display Name'), { target: { value: 'Mine' } });
+      change({ currentTabState: { ...ACME, currentTabTitle: '(2) Acme Chat' } });
+      expectForm(ACME.currentTabUrl, 'Mine');
+    });
+
+    it.each([
+      ['the name', 'Display Name', 'Mine', [ACME.currentTabUrl, 'Mine']],
+      ['the name, emptied', 'Display Name', '', [ACME.currentTabUrl, '']],
+      ['the address', 'Website URL *', 'https://acme.example.com', ['https://acme.example.com', 'Acme.example']]
+    ])('once the user has typed in %s, the title its page gives late changes nothing', (_field, label, value, [address, name]) => {
+      const { change } = renderOn({ ...ACME, currentTabTitle: null });
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+      change({ currentTabState: ACME });
+
+      expectForm(address, name);
+    });
+
+    it.each([
+      ['the address', 'Website URL *'],
+      ['the name', 'Display Name']
+    ])('once the user has typed in %s, emptied again or not, a tab changes nothing', (_field, label) => {
+      const { change } = renderOn(CLAUDE);
+      fireEvent.change(screen.getByLabelText(label), { target: { value: 'Mine' } });
+      const [address, name] = label === 'Display Name' ? ['', 'Mine'] : ['Mine', ''];
+
+      change({ currentTabState: NOTES });
+      expectForm(address, name);
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('claude.ai');
+
+      fireEvent.change(screen.getByLabelText(label), { target: { value: '' } });
+      change({ currentTabState: WIKI });
+      expectForm('', '');
+    });
+
+    // My-Prompt-Manager-uml4: the note of the form's own tab waits for the grant, as every change of the tab
+    // does, then stands with Add Site's reason, which it neither replaces nor takes the address mark from
+    it('its own tab\'s site added from another surface while Chrome asks for Add Site: once refused, the reason and the note both show, for the site the form holds', async () => {
+      let answer: (granted: boolean) => void = () => undefined;
+      (chrome.permissions.request as unknown as Mock).mockImplementation(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+      const { change } = renderOn(ACME, { onAddCustomSite: vi.fn(() => Promise.reject(new CustomSiteExistsError('acme.example.com'))) });
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      await screen.findByRole('button', { name: 'Adding Site...' });
+
+      change({ currentTabState: { ...ACME, isCurrentSiteIntegrated: true } });
+      expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      act(() => { answer(true); });
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(CUSTOM_SITE_ADDED_MEANWHILE);
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (acme.example.com) is already integrated');
+      change({ currentTabState: NOTES });
+      expectForm(ACME.currentTabUrl, 'Acme Chat');
+      expect(screen.getByRole('alert')).toHaveTextContent(CUSTOM_SITE_ADDED_MEANWHILE);
+      expect(screen.getByLabelText('Website URL *')).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByLabelText('Website URL *')).toHaveAccessibleDescription(CUSTOM_SITE_ADDED_MEANWHILE);
+    });
+
+    describe('while another control asks Chrome for a site', () => {
+      /** A request under way; `end` has Chrome answer it */
+      const askChrome = () => {
+        let answer: () => void = () => undefined;
+        let request: Promise<void> = Promise.resolve();
+        act(() => { request = runPermissionRequest(() => new Promise<void>((resolve) => { answer = resolve; })); });
+        return {
+          end: () => act(async () => {
+            answer();
+            await request;
+          })
+        };
+      };
+
+      it('a tab changes nothing; once it has ended, the form, still untouched, is filled from the tab the user is on', async () => {
+        const { change } = renderOn(NO_ADDRESS);
+        const request = askChrome();
+
+        change({ currentTabState: CLAUDE });
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+        change({ currentTabState: NOTES });
+        expectForm('', '');
+
+        await request.end();
+        expectForm('https://notes.example.com/', 'Notes');
+      });
+
+      it('the custom site of its own tab removed changes nothing either: the form is filled once the request has ended', async () => {
+        const { change } = renderOn({ ...WIKI, isCurrentSiteIntegrated: true });
+        const request = askChrome();
+
+        change({ currentTabState: WIKI });
+        expectForm('', '');
+        expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
+
+        await request.end();
+        expectForm('https://wiki.example.com/start', 'Wiki');
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+      });
+
+      it('nor does the title of its own page, taken once the request has ended', async () => {
+        const { change } = renderOn({ ...ACME, currentTabTitle: null });
+        const request = askChrome();
+
+        change({ currentTabState: ACME });
+        expectForm(ACME.currentTabUrl, 'Acme.example');
+
+        await request.end();
+        expectForm(ACME.currentTabUrl, 'Acme Chat');
+      });
+    });
+
+    it.each([
+      ['while a pick starts', { startingPicker: true, pickingElement: true }],
+      ['while a pick runs on the page', { startingPicker: false, pickingElement: true }]
+    ])('%s, and once it has ended, a tab changes nothing', (_when, picking) => {
+      const { change } = renderOn(CLAUDE);
+      fireEvent.click(screen.getByRole('button', { name: 'Pick Element' }));
+      const pickerState = { ...defaultPickerState, ...picking };
+
+      change({ currentTabState: CLAUDE, pickerState });
+      change({ currentTabState: NOTES, pickerState });
+      expectForm('', '');
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('claude.ai');
+
+      // The element picked on claude.ai: the address of another site is not put beside it
+      change({ currentTabState: NOTES, pickerState: { ...defaultPickerState, customSelector: '.chat', pickedHostname: 'claude.ai' } });
+      expectForm('', '');
+    });
+
+    it('once Add Site is pressed, and while it runs, a tab changes nothing', () => {
+      const { change } = renderOn(NO_ADDRESS);
+      fireEvent.click(screen.getByRole('button', { name: 'Add Site' }));
+      expect(screen.getByRole('alert')).toHaveTextContent('Please enter a URL');
+      change({ currentTabState: NOTES });
+      expectForm('', '');
+      expect(screen.getByRole('alert')).toHaveTextContent('Please enter a URL');
+    });
+
+    it('its own site added from another surface: the note says so, as before', () => {
+      const { change } = renderOn(WIKI);
+
+      change({ currentTabState: { ...WIKI, isCurrentSiteIntegrated: true } });
+
+      expectForm('https://wiki.example.com/start', 'Wiki');
+      expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
+    });
+
+    // CodeRabbit on PR #934: the note waited until the user came back to the site's tab
+    describe('its own site added or removed from another surface while the user is on another tab', () => {
+      const WIKI_SITE: CustomSite = { hostname: 'wiki.example.com', displayName: 'Wiki', enabled: true, dateAdded: 1 };
+
+      it('the note comes and goes with the site, and the fields stay', () => {
+        const { change } = renderOn(WIKI);
+        change({ currentTabState: NOTES });
+
+        change({ currentTabState: NOTES, customSites: [WIKI_SITE] });
+        expect(screen.getByText(/already integrated/i)).toHaveTextContent('The current website (wiki.example.com) is already integrated');
+        expectForm('https://wiki.example.com/start', 'Wiki');
+
+        change({ currentTabState: NO_ADDRESS, customSites: [] });
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+        expectForm('https://wiki.example.com/start', 'Wiki');
+      });
+
+      it('not while a pick runs: the note comes once it has ended', () => {
+        const { change } = renderOn(WIKI);
+        change({ currentTabState: NOTES });
+
+        change({ currentTabState: NOTES, customSites: [WIKI_SITE], pickerState: { ...defaultPickerState, pickingElement: true } });
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+
+        change({ currentTabState: NOTES, customSites: [WIKI_SITE] });
+        expect(screen.getByText(/already integrated/i)).toHaveTextContent('wiki.example.com');
+      });
+
+      it('another site added changes nothing', () => {
+        const { change } = renderOn(WIKI);
+
+        change({ currentTabState: { ...NOTES, isCurrentSiteIntegrated: true }, customSites: [{ ...WIKI_SITE, hostname: 'notes.example.com' }] });
+
+        expect(screen.queryByText(/already integrated/i)).not.toBeInTheDocument();
+        expectForm('https://wiki.example.com/start', 'Wiki');
+      });
     });
   });
 

@@ -5,7 +5,7 @@
  * generates the inputs from these generators and shrinks a failure to the smallest counterexample. They
  * reach the inputs that matter to Prompt text: emoji, Hidden characters, the invisible characters
  * Admission keeps, line breaks (CRLF), lone surrogates, very long text, and names that differ only by
- * case or spacing. docs/TESTING.md (Property-based tests) says where the properties live, their run
+ * case or spacing. docs/testing/property-tests.md says where the properties live, their run
  * counts, and how to replay a failure from its seed.
  */
 import fc from 'fast-check';
@@ -13,6 +13,7 @@ import fc from 'fast-check';
 import { PROMPT_LIMITS, type PromptField } from '../services/promptAdmission';
 import { DEFAULT_CATEGORY } from '../types';
 
+import { asChromeStoresIt } from './helpers/chrome-stored-text';
 import { PROPERTY_SEED } from './propertySeed';
 
 export { PROPERTY_SEED };
@@ -76,6 +77,30 @@ export function hiddenCharactersIn(text: string): string[] {
   }
   return found;
 }
+
+/** One pass over the text: the tag characters outside the three flags, as Admission removed them before My-Prompt-Manager-jqca */
+const TAG_PASS =
+  /\u{1F3F4}\u{E0067}\u{E0062}(?:\u{E0065}\u{E006E}\u{E0067}|\u{E0073}\u{E0063}\u{E0074}|\u{E0077}\u{E006C}\u{E0073})\u{E007F}|[\u{E0000}-\u{E007F}]/gu;
+
+/**
+ * The model of how Admission removes Hidden characters (My-Prompt-Manager-jqca): those below U+FFFF, then
+ * one pass over the tag characters repeated until the text stops changing, since removing one can join
+ * two lone halves into another. promptAdmission.ts must give the same text without the passes, and so must
+ * a configuration code for a Custom site's name (My-Prompt-Manager-w52f)
+ */
+export const removedPassByPass = (raw: string): { text: string; passes: number } => {
+  // A Hidden character below U+FFFF is one code unit, never half of a pair
+  let text = Array.from(raw)
+    .filter((character) => character.length === 2 || hiddenCharactersIn(character).length === 0)
+    .join('');
+  for (let passes = 1; ; passes++) {
+    const next = text.replace(TAG_PASS, (match) => (FLAGS.includes(match) ? match : ''));
+    if (next === text) {
+      return { text, passes };
+    }
+    text = next;
+  }
+};
 
 /** One Hidden character, any of the list */
 export const hiddenCharacter: fc.Arbitrary<string> = fc
@@ -144,8 +169,9 @@ export const loneSurrogate: fc.Arbitrary<string> = fc
 const isVisible = (text: string): boolean => hiddenCharactersIn(text).length === 0 && !text.includes(BLACK_FLAG);
 
 /**
- * One piece of visible text, which Admission keeps as it is: ASCII, any printable grapheme, any code
- * point, emoji, kept invisible characters, line breaks, spaces, lone surrogates, markup
+ * One piece of visible text, which Admission keeps as it is, but for a lone surrogate, written as U+FFFD
+ * (admittedText): ASCII, any printable grapheme, any code point, emoji, kept invisible characters, line
+ * breaks, spaces, lone surrogates, markup
  */
 export const visiblePiece: fc.Arbitrary<string> = fc.oneof(
   { weight: 5, arbitrary: fc.string({ unit: 'grapheme-ascii', minLength: 1, maxLength: 8 }) },
@@ -278,10 +304,14 @@ export const pastedPromptText: fc.Arbitrary<{ title: PastedText; content: Pasted
 
 /**
  * What Admission must make of a field of pasted text, known from how the text was built (ADR-001): its
- * visible text, trimmed for a title or a Category name, never for the content (Verbatim)
+ * visible text as Chrome stores it, each lone surrogate U+FFFD (asChromeStoresIt, a model written apart from
+ * promptAdmission.ts), trimmed for a title or a Category name, never for the content (Verbatim). Over the
+ * whole text, not piece by piece: a high half and a low half drawn side by side are a pair, which is kept
  */
-export const admittedText = (field: PromptField, text: PastedText): string =>
-  field === 'content' ? text.visible : text.visible.trim();
+export const admittedText = (field: PromptField, text: PastedText): string => {
+  const stored = asChromeStoresIt(text.visible);
+  return field === 'content' ? stored : stored.trim();
+};
 
 /**
  * Why Admission must refuse a field of pasted text, or undefined when it must admit it: empty once

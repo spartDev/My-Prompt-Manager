@@ -146,10 +146,11 @@ export class PlatformInsertionManager {
 
   /**
    * Cleans up resources and platform manager
+   * @param stopWriting - An Insertion still waiting for the Platform's editor writes nothing
    */
-  cleanup(): void {
+  cleanup({ stopWriting = false }: { stopWriting?: boolean } = {}): void {
     try {
-      this.platformManager.cleanup();
+      this.platformManager.cleanup({ stopWriting });
     } catch (error) {
       warn('Error during platform manager cleanup', { error });
     }

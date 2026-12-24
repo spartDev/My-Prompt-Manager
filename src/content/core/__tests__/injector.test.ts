@@ -35,8 +35,7 @@ const moduleMocks = vi.hoisted(() => {
   };
   /**
    * A PlatformInsertionManager naming these selectors. Cleaned up, it names none until its
-   * strategies start again, as PlatformManager does: the injector's detection retries outlive its
-   * cleanup(), and would otherwise place a Prompts button in a field of the tests after it.
+   * strategies start again, as PlatformManager does.
    */
   const insertionManager = (selectors = ['textarea', 'div[contenteditable="true"]']) => {
     let started = true;
@@ -84,12 +83,12 @@ vi.mock('../../ui/element-factory', () => {
 
 // The Prompt selector's controller, replaced by a recorder: the injector's part is to wire it
 const selectorMock = vi.hoisted(() => ({
-  instances: [] as { callbacks: any; toggle: any; setTrigger: any; close: any; destroy: any; isOpen: boolean }[]
+  instances: [] as { callbacks: any; followFocus: any; forgetFocus: any; toggle: any; setTrigger: any; close: any; destroy: any; isOpen: boolean }[]
 }));
 
 vi.mock('../../selector/controller', () => ({
   PromptSelectorController: moduleMocks.fn(function(callbacks: unknown) {
-    const instance = { callbacks, toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
+    const instance = { callbacks, followFocus: vi.fn(), forgetFocus: vi.fn(), toggle: vi.fn(), setTrigger: vi.fn(), close: vi.fn(), destroy: vi.fn(), isOpen: false };
     selectorMock.instances.push(instance);
     return instance;
   })
@@ -1121,17 +1120,18 @@ describe('PromptLibraryInjector', () => {
 
   describe('error handling', () => {
     it('should handle initialization errors gracefully', async () => {
-      // Create a new injector that will fail during initialization
       const failingInjector = new PromptLibraryInjector();
 
       // The error should be caught and logged, but not thrown
       let starting: Promise<void> = Promise.resolve();
       expect(() => { starting = failingInjector.initialize(); }).not.toThrow();
 
-      // Cleaned up once its start is done: cleaned up during it, the injector goes on starting,
-      // and its detection and theme observer run through the tests after this one
-      await starting;
+      // Cleaned up while it starts, it goes no further: nothing of it runs through the tests after this one
       failingInjector.cleanup();
+      await starting;
+      expect((failingInjector as any).state).toMatchObject({ isInitialized: false, icon: null, mutationObserver: null, spaMonitoringInterval: null });
+      expect(chrome.runtime.onMessage.addListener).not.toHaveBeenCalled();
+      expect((ThemeManager.getInstance() as any).observers.size).toBe(0);
     });
 
     it('should handle missing elements gracefully', async () => {
@@ -1367,6 +1367,16 @@ describe('PromptLibraryInjector', () => {
       await injector.initialize();
       injector.cleanup();
       await injector.initialize();
+
+      expect(selectorTestAnswerers()).toHaveLength(1);
+    });
+
+    it('two starts in flight on one injector: one listener answers the selector test', async () => {
+      // On a site that is off, where a start sets up this listener alone: on one that is on, the second
+      // start would lose the first one's page observer, which would run through the tests after this one
+      const { isSiteEnabled } = await import('../../utils/storage');
+      vi.mocked(isSiteEnabled).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+      await Promise.all([injector.initialize(), injector.initialize()]);
 
       expect(selectorTestAnswerers()).toHaveLength(1);
     });

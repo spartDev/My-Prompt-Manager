@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
 import fc from 'fast-check';
-import { beforeEach, vi } from 'vitest';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 const globalForSetup = globalThis as { chrome?: unknown };
 /** An event whose listeners are never called: modules that register one at import load before the mock below exists */
@@ -35,6 +35,7 @@ if (!globalForSetup.chrome) {
   } as unknown;
 }
 
+import { forgetPermissionRequests } from '../hooks/usePermissionRequest';
 import { PromptManager } from '../services/promptManager';
 import { StorageManager } from '../services/storage';
 
@@ -43,7 +44,7 @@ import { FakeLockManager, installNavigatorLocks } from './utils/FakeLockManager'
 import { InMemoryStorage } from './utils/InMemoryStorage';
 
 // A property-based test runs from the fixed seed even when it gives no seed of its own, so no run of
-// the suite tries inputs another run would not (docs/TESTING.md, Property-based tests)
+// the suite tries inputs another run would not (docs/testing/property-tests.md)
 fc.configureGlobal({ seed: PROPERTY_SEED });
 
 type StorageChangeListener = (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void;
@@ -334,7 +335,11 @@ const mockChrome = {
       })
     }
   },
+  // What a content script reads a shadow root by, closed ones too, which happy-dom tells to none
+  dom: { openOrClosedShadowRoot: vi.fn((element: HTMLElement) => element.shadowRoot) },
   runtime: {
+    // Undefined in a content script whose extension is gone (src/content/utils/orphan.ts)
+    id: 'mpm-test-extension' as string | undefined,
     lastError: null as chrome.runtime.LastError | null,
     sendMessage: vi.fn().mockResolvedValue(undefined),
     onMessage: {
@@ -374,8 +379,15 @@ const mockChrome = {
     getCurrent: vi.fn().mockResolvedValue(undefined),
     create: vi.fn().mockResolvedValue({ id: 1, url: 'analytics.html' }),
     sendMessage: vi.fn().mockResolvedValue(undefined),
+    // The port by which a page holds its pick (src/utils/holdPick.ts)
+    connect: vi.fn(() => ({ disconnect: vi.fn(), postMessage: vi.fn(), onMessage: { addListener: vi.fn() }, onDisconnect: { addListener: vi.fn() } })),
     onUpdated: {
-      addListener: vi.fn()
+      addListener: vi.fn(),
+      removeListener: vi.fn()
+    },
+    onActivated: {
+      addListener: vi.fn(),
+      removeListener: vi.fn()
     },
     onRemoved: {
       addListener: vi.fn()
@@ -584,6 +596,9 @@ const resetChromeMocks = (): void => {
   (mockChrome.tabs.create as any).mockResolvedValue({ id: 1, url: 'analytics.html' });
   (mockChrome.tabs.sendMessage as any).mockResolvedValue(undefined);
   (mockChrome.scripting.executeScript as any).mockResolvedValue([{ result: true }]);
+  // A request a test left unanswered (Chrome held, never answered) is not under way in the next test,
+  // as each page of the extension starts with none (src/hooks/usePermissionRequest.ts)
+  forgetPermissionRequests();
 };
 
 /**
@@ -623,6 +638,21 @@ beforeEach(() => {
   applyManagerMocks();
   resetChromeMocks();
   giveTestItsOwnLocks();
+});
+
+// Lets go of Enter, Space and Escape, on the window where the held-key guards of src/utils/keyboard.ts
+// listen: a test that ends with one held, or a guard on or waiting, leaves none of it to the next, whose
+// repeats of the key the guard would stop (My-Prompt-Manager-xjcn, src/test/__tests__/held-keys-across-tests.test.ts).
+// The window of the test environment, kept as this file loads: some content tests put another in
+// `globalThis.window`, a stand-in or a JSDOM window of their own
+const environmentWindow = typeof window === 'undefined' ? undefined : window;
+afterEach(() => {
+  if (environmentWindow === undefined) {
+    return;
+  }
+  for (const key of ['Enter', ' ', 'Escape']) {
+    environmentWindow.dispatchEvent(new environmentWindow.KeyboardEvent('keyup', { key }));
+  }
 });
 
 export type { StorageChangeListener };

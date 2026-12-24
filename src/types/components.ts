@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 
 import type { ShowToast, UseSearchWithDebounceReturn } from './hooks';
 
@@ -13,7 +13,8 @@ export interface PromptCardProps {
   categories: Category[];
   onEdit: (prompt: Prompt) => void;
   onCopy: (prompt: Prompt) => void;
-  onTogglePin: (id: string) => void;
+  /** The Prompt of the card, not its id alone: two Prompts can share one (My-Prompt-Manager-idcm) */
+  onTogglePin: (prompt: Prompt) => void;
   showToast: ShowToast;
   isSelected?: boolean;
   searchQuery?: string;
@@ -44,7 +45,11 @@ export interface SearchEmptyStateProps {
 }
 
 export interface PromptEditorProps {
-  /** The Prompt to edit; omit to write a new one (or open a Share code) */
+  /**
+   * The Prompt to edit; omit to write a new one (or open a Share code). Its Category and its `updatedAt`
+   * (shown as "Edited") are the ones the Library holds now: when a read changes the Category, the Category
+   * chip follows, unless the user picked one (My-Prompt-Manager-nvfi)
+   */
   prompt?: Prompt;
   /** A new Prompt starts with this title (Create it, from a search that found nothing) */
   initialTitle?: string;
@@ -53,14 +58,23 @@ export interface PromptEditorProps {
   categories: Category[];
   /** The Prompts of the Library, to point out one the text looks like */
   library?: readonly Prompt[];
-  /** Saves the Prompt; rejects with the reason when it is refused, and the editor stays open */
-  onSubmit: (data: { title: string; content: string; category: string }) => Promise<void> | void;
+  /**
+   * Saves the Prompt; rejects with the reason when it is refused, and the editor stays open. `category` is left
+   * out for a Prompt edited whose user picked none: the Category storage holds is kept (My-Prompt-Manager-s4jk)
+   */
+  onSubmit: (data: { title: string; content: string; category?: string }) => Promise<void> | void;
   /** Leaves the editor: after a save, or on Cancel */
   onClose: () => void;
   /** Deletes the edited Prompt (edit only) */
   onDelete?: (id: string) => void;
   /** Creates a Category from the editor and resolves to it as stored */
   onCreateCategory?: (category: { name: string; color: string }) => Promise<Category>;
+  /**
+   * The Notification over the editor (App's ToastContainer, in the flow), or null while none shows
+   * there: the editor makes room for it under its bar, where a floating pill lay over Cancel, the
+   * heading or Save (My-Prompt-Manager-apyz), and its form gives way below. Left out, no room
+   */
+  notification?: ReactNode;
 }
 
 export interface LibraryViewProps {
@@ -77,7 +91,8 @@ export interface LibraryViewProps {
   focusSearch?: boolean;
   onSearchFocused?: () => void;
   onEditPrompt: (prompt: Prompt) => void;
-  onTogglePin: (id: string) => void;
+  /** The Prompt of the card, not its id alone: two Prompts can share one (My-Prompt-Manager-idcm) */
+  onTogglePin: (prompt: Prompt) => void;
   onCopyPrompt: (prompt: Prompt) => void;
   showToast: ShowToast;
   onLibraryFilterChange: (filter: LibraryFilter) => void;
@@ -92,6 +107,12 @@ export interface LibraryViewProps {
   onFirstPromptFocused?: () => void;
   loading?: boolean;
   context?: 'popup' | 'sidepanel';
+  /**
+   * The Notification in the room the Library makes for it under its title, above the search, or null
+   * while it has none: App gives it under 360px, where the pill, laid out whole, grew onto the search
+   * field (ViewHeader's `notification`, My-Prompt-Manager-dmoc). Left out, it floats over the title
+   */
+  notification?: ReactNode;
 }
 
 export interface ModalProps {

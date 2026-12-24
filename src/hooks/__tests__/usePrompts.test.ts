@@ -2,8 +2,10 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildPrompt } from '../../test/builders';
+import { leaveRoom } from '../../test/helpers/full-storage';
 import { getMockStorageManager } from '../../test/mocks';
-import type { Prompt } from '../../types';
+import type { Prompt, PromptIdAsRead } from '../../types';
+import { promptIdAsRead } from '../../utils/promptIdAsRead';
 import { usePrompts } from '../usePrompts';
 
 describe('usePrompts', () => {
@@ -189,8 +191,9 @@ describe('usePrompts', () => {
       const originalPrompt = result.current.prompts[0];
 
       // Act - Update prompt
+      let written: Prompt | undefined;
       await act(async () => {
-        await result.current.updatePrompt('1', { title: 'Updated Title' });
+        written = await result.current.updatePrompt('1', { title: 'Updated Title' });
       });
 
       // Assert - Verify through storage
@@ -199,6 +202,9 @@ describe('usePrompts', () => {
       const updated = prompts.find(p => p.id === '1');
 
       expect(updated?.title).toBe('Updated Title');
+      // Resolved to the Prompt as stored, its Category, left out of the update, included (My-Prompt-Manager-s4jk)
+      expect(written).toEqual(updated);
+      expect(written?.category).toBe(originalPrompt.category);
       expect(updated?.updatedAt).toBeGreaterThan(originalPrompt.updatedAt);
       expect(updated?.createdAt).toBe(originalPrompt.createdAt);
       expect(result.current.prompts.find(p => p.id === '1')?.title).toBe('Updated Title');
@@ -698,6 +704,157 @@ describe('usePrompts', () => {
       expect(result.current.loading).toBe(false);
       await expect(newerOutcome).resolves.toBe(true);
       await expect(hungOutcome).resolves.toBe(true);
+    });
+
+    // The newer read ends after a write shown while it ran (a pin here), so it reads again: the older refresh resolved
+    // to the read the write overtook, true, before that read again ended, here failing, and a refused deletion waiting
+    // on it said the Library was updated (Copilot 4957573535 and CodeRabbit 4957585971 on PR #887)
+    it('overtaken by a newer read that a write shown meanwhile sends to read again: it resolves once that read again has ended, to its outcome', async () => {
+      const { result } = await loaded();
+      const older = holdTheNextRead();
+      let olderOutcome: Promise<boolean> = Promise.resolve(true);
+      act(() => { olderOutcome = result.current.refreshPrompts(); });
+      const newer = holdTheNextRead();
+      let newerOutcome: Promise<boolean> = Promise.resolve(true);
+      act(() => { newerOutcome = result.current.refreshPrompts(); });
+      await act(async () => { await result.current.togglePin('1'); });
+      const readAgain = holdTheNextRead();
+      let olderResolved = false;
+      void olderOutcome.then(() => { olderResolved = true; });
+
+      await act(async () => {
+        older.succeed(readEarlier);
+        newer.succeed(mockPrompts);
+        await new Promise(resolve => { setTimeout(resolve, 0); });
+      });
+
+      // The newer read reads again, and that read has not ended
+      expect(getMockStorageManager().getPrompts).toHaveBeenCalledTimes(4);
+      expect(olderResolved).toBe(false);
+      expect(result.current.loading).toBe(true);
+      await act(async () => {
+        readAgain.fail('Storage unavailable');
+        await newerOutcome;
+      });
+      await expect(newerOutcome).resolves.toBe(false);
+      await expect(olderOutcome).resolves.toBe(false);
+      expect(result.current.error?.message).toBe('Storage unavailable');
+      expect(result.current.loading).toBe(false);
+      // Neither read's Prompts landed: the pin stays shown
+      expect(result.current.prompts.find(prompt => prompt.id === '1')?.pinned).toBe(true);
+    });
+
+    // A read that started before a write and ends after it can hold the Prompts as they were before it: shown, they
+    // took the write back off the screen, and the next edit, opened from the card, wrote what it replaced back over it
+    // (Copilot 4957046348 on PR #887). Each writer counts the write it shows (writesShown), so that read's Prompts are
+    // not shown and the Prompts are read again; a writer that did not count its write left that read's Prompts on
+    // screen (My-Prompt-Manager-idcm)
+    it.each([
+      {
+        write: 'createPrompt',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.createPrompt({ title: 'New Prompt', content: 'New content', category: 'General' }),
+        shows: (prompts: Prompt[]) => prompts.some(prompt => prompt.title === 'New Prompt')
+      },
+      {
+        write: 'updatePrompt',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.updatePrompt('1', { title: 'React Hooks, edited' }),
+        shows: (prompts: Prompt[]) => prompts.find(prompt => prompt.id === '1')?.title === 'React Hooks, edited'
+      },
+      {
+        write: 'deletePrompt',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.deletePrompt('2'),
+        shows: (prompts: Prompt[]) => prompts.length === 2 && !prompts.some(prompt => prompt.id === '2')
+      },
+      {
+        write: 'togglePin',
+        run: (hook: ReturnType<typeof usePrompts>) => hook.togglePin('3'),
+        shows: (prompts: Prompt[]) => prompts.find(prompt => prompt.id === '3')?.pinned === true
+      }
+    ])('a read that started before $write and ends after it: its Prompts are not shown, and the Prompts are read again', async ({ run, shows }) => {
+      const { result } = await loaded();
+      const before = holdTheNextRead();
+      let outcome: Promise<boolean> = Promise.resolve(false);
+      act(() => { outcome = result.current.refreshPrompts(); });
+      await act(async () => { await run(result.current); });
+      expect(shows(result.current.prompts)).toBe(true);
+      const reads = getMockStorageManager().getPrompts;
+      const readsBefore = reads.mock.calls.length;
+      const readAgain = holdTheNextRead();
+
+      // The read that started before the write ends, with the Prompts as they were before it
+      await act(async () => {
+        before.succeed(mockPrompts);
+        await new Promise(resolve => { setTimeout(resolve, 0); });
+      });
+
+      expect(shows(result.current.prompts)).toBe(true);
+      expect(reads.mock.calls.length).toBe(readsBefore + 1);
+      await act(async () => {
+        readAgain.succeed((await chrome.storage.local.get('prompts')).prompts as Prompt[]);
+        await outcome;
+      });
+      await expect(outcome).resolves.toBe(true);
+      expect(shows(result.current.prompts)).toBe(true);
+      expect(result.current.loading).toBe(false);
+    });
+  });
+
+  // Two Prompts stored under one id, storage too full for the read to give the later one an id of its own: the hook
+  // shows the write on the card it came from, found by its rank under the id, as StorageManager finds the Prompt. By
+  // the id alone, the second card's write was shown on both cards, one Prompt shown twice until the next read
+  // (My-Prompt-Manager-idcm)
+  describe('two Prompts under one id: the write is shown on the card it came from', () => {
+    // Standup notes pinned: unpinning it takes one byte more, `false` for `true`
+    const shared = [
+      buildPrompt({ id: 'shared', title: 'Weekly report', content: 'Summarize my week.', createdAt: 1_700_000_000_000 }),
+      buildPrompt({ id: 'shared', title: 'Standup notes', content: 'What I did yesterday.', createdAt: 1_700_000_010_000, pinned: true }),
+      buildPrompt({ id: 'other', title: 'Code review', content: 'Review this diff.' })
+    ];
+
+    /**
+     * The hook over storage 20 bytes from the quota, too full for the read's new id, 30 bytes more: both cards keep the
+     * shared one. And what the second passes on
+     */
+    const loadedAtTheQuota = async () => {
+      await chrome.storage.local.set({ prompts: shared });
+      await leaveRoom(20);
+      const hook = renderHook(() => usePrompts());
+      await waitFor(() => { expect(hook.result.current.loading).toBe(false); });
+      const read = hook.result.current.prompts;
+      expect(read.map(prompt => prompt.id)).toEqual(['shared', 'shared', 'other']);
+      return { result: hook.result, read, second: promptIdAsRead(read, read[1]) };
+    };
+
+    it.each([
+      {
+        write: 'updatePrompt',
+        run: (hook: ReturnType<typeof usePrompts>, asRead: PromptIdAsRead) => hook.updatePrompt('shared', { title: 'Standup' }, asRead),
+        second: { title: 'Standup', content: 'What I did yesterday.' }
+      },
+      {
+        write: 'togglePin',
+        run: (hook: ReturnType<typeof usePrompts>, asRead: PromptIdAsRead) => hook.togglePin('shared', asRead),
+        second: { title: 'Standup notes', pinned: false }
+      }
+    ])('$write of the second card: shown on the second card alone, the first as read', async ({ run, second }) => {
+      const { result, read, second: card } = await loadedAtTheQuota();
+
+      await act(async () => { await run(result.current, card); });
+
+      const [first, after, other] = result.current.prompts;
+      expect(first).toBe(read[0]);
+      expect(after).toMatchObject(second);
+      expect(other).toBe(read[2]);
+      expect((await chrome.storage.local.get('prompts')).prompts).toMatchObject([{ title: 'Weekly report' }, second, { title: 'Code review' }]);
+    });
+
+    it('deletePrompt of the second card: the second card leaves, the first stays', async () => {
+      const { result, read, second } = await loadedAtTheQuota();
+
+      await act(async () => { await result.current.deletePrompt('shared', second); });
+
+      expect(result.current.prompts).toEqual([read[0], read[2]]);
+      expect(((await chrome.storage.local.get('prompts')).prompts as Prompt[]).map(prompt => prompt.title)).toEqual(['Weekly report', 'Code review']);
     });
   });
 });

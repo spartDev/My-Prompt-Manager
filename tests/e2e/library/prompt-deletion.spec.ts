@@ -5,9 +5,9 @@
  * would.
  *
  * - In the Library on Research, Paper summary, its one Prompt, deleted from its editor from the keyboard:
- *   while the write is held, the Library waits on it ("Loading your prompts..."), Research's pill has gone
- *   and All is checked with the keyboard, :focus-visible; the write let go, Paper summary is gone from the
- *   storage and All keeps the keyboard.
+ *   while the write is held, the Library shows the Prompts left, not its loading state
+ *   (My-Prompt-Manager-21d9), Research's pill has gone and All is checked with the keyboard, :focus-visible;
+ *   the write let go, Paper summary is gone from the storage and All keeps the keyboard.
  * - In Analytics, Code review deleted from the editor opened from the first Most used row: its row has gone
  *   while the write is held, the next row with the keyboard, :focus-visible; the write let go, it stays gone.
  * - The write refused, in the Library on Research: Paper summary's card and Research's pill come back with
@@ -200,7 +200,9 @@ const deletePaperSummary = async (page: Page, library: LibraryPage): Promise<Loc
   await deleteFromTheEditor(page, PAPER_SUMMARY);
 
   expect(await writeHeld(page), 'the write of the deletion held').toBe(true);
-  await expect(page.getByText('Loading your prompts...')).toBeVisible();
+  // The Prompts left, under All, stay listed while the write runs (My-Prompt-Manager-21d9)
+  await expect(library.getPromptCards()).toHaveCount(PROMPTS.length - 1);
+  await expect(page.getByText('Loading your prompts...')).toHaveCount(0);
   await expect(library.getLibraryFilterPill('Research')).toHaveCount(0);
   const all = library.getLibraryFilterPill('All');
   await expect(all).toHaveAttribute('aria-checked', 'true');

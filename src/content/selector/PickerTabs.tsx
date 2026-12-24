@@ -45,7 +45,13 @@ export const PickerTabs: FC<PickerTabsProps> = ({ tabs, active, listId, onSelect
             tabIndex={-1}
             onClick={() => { onSelect(tab.key); }}
           >
-            <span className="mpm-dot" data-dot={dotOf(tab)} style={tab.color === undefined ? undefined : { background: tab.color }} aria-hidden="true" />
+            <span
+              className="mpm-dot"
+              data-dot={dotOf(tab)}
+              data-category-color={tab.color !== undefined}
+              style={tab.color === undefined ? undefined : { background: tab.color }}
+              aria-hidden="true"
+            />
             <span className="mpm-tab-label">{tab.label}</span>
           </button>
         );

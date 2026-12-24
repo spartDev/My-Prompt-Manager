@@ -1,11 +1,13 @@
-import type { FC } from 'react';
+import type { FC, ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import manifest from '../../manifest.json';
 import { NATURAL_SORT_DIRECTION } from '../constants';
+import { useThemeContext } from '../contexts/ThemeContext';
 import { type BusyResult, useBusyButton, useBusyButtons } from '../hooks/useBusyButton';
 import { AdmissionRefusedError } from '../services/promptAdmission';
 import {
+  CustomSiteExistsError,
   changeSiteSettings,
   defaultSiteSettings,
   enabledCustomSite,
@@ -15,7 +17,7 @@ import {
   type SiteSettings,
   type SiteSettingsChange
 } from '../services/siteSettings';
-import { StorageManager } from '../services/storage';
+import { categoriesToRestore, StorageManager } from '../services/storage';
 import type { AppError, Category, CustomSite, Prompt, SortOrder, Settings as UserSettings } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 import type { ShowToast, ToastSettings } from '../types/hooks';
@@ -45,14 +47,28 @@ interface SettingsViewProps {
   /** Put the keyboard on Import (the empty Library's "Import a backup" opened Settings), then call onImportFocused */
   focusImport?: boolean;
   onImportFocused?: () => void;
+  /**
+   * The Notification in the room the Section makes for it under its header, or null while it has none:
+   * App gives it under 360px, where the pill, laid out whole, grew onto the controls below the header
+   * (SectionHeader's `notification`, My-Prompt-Manager-dmoc). Left out, it floats
+   */
+  notification?: ReactNode;
 }
 
-const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toastSettings, onToastSettingsChange, onStorageRefused, focusImport = false, onImportFocused }) => {
+const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toastSettings, onToastSettingsChange, onStorageRefused, focusImport = false, onImportFocused, notification }) => {
   // Shown once loaded: the loading state replaces the whole view until then
   const [settings, setSettings] = useState<Settings>(defaultSiteSettings);
 
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
   const [loading, setLoading] = useState(true);
+  // The stored theme, null until ThemeProvider has read it. That read is not one of Settings' own, and
+  // nothing in the code orders it before them: as Chrome answers, its one read lands before Settings'
+  // last read (Settings makes them one after another; in the element picker's window its first lands
+  // before the theme's), but a theme that waits lands after them all, as the move of a theme an old
+  // release kept in localStorage waits for the settings lock and a write. Settings waits for it too, so
+  // its Theme control never shows a theme the user did not choose (My-Prompt-Manager-67dy), nor the copy
+  // of the last theme the page is drawn in until then (My-Prompt-Manager-q813)
+  const { theme } = useThemeContext();
 
   // A switch waits for its own change alone, keeping the keyboard (the Loading State of
   // docs/DESIGN_GUIDELINES.md, My-Prompt-Manager-6bvn): the switches of AI sites by hostname, and Debug
@@ -225,12 +241,19 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
       showSiteSettingsSince(revision, saved);
       return saved;
     } catch (error) {
-      Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
+      // Refused, with nothing wrong in storage: the site stored is shown, and what asked for the add says why
+      const refused = error instanceof CustomSiteExistsError;
+      if (!refused) {
+        Logger.error('Failed to save the Site settings', toError(error), { component: 'SettingsView', operation: 'changeSiteSettings', change: change.type });
+      }
       try {
         const revisionAtRead = siteSettingsRevision.current;
         showSiteSettingsSince(revisionAtRead, await readSiteSettings());
       } catch {
         // Storage cannot be read either: what is shown stays
+      }
+      if (refused) {
+        throw error;
       }
       return null;
     }
@@ -299,9 +322,11 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
   }), [runInterfaceModeSave, showToast]);
 
   const { run: runSiteSwitch } = siteSwitches;
-  const handleSiteToggle = useCallback((hostname: string, enabled: boolean) => {
-    void runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled }));
-  }, [runSiteSwitch, switchChange]);
+  const handleSiteToggle = useCallback(
+    // Resolves once saved, or not: the open tabs are asked for then (SiteIntegrationSection)
+    (hostname: string, enabled: boolean) => runSiteSwitch(hostname, () => switchChange({ type: 'setPlatformEnabled', hostname, enabled })),
+    [runSiteSwitch, switchChange]
+  );
 
   // Resolves once saved, with whether the Custom site is saved as on: then it asks for its open tabs'
   // origins (SiteIntegrationSection). Not when the save failed, nor when another surface removed the
@@ -324,16 +349,18 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     void changeSettings({ type: 'removeCustomSite', hostname });
   }, [changeSettings]);
 
-  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, after
-  // changeSettings has logged it and shown its Notification. Add a custom site's form waits for it: it
-  // closes only once the site is saved, handing the keyboard to the site's row
-  // (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the reason
-  // (My-Prompt-Manager-0qbx)
-  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>) => {
-    if ((await changeSettings({ type: 'addCustomSite', site })) === null) {
+  // Resolves once the site is saved, and shown in the list; rejects when it cannot be saved, logged. Add a
+  // custom site's form waits for it: it closes only once the site is saved, handing the keyboard to the
+  // site's row (My-Prompt-Manager-hwzy), and a save that fails leaves it open with the address and the
+  // reason (My-Prompt-Manager-0qbx); the import's preview too. No Notification here: with that reason, a
+  // screen reader heard two alerts for one failure (My-Prompt-Manager-2vqm). A site of the same hostname
+  // storage holds by then is replaced only when told to: rejects with CustomSiteExistsError otherwise
+  // (My-Prompt-Manager-uml4)
+  const handleAddCustomSiteCallback = useCallback(async (site: Omit<CustomSite, 'dateAdded'>, { replace }: { replace: boolean }) => {
+    if ((await saveSiteSettings({ type: 'addCustomSite', site, replace })) === null) {
       throw new Error(`The custom site ${site.hostname} was not saved`);
     }
-  }, [changeSettings]);
+  }, [saveSiteSettings]);
 
   const { run: runDebugModeSwitch } = debugModeSwitch;
   const handleDebugModeChangeCallback = useCallback((enabled: boolean) => {
@@ -374,11 +401,13 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     };
 
     try {
-      // Import categories first (prompts reference categories)
-      await importEach(data.categories, 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
+      // Import categories first (prompts reference categories), each with an id of its own, as Chrome
+      // stores it (My-Prompt-Manager-86zn)
+      await importEach(categoriesToRestore(data.categories), 'categories', (category) => category.id || category.name, (category) => category.name, (category) => storageManager.importCategory(category));
       const namesBefore = new Set((await storageManager.getCategories()).map((category) => category.name));
       // The Prompts in one batch, which checks the Library cap without measuring the whole Library
-      // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does
+      // at each Prompt (My-Prompt-Manager-2vxm); skipped and counted as importEach does. Each is stored
+      // under an id of its own, two of one id included (My-Prompt-Manager-uclj), so each counts
       await storageManager.importPrompts(data.prompts, {
         imported: () => { imported.prompts += 1; },
         refused: (prompt, error) => { skipped.push({ key: `prompts:${prompt.id}`, label: prompt.title, reason: error.message }); }
@@ -482,12 +511,27 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
     [onToastSettingsChange, showToast]
   );
 
-  if (loading) {
+  // Section header: the version is the Eyebrow. The side panel keeps its close button. The same header,
+  // first child of the same element, while the settings are read and once they are: React keeps it, and
+  // the Notification's room under it, so a Notification shown as Settings arrives is put in once, where
+  // it stays (My-Prompt-Manager-dmoc)
+  const header = (
+    <SectionHeader title="Settings" eyebrow={`My Prompt Manager ${manifest.version}`} notification={notification}>
+      {context === 'sidepanel' && (
+        <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
+      )}
+    </SectionHeader>
+  );
+
+  if (loading || theme === null) {
     return (
-      <div className="h-full flex items-center justify-center bg-app">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-current text-accent mx-auto mb-4"></div>
-          <p className="text-secondary">Loading settings...</p>
+      <div className="h-full flex flex-col bg-app">
+        {header}
+        <div className="flex-1 min-h-0 flex items-center justify-center">
+          <div className="text-center">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-current text-accent mx-auto mb-4"></div>
+            <p className="text-secondary">Loading settings...</p>
+          </div>
         </div>
       </div>
     );
@@ -495,17 +539,13 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
 
   return (
     <div className="h-full flex flex-col bg-app">
-      {/* Section header: the version is the Eyebrow. The side panel keeps its close button */}
-      <SectionHeader title="Settings" eyebrow={`My Prompt Manager ${manifest.version}`}>
-        {context === 'sidepanel' && (
-          <ViewHeader.CloseButton onClick={() => { window.close(); }} context="sidepanel" />
-        )}
-      </SectionHeader>
+      {header}
 
       {/* Settings groups */}
       <div className="flex-1 overflow-y-auto" data-scroll-container>
         <div className="max-w-2xl mx-auto flex flex-col gap-[18px] p-4">
           <AppearanceSection
+            theme={theme}
             interfaceMode={interfaceMode}
             onInterfaceModeChange={handleInterfaceModeChangeCallback}
             interfaceModeChanging={interfaceModeSaving || interfaceModeSettling}
@@ -520,6 +560,7 @@ const SettingsView: FC<SettingsViewProps> = ({ context = 'popup', showToast, toa
             enabledPlatforms={enabledPlatforms(settings)}
             customSites={settings.customSites}
             siteConfigs={siteConfigs}
+            context={context}
             interfaceMode={interfaceMode}
             onSiteToggle={handleSiteToggle}
             onCustomSiteToggle={handleCustomSiteToggleCallback}

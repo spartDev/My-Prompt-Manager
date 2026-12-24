@@ -14,8 +14,16 @@ interface CustomSitesListProps {
   exportingHostname: string | null;
   /** The hostnames whose switch's change is saving: each of those switches waits, the others stay free */
   savingSites?: ReadonlySet<string>;
+  /**
+   * A request to Chrome for a site's permission is under way (usePermissionRequest): the switch of each
+   * site that is off waits, as turning it on asks Chrome for its open tabs' origins; a site that is on
+   * stays free, as turning it off asks nothing (My-Prompt-Manager-nzbl)
+   */
+  permissionRequestUnderWay?: boolean;
   /** The ref of each site's switch, by hostname: a site just added takes the keyboard there */
   switchRefOf?: (hostname: string) => Ref<HTMLButtonElement>;
+  /** The id of each site's row, by hostname: a site removed with the keyboard in its row hands it on */
+  rowIdOf?: (hostname: string) => string;
 }
 
 const NONE_SAVING: ReadonlySet<string> = new Set();
@@ -28,7 +36,9 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
   onExportCustomSite,
   exportingHostname,
   savingSites = NONE_SAVING,
+  permissionRequestUnderWay = false,
   switchRefOf,
+  rowIdOf,
 }) => {
   const { copyStatus } = useClipboard();
 
@@ -52,7 +62,9 @@ const CustomSitesList: FC<CustomSitesListProps> = ({
           }}
           exporting={exportingHostname === site.hostname && copyStatus === 'copying'}
           saving={savingSites.has(site.hostname)}
+          switchWaits={permissionRequestUnderWay && !site.enabled}
           switchRef={switchRefOf?.(site.hostname)}
+          rowId={rowIdOf?.(site.hostname)}
         />
       ))}
     </>

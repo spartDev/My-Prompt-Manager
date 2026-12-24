@@ -1,6 +1,6 @@
 /**
  * A test of a cost asserts a ratio to a baseline timed in the same run, never a time in milliseconds:
- * a busy machine slows both sides alike (docs/TESTING.md, "Time and load"; My-Prompt-Manager-lb0v).
+ * a busy machine slows both sides alike (docs/testing/unit.md, "Time and load"; My-Prompt-Manager-lb0v).
  */
 import { expect } from 'vitest';
 
