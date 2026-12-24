@@ -681,6 +681,35 @@ describe('background: the hosts the user grants', () => {
       expect(page.messages).toEqual([]);
     });
 
+    it('a tab that moves to a granted page while Chrome answers on the one before: the injection of its new page goes on', async () => {
+      await storeSite();
+      const tab = { ...HTTPS_TAB };
+      const { granted, page, worker } = await withScriptIn([tab], [HTTPS_ORIGIN, 'copilot.com']);
+      const answer = readsGrants();
+      let done = (): void => undefined;
+      vi.mocked(chrome.scripting.executeScript).mockClear();
+      vi.mocked(chrome.permissions.contains).mockImplementationOnce((async (permissions: chrome.permissions.Permissions) => {
+        const revoked = await answer(permissions);
+        // The next page has loaded by then, busy still: its injection is under way
+        tab.url = COPILOT_COM_TAB.url;
+        page.reload(tab.id as number);
+        done = page.busy(tab.id as number);
+        worker.loading(tab);
+        worker.loaded(tab);
+        await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
+        return revoked;
+      }) as never);
+
+      granted.delete(HTTPS_ORIGIN);
+      worker.revoked();
+      await vi.waitFor(() => { expect(chrome.scripting.executeScript).toHaveBeenCalled(); });
+      await settle();
+      done();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([tab.id, tab.id]); });
+      expect(page.messages).toEqual([]);
+    });
+
     it('names the origin it tells of, port included, for the page the tab may have moved to by then', async () => {
       await storeSite();
       const { granted, worker } = await withScriptIn([HTTP_TAB], [HTTP_ORIGIN]);
