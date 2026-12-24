@@ -572,4 +572,51 @@ describe('PlacementRepair.findAnchor', () => {
       stopping.dispose();
     }
   });
+
+  // My-Prompt-Manager-891m: the page makes its ids anew at each load, so the selector finds nothing
+  it('finds the second of two icon buttons under an id the page has made anew since the pick', async () => {
+    const toolbar = (id: string) => `<div id="${id}">${'<button type="button" class="icon" data-testid="toolbar-button"></button>'.repeat(2)}</div>`;
+    document.body.innerHTML = toolbar('ember123');
+    const fingerprint = getElementFingerprintGenerator().generate(document.querySelectorAll('button')[1]);
+    document.body.innerHTML = toolbar('ember456');
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': { status: 'override', override: { ...PICK, selector: '#ember123 > button:nth-of-type(2)', fingerprint } }
+      }
+    });
+    const nextVisit = new PlacementRepair('claude.ai', vi.fn());
+    await nextVisit.load();
+
+    try {
+      expect(nextVisit.findAnchor()).toBe(document.querySelectorAll('button')[1]);
+    } finally {
+      nextVisit.dispose();
+    }
+  });
+
+  // My-Prompt-Manager-891m: three buttons have the id 2.0.1 stored as the selector, and the first, a submit
+  // button, fits the pick less than the two others: 2.0.1 took the first of those two, the one picked
+  it('finds the button 2.0.1 found, on the page it was picked on, when another with its id comes before it', async () => {
+    const action = (type: string) => `<div><button type="${type}" id="action"></button></div>`;
+    document.body.innerHTML = action('submit') + action('button') + action('button');
+    const picked = document.querySelectorAll('button')[1];
+    const { meta, ...fingerprint } = getElementFingerprintGenerator().generate(picked);
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': {
+          status: 'override',
+          // 2.0.1 kept the address of the page, which marks its picks
+          override: { ...PICK, selector: '#action', fingerprint: { ...fingerprint, meta: { ...meta, url: 'https://claude.ai/new' } } }
+        }
+      }
+    });
+    const before = new PlacementRepair('claude.ai', vi.fn());
+    await before.load();
+
+    try {
+      expect(before.findAnchor()).toBe(picked);
+    } finally {
+      before.dispose();
+    }
+  });
 });

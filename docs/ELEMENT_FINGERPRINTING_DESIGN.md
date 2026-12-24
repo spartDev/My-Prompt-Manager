@@ -188,9 +188,9 @@ const HIGH_CONFIDENCE_SCORE = 50; // High confidence match
    d. Score based on context
    e. Score based on attributes
 3. Return element with highest score (if >= threshold), unless another element scores as high, or
-   would with the place among siblings set aside: then there is no match, since the fingerprint
-   keeps no text that would tell twins apart, and a page can reorder siblings. The place decides only
-   when the selector stored with the pick matches the element there
+   would with the place among siblings set aside: the fingerprint keeps no text that would tell twins
+   apart, and a page can reorder siblings. Then the selector stored with the pick decides among those
+   that score highest, or there is no match (section "Multiple Matches")
 4. If no match, try fallback selector
 5. If still no match, return null
 ```
@@ -400,27 +400,37 @@ if (referenceElement) {
 **Solution**:
 - Scoring system ranks matches by confidence
 - Context (parent, sibling position) disambiguates
-- If two or more elements share the best score, `findElement` returns `null` and logs a warning: the
-  caller uses the fallback selector (`injector.ts`, `placement-repair.ts`), and with no selector the
-  button is placed as on a site with no pick. Since ticket My-Prompt-Manager-je37 a fingerprint keeps
-  no text, so two buttons that differ only by their text tie (35 each with the same `name` and `type`)
-- The place among siblings (`siblingIndexMatch`, 3 points) does not choose on its own: when another
-  element would score as high as the best with that place set aside, `findElement` returns `null`
-  too. Two sibling buttons that differ only by their text are told apart by their place alone, and a
-  page that swaps them would give the button to the other one (CodeRabbit on PR #639). It
-  chooses when the selector stored with the pick matches the element at that place. Up to 2.0.1 the
-  picker stored the ID as the selector though two elements had it (`#action`): such a selector tells
-  them apart no better, and the place decides, as it did (Copilot on PR #639)
-- The place does not decide when the selector finds nothing because the page makes its IDs anew at
-  each load (`#ember123 > button:nth-of-type(2)`, that ancestor `ember456` at the next visit): of two
-  twins under it, neither is taken, and the button is placed as on a site with no pick. Such a page
-  reads the same as one that no longer shows the picked toolbar but shows another like it
-  (My-Prompt-Manager-891m)
+- Since ticket My-Prompt-Manager-je37 a fingerprint keeps no text, so two buttons that differ only by
+  their text tie (35 each with the same `name` and `type`). Two that would tie with the place among
+  siblings (`siblingIndexMatch`, 3 points) set aside tie as well: a page that swaps them would give
+  the button to the other one (CodeRabbit on PR #639)
+- On a tie, the selector stored with the pick decides among the elements that score highest
+  (`toldBySelector`, My-Prompt-Manager-891m):
+  - one scores highest, by its place alone: it is the match when the selector matches it (`#action`,
+    which 2.0.1 stored for one of two buttons with that ID), or when the selector finds nothing on the
+    page because the page makes its IDs anew at each load: `#ember123 > button:nth-of-type(2)`, that
+    ancestor `ember456` at the next visit (`standsUnderNewId`). The ID there must differ from the
+    selector's by its digits alone, the rest of the path must be the one to the element, and its
+    parent's tag and test ID, the number of its siblings and its depth must be those of the pick;
+  - several do, and the pick was stored up to 2.0.1, which did not check that an ID or a path matched
+    one element: the match is the first of them that the selector matches. 2.0.1 took the first of
+    them, and the first the selector matches can be another, which fits the pick less. The text field
+    the injector works on comes before another, as it does when the selector alone is used. `meta.url`,
+    the page's address, marks such a pick: no release since keeps it. Only whether it is there is read
+- Otherwise `findElement` returns `null` and logs a warning: the caller uses the selector
+  (`injector.ts`, `placement-repair.ts`), and when it finds nothing the button is placed as on a site
+  with no pick
+- Two pages that no pick tells apart: one that made the ID of the toolbar anew, and one that shows
+  another such toolbar and no longer the one picked. The button goes by the toolbar on both, as 2.0.1 did
+- A pick made since does not take the first of several, and the caller takes the first the selector
+  matches. Measured on 301,912 picks on generated pages, it would gain 103 placements and lose 26, 3 of
+  them right in 2.0.1, which had the text too: the same toolbar shown once more, in a dialog say, fits
+  the pick better than the picked one, whose state or neighbors have changed
 - After a tie, the selector's element is taken even when it scores below the elements that tie: the
   picked one may have changed since (its label from Send to Stop, a button added to its toolbar) while
-  its twins have not. Refusing it was measured on generated chat pages (My-Prompt-Manager-891m): of
-  66,266 picks looked for again on a page changed since, the button left the picked element in 1,837
-  that were right, to spare 838 that were wrong
+  its twins have not. Refusing it was measured on generated chat pages: of 66,266 picks looked for
+  again on a page changed since, the button left the picked element in 1,837 that were right, to spare
+  838 that were wrong
 
 ### 4. No Matches
 
