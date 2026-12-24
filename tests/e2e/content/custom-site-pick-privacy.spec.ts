@@ -19,7 +19,9 @@
  * button whose class holds a non-breaking space, beside one whose classes are the same words: the
  * button goes by the one its selector names (CodeRabbit on PR #639). A pick of the second of
  * two buttons with the same id, stored before the change with that id as its selector, still places the
- * button by the second (Copilot on PR #639).
+ * button by the second (Copilot on PR #639). A pick of the second of two buttons told apart only by the
+ * section around them, five levels up or more, places the button by the second, and still does once
+ * exported and imported when its path is longer than a configuration code takes (Codex on PR #639).
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
@@ -34,6 +36,7 @@ import lzString from 'lz-string';
 import type { CustomSite, ElementFingerprint } from '../../../src/types';
 import { CUSTOM_SITE_EXTENSION_PATH, CUSTOM_SITE_HOSTNAME, CUSTOM_SITE_URL } from '../fixtures/custom-site-build';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
+import { allowSiteAccessWhenAsked } from '../fixtures/site-access';
 import { fillAddress } from '../utils/customSiteAddress';
 import { createPromptSeed, seedLibrary } from '../utils/storage';
 
@@ -484,4 +487,88 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
       await expect(attach()).not.toHaveAttribute('data-mpm-anchor-name');
     });
   }
+
+  // Codex on PR #639 (element-picker.ts:1000): the two buttons differ only by the section around them,
+  // above the five levels where the path of the selector stopped. The fingerprint fits both, and the path
+  // matched both, so the button went by the first. The buttons hold nothing, so that the click is on the
+  // button itself; the sections stand far enough apart that the Prompts button is by one or by the other
+  const sectionTwinsBody = (levels: number, idAttribute: string) => {
+    // Past the first case, each div has a sibling before it, so each level of the path writes its place
+    const around = (inner: string) => Array.from({ length: levels }).reduce<string>(
+      (html) => `${levels > 4 ? '<div></div>' : ''}<div>${html}</div>`, inner);
+    return /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Team notes</title>
+    <style>
+      main { display: flex; justify-content: space-between; }
+      section button { width: 40px; height: 40px; }
+    </style>
+  </head>
+  <body>
+    <textarea class="composer-box" placeholder="Write a note"></textarea>
+    <main>
+      <section>${around('<button type="button" name="action"></button>')}</section>
+      <section>${around(`<button type="button" name="action"${idAttribute}></button>`)}</section>
+    </main>
+  </body>
+</html>
+`;
+  };
+
+  /** The Prompts button stands by the second button: anchored on it, and beside it on the screen */
+  const expectPlacedByTheSecond = async (page: Page) => {
+    const icon = page.locator('.prompt-library-icon-base');
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'custom');
+    await expect(page.locator('section button').nth(1)).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(page.locator('section button').first()).not.toHaveAttribute('data-mpm-anchor-name');
+    const middles = await Promise.all([icon, page.locator('section button').first(), page.locator('section button').nth(1)].map(async (locator) => {
+      const box = await locator.boundingBox();
+      return box ? box.x + box.width / 2 : Number.NaN;
+    }));
+    expect(Math.abs(middles[0] - middles[2]), `middles across the page: ${middles.join(', ')}`).toBeLessThan(Math.abs(middles[0] - middles[1]));
+  };
+
+  for (const [idCase, idAttribute] of [['an id the pick does not keep', ' id="user-1234"'], ['no id', '']] as const) {
+    test(`a pick of the second of two buttons told apart five levels up places the button by it, with ${idCase}`, async ({ context, storage, extensionId }) => {
+      await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+      const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/50`, sectionTwinsBody(4, idAttribute));
+
+      await addSiteByPicking(context, extensionId, storage, target.locator('section button').nth(1));
+
+      await target.goto(`${CUSTOM_SITE_URL}workspace/notes/51`);
+      await expectPlacedByTheSecond(target);
+      const [site] = await storedSites(storage);
+      expect(site.positioning?.selector).toBe('section:nth-of-type(2) > div > div > div > div > button');
+    });
+  }
+
+  test('a pick of the second of two buttons told apart 21 levels up places the button by it, before and after its configuration code is imported', async ({ context, storage, extensionId }) => {
+    // An import asks Chrome for the site's http address too, which the test build does not grant
+    await allowSiteAccessWhenAsked(context, extensionId, [`https://${CUSTOM_SITE_HOSTNAME}/*`, `http://${CUSTOM_SITE_HOSTNAME}/*`]);
+    await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/52`, sectionTwinsBody(20, ' id="user-1234"'));
+
+    const settings = await addSiteByPicking(context, extensionId, storage, target.locator('section button').nth(1));
+    await target.goto(`${CUSTOM_SITE_URL}workspace/notes/53`);
+    await expectPlacedByTheSecond(target);
+
+    // Exported, then imported over the site it came from: Settings takes the code, and the pick is the same
+    const [picked] = await storedSites(storage);
+    const code = await exportCode(settings, picked.displayName);
+    const section = settings.getByRole('region', { name: 'AI sites' });
+    await section.getByRole('button', { name: /Add a custom site/ }).click();
+    await section.getByRole('button', { name: /Import Configuration/ }).click();
+    await settings.getByLabel('Encoded configuration string').fill(code);
+    await settings.getByRole('button', { name: 'Preview Configuration' }).click();
+    await settings.getByRole('dialog').getByRole('button', { name: 'Replace & Import', exact: true }).click();
+    await expect.poll(async () => (await storedSites(storage))[0]?.dateAdded).not.toBe(picked.dateAdded);
+    const [imported] = await storedSites(storage);
+    expect(imported.positioning?.selector).toBe(picked.positioning?.selector);
+
+    await target.goto(`${CUSTOM_SITE_URL}workspace/notes/54`);
+    await expectPlacedByTheSecond(target);
+  });
 });

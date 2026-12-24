@@ -22,6 +22,7 @@ const ROWS = [
   { name: 'an id with spaces', html: '<textarea></textarea><textarea id="ask the bot"></textarea>', picked: '[id^="ask"]', selector: 'textarea:nth-of-type(2)' },
   { name: 'a switch whose name holds a colon', html: '<textarea data-on:send="true"></textarea><textarea></textarea>', picked: 'textarea >> nth=0', selector: 'textarea[data-on\\:send="true"]' },
   { name: 'an ancestor whose tag holds a colon', html: '<p><button>Attach</button></p><o:p><button>Send</button></o:p>', picked: 'text=Send', selector: 'o\\:p > button' },
+  { name: 'a tag that holds a colon at each level of a path that goes past five', html: ['Attach', 'Send'].map((label) => `${'<o:p>'.repeat(5)}<button>${label}</button>${'</o:p>'.repeat(5)}`).join(''), picked: 'text=Send', selector: 'o\\:p:nth-of-type(2) > o\\:p > o\\:p > o\\:p > o\\:p > button' },
 ];
 
 test.describe('Element picker: the selector of a pick finds its element', () => {

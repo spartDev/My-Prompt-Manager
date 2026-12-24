@@ -109,6 +109,20 @@ describe('ContentScriptInjector integration', () => {
       expect(injectedFiles(chromeMock)).toHaveLength(1);
     });
 
+    it('runs no script, a probe included, on its http page when Chrome granted it over https alone (My-Prompt-Manager-qsy6)', async () => {
+      const chromeMock = openCustomSite([
+        { hostname: 'chat.example.com', displayName: 'Example chat', enabled: true, dateAdded: 1 }
+      ]);
+      chromeMock.tabs.get.mockResolvedValue({ id: 4, url: 'http://chat.example.com:3000/thread', status: 'complete' } as chrome.tabs.Tab);
+      chromeMock.permissions.contains.mockImplementation(
+        async ({ origins = [] }: chrome.permissions.Permissions) => origins.every((origin) => origin === 'https://chat.example.com/*')
+      );
+
+      await new ContentScriptInjector().injectIfNeeded(4);
+
+      expect(chromeMock.scripting.executeScript).not.toHaveBeenCalled();
+    });
+
     it('injects nothing when the Custom site is off', async () => {
       const chromeMock = openCustomSite([
         { hostname: 'chat.example.com', displayName: 'Example chat', enabled: false, dateAdded: 1 }

@@ -64,6 +64,7 @@ describe('Element picker: the selector of a pick parses and finds the element', 
     { name: 'a switch whose name holds a dot', html: '<button data-x.open=""></button><button></button>', picked: 'button', keeps: 'button[data-x\\.open=""]' },
     { name: 'a tag that holds a colon', html: '<o:p></o:p><o:p></o:p>', picked: 'body > :nth-child(2)', keeps: 'o\\:p:nth-of-type(2)' },
     { name: 'an ancestor whose tag holds a colon', html: '<p><b></b></p><o:p><b></b></o:p>', picked: 'body > :nth-child(2) b', keeps: 'o\\:p > b' },
+    { name: 'a tag that holds a colon at each level of a path that goes past five', html: `${'<o:p>'.repeat(5)}<b></b>${'</o:p>'.repeat(5)}`.repeat(2), picked: 'body > :nth-child(2) b', keeps: 'o\\:p:nth-of-type(2) > o\\:p > o\\:p > o\\:p > o\\:p > b' },
     { name: 'a tag that holds a dot, with a class', html: '<chat-box.v2></chat-box.v2><chat-box.v2 class="send"></chat-box.v2>', picked: '.send', keeps: 'chat-box\\.v2.send' }
   ];
 
