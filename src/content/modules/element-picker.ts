@@ -47,7 +47,7 @@ const WHOLE_PAGE: BlockCheck = {
 const MAX_DOM_DEPTH = 50; // Maximum depth to prevent infinite loops when traversing DOM
 const MAX_AUDIT_ENTRIES = 50; // Maximum audit log entries to store in memory
 const WARNING_DISMISS_TIMEOUT = 3000; // Auto-dismiss timeout for warning messages (ms)
-const SELECTOR_PATH_DEPTH = 5; // Levels of a CSS selector path that names the element; one that does not goes further up
+const SELECTOR_PATH_DEPTH = 5; // Levels of a CSS selector path that names the element; one that does not goes further up, to MAX_DOM_DEPTH
 const MAX_CLASS_NAMES = 2; // Maximum number of class names to use in selectors
 const LOOK_INTERVAL = 1000; // How often the picker looks whether what started it is still there (ms)
 const LOOKS_BEFORE_HELD = 5; // Looks given to the page that asked for a pick to hold it (holdPick)
@@ -1210,8 +1210,8 @@ export class ElementPicker {
    * no other element of the page has it, the element's and an ancestor's alike. Every name and value the
    * page wrote is escaped (`CSS.escape`), so the selector parses and matches the element
    * (My-Prompt-Manager-y3v6). An id, a `data-` attribute or classes that match another element too leave
-   * it to the next route; the last one is a path of tags and places, five levels long, or longer until it
-   * matches the element alone (docs/ELEMENT_PICKER_SECURITY.md, section 3)
+   * it to the next route; the last one is a path of tags and places, five levels long, or longer, up to
+   * MAX_DOM_DEPTH, until it matches the element alone (docs/ELEMENT_PICKER_SECURITY.md, section 3)
    */
   private generateSelector(element: Element): string {
     // Try ID first
@@ -1250,11 +1250,13 @@ export class ElementPicker {
     
     // Generate path-based selector with nth-child, further up than its five levels while it matches
     // another element too: the fingerprints of two such elements tie, and the content script then places
-    // the button by the first element the selector matches (Codex on PR #639)
+    // the button by the first element the selector matches (Codex on PR #639). No page makes the climb
+    // endless: it reads the real parent, not a form's field of that name, and it stops at MAX_DOM_DEPTH,
+    // since each level more is a search of the whole page as the pointer moves
     const path: string[] = [];
     let current: Element | null = element;
     
-    while (current && current !== document.body
+    while (current && current !== document.body && path.length < MAX_DOM_DEPTH
       && (path.length < SELECTOR_PATH_DEPTH || !this.matchesOnlyOne(path.join(' > '), element))) {
       const tagName = own(current, 'tagName');
       let selector = this.typeSelector(current);
@@ -1292,19 +1294,20 @@ export class ElementPicker {
     }
     
     // The path stops below the body: the body itself has none, and is named by its tag
-    return path.length > 0 ? this.uniquePath(path, element) : own(element, 'tagName').toLowerCase();
+    return path.length > 0 ? this.uniquePath(path, element, { toTheBody: current === document.body }) : own(element, 'tagName').toLowerCase();
   }
 
   /**
-   * The selector of this path, which starts at the body when the path alone matches another element
-   * too (a button right under the body, and one in a section). In one longer than a configuration code
-   * takes, `*` stands for each level above the five lowest that it can do without, from the top; only a
-   * page some fifty levels deep leaves it too long, and Export then refuses it. When neither names the
-   * element, which left the page before the click, it is the path's five lowest levels
+   * The selector of this path, which starts at the body when the path goes up to it and alone matches
+   * another element too (a button right under the body, and one in a section). In one longer than a
+   * configuration code takes, `*` stands for each level above the five lowest that it can do without, from
+   * the top; one that needs the places of many levels stays too long, and Export then refuses it. When
+   * neither names the element (it left the page before the click, or what tells it from another is above the
+   * path's last level), it is the path's five lowest levels
    */
-  private uniquePath(path: string[], element: Element): string {
+  private uniquePath(path: string[], element: Element, { toTheBody }: { toTheBody: boolean }): string {
     const names = (candidate: string[]): boolean => this.matchesOnlyOne(candidate.join(' > '), element);
-    const unique = [path, ['body', ...path]].find(names);
+    const unique = [path, ...(toTheBody ? [['body', ...path]] : [])].find(names);
     if (!unique) {
       return path.slice(-SELECTOR_PATH_DEPTH).join(' > ');
     }
