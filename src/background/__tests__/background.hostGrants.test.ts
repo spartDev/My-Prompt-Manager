@@ -1202,6 +1202,84 @@ describe('background: the hosts the user grants', () => {
         expect(answer.response).toEqual({ success: false, error: 'The element picker was stopped' });
       });
     });
+
+    // The start runs several scripts in the page, one after the other: free for one, a page can be held at the
+    // next (CodeRabbit on PR #952, My-Prompt-Manager-jkgw)
+    describe('the Element picker started there, the page free for a moment then held again', () => {
+      /**
+       * The picker started in a page granted, which is held once it has run `scripts` scripts of the start. A site
+       * being added has no content script yet; `withScript`: one a service worker Chrome stopped since gave it
+       */
+      const pickerOnPageHeldAfter = async (scripts: number, { withScript = false, ...named }: { withScript?: boolean; pickId?: string } = {}) => {
+        const page = browser([CUSTOM_TAB], new Set(['custom-site.example']));
+        Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(CUSTOM_TAB) });
+        if (withScript) {
+          await (await startServiceWorker()).ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id } }, {});
+          expect(page.injections).toEqual([CUSTOM_TAB.id]);
+        }
+        const worker = await startServiceWorker();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const runScript = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: unknown) => Promise<unknown>;
+        let free = (): void => undefined;
+        let ran = 0;
+        vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: unknown) => {
+          const result = await runScript(injection);
+          ran += 1;
+          if (ran === scripts) {
+            free = page.busy(CUSTOM_TAB.id as number);
+          }
+          return result;
+        }) as never);
+        const activations = () => vi.mocked(chrome.tabs.sendMessage).mock.calls.filter(([, message]) => (message as { type?: string }).type === 'ACTIVATE_ELEMENT_PICKER').length;
+        const activatedBefore = activations();
+        const answer: { response?: unknown } = {};
+        void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id, ...named } }, {}).then((response) => { answer.response = response; });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ran).toBe(scripts);
+        return { page, worker, answer, free: () => { free(); }, activated: () => activations() - activatedBefore };
+      };
+
+      it.each([
+        ['its content script there', 1, { withScript: true }],
+        ['no content script yet, held at the first look for it', 1, {}],
+        ['no content script yet, held as its injection starts', 2, {}],
+        ['no content script yet, held at the second look for it', 3, {}],
+        ['no content script yet, held at the content script itself', 4, {}]
+      ])('starts once the page is free, rather than asking for a refresh: %s', async (_case, scripts, options) => {
+        const { page, worker, answer, free, activated } = await pickerOnPageHeldAfter(scripts, options);
+        await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS - 1_000);
+        expect(answer.response).toBeUndefined();
+
+        free();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
+        expect(activated()).toBe(1);
+        expect(page.injections).toEqual([CUSTOM_TAB.id]);
+      });
+
+      it('asks for a refresh of a page that stays held, and never starts', async () => {
+        const { worker, answer, free, activated } = await pickerOnPageHeldAfter(1);
+
+        await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS * 2);
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: false, error: expect.stringMatching(/refresh/) }); });
+        free();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(activated()).toBe(0);
+      });
+
+      it('never starts once the page that asked gives its pick up meanwhile, which answers no failure', async () => {
+        const { worker, answer, free, activated } = await pickerOnPageHeldAfter(1, { pickId: 'the-pick' });
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 3);
+
+        void worker.ask({ type: 'STOP_ELEMENT_PICKER', data: { pickId: 'the-pick' } }, {});
+        free();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(activated()).toBe(0);
+      });
+    });
   });
 
   describe('a content script that asks, as it starts, whether its host is granted', () => {

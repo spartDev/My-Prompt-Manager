@@ -296,28 +296,31 @@ const ORPHANED_TAB_DETECTION_WINDOW_MS = 10000; // 10 seconds after extension st
 export const PAGE_PROBE_TIMEOUT_MS = 2_000;
 
 /**
- * A probe Chrome did not settle within PAGE_PROBE_TIMEOUT_MS. `answer` is Chrome's own promise, kept:
+ * A probe Chrome did not settle within its time (probeTab). `answer` is Chrome's own promise, kept:
  * it settles once the page runs the probe, late for a page busy as it loads, never in a tab at a host
  * the user withheld.
  */
 export class LateProbe extends Error {
   readonly answer: Promise<unknown>;
 
-  constructor(tabId: number, answer: Promise<unknown>) {
-    super(`Tab ${tabId.toString()} ran no script within ${PAGE_PROBE_TIMEOUT_MS.toString()} ms`);
+  constructor(tabId: number, answer: Promise<unknown>, within: number) {
+    super(`Tab ${tabId.toString()} ran no script within ${within.toString()} ms`);
     this.name = "LateProbe";
     this.answer = answer;
   }
 }
 
-/** Runs a probe script in a tab; rejects with a LateProbe when Chrome has not settled it within PAGE_PROBE_TIMEOUT_MS */
-function probeTab<Result>(tabId: number, func: () => Result): Promise<chrome.scripting.InjectionResult<Awaited<Result>>[]> {
+/**
+ * Runs a probe script in a tab; rejects with a LateProbe when Chrome has not settled it after `within`
+ * ms: PAGE_PROBE_TIMEOUT_MS, or PICKER_PAGE_WAIT_MS for the Element picker, which waits for its page
+ */
+function probeTab<Result>(tabId: number, func: () => Result, within = PAGE_PROBE_TIMEOUT_MS): Promise<chrome.scripting.InjectionResult<Awaited<Result>>[]> {
   const answer = chrome.scripting.executeScript({ target: { tabId }, func });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unanswered = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => {
-      reject(new LateProbe(tabId, answer));
-    }, PAGE_PROBE_TIMEOUT_MS);
+      reject(new LateProbe(tabId, answer, within));
+    }, within);
   });
   return Promise.race([answer, unanswered]).finally(() => {
     clearTimeout(timer);
@@ -557,7 +560,7 @@ export class ContentScriptInjector {
   /**
    * Test if we can actually inject into the specific tab (more robust than just checking permissions)
    */
-  private async canInjectIntoTab(tabId: number): Promise<boolean> {
+  private async canInjectIntoTab(tabId: number, within?: number): Promise<boolean> {
     try {
       const tab = await chrome.tabs.get(tabId);
 
@@ -572,8 +575,8 @@ export class ContentScriptInjector {
         return false;
       }
 
-      // Try to execute a minimal script to test access, within PAGE_PROBE_TIMEOUT_MS
-      await probeTab(tabId, () => true);
+      // Try to execute a minimal script to test access, in the time of a probe
+      await probeTab(tabId, () => true, within);
       return true;
     } catch (error) {
       if (error instanceof LateProbe) {
@@ -641,7 +644,7 @@ export class ContentScriptInjector {
    * asked last, once the page has answered, which can take long: false, the script is not added, as for a
    * site turned off meanwhile or a tab moved to another site
    */
-  private async injectContentScript(tabId: number, stillWanted?: () => Promise<boolean>): Promise<boolean> {
+  private async injectContentScript(tabId: number, stillWanted?: () => Promise<boolean>, within?: number): Promise<boolean> {
     try {
       // Get tab info for permission double-check
       const tab = await chrome.tabs.get(tabId);
@@ -659,7 +662,7 @@ export class ContentScriptInjector {
       }
 
       // More robust check: test if we can actually inject into this specific tab
-      const canInject = await this.canInjectIntoTab(tabId);
+      const canInject = await this.canInjectIntoTab(tabId, within);
       if (!canInject) {
         throw new Error(
           `Cannot inject into tab ${tabId.toString()} for ${hostname} - tab access denied`,
@@ -670,7 +673,7 @@ export class ContentScriptInjector {
       // script then, never a second one now
       let isAlreadyInjected: boolean;
       try {
-        isAlreadyInjected = await this.readInjectionMarker(tabId);
+        isAlreadyInjected = await this.readInjectionMarker(tabId, within);
       } catch (error) {
         if (error instanceof LateProbe) {
           this.injectOnceAnswered(tabId, error.answer);
@@ -748,8 +751,8 @@ export class ContentScriptInjector {
     return this.readInjectionMarker(tabId).catch(() => false);
   }
 
-  /** As isContentScriptInjected, but rejects with a LateProbe when the page has not answered within PAGE_PROBE_TIMEOUT_MS */
-  private async readInjectionMarker(tabId: number): Promise<boolean> {
+  /** As isContentScriptInjected, but rejects with a LateProbe when the page has not answered in the time of a probe (probeTab) */
+  private async readInjectionMarker(tabId: number, within?: number): Promise<boolean> {
     try {
       const [result] = await probeTab(tabId, () => {
           const isInjected =
@@ -797,7 +800,7 @@ export class ContentScriptInjector {
           }
 
           return { isInjected: true, orphanedElements: 0 };
-      });
+      }, within);
 
       if (typeof result.result === "boolean") {
         // Legacy response format
@@ -845,17 +848,19 @@ export class ContentScriptInjector {
    * `injectIfNeeded`. Only where the extension holds the host permission for the tab's page
    * (`injectContentScript`). A failure comes back with `error`, the advice shown to the user who picks,
    * and `cause`, what failed, as thrown: the advice is written for a click (an orphaned tab's "refresh
-   * this tab"), the cause holds wherever the injection was asked from
+   * this tab"), the cause holds wherever the injection was asked from. `within`: the time each of its
+   * probes gives the page (probeTab)
    */
   async forceInjectContentScript(
     tabId: number,
     stillWanted?: () => Promise<boolean>,
+    within?: number,
   ): Promise<{ success: boolean; error?: string; cause?: string }> {
     try {
       // Remove from injected and orphaned tabs to force re-injection
       this.injectedTabs.delete(tabId);
       this.orphanedTabs.delete(tabId);
-      return { success: await this.injectContentScript(tabId, stillWanted) };
+      return { success: await this.injectContentScript(tabId, stillWanted, within) };
     } catch (error) {
       const hostname = await this.getTabHostname(tabId);
       const errorType = this.classifyInjectionError(toError(error), tabId);
@@ -2042,7 +2047,8 @@ const isNoListener = (error: unknown): boolean => /Receiving end does not exist/
  * How long the Element picker waits for a page that runs no script yet: one busy as it loads (a long
  * task) or held by a dialog answers once it is done, a tab at a host the user withheld never does, and
  * is answered with an error once this passes. Looked at every PICKER_LISTENER_RETRY_MS from the start,
- * so a stop (the form that asked given up, Settings left) or a closed tab ends it at once. The form's
+ * so a stop (the form that asked given up, Settings left) or a closed tab ends it at once. Each
+ * probe of the injection that follows waits as long, for a page held again meanwhile. The form's
  * Add Site and Cancel wait for this start; the page's other requests for a site's permission do not
  * (startThePicker of src/hooks/usePickerWindow.ts).
  */
@@ -2196,9 +2202,10 @@ async function handleStartElementPicker(
 
       if (!isInjected) {
         justInjected = true;
-        // Force inject the content script
+        // Force inject the content script. A page held again since its first script is not read yet: this
+        // waits for it, and injects nothing if its content script is there after all (My-Prompt-Manager-jkgw)
         const injectionResult =
-          await injector.forceInjectContentScript(targetTabId);
+          await injector.forceInjectContentScript(targetTabId, undefined, PICKER_PAGE_WAIT_MS);
 
         if (!injectionResult.success) {
           sendResponse({
@@ -2334,6 +2341,30 @@ async function handleStartElementPicker(
 }
 
 /**
+ * Whether an element picked may be taken: Chrome still lets the extension into the page it was clicked on, read
+ * now, as the pass that follows a revoke (applyHostGrantsToOpenTabs) can come seconds later. Only Chrome's
+ * own no refuses it: the pick began with the access, and that pass too ends none when Chrome cannot be read
+ */
+async function isPickedPageGranted({ url, tab }: chrome.runtime.MessageSender): Promise<boolean> {
+  // The page's own address: its tab may show the next page by now
+  const page = pageToGrant(url ?? tab?.url);
+  if (page === null) {
+    return true;
+  }
+  try {
+    return await isPageGranted(page);
+  } catch (error) {
+    Logger.warn("Could not read the grant of the page an element was picked on", {
+      component: "Background",
+      tabId: tab?.id,
+      hostname: page.hostname,
+      error: getErrorMessage(error),
+    });
+    return true;
+  }
+}
+
+/**
  * Handle element selection from content script. `attempt` names the start whose picker it comes from, the
  * page's word, so the element goes to that start's pick: one the tab's session is not of is refused
  */
@@ -2365,6 +2396,15 @@ async function handleElementSelected(
       return;
     }
 
+    // The user took the access back: the pick ends as the pass that follows the revoke ends one, which finds
+    // no session here by then, and so tells nothing (My-Prompt-Manager-jkgw)
+    if (!(await isPickedPageGranted(sender))) {
+      if (session.pickId !== undefined) {
+        tellPickCancelled(tabId, session.pickId);
+      }
+      sendResponse({ success: false, error: "No access to the page of the element" });
+      return;
+    }
 
     // A pick for a built-in Platform's icon is its override, stored here: the popup that asked
     // for it has closed by now. The content script places the icon there when storage changes.

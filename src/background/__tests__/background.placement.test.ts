@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ICON_PLACEMENT_REPAIRS_KEY } from '../../services/iconPlacementRepairs';
 import { withoutWritten } from '../../test/helpers/icon-placement-repairs';
@@ -103,6 +103,11 @@ async function withPlainSendMessage(answer: () => Promise<unknown>, act: () => P
   }
   return { sent, unhandled };
 }
+
+// A picker opens only where Chrome lets the extension in: it holds the access to every page, unless a test takes it back
+beforeEach(() => {
+  vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
+});
 
 const storedRepairs = async (): Promise<unknown> => withoutWritten((await chrome.storage.local.get(ICON_PLACEMENT_REPAIRS_KEY))[ICON_PLACEMENT_REPAIRS_KEY]);
 
@@ -1912,6 +1917,27 @@ describe('background: a pick whose page Chrome lets the extension into no more',
     expect(await heldTabs()).toEqual([`pickerSession:${String(tab.id)}`]);
   });
 
+  it('leaves the pick begun on the page the tab went to while Chrome answered on the one before', async () => {
+    const tab = { ...SITE_TAB };
+    vi.mocked(chrome.tabs.query).mockResolvedValue([{ ...tab }] as never);
+    vi.mocked(chrome.tabs.get).mockImplementation((async () => tab) as never);
+    const listener = await startServiceWorker();
+    let begun: unknown;
+    vi.mocked(chrome.permissions.contains).mockImplementationOnce((async () => {
+      tab.url = OTHER_TAB.url;
+      begun = await pickIn(listener, tab, { pickId: 'next-page' });
+      return false;
+    }) as never);
+
+    revoke(SITE_TAB);
+    await vi.waitFor(() => { expect(begun).toEqual({ success: true, tabId: tab.id }); });
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+
+    expect(closedIn()).toEqual([]);
+    expect(toldCancelled()).toEqual([]);
+    expect(await heldTabs()).toEqual([`pickerSession:${String(tab.id)}`]);
+  });
+
   it('ends a start still activating there: it stores no session, and closes the picker it opened', async () => {
     const listener = await startServiceWorker();
     const held = holdPickActivations();
@@ -1927,6 +1953,110 @@ describe('background: a pick whose page Chrome lets the extension into no more',
     expect(await heldTabs()).toEqual([]);
     expect(vi.mocked(chrome.tabs.sendMessage).mock.calls.at(-1)?.[1]).toEqual({ type: 'DEACTIVATE_ELEMENT_PICKER', source: 'background', attempt: held[0]?.attempt });
     expect(toldCancelled()).toHaveLength(1);
+  });
+
+  // The pass over the open tabs that ends the pick comes after the one before it, which waits up to 2 s for a
+  // tab that does not answer: an element clicked meanwhile was taken (CodeRabbit on PR #952, My-Prompt-Manager-jkgw)
+  describe('an element clicked before the pass over the open tabs has ended the pick', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const results = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
+      .map(([message]) => message as { type?: string; data?: { selector?: string; pickId?: string } })
+      .filter((message) => message.type === 'ELEMENT_PICKER_RESULT')
+      .map(({ data }) => ({ selector: data?.selector, pickId: data?.pickId }));
+    /** The click on an element, as Chrome hands it over: from the page of the tab */
+    const click = (listener: MessageListener, tab: chrome.tabs.Tab, data: Record<string, unknown> = { selector: '#send' }) =>
+      send(listener, { type: 'ELEMENT_SELECTED', data }, { tab, url: tab.url });
+
+    /** A pass over the open tabs under way, held by the tab of the other site: it answers nothing. A later one waits for it */
+    const holdAPass = async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.mocked(chrome.tabs.sendMessage).mockImplementation(((tabId: number, message: { type?: string }) =>
+        (tabId === OTHER_TAB.id && message.type === 'HOST_GRANT_CHANGED' ? new Promise(() => undefined) : Promise.resolve(undefined))) as never);
+      revoke(OTHER_TAB);
+      await vi.advanceTimersByTimeAsync(1_000);
+    };
+    const passesDone = () => vi.advanceTimersByTimeAsync(5_000);
+
+    it('is refused, its pick ended and told once, while a tab that does not answer holds an earlier pass', async () => {
+      const listener = await startServiceWorker();
+      await pickIn(listener, SITE_TAB, { pickId: 'site-pick' });
+      await holdAPass();
+      revoke(SITE_TAB);
+      await vi.advanceTimersByTimeAsync(900);
+      expect(await heldTabs(), 'the pass has not reached the pick').toEqual([`pickerSession:${String(SITE_TAB.id)}`]);
+
+      expect(await click(listener, SITE_TAB)).toMatchObject({ success: false });
+
+      expect(results()).toEqual([]);
+      expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+      expect(await heldTabs()).toEqual([]);
+      await passesDone();
+      expect(closedIn()).toContain(SITE_TAB.id);
+      expect(toldCancelled()).toHaveLength(1);
+    });
+
+    it('stores no place for "Place the icon" at a host to grant', async () => {
+      const listener = await startServiceWorker();
+      await pickIn(listener, COPILOT_COM_TAB, { repairHostname: 'copilot.com' });
+      await holdAPass();
+      revoke(COPILOT_COM_TAB);
+
+      expect(await click(listener, COPILOT_COM_TAB, { selector: SEND_BUTTON })).toMatchObject({ success: false });
+
+      expect(await storedRepairs()).toBeUndefined();
+    });
+
+    it('is refused after a service worker restart, which lost the pass: the pick is still stored', async () => {
+      await pickIn(await startServiceWorker(), SITE_TAB, { pickId: 'site-pick' });
+      granted.clear();
+      const listener = await startServiceWorker();
+      expect(await heldTabs()).toEqual([`pickerSession:${String(SITE_TAB.id)}`]);
+
+      expect(await click(listener, SITE_TAB)).toMatchObject({ success: false });
+
+      expect(results()).toEqual([]);
+      expect(toldCancelled()).toEqual([pickCancelled(SITE_TAB.id, 'site-pick')]);
+      expect(await heldTabs()).toEqual([]);
+    });
+
+    it.each([
+      ['the access given back by then', () => { granted.add('https://chat.example.com/*'); }],
+      ['Chrome not saying whether it has the access', () => { vi.mocked(chrome.permissions.contains).mockRejectedValue(new Error('No answer')); }]
+    ])('is taken, %s', async (_case, meanwhile) => {
+      const listener = await startServiceWorker();
+      await pickIn(listener, SITE_TAB, { pickId: 'site-pick' });
+      await holdAPass();
+      revoke(SITE_TAB);
+      meanwhile();
+
+      expect(await click(listener, SITE_TAB)).toEqual({ success: true });
+
+      expect(results()).toEqual([{ selector: '#send', pickId: 'site-pick' }]);
+      expect(toldCancelled()).toEqual([]);
+    });
+
+    it('is taken from a page granted whose tab shows the next one by then, which Chrome does not let it into', async () => {
+      const listener = await startServiceWorker();
+      await pickIn(listener, SITE_TAB, { pickId: 'site-pick' });
+      granted.delete('https://notes.example.com/*');
+
+      expect(await send(listener, { type: 'ELEMENT_SELECTED', data: { selector: '#send' } }, { tab: { ...SITE_TAB, url: OTHER_TAB.url }, url: SITE_TAB.url })).toEqual({ success: true });
+
+      expect(results()).toEqual([{ selector: '#send', pickId: 'site-pick' }]);
+    });
+
+    it('on a Platform the manifest lists, asks Chrome nothing', async () => {
+      const listener = await startServiceWorker();
+      await pickIn(listener, CLAUDE_TAB, { repairHostname: 'claude.ai' });
+      vi.mocked(chrome.permissions.contains).mockClear();
+
+      expect(await click(listener, CLAUDE_TAB, { selector: SEND_BUTTON })).toEqual({ success: true });
+
+      expect(chrome.permissions.contains).not.toHaveBeenCalled();
+    });
   });
 });
 
