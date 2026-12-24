@@ -15,7 +15,8 @@
  * the grant is revoked, it tells the content script of those tabs to stop (`HostGrantChangedMessage`),
  * closes the Element picker open there and injects nothing more there. A surface that grants or revokes
  * sends it no message. It follows the grant of a Custom site in the same way (My-Prompt-Manager-1k9a),
- * each page by its own origin (`isPageGranted`).
+ * each page by its own origin (`isPageGranted`), and Settings says in the site's row what the user took back
+ * in Chrome (`readLostSiteAccess`, My-Prompt-Manager-tr4z).
  *
  * The extension works at a host to grant when Chrome holds its grant and the Site settings say so
  * (`isHostnameEnabled` of src/services/siteSettings.ts).
@@ -25,7 +26,7 @@
  */
 
 import { allHostsToGrant, isHostToGrant } from '../config/platforms';
-import { originPatternOf } from '../utils/originPattern';
+import { hostnameOriginPatterns, originPatternOf } from '../utils/originPattern';
 
 /** By host to grant, whether Chrome holds its grant */
 export type HostGrants = Record<string, boolean>;
@@ -94,6 +95,52 @@ export async function readHostGrants(): Promise<HostGrants> {
 }
 
 /**
+ * The origins a Custom site can run on: https and http, each its own grant in Chrome; https alone at a host
+ * to grant, whose grant the site shares with the Platform's row
+ */
+const originsOfSite = (hostname: string): string[] =>
+  isHostToGrant(hostname) ? [grantOrigin(hostname)] : hostnameOriginPatterns(hostname);
+
+/** These origins, less those Chrome holds a grant for, a wider one included */
+async function notHeld(origins: string[]): Promise<string[]> {
+  const held = await Promise.all(origins.map((origin) => chrome.permissions.contains({ origins: [origin] })));
+  return origins.filter((_origin, index) => !held[index]);
+}
+
+/**
+ * The origins of a Custom site the user allowed when the extension asked (`grantedPermissions`, which the
+ * service worker keeps) and has taken back in Chrome since. Rejects when Chrome cannot be read
+ */
+export async function originsTakenBack(hostname: string): Promise<string[]> {
+  const { grantedPermissions: allowed } = await chrome.storage.local.get('grantedPermissions');
+  return Array.isArray(allowed) ? notHeld(originsOfSite(hostname).filter((origin) => allowed.includes(origin))) : [];
+}
+
+/** The access to a Custom site Chrome holds no more */
+export interface LostSiteAccess {
+  /** What to call it: the site's hostname, or, while Chrome still holds the other scheme, the address lost (http://notes.example.com) */
+  address: string;
+  /** What to ask Chrome for, to have it back */
+  origins: string[];
+}
+
+/**
+ * What the user took back in Chrome of the access to a Custom site (My-Prompt-Manager-tr4z), or null when
+ * nothing is missing. A site imported from a configuration code holds https and http, which
+ * chrome://extensions lists apart, and Chrome's site access menu takes back the one of the page alone: each
+ * one taken back counts. One the user never allowed is not missing while Chrome holds the other; with
+ * neither held, and no record of what was allowed, both are asked for, as for a configuration code. Rejects
+ * when Chrome cannot be read: an access that could not be read is not one that is missing
+ */
+export async function readLostSiteAccess(hostname: string): Promise<LostSiteAccess | null> {
+  const all = originsOfSite(hostname);
+  const [takenBack, missing] = await Promise.all([originsTakenBack(hostname), notHeld(all)]);
+  const holdsNone = missing.length === all.length;
+  const origins = takenBack.length === 0 && holdsNone ? all : takenBack;
+  return origins.length === 0 ? null : { address: holdsNone ? hostname : origins[0].replace(/\/\*$/, ''), origins };
+}
+
+/**
  * These hostnames, less the hosts to grant that Chrome holds no grant for: the ones the extension
  * can run on. A host to grant whose grant cannot be read is left out, so nothing is injected there.
  */
@@ -143,21 +190,22 @@ export function revokeHostGrant(hostnames: readonly string[]): Promise<boolean> 
 }
 
 /**
- * Calls the listener with the grants of the hosts to grant (`readHostGrants`) each time Chrome adds
- * or removes a permission, whoever did. Each change reads Chrome again; only the read started last
+ * Calls the listener with the grants of the hosts to grant (`readHostGrants`), or with what `readGrants` reads,
+ * each time Chrome adds or removes a permission, whoever did. Each change reads Chrome again; only the read started last
  * is delivered, so a read that ends after a later one started changes nothing, and the listener never
  * gets older grants after newer ones. A failed read goes to `onError`, if given. Returns what stops it.
  */
 export function onHostGrantsChanged(
   listener: (grants: HostGrants) => void,
-  onError?: (error: unknown) => void
+  onError?: (error: unknown) => void,
+  readGrants: () => Promise<HostGrants> = readHostGrants
 ): () => void {
   let started = 0;
   let stopped = false;
   const readAgain = (): void => {
     started += 1;
     const read = started;
-    readHostGrants().then(
+    readGrants().then(
       (grants) => {
         if (!stopped && read === started) {
           listener(grants);

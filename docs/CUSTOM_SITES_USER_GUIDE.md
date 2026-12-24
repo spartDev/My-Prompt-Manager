@@ -50,6 +50,7 @@ Choose this when someone shares a configuration code with you.
 
 ## Managing Your Custom Sites
 - **Turn a site on or off** with the switch on its row. Turning a site on while one of its pages is open gives that page its Prompts button without a reload. Chrome asks you first for access to it if the extension does not have it yet. Access is given per scheme: a site added by its `https` address has none on its `http` pages, and one added by its `http` address none on its `https` pages. A site added by its address or a configuration code with version 2.0.1 or earlier has access to its `https` pages only, unless you added it with the Element picker on one of its `http` pages. If the Prompts button is missing on a page of the site, reload that page first. If it is still missing, turn the site off and on again with that page open, and allow the access Chrome asks for.
+- **If you take the access to a site back in Chrome**, its Prompts button leaves its pages, and its row in Settings says that the access is off. Turn on the switch under **Allow in Chrome** in that row, and allow the access Chrome asks for: the Prompts button comes back to the pages already open.
 - Open the **⋯** menu at the end of its row to:
   - **Export configuration**, which copies a code you can share with teammates.
   - **Remove** the site if you no longer need it. You can always add it back later.

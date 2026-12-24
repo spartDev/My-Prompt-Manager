@@ -30,10 +30,12 @@ interface SiteRowProps {
    * Chrome too (My-Prompt-Manager-nzbl)
    */
   switchWaits?: boolean;
-  /** Shown under the row, before the placement notice: the switches of a Platform's hosts to grant */
+  /** Shown under the row, before the placement notice: the switches of a Platform's hosts to grant, or of a custom site's access taken back in Chrome */
   children?: ReactNode;
   /** The ref of the switch: a custom site just added takes the keyboard there */
   switchRef?: Ref<HTMLButtonElement>;
+  /** The id of what describes the switch: that Chrome's access to a custom site is off */
+  switchDescribedBy?: string;
   /** The row's id: a custom site's, so the list knows whether a row it removes has the keyboard */
   rowId?: string;
   /** A built-in Platform whose Toolbar was not found: how the icon is placed instead, and the way to place it */
@@ -89,6 +91,7 @@ const SiteRow: FC<SiteRowProps> = ({
   switchWaits = false,
   children,
   switchRef,
+  switchDescribedBy,
   rowId,
   placement
 }) => {
@@ -164,6 +167,7 @@ const SiteRow: FC<SiteRowProps> = ({
             busy={saving}
             waiting={switchWaits}
             labelledBy={labelId}
+            describedBy={switchDescribedBy}
           />
         </div>
       }

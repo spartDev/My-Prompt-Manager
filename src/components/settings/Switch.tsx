@@ -38,7 +38,8 @@ interface SwitchProps {
  *
  * Busy while its own change saves (My-Prompt-Manager-6bvn): Settings passes busy to the switch of an AI
  * site or Custom site, and Debug mode's, while that switch's change saves, to the switch of a host to
- * grant while Chrome answers it (My-Prompt-Manager-1c88 and j74b), and to no other; the Notifications
+ * grant, or of a Custom site's access taken back (My-Prompt-Manager-tr4z), while Chrome answers it
+ * (My-Prompt-Manager-1c88 and j74b), and to no other; the Notifications
  * switch saves at once and is never busy. Busy, it is aria-disabled, never disabled, as
  * Chrome takes the keyboard from a disabled button: it keeps the keyboard and its colors at full
  * strength, its knob shows a spinner in the accent, the busy cursor, and a press does nothing. As it

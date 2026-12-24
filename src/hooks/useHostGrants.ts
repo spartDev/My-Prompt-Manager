@@ -19,14 +19,15 @@ export interface UseHostGrantsReturn {
  * The grants of the hosts to grant (copilot.com, copilot.cloud.microsoft), as Chrome holds them:
  * read when the component mounts, then again each time Chrome adds or removes a permission, whoever
  * did it (Settings, chrome://extensions, Chrome's site access menu), with onHostGrantsChanged of
- * src/services/hostGrants.ts. Nothing is stored: Chrome is the only source.
+ * src/services/hostGrants.ts. Nothing is stored: Chrome is the only source. With `readGrants`, a stable
+ * function, what it reads instead, in the same way: the access to a Custom site its row says is off.
  *
  * Reads that end out of order never show older grants over newer ones: a change heard is always
  * shown, and a read of the mount or of readAgain is shown only if no change was heard while it ran.
  * A change whose read fails tells nothing, not even whether that read is older than one under way:
  * Chrome is read once more, and only that read, the newest, is shown or said to have failed.
  */
-export function useHostGrants(): UseHostGrantsReturn {
+export function useHostGrants(readGrants: () => Promise<HostGrants> = readHostGrants): UseHostGrantsReturn {
   const [grants, setGrants] = useState<HostGrants | null>(null);
   const [readFailed, setReadFailed] = useState(false);
   // Counts the reads delivered by onHostGrantsChanged, and the reads started by the mount or readAgain
@@ -40,7 +41,7 @@ export function useHostGrants(): UseHostGrantsReturn {
     const heardBefore = heard.current;
     const current = (): boolean => mounted.current && read === started.current && heard.current === heardBefore;
     try {
-      const next = await readHostGrants();
+      const next = await readGrants();
       if (current()) {
         setGrants(next);
         setReadFailed(false);
@@ -53,7 +54,7 @@ export function useHostGrants(): UseHostGrantsReturn {
       }
       return null;
     }
-  }, []);
+  }, [readGrants]);
 
   useEffect(() => {
     mounted.current = true;
@@ -66,14 +67,15 @@ export function useHostGrants(): UseHostGrantsReturn {
       (error) => {
         Logger.error("Couldn't read the grants of the hosts to grant", toError(error), { component: 'useHostGrants' });
         void readAgain();
-      }
+      },
+      readGrants
     );
     void readAgain();
     return () => {
       mounted.current = false;
       stop();
     };
-  }, [readAgain]);
+  }, [readGrants, readAgain]);
 
   return { grants, readFailed, readAgain };
 }

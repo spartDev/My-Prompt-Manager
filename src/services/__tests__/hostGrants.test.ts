@@ -4,8 +4,10 @@ import {
   grantOrigin,
   isHostGranted,
   onHostGrantsChanged,
+  originsTakenBack,
   reachableHostnames,
   readHostGrants,
+  readLostSiteAccess,
   requestHostGrant,
   revokeHostGrant
 } from '../hostGrants';
@@ -48,6 +50,65 @@ describe('readHostGrants', () => {
 
     expect(await isHostGranted('copilot.com')).toBe(true);
     expect(await isHostGranted('copilot.cloud.microsoft')).toBe(false);
+  });
+});
+
+// My-Prompt-Manager-tr4z: what a Custom site's row says of the access the user took back in Chrome
+describe('readLostSiteAccess', () => {
+  const HOST = 'notes.example.com';
+  const HTTPS = `https://${HOST}/*`;
+  const HTTP = `http://${HOST}/*`;
+  const both = { address: HOST, origins: [HTTPS, HTTP] };
+
+  /** The origins the service worker recorded as allowed, then those Chrome holds */
+  const given = async (allowed: unknown, held: string[]): Promise<void> => {
+    await chrome.storage.local.set({ grantedPermissions: allowed });
+    vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins }: chrome.permissions.Permissions) =>
+      origins?.every((origin) => held.includes(origin))) as never);
+  };
+
+  it.each([
+    ['https allowed and held', [HTTPS], [HTTPS], null],
+    ['http allowed and held', [HTTP], [HTTP], null],
+    ['https allowed, held through another record too', [HTTPS], [HTTPS, HTTP], null],
+    ['https held, never recorded: http was not taken back', undefined, [HTTPS], null],
+    ['http held, never recorded: https was not taken back', [], [HTTP], null],
+    ['https allowed, nothing held', [HTTPS], [], { address: HOST, origins: [HTTPS] }],
+    ['http allowed, nothing held', [HTTP], [], { address: HOST, origins: [HTTP] }],
+    ['both allowed, nothing held', [HTTP, HTTPS], [], both],
+    ['both allowed, http held', [HTTPS, HTTP], [HTTP], { address: `https://${HOST}`, origins: [HTTPS] }],
+    ['both allowed, https held', [HTTPS, HTTP], [HTTPS], { address: `http://${HOST}`, origins: [HTTP] }],
+    ['nothing recorded for it, nothing held', ['https://chat.example.com/*'], [], both],
+    ['a record that is no list, nothing held', { [HTTPS]: true }, [], both]
+  ])('%s', async (_what, allowed, held, lost) => {
+    await given(allowed, held);
+
+    expect(await readLostSiteAccess(HOST)).toEqual(lost);
+  });
+
+  it('at a host to grant, https alone: the grant the Platform\'s row shows', async () => {
+    await given(['http://copilot.com/*'], ['http://copilot.com/*']);
+    expect(await readLostSiteAccess('copilot.com')).toEqual({ address: 'copilot.com', origins: ['https://copilot.com/*'] });
+
+    await given([], ['https://copilot.com/*']);
+    expect(await readLostSiteAccess('copilot.com')).toBeNull();
+  });
+
+  it('rejects when Chrome, or the record, cannot be read', async () => {
+    await given([HTTPS], []);
+    vi.mocked(chrome.storage.local.get).mockRejectedValueOnce(new Error('no record') as never);
+    await expect(readLostSiteAccess(HOST)).rejects.toThrow('no record');
+
+    vi.mocked(chrome.permissions.contains).mockRejectedValue(new Error('unavailable') as never);
+    await expect(readLostSiteAccess(HOST)).rejects.toThrow('unavailable');
+  });
+
+  it('originsTakenBack gives only what was allowed and is held no more', async () => {
+    await given([HTTPS, 'https://chat.example.com/*'], []);
+    expect(await originsTakenBack(HOST)).toEqual([HTTPS]);
+
+    await given(undefined, []);
+    expect(await originsTakenBack(HOST)).toEqual([]);
   });
 });
 

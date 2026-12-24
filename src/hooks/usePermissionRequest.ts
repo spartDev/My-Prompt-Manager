@@ -2,9 +2,10 @@ import { useSyncExternalStore } from 'react';
 
 /**
  * One request for a site's permission at a time in this page: the popup, the side panel or the picker
- * window (My-Prompt-Manager-nzbl). Five controls of Settings can ask Chrome: Add Site, Pick Element's
+ * window (My-Prompt-Manager-nzbl). Six controls of Settings can ask Chrome: Add Site, Pick Element's
  * start, the import preview's Import Configuration or Replace & Import, a Custom site's switch turned
- * on, and the switch of a host to grant turned on (copilot.com, copilot.cloud.microsoft). Each runs its
+ * on, the switch of a host to grant turned on (copilot.com, copilot.cloud.microsoft), and the one a Custom
+ * site's row shows once its access is taken back in Chrome (My-Prompt-Manager-tr4z). Each runs its
  * work through `runPermissionRequest`, from its press until that work has ended, and none starts while
  * another's runs: Chrome would show a second prompt over the first, or a press would ask again for a
  * site already being asked about. Pick Element's and a host's end with Chrome's answer: neither the
