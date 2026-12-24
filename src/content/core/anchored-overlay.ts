@@ -12,7 +12,6 @@
 
 import { DOMUtils } from '../utils/dom';
 import { debug, error, info, warn } from '../utils/logger';
-import { STAND_IN_TAG } from '../utils/own';
 
 /**
  * Where the icon goes relative to its reference. The first four are a custom site's choices;
@@ -76,20 +75,16 @@ export class AnchoredOverlay {
   private readonly cleanups = new WeakMap<HTMLElement, () => void>();
   /** The reference CSS Anchor Positioning keeps each icon on */
   private readonly references = new WeakMap<HTMLElement, HTMLElement>();
-  /** Of each icon placed unmarked, the element of the page it follows, and what ends that (standIn) */
-  private readonly followed = new WeakMap<HTMLElement, { reference: HTMLElement; end: () => void }>();
 
   /**
-   * Places the icon on its reference, CSS Anchor first, Floating UI second. Unmarked, nothing is written on the
-   * reference, and the icon, already in the page, can go on another with nothing written at all (follow).
+   * Places the icon on its reference, CSS Anchor first, Floating UI second.
    * @returns the tier that placed it, or null when neither could
    */
-  async place(icon: HTMLElement, reference: HTMLElement, { unmarked, ...options }: OverlayOptions & { unmarked?: boolean }): Promise<OverlayMethod | null> {
-    const on = unmarked ? this.standIn(icon, reference) : reference;
-    if (this.placeWithCSSAnchor(icon, on, options)) {
+  async place(icon: HTMLElement, reference: HTMLElement, options: OverlayOptions): Promise<OverlayMethod | null> {
+    if (this.placeWithCSSAnchor(icon, reference, options)) {
       return 'css-anchor';
     }
-    if (await this.placeWithFloatingUI(icon, on, options)) {
+    if (await this.placeWithFloatingUI(icon, reference, options)) {
       return 'floating-ui';
     }
     return null;
@@ -107,42 +102,10 @@ export class AnchoredOverlay {
       reference.style.anchorName = '';
       reference.removeAttribute('data-mpm-anchor-name');
     }
-    this.references.delete(icon);
     for (const property of PLACED_STYLES) {
       icon.style.removeProperty(property);
     }
-    icon.style.position = 'fixed';
     icon.style.top = LIFTED_TOP;
-  }
-
-  /**
-   * An icon placed unmarked stands by this element from now on: nothing is written, on the page nor on the icon
-   * @returns false when the icon is not placed so
-   */
-  follow(icon: HTMLElement, reference: HTMLElement): boolean {
-    const followed = this.followed.get(icon);
-    if (followed) {
-      followed.reference = reference;
-    }
-    return followed !== undefined;
-  }
-
-  /** An element of ours, over the one the icon follows at each frame until the icon is released */
-  private standIn(icon: HTMLElement, reference: HTMLElement): HTMLElement {
-    const over = document.createElement(STAND_IN_TAG);
-    over.style.cssText = 'position: fixed; pointer-events: none;';
-    let frame = 0;
-    const followed = { reference, end: () => { cancelAnimationFrame(frame); over.remove(); } };
-    const follow = (): void => {
-      const { left, top, width, height } = followed.reference.getBoundingClientRect();
-      Object.assign(over.style, { left: `${String(left)}px`, top: `${String(top)}px`, width: `${String(width)}px`, height: `${String(height)}px` });
-      frame = requestAnimationFrame(follow);
-    };
-    follow();
-    // Chrome anchors a fixed element on one that comes before it only
-    icon.before(over);
-    this.followed.set(icon, followed);
-    return over;
   }
 
   /**
@@ -346,12 +309,10 @@ export class AnchoredOverlay {
   }
 
   /**
-   * Stops following the reference for an icon Floating UI placed, or placed unmarked.
+   * Stops following the reference for an icon Floating UI placed.
    * @returns true when a subscription was stopped
    */
   release(icon: HTMLElement): boolean {
-    this.followed.get(icon)?.end();
-    this.followed.delete(icon);
     const cleanup = this.cleanups.get(icon);
     if (!cleanup) {
       return false;

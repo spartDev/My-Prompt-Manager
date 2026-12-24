@@ -109,7 +109,7 @@ const anchor = (): Element | null => {
 };
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   openPage(PAGE_URL);
   vi.spyOn(DOMUtils, 'supportsCSSAnchorPositioning').mockReturnValue(true);
   // happy-dom gives each element a box; in Chrome, one in a hidden element has none

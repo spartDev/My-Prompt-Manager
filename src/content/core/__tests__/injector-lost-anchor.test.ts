@@ -171,7 +171,6 @@ describe('the Prompts button of a Custom site whose page takes its element away'
     expect(anchor()).toBe(at('#new'));
   });
 
-  // A page that observes its whole body, where the button is: in the e2e, since happy-dom tells of a style written as it was
   it.each([['at once', null], ['after 50 ms', 50]] as const)('ends the loop of a page that answers %s what the button writes in its toolbar', async (_, delay) => {
     let renders = 0;
     const answer = (): void => {
@@ -191,34 +190,20 @@ describe('the Prompts button of a Custom site whose page takes its element away'
     expect(rendered).toBeGreaterThan(5);
     expect(rendered).toBeLessThan(60);
     expect(renders).toBe(rendered);
-    // By the element still, over which the extension has an element of its own, and nothing of that once turned off
+    // On the text field, where nothing is written in the toolbar
     expect(icons()).toEqual([icon]);
-    expect(icon.getAttribute('data-mpm-placement')).toBe('custom');
-    expect(anchor()?.tagName.toLowerCase()).toBe('mpm-anchor');
-    await chrome.storage.local.set(siteSettings(false));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(document.querySelector('mpm-anchor')).toBeNull();
-    expect(vi.getTimerCount()).toBe(0);
-  });
+    expect(anchor()).toBe(at('textarea'));
+    render(TOOLBAR);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(anchor()).toBe(at('textarea'));
 
-  it('stands by the element at each time, marked again, on a page that renders its toolbar at each key', async () => {
-    let marked = 0;
-    let silent = 0;
-    let written = 0;
-    const observer = new window.MutationObserver((changes) => { written += changes.length; });
-    observer.observe(icons()[0], { attributes: true });
-    for (let key = 0; key < 100; key++) {
-      written = 0;
-      render(TOOLBAR);
-      await vi.advanceTimersByTimeAsync(33);
-      expect(icons()[0].getAttribute('data-mpm-placement')).toBe('custom');
-      marked += Number(anchor() === at('[aria-label="Send"]'));
-      silent += Number(written === 0);
-    }
-    observer.disconnect();
-    expect(marked).toBeGreaterThan(70);
-    // Now and then it is moved with nothing written, not even on the button, to tell this page from one that answers
-    expect(silent).toBeGreaterThan(5);
+    // Until a navigation inside the page, though its toolbar comes after the content script started over
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL('https://notes.example/other');
+    render('');
+    await vi.advanceTimersByTimeAsync(10_000);
+    render(TOOLBAR);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(anchor()).toBe(at('[aria-label="Send"]'));
   });
 
   it('is on the text field of a page that opens with the element hidden, and by the element once shown', async () => {
@@ -233,19 +218,105 @@ describe('the Prompts button of a Custom site whose page takes its element away'
     expect(anchor()).toBe(at('[aria-label="Send"]'));
   });
 
-  it('is out of sight while the page shows neither the element nor the text field, then on the one it shows', async () => {
-    const timers = vi.getTimerCount();
+  it('is out of sight for the wait only when the page shows neither the element nor the text field', async () => {
+    const [icon] = icons();
     hidden = 'form';
     render('');
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(anchor()).toBeNull();
-    expect(icons()[0].style.top).toBe('-99999px');
-    expect(vi.getTimerCount()).toBe(timers);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(icon.style.top).toBe('-99999px');
+
+    await vi.advanceTimersByTimeAsync(IconPlacementController.SUPPORT_GRACE_MS);
+    expect(icon.style.top).toBe('');
+    // Chrome puts it on the text field once that one shows
+    expect(anchor()).toBe(at('textarea'));
 
     hidden = '#none';
-    render('<p>No toolbar</p>');
+    render(TOOLBAR);
     await vi.advanceTimersByTimeAsync(IconPlacementController.LATE_TOOLBAR_CHECK_MS);
+    expect(anchor()).toBe(at('[aria-label="Send"]'));
+  });
+
+  it('goes by the element as the pointer leaves it, on a page that does nothing more', async () => {
+    const [icon] = icons();
+    render('');
+    await vi.advanceTimersByTimeAsync(10_000);
+    let on = true;
+    const matches = icon.matches.bind(icon);
+    icon.matches = (selector) => selector === ':hover' ? on : matches(selector);
+
+    render(TOOLBAR);
+    await vi.advanceTimersByTimeAsync(10_000);
     expect(anchor()).toBe(at('textarea'));
+
+    on = false;
+    icon.dispatchEvent(new Event('pointerleave'));
+    await vi.advanceTimersByTimeAsync(IconPlacementController.LATE_TOOLBAR_CHECK_MS);
+    expect(anchor()).toBe(at('[aria-label="Send"]'));
+  });
+
+  it('is not by the element picked before, when the page does not have the one picked now', async () => {
+    await chrome.storage.local.set(siteSettings(true, { mode: 'custom', placement: 'after', selector: '[aria-label="Dictate"]' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    document.body.append(document.createElement('p'));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(anchor()).toBe(at('textarea'));
+  });
+
+  it('is by the element of the toolbar rendered in the same place, among others the page added since', async () => {
+    const bar = at('.toolbar');
+    bar.insertAdjacentHTML('beforebegin', TOOLBAR);
+    bar.insertAdjacentHTML('afterend', TOOLBAR);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    bar.outerHTML = TOOLBAR;
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(anchor()).toBe(document.querySelectorAll('.toolbar')[1].lastElementChild);
+  });
+
+  it('is gone at once when the page renders its toolbar again after the extension went away', async () => {
+    const page = chrome as unknown as { runtime: unknown; storage: unknown };
+    const { runtime, storage } = page;
+    Object.assign(page, { runtime: undefined, storage: undefined });
+    try {
+      render(TOOLBAR);
+      // Before the look the content script takes each second
+      await vi.advanceTimersByTimeAsync(0);
+      expect(icons()).toEqual([]);
+    } finally {
+      Object.assign(page, { runtime, storage });
+    }
+  });
+
+  describe('where Floating UI places it, on a Chrome without CSS Anchor Positioning', () => {
+    const placement = (): string | null | undefined => icons().at(0)?.getAttribute('data-mpm-placement');
+
+    beforeEach(async () => {
+      injector.cleanup();
+      vi.spyOn(DOMUtils, 'supportsCSSAnchorPositioning').mockReturnValue(false);
+      await start(sendPicked());
+      await vi.dynamicImportSettled();
+      await vi.advanceTimersByTimeAsync(0);
+      expect([icons()[0].getAttribute('data-positioning-method'), placement()]).toEqual(['floating-ui', 'custom']);
+    });
+
+    it('is on the text field once the element is gone, and by it again', async () => {
+      render('');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(placement()).toBe('overlay');
+      render(TOOLBAR);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(placement()).toBe('custom');
+    });
+
+    it('is not placed when the site is turned off meanwhile', async () => {
+      render(TOOLBAR);
+      const off = chrome.storage.local.set(siteSettings(false));
+      await off;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(icons()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 
   it('is on the page no more when it takes the text field away as well', async () => {

@@ -269,10 +269,37 @@ test.describe('A Custom site whose page renders its toolbar again', () => {
 
   test('it is on the text field of a page that opens with its toolbar hidden, until the page shows it', async ({ context, storage }) => {
     const page = await open(context, storage, { hidden: true });
-    await page.waitForTimeout(1500);
+    // Long after the Prompts button came, by a style alone: no change of the page tells of it
+    await page.waitForTimeout(7000);
     await showToolbar(page, true);
     await expectPlace(page, 'by the picked button');
     expect(await seenSince(page)).toEqual(['on the text field', 'by the picked button']);
+  });
+
+  test('it is on the text field when the page hides its toolbar out of the window', async ({ context, storage }) => {
+    const page = await open(context, storage);
+    await page.evaluate(() => { (document.querySelector('#slot') as HTMLElement).style.paddingTop = '2000px'; });
+    await expectPlace(page, 'out of sight');
+    // Past the frame in which Chrome tells that the element left the window
+    await page.waitForTimeout(1000);
+
+    await showToolbar(page, false);
+
+    await expectPlace(page, 'on the text field');
+  });
+
+  test('it is on the page, not out of sight, while the page hides the text field too, and on what it shows again first', async ({ context, storage }) => {
+    const page = await open(context, storage);
+    const show = (selector: string, shown: boolean) =>
+      page.evaluate(([part, display]) => { (document.querySelector(part) as HTMLElement).style.display = display; }, [selector, shown ? '' : 'none'] as const);
+
+    for (const selector of ['#notes', '#slot']) { await show(selector, false); }
+    await page.waitForTimeout(2000);
+    await expect(page.locator(ICON)).toBeInViewport({ ratio: 1 });
+    await show('#notes', true);
+    await expectPlace(page, 'on the text field');
+    await show('#slot', true);
+    await expectPlace(page, 'by the picked button');
   });
 
   test('it keeps the keyboard wherever it goes, and opens the Prompt selector from there', async ({ context, storage }) => {
@@ -372,26 +399,40 @@ test.describe('A Custom site whose page renders its toolbar again', () => {
     }
   });
 
-  for (const [observed, pace, delay] of [['#slot', 'at once', null], ['#slot', '50 ms later', 50], ['body', 'at once', null]] as const) {
-    test(`a page that renders its toolbar again ${pace}, each time the Prompts button writes in its ${observed}, stops, the button by the picked one`, async ({ context, storage }) => {
+  for (const [observed, pace, delays] of [
+    ['#slot', 'at once', []], ['#slot', '50 ms later', [50]], ['body', 'in two steps, a frame apart', [16, 16]]
+  ] as const) {
+    test(`a page that renders its toolbar again ${pace}, each time the Prompts button writes in its ${observed}, stops, the button on the text field`, async ({ context, storage }) => {
       const page = await open(context, storage);
 
-      await page.evaluate(([root, after]) => {
+      await page.evaluate(([root, [first, second]]) => {
         const { stage: { render: again } } = window as unknown as { stage: Stage };
+        const slot = document.querySelector('#slot') as HTMLElement;
         Object.assign(window, { renders: 0 });
-        const answer = (): void => { (window as unknown as { renders: number }).renders++; again(0); };
-        new MutationObserver(() => { if (after === null) { answer(); } else { setTimeout(answer, after); } })
-          .observe(document.querySelector(root) as Element, { subtree: true, attributes: true });
-      }, [observed, delay] as const);
+        let answering = false;
+        const observer = new MutationObserver(() => {
+          if (answering) { return; }
+          answering = true;
+          const answer = (): void => {
+            (window as unknown as { renders: number }).renders++;
+            const fill = (): void => { again(0); observer.takeRecords(); answering = false; };
+            if (second === undefined) { fill(); } else { slot.replaceChildren(); setTimeout(fill, second); }
+          };
+          if (first === undefined) { answer(); } else { setTimeout(answer, first); }
+        });
+        observer.observe(document.querySelector(root) as Element, { subtree: true, attributes: true });
+      }, [observed, delays as readonly number[]] as const);
       const renders = () => page.evaluate(() => (window as unknown as { renders: number }).renders);
       await render(page, 0);
-      await page.waitForTimeout(4000);
+      await page.waitForTimeout(6000);
       const rendered = await renders();
       await page.waitForTimeout(1500);
 
       expect(await renders()).toBe(rendered);
-      expect(rendered).toBeLessThan(60);
-      expect(await seenSince(page)).toEqual(['by the picked button']);
+      expect(rendered).toBeGreaterThan(5);
+      expect(rendered).toBeLessThan(40);
+      expect(await placeOf(page)).toBe('on the text field');
+      expect(await seenSince(page)).not.toContain('elsewhere');
     });
   }
 

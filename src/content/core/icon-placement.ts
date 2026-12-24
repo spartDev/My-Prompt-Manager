@@ -33,7 +33,7 @@ export interface PlacementRecord {
   kind: PlacementKind;
   /** The anchor of the chain the icon was placed at, for a Toolbar placement */
   anchorIndex?: number;
-  /** On a Custom site, the element the icon stands by or on, until the page takes it away (standOn) */
+  /** On a Custom site, the element the icon stands by, until the page takes it away (standOn) */
   support?: HTMLElement;
 }
 
@@ -79,7 +79,7 @@ export class IconPlacementController {
   private graceTimer: number | null = null;
   /** The page took away what the icon stands by: whether it is back, asked at once, and at each change (standOn) */
   private supportBack: (() => boolean) | null = null;
-  private onSupportLost: ((changes: MutationRecord[]) => boolean) | null = null;
+  private onSupportLost: ((changes: MutationRecord[]) => void) | null = null;
   /** Tells when the page shows or hides an element, which changes no element of the page */
   private boxes: IntersectionObserver | null = null;
   private readonly onLost: (editor: HTMLElement) => void;
@@ -167,12 +167,12 @@ export class IconPlacementController {
   }
 
   /**
-   * Called right after a Custom site's icon is tracked: it is on the page's body, and stands by this element, or
-   * on it. When the page removes the element, or hides it, `onGone` gets the changes, and `isBack` is read at once,
+   * Called right after a Custom site's icon is tracked: it is on the page's body, and stands by this element. When
+   * the page removes the element, or hides it, `onGone` gets the changes, and `isBack` is read at once,
    * before the page is painted, then at each change during SUPPORT_GRACE_MS. As soon as it is true, or at the end,
-   * the icon is placed again. Not when `onGone` returns true: the icon already stands on another element.
+   * the icon is placed again.
    */
-  standOn(support: HTMLElement, isBack: () => boolean, onGone: (changes: MutationRecord[]) => boolean): void {
+  standOn(support: HTMLElement, isBack: () => boolean, onGone: (changes: MutationRecord[]) => void): void {
     const record = this.record;
     if (!record) {
       return;
@@ -187,9 +187,6 @@ export class IconPlacementController {
 
   /** Looks again, for what the icon waits for, when the page shows this element, or hides it */
   watchBox(element: HTMLElement): void {
-    if (typeof IntersectionObserver === 'undefined') {
-      return;
-    }
     // Far around the window, so that a page that scrolls says nothing
     this.boxes ??= new IntersectionObserver(() => {
       const record = this.record;
@@ -248,7 +245,7 @@ export class IconPlacementController {
     if (record.icon.isConnected) {
       if (record.support && !record.support.isConnected) {
         this.loseSupport(record, changes);
-      } else if (!record.support && record.editor.isConnected && this.supportBack?.()) {
+      } else if (!record.support && this.supportBack?.()) {
         this.moveIntoToolbar(record);
       } else {
         this.checkToolbar(record);
@@ -279,12 +276,9 @@ export class IconPlacementController {
 
   /** The page took away what the icon stands by, or hides it: the icon is placed again as soon as it is back, or without it */
   private loseSupport(record: PlacementRecord, changes: MutationRecord[] = []): void {
-    this.stopAwaitingToolbar();
     record.support = undefined;
-    if (this.onSupportLost?.(changes)) {
-      return;
-    }
-    if (record.editor.isConnected && this.supportBack?.()) {
+    this.onSupportLost?.(changes);
+    if (this.supportBack?.()) {
       this.moveIntoToolbar(record);
       return;
     }

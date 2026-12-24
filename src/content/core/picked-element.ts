@@ -15,25 +15,25 @@
 import type { CustomSitePositioning } from '../../types';
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug } from '../utils/logger';
-import { isShown, own, STAND_IN_TAG } from '../utils/own';
+import { isShown, own } from '../utils/own';
 
 /** What the extension itself puts in the page's body: no part of a toolbar, and there or not at any time */
-const OURS = `[data-prompt-library-icon], #mpm-prompt-selector, ${STAND_IN_TAG}`;
+const OURS = '[data-prompt-library-icon], #mpm-prompt-selector';
 /** A click in the Element picker can land on what a button holds, an icon or its text: the button says what it is */
 const CONTROL = 'button, [role="button"], a';
-const SAYS_WHAT_IT_IS = ['type', 'role', 'name', 'aria-label', 'title', 'placeholder', 'data-testid', 'data-id'];
+const SAYS_WHAT_IT_IS = ['type', 'role', 'name', 'aria-label', 'title', 'placeholder', 'data-testid'];
 /** What draws an icon */
-const SHAPES = ['d', 'points', 'href', 'src'];
+const SHAPES = ['d', 'points', 'href'];
 
 /** More elements than a toolbar and its text field hold: what stands beside the element there says nothing of it */
 const TOO_MANY_TO_TELL = 400;
 
 /**
- * After this many placements by it, those that follow write nothing (mayAnswer). After as many of them as there can be
- * answers to what the last one wrote, a page that still renders does so by itself
+ * A placement writes on the element, and a page that observes its toolbar can answer by rendering it again, on and on.
+ * After this many placements, none of them this long after the last, the button stays on the text field
  */
-const MARKED_PLACEMENTS = 20;
-const UNMARKED_PLACEMENTS = 5;
+const TOO_MANY_PLACEMENTS = 20;
+const PAUSE_MS = 1000;
 
 /** A place among the elements of its tag in its parent, and how many they are */
 interface Level {
@@ -48,31 +48,25 @@ interface Stood {
   element: HTMLElement;
   /** The elements of its tag that were on the page beside it: none of them is the picked one, rendered again */
   others: WeakSet<Element>;
-  /** Where it stood, from its own parent up: as the page took it away (levels), and as the button was placed by it (first) */
+  /** Where it stood, from its own parent up */
   levels: Level[];
-  first: Level[];
   /** What stands beside it, at the lowest level where something does */
   beside: { level: number; told: string | null } | null;
   /** What it shows of itself */
   look: string;
   /** In how many of the levels no other element shows the same: Infinity when none on the page does */
   alone: number;
-  /**
-   * Those that show the same and came while the button stood by it, with the level each is in: another one, or this
-   * one rendered again
-   */
-  came: Map<Element, number>;
 }
 
+/** In a part the user writes in: its links, mentions and files are the user's, and nothing of them is read */
+const inDraft = (element: Element): boolean => own(element, 'closest')('[contenteditable]') !== null;
+
 const alikeByTag = (element: Element): Element[] =>
-  Array.from(document.getElementsByTagName(own(element, 'tagName'))).filter((other) => other !== element);
+  Array.from(document.getElementsByTagName(own(element, 'tagName'))).filter((other) => other !== element && !inDraft(other));
 
 /** How many of the levels, from the lowest, hold none of these elements */
 const levelsWithout = (levels: Level[], elements: Element[]): number =>
   elements.length === 0 ? Infinity : levels.findIndex(({ parent }) => elements.some((element) => parent.contains(element)));
-
-/** The levels where it is alone, those that came while the button stood by it counted */
-const aloneOf = ({ alone, came }: Stood): number => Math.min(alone, ...came.values());
 
 /** The children of an element, as they were before these changes of the page */
 const childrenOf = (parent: Element, changes: MutationRecord[] = []): Element[] => {
@@ -98,8 +92,8 @@ const placeOf = (element: Element, parent: Element, children: Element[]): Level 
 
 const attributes = (from: Element, names: string[]): (string | null)[] => names.map((name) => own(from, 'getAttribute')(name));
 
-/** What the button or link holds: its text and its icon. A link in an editable part is what the user writes: not read */
-const contentOf = (control: Element): unknown[] => own(control, 'closest')('[contenteditable]') ? [] : [
+/** What the button or link holds, its text and its icon, unless it holds what the user writes */
+const contentOf = (control: Element): unknown[] => own(control, 'querySelector')('[contenteditable], textarea') ? [] : [
   own(control, 'textContent')?.replace(/\d+/g, '0'),
   Array.from(own(control, 'querySelectorAll')(SHAPES.map((name) => `[${name}]`).join()), (shape) => attributes(shape, SHAPES))
 ];
@@ -113,9 +107,9 @@ const lookOf = (element: Element): string => {
   return JSON.stringify([attributes(element, SAYS_WHAT_IT_IS), control && [attributes(control, SAYS_WHAT_IT_IS), contentOf(control)]]);
 };
 
-/** Those of the elements that show the same as this one. A long page has thousands of buttons: few are read in full */
-const twinsOf = (element: Element, among: Element[], look: string): Element[] => {
-  const names = JSON.stringify(attributes(element, SAYS_WHAT_IT_IS));
+/** Those of the elements that have this look. A long page has thousands of buttons: few are read in full */
+const twinsOf = (among: Element[], look: string): Element[] => {
+  const names = JSON.stringify((JSON.parse(look) as unknown[])[0]);
   return among.filter((other) => JSON.stringify(attributes(other, SAYS_WHAT_IT_IS)) === names && lookOf(other) === look);
 };
 
@@ -124,7 +118,7 @@ const besideIn = (children: Element[], element: Element): string | null => {
   const others = children.filter((child) => child !== element);
   return others.reduce((sum, other) => sum + own(other, 'getElementsByTagName')('*').length, 0) > TOO_MANY_TO_TELL ? null
     : JSON.stringify(children.map((child) => child === element ? null
-      : [child, ...own(child, 'querySelectorAll')(CONTROL)].map((from) =>
+      : [child, ...own(child, 'querySelectorAll')(CONTROL)].filter((held) => !inDraft(held)).map((from) =>
           [own(from, 'tagName'), attributes(from, SAYS_WHAT_IT_IS), own(from, 'matches')(CONTROL) && contentOf(from)])));
 };
 
@@ -139,6 +133,7 @@ export class PickedElement {
   /** The page navigated since: what it renders can be another page, where the element is not */
   private navigated = false;
   private placements = 0;
+  private lastPlacement = 0;
   /** Elements the button could not be placed by: tried once */
   private readonly refused = new WeakSet<Element>();
 
@@ -176,39 +171,32 @@ export class PickedElement {
     return another ? null : found;
   }
 
-  /** The button is placed by this element: remembers what tells it, for when the page renders it again */
+  /**
+   * The button is placed by this element: remembers what tells it, for when the page renders it again. Nothing of one
+   * in a draft: only its selector can give it again (renderedLate)
+   */
   standsBy(element: HTMLElement): void {
+    const now = Date.now();
+    this.placements = now - this.lastPlacement < PAUSE_MS ? this.placements + 1 : 1;
+    this.lastPlacement = now;
+    this.navigated = false;
+    if (inDraft(element)) {
+      this.stood = null;
+      return;
+    }
     const others = alikeByTag(element);
     const { levels, beside } = this.placeOnPage(element);
     const look = lookOf(element);
-    this.navigated = false;
-    this.placements++;
     // The page can be rendering the others again too, one toolbar after the other: those it showed before still count
-    const alone = Math.min(levelsWithout(levels, twinsOf(element, others, look)), this.stood ? aloneOf(this.stood) : Infinity);
-    this.stood = { element, others: new WeakSet(others), levels, first: levels, beside, look, alone, came: new Map() };
+    const alone = Math.min(levelsWithout(levels, twinsOf(others, look)), this.stood?.alone ?? Infinity);
+    this.stood = { element, others: new WeakSet(others), levels, beside, look, alone };
   }
 
-  /**
-   * The page takes the element away, or hides it, in these changes. It can have changed since the button stands by
-   * it, and what it shows as it goes is what tells it, as the name of a model does. What shows the same and came
-   * before these changes cannot be told from it, rendered again, but by its place
-   */
+  /** The page takes the element away, or hides it, in these changes: its place is the one it had just before them */
   lost(changes: MutationRecord[]): void {
-    const { stood } = this;
-    if (!stood) {
-      return;
+    if (this.stood) {
+      Object.assign(this.stood, this.placeOnPage(this.stood.element, this.stood.levels.map(({ parent }) => parent), changes));
     }
-    if (this.placements >= MARKED_PLACEMENTS + UNMARKED_PLACEMENTS) {
-      this.placements = 0;
-    }
-    const { element } = stood;
-    const { levels } = Object.assign(stood, this.placeOnPage(element, stood.levels.map(({ parent }) => parent), changes));
-    if (!changes.some(({ target }) => element.contains(target))) {
-      stood.look = lookOf(element);
-    }
-    const added = changes.flatMap(({ addedNodes }) => Array.from(addedNodes));
-    const came = twinsOf(element, alikeByTag(element), stood.look).filter((other) => !added.some((node) => node.contains(other)));
-    stood.came = new Map(came.map((other) => [other, levelsWithout(levels, [other])]));
   }
 
   /**
@@ -216,6 +204,9 @@ export class PickedElement {
    * be in a part of the page that is hidden (isShown).
    */
   again(positioning: CustomSitePositioning, field: HTMLElement): HTMLElement | null {
+    if (this.placements >= TOO_MANY_PLACEMENTS) {
+      return null;
+    }
     let found: HTMLElement | null = null;
     try {
       found = this.stood ? this.renderedAgain(this.stood) : this.renderedLate(positioning);
@@ -245,34 +236,23 @@ export class PickedElement {
     this.placements = 0;
   }
 
-  /**
-   * Whether the page may be answering the button. A placement writes on the element, and on the button, and a page
-   * that observes its toolbar, or all of its body, can render its toolbar again each time, at its own pace, on and on.
-   * The next placement then writes nothing on the page (`unmarked`), and those after it nothing at all (follow). The
-   * page renders no more, or renders again all the same (lost): it does so by itself, and the count starts again
-   */
-  get mayAnswer(): boolean {
-    return this.placements >= MARKED_PLACEMENTS;
-  }
-
   private renderedAgain(stood: Stood): HTMLElement | null {
-    const { element, others, levels, first, look } = stood;
-    const alone = aloneOf(stood);
+    const { element, others, levels, look, alone } = stood;
     if (element.isConnected && isShown(element)) {
       return element;
     }
     // The lowest part of the page around it that the page kept
     const kept = levels.findIndex(({ parent }) => parent.isConnected);
-    const inPlace = [levels, first].map((at) => this.atItsPlace(at, kept)).map((at) => (at && at !== element && !others.has(at) ? at : null));
+    const at = this.atItsPlace(levels, kept);
+    const inPlace = at && !others.has(at) && !inDraft(at) ? at : null;
     const inPart = (candidate: Element) => alone === Infinity || levels[kept]?.parent.contains(candidate);
-    const alike = (kept < alone ? alikeByTag(element).filter(inPart) : inPlace.filter((candidate) => candidate !== null))
-      .filter((candidate) => lookOf(candidate) === look) as HTMLElement[];
+    const alike = twinsOf(kept < alone ? alikeByTag(element).filter(inPart) : inPlace ? [inPlace] : [], look) as HTMLElement[];
     // Rendered twice, one of them hidden perhaps, for a narrow window: the one the page shows
     const shown = alike.filter(isShown);
     const [one, another] = shown.length > 0 ? shown : alike;
-    const same = another && another !== one ? null : one;
+    const same = another ? null : one;
     // It can show something else now, as Stop in the place of Send, where all beside it is as it was
-    return same ?? (inPlace[0] && this.isBesideTheSame(stood, inPlace[0], kept) ? inPlace[0] : null)
+    return same ?? (inPlace && this.isBesideTheSame(stood, inPlace, kept) ? inPlace : null)
       // The page can also hide the element, and show it again
       ?? (element.isConnected ? element : null);
   }
@@ -296,7 +276,7 @@ export class PickedElement {
   /** Whether what stands beside this element is what stood beside the picked one, or was nothing in the part that was kept */
   private isBesideTheSame({ beside }: Stood, element: Element, kept: number): boolean {
     if (!beside || beside.level > kept) {
-      return beside !== null;
+      return true;
     }
     const child = [element, ...ancestorsOf(element)][beside.level];
     return beside.told !== null && besideIn(childrenOf(ancestorsOf(element)[beside.level]), child) === beside.told;

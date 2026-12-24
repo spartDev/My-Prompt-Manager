@@ -1402,10 +1402,6 @@ export class PromptLibraryInjector {
       );
     } else if (this.platformManager.getCustomSiteConfig()?.positioning) {
       this.placement.awaitToolbar(this.pickedIsBack, undefined, { keepWatching: this.pickedIsBack });
-      this.placement.standOn(textarea, this.pickedIsBack, () => {
-        this.overlay.lift(icon);
-        return false;
-      });
     }
     debug('Icon anchored on the editor', { method: method ?? 'static' });
   }
@@ -1413,22 +1409,9 @@ export class PromptLibraryInjector {
   /** The icon of a Custom site was just placed by the picked element */
   private standByPicked(icon: HTMLElement, textarea: HTMLElement, element: HTMLElement): void {
     this.placement.track(icon, textarea, 'custom');
-    this.keepBy(icon, textarea, element);
-  }
-
-  private keepBy(icon: HTMLElement, textarea: HTMLElement, element: HTMLElement): void {
     this.placement.standOn(element, this.pickedIsBack, (changes) => {
       this.picked.lost(changes);
-      // A page that may be answering the button: it stands by the element rendered again with nothing written
-      const positioning = this.platformManager.getCustomSiteConfig()?.positioning;
-      const again = this.picked.mayAnswer && positioning ? this.picked.again(positioning, textarea) : null;
-      if (again && isShown(again) && this.overlay.follow(icon, again)) {
-        this.picked.standsBy(again);
-        this.keepBy(icon, textarea, again);
-        return true;
-      }
       this.overlay.lift(icon);
-      return false;
     });
   }
 
@@ -1458,8 +1441,8 @@ export class PromptLibraryInjector {
 
   /**
    * On a Custom site, moves the icon already in the page: by the picked element when the page shows it, else on the
-   * text field. It is the same button, so it keeps the focus, the pointer and the Prompt selector it opened. While
-   * the page shows neither, it stays out of sight (lift), and waits for one of them.
+   * text field, shown or not: the icon is there once it shows. It is the same button, so it keeps the focus, the
+   * pointer and the Prompt selector it opened.
    */
   private async moveIcon(icon: HTMLElement, textarea: HTMLElement): Promise<void> {
     if (this.standDownIfOrphaned()) {return;}
@@ -1468,9 +1451,8 @@ export class PromptLibraryInjector {
     const element = positioning ? this.picked.again(positioning, textarea) : null;
     if (positioning && element && isShown(element)) {
       icon.removeAttribute('data-prompt-library-floating');
-      const unmarked = this.picked.mayAnswer;
       this.picked.standsBy(element);
-      const method = await this.overlay.place(icon, element, { ...positioning, unmarked });
+      const method = await this.overlay.place(icon, element, positioning);
       if (this.dropIfStale(icon, textarea)) {return;}
       if (method) {
         this.standByPicked(icon, textarea, element);
@@ -1478,16 +1460,7 @@ export class PromptLibraryInjector {
       }
       this.picked.refuse(element);
     }
-    if (isShown(textarea)) {
-      await this.placeOnEditor(icon, textarea, undefined);
-      return;
-    }
-    this.placement.track(icon, textarea, 'custom');
-    const oneShows = (): boolean => {
-      this.placement.watchBox(textarea);
-      return isShown(textarea) || this.pickedIsBack();
-    };
-    this.placement.awaitToolbar(oneShows, undefined, { keepWatching: oneShows });
+    await this.placeOnEditor(icon, textarea, undefined);
   }
 
   /**

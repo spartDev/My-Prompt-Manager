@@ -497,7 +497,7 @@ describe('IconPlacementController', () => {
     const HOLD = IconPlacementController.SUPPORT_GRACE_MS;
     let support: HTMLElement;
     let back: boolean;
-    let onGone: ReturnType<typeof vi.fn<(changes: MutationRecord[]) => boolean>>;
+    let onGone: ReturnType<typeof vi.fn<(changes: MutationRecord[]) => void>>;
     const boxes: { watched: Element[]; tell: () => void; stopped: boolean }[] = [];
 
     /** Lets the MutationObserver deliver */
@@ -518,7 +518,7 @@ describe('IconPlacementController', () => {
       support = document.createElement('button');
       document.body.append(support, icon);
       back = false;
-      onGone = vi.fn<(changes: MutationRecord[]) => boolean>(() => false);
+      onGone = vi.fn();
       controller.track(icon, editor, 'custom');
       controller.standOn(support, () => back, onGone);
     });
@@ -542,24 +542,6 @@ describe('IconPlacementController', () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('asks for nothing when the icon already stands on another element, and watches that one', async () => {
-      const other = document.createElement('button');
-      document.body.append(other);
-      onGone.mockImplementationOnce(() => {
-        controller.standOn(other, () => back, onGone);
-        return true;
-      });
-      support.remove();
-      await vi.advanceTimersByTimeAsync(HOLD * 10);
-      expect(onLost).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(0);
-
-      other.remove();
-      await vi.advanceTimersByTimeAsync(HOLD);
-      expect(onGone).toHaveBeenCalledTimes(2);
-      expect(onLost).toHaveBeenCalledTimes(1);
-    });
-
     it('asks as soon as a change brings the element back, or once the wait is over', async () => {
       support.remove();
       await vi.advanceTimersByTimeAsync(HOLD / 2);
@@ -581,6 +563,9 @@ describe('IconPlacementController', () => {
 
     it('takes an element the page hides for one it took away, and one it shows again for back', async () => {
       expect(boxes[0].watched).toEqual([support]);
+      // As it first observes it, Chrome tells of an element that shows
+      boxes[0].tell();
+      expect(onGone).not.toHaveBeenCalled();
       support.hidden = true;
       boxes[0].tell();
       expect(onGone).toHaveBeenCalledTimes(1);
@@ -605,6 +590,27 @@ describe('IconPlacementController', () => {
       document.body.append(support);
       await vi.advanceTimersByTimeAsync(HOLD * 10);
       expect(onLost).not.toHaveBeenCalled();
+    });
+
+    it('asks for nothing more about an element once the icon, which the page took away, is placed elsewhere', async () => {
+      icon.remove();
+      await vi.advanceTimersByTimeAsync(IconPlacementController.REPLACE_DELAY_MS);
+      expect(onLost).toHaveBeenCalledTimes(1);
+
+      // The element is still there, and shown
+      document.body.append(icon);
+      controller.track(icon, editor, 'overlay');
+      document.body.append(document.createElement('p'));
+      await vi.advanceTimersByTimeAsync(HOLD * 10);
+      expect(onLost).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks at once when the page renders the text field again with the element: the icon goes on the new one', async () => {
+      back = true;
+      support.remove();
+      editor.remove();
+      await delivered();
+      expect(onLost).toHaveBeenCalledWith(editor);
     });
 
     it('does nothing of it for an icon in a Toolbar or on the Anchored overlay of a Platform', async () => {

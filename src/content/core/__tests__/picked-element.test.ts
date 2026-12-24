@@ -43,8 +43,12 @@ describe('PickedElement', () => {
     picked.standsBy(element);
     return element;
   };
-  /** The page renders `html` in the place of what the slot holds, in one go */
-  const render = (html: string): void => { picked.lost(changesOf(() => { at('#slot').innerHTML = html; })); };
+  /** The page renders `html` in the place of what the slot holds, in one go. It takes the element away once */
+  const render = (html: string): void => {
+    const there = (picked as unknown as { stood: { element: Element } | null }).stood?.element.isConnected;
+    const changes = changesOf(() => { at('#slot').innerHTML = html; });
+    if (there) { picked.lost(changes); }
+  };
   const again = (): HTMLElement | null => picked.again(positioning, field());
 
   beforeEach(() => {
@@ -79,22 +83,26 @@ describe('PickedElement', () => {
     expect(again()?.textContent).toBe('12 messages');
   });
 
-  it('is told by its icon', () => {
-    const icon = (path: string): string => `<button type="button"><svg><path d="${path}"></path></svg></button>`;
-    standBy(`<form><textarea></textarea><div id="slot">${toolbar(icon('M1 1'), icon('M2 2'))}</div></form>`, '#slot button:nth-of-type(2)');
+  /** Two elements that differ by one thing, the second picked; then rendered again with one more, so that the place says nothing */
+  const toldApart = (one: (what: 'a' | 'b') => string, selector = ''): void => {
+    standBy(`<form><textarea></textarea><div id="slot">${toolbar(one('a'), one('b'))}</div></form>`, `.toolbar > :nth-child(2) ${selector}`);
+    render(toolbar(button('Emoji'), one('b'), one('a')));
+    expect(again()).toBe(at(`.toolbar > :nth-child(2) ${selector}`));
+  };
 
-    render(toolbar(icon('M0 0'), icon('M2 2'), icon('M1 1')));
-
-    expect(again()).toBe(at('#slot button:nth-of-type(2)'));
+  it.each([
+    ['type', 'button', 'submit'], ['role', 'tab', 'switch'], ['name', 'a', 'b'], ['aria-label', 'a', 'b'], ['title', 'a', 'b'],
+    ['placeholder', 'a', 'b'], ['data-testid', 'a', 'b']
+  ])('is told by its %s', (attribute, a, b) => {
+    toldApart((what) => `<button ${attribute}="${what === 'a' ? a : b}"></button>`);
   });
 
-  it('is told by the button that holds it, when the pick is what the button holds', () => {
-    const labelled = (name: string): string => `<button type="button" aria-label="${name}"><span></span></button>`;
-    standBy(`<form><textarea></textarea><div id="slot">${toolbar(labelled('Attach'), labelled('Send'))}</div></form>`, '[aria-label="Send"] span');
+  it.each([['d', 'path'], ['points', 'polygon'], ['href', 'use']])('is told by the %s of its icon', (attribute, shape) => {
+    toldApart((what) => `<button type="button"><svg><${shape} ${attribute}="${what}"></${shape}></svg></button>`);
+  });
 
-    render(toolbar(labelled('Emoji'), labelled('Attach'), labelled('Send')));
-
-    expect(again()).toBe(at('[aria-label="Send"] span'));
+  it.each([['button', 'button'], ['div', 'div role="button"'], ['a', 'a']])('is told by the %s that holds it, when the pick is what that holds', (tag, open) => {
+    toldApart((what) => `<${open} aria-label="${what}"><span></span></${tag}>`, 'span');
   });
 
   it('is none while the page renders the toolbar in parts, then the button once it is there', () => {
@@ -138,15 +146,6 @@ describe('PickedElement', () => {
     expect(again()).toBeNull();
     render(twin);
     expect(again()).toBe(at('#slot [aria-label="Send"]'));
-  });
-
-  it('is not a button that came while the button stood by it, once the page takes it away', () => {
-    standBy(COMPOSER, '[aria-label="Send"]');
-    document.body.insertAdjacentHTML('beforeend', `<article>${toolbar(button('Send'))}</article>`);
-
-    render('');
-
-    expect(again()).toBeNull();
   });
 
   it('is not a button of a toolbar the page had before, and renders again after it', () => {
@@ -226,16 +225,6 @@ describe('PickedElement', () => {
     });
   });
 
-  it('is at the place it had as the button came to stand by it, once a new toolbar beside the old one stays alone', () => {
-    const old = standBy(`<article>${toolbar(...BUTTONS)}</article>${COMPOSER}`, '#slot [aria-label="Send"]').closest('.toolbar') as HTMLElement;
-    old.insertAdjacentHTML('afterend', old.outerHTML);
-    const added = at('#slot > :nth-child(2) [aria-label="Send"]');
-
-    picked.lost(changesOf(() => { old.remove(); }));
-
-    expect(again()).toBe(added);
-  });
-
   it('is the button the page rendered in its place before it took the old one away', () => {
     const old = standBy(COMPOSER, '[aria-label="Send"]').closest('.toolbar') as HTMLElement;
     old.insertAdjacentHTML('afterend', old.outerHTML);
@@ -290,17 +279,6 @@ describe('PickedElement', () => {
     });
   });
 
-  it('is told by what it showed as it went, not as the button came to stand by it', () => {
-    const model = standBy(COMPOSER.replaceAll('Send', 'Model A'), '[aria-label="Model A"]');
-    model.setAttribute('aria-label', 'Model B');
-    model.textContent = 'Model B';
-
-    // One more button in the toolbar, so that its place says nothing
-    render(toolbar(button('Emoji'), button('Attach'), button('Dictate'), button('Model B')));
-
-    expect(again()).toBe(at('[aria-label="Model B"]'));
-  });
-
   it('is told by what it showed before the page emptied it to take it away', () => {
     standBy(COMPOSER, '[aria-label="Send"]');
 
@@ -330,10 +308,12 @@ describe('PickedElement', () => {
     expect(again()).toBeNull();
   });
 
-  it('is the same element when the page hides it and shows it again', () => {
+  it('is the same element when the page hides it and shows it again, with another button in its place meanwhile', () => {
     const element = standBy(COMPOSER, '[aria-label="Send"]');
     at('#slot').hidden = true;
     picked.lost([]);
+    expect(again()).toBe(element);
+    element.insertAdjacentHTML('beforebegin', button('Emoji'));
     expect(again()).toBe(element);
   });
 
@@ -346,35 +326,47 @@ describe('PickedElement', () => {
   });
 
   describe('on a page that renders the toolbar again after each placement', () => {
-    /** How many placements in a row, up to 1000, the page may or may not be answering */
-    const inARow = (mayAnswer: boolean): number => {
+    /** The page renders its toolbar again at this pace, up to 100 times: how many times the button could stand by the element */
+    const rendersEach = (ms: number): number => {
       let placements = 0;
-      while (picked.mayAnswer === mayAnswer && placements < 1000) {
+      while (placements < 100) {
+        vi.advanceTimersByTime(ms);
         render(toolbar(...BUTTONS));
-        if (picked.mayAnswer !== mayAnswer) { break; }
-        picked.standsBy(again() as HTMLElement);
+        const element = again();
+        if (!element) { break; }
+        picked.standsBy(element);
         placements++;
       }
       return placements;
     };
 
-    it('says after a while that the page may be answering, and no more once it renders again though nothing was written', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
       standBy(COMPOSER, '[aria-label="Send"]');
-      const marked = inARow(false);
-      expect(marked).toBeGreaterThan(10);
-      expect(marked).toBeLessThan(30);
-      // The answers to what the last placement wrote can come one by one
-      const unmarked = inARow(true);
-      expect(unmarked).toBeGreaterThan(3);
-      expect(unmarked).toBeLessThan(10);
-      expect(inARow(false)).toBeGreaterThanOrEqual(marked);
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('is none any more after 20 placements, none of them a second after the last', () => {
+      expect(rendersEach(999)).toBe(19);
+      vi.advanceTimersByTime(60_000);
+      render(toolbar(...BUTTONS));
+      expect(again()).toBeNull();
     });
 
-    it.each(['startOver', 'forget'] as const)('counts anew after %s()', (start) => {
-      standBy(COMPOSER, '[aria-label="Send"]');
-      inARow(false);
-      picked[start]();
-      expect(picked.mayAnswer).toBe(false);
+    it('is the one rendered again each time on a page that takes a second and more', () => {
+      expect(rendersEach(1000)).toBe(100);
+    });
+
+    it('counts anew once the content script starts over', () => {
+      rendersEach(10);
+      picked.startOver();
+      expect(again()).toBe(at('[aria-label="Send"]'));
+    });
+
+    it('counts anew once the site is turned off, or its pick changes', () => {
+      rendersEach(10);
+      picked.forget();
+      expect(again()).toBe(at('[aria-label="Send"]'));
     });
   });
 
@@ -441,6 +433,86 @@ describe('PickedElement', () => {
       render(toolbar(...BUTTONS));
 
       expect(again()).toBeNull();
+      // Once the button stands by it on that page, it is told as on any
+      picked.standsBy(at('#slot [aria-label="Send"]'));
+      render(toolbar(...BUTTONS));
+      expect(again()).toBe(at('#slot [aria-label="Send"]'));
+    });
+  });
+
+  describe('what the user writes in an editable part', () => {
+    /** What this reads on the page: each element, and the attribute or the text */
+    const readsOf = (act: () => void): [Element, string][] => {
+      const reads: [Element, string][] = [];
+      const getAttribute = Element.prototype.getAttribute;
+      const text = Object.getOwnPropertyDescriptor(Element.prototype, 'textContent') as Required<PropertyDescriptor>;
+      const spies = [
+        vi.spyOn(Element.prototype, 'getAttribute').mockImplementation(function (this: Element, name) {
+          reads.push([this, name]);
+          return getAttribute.call(this, name);
+        }),
+        vi.spyOn(Element.prototype, 'textContent', 'get').mockImplementation(function (this: Element) {
+          reads.push([this, 'textContent']);
+          return text.get.call(this) as string;
+        })
+      ];
+      act();
+      spies.forEach((spy) => { spy.mockRestore(); });
+      // happy-dom itself reads the id, as it looks for a selector
+      return reads.filter(([, what]) => what !== 'id');
+    };
+    /** The button stands by the element, the page renders the slot again: what is read then, and what is found */
+    const renderedAgain = (selector: string, html = at('#slot').innerHTML): { found: HTMLElement | null; reads: [Element, string][] } => {
+      let found: HTMLElement | null = null;
+      positioning = { mode: 'custom', placement: 'after', selector };
+      const reads = readsOf(() => { picked.standsBy(at(selector)); });
+      const changes = changesOf(() => { at('#slot').innerHTML = html; });
+      reads.push(...readsOf(() => {
+        picked.lost(changes);
+        found = again();
+      }));
+      return { found, reads };
+    };
+    const inDraft = ([element, what]: [Element, string]): boolean =>
+      element.closest('[contenteditable]') !== null || (what === 'textContent' && element.querySelector('[contenteditable], textarea') !== null);
+    const DRAFT = `<div contenteditable="true">
+      See <a href="#" title="ann@notes" aria-label="Ann Lee">@Ann</a> ${button('Remove file', ' title="plan.pdf"')}<span role="button" title="chip">chip</span>
+    </div>`;
+
+    // Alone in its toolbar, so that what stands beside the element is what stands beside the slot
+    it.each([
+      ['beside the element', `<div id="slot">${toolbar(button('Send'))}</div>${DRAFT}<textarea></textarea>`],
+      ['in a role="button" that holds an editable part, beside the element', `<div id="slot">${toolbar(button('Send'))}</div><div role="button">${DRAFT}</div><textarea></textarea>`],
+      ['in a role="button" that holds the text field, beside the element', `<div id="slot">${toolbar(button('Send'))}</div><div role="button"><textarea>my draft</textarea></div>`],
+      ['in the role="button" that holds the text field and the element', `<div role="button"><textarea>my draft</textarea><div id="slot"><span aria-label="Send"></span></div></div>`]
+    ])('is not read, labels included, %s', (_, html) => {
+      document.body.innerHTML = html;
+      const { found, reads } = renderedAgain('#slot [aria-label="Send"]');
+
+      expect(found).toBe(at('#slot [aria-label="Send"]'));
+      expect(reads.length).toBeGreaterThan(10);
+      expect(reads.filter(inDraft).map(([element, what]) => `${element.tagName} ${what}`)).toEqual([]);
+    });
+
+    it('is not read when the element is in it: rendered again, only its selector can give it', () => {
+      const page = `<div contenteditable="true"><div id="slot">${toolbar(...BUTTONS)}</div></div><textarea></textarea>`;
+      for (const [selector, given] of [['[aria-label="Send"]', true], ['#slot button:nth-of-type(3)', false]] as const) {
+        document.body.innerHTML = page;
+        const { found, reads } = renderedAgain(selector);
+
+        expect(found !== null).toBe(given);
+        expect(reads.map(([element, what]) => `${element.tagName} ${what}`)).toEqual([]);
+      }
+    });
+
+    it('is not read nor taken for the element when it stands in its place', () => {
+      // Two toolbars that show the same: the place tells the element
+      const bar = toolbar(...BUTTONS);
+      document.body.innerHTML = `<textarea></textarea><div id="slot">${bar}${bar}</div>`;
+      const { found, reads } = renderedAgain('#slot > :nth-child(2) [aria-label="Send"]', `${bar}<div contenteditable="true">${BUTTONS.join('')}</div>`);
+
+      expect(found).toBeNull();
+      expect(reads.filter(inDraft).map(([element, what]) => `${element.tagName} ${what}`)).toEqual([]);
     });
   });
 
