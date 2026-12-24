@@ -573,29 +573,6 @@ describe('PlacementRepair.findAnchor', () => {
     }
   });
 
-  // My-Prompt-Manager-891m: the page makes its ids anew at each load, so the selector finds nothing. Until the
-  // page has settled, the toolbar there can as well be another than the one picked, which still has to render
-  it('finds the second of two icon buttons under an id the page has made anew since the pick, once it has settled', async () => {
-    const toolbar = (id: string) => `<div id="${id}">${'<button type="button" class="icon" data-testid="toolbar-button"></button>'.repeat(2)}</div>`;
-    document.body.innerHTML = toolbar('ember123');
-    const fingerprint = getElementFingerprintGenerator().generate(document.querySelectorAll('button')[1]);
-    document.body.innerHTML = toolbar('ember456');
-    await chrome.storage.local.set({
-      [ICON_PLACEMENT_REPAIRS_KEY]: {
-        'claude.ai': { status: 'override', override: { ...PICK, selector: '#ember123 > button:nth-of-type(2)', fingerprint } }
-      }
-    });
-    const nextVisit = new PlacementRepair('claude.ai', vi.fn());
-    await nextVisit.load();
-
-    try {
-      expect(nextVisit.findAnchor()).toBeNull();
-      expect(nextVisit.findAnchor({ settled: true })).toBe(document.querySelectorAll('button')[1]);
-    } finally {
-      nextVisit.dispose();
-    }
-  });
-
   // My-Prompt-Manager-891m: three buttons have the id 2.0.1 stored as the selector, and the first, a submit
   // button, fits the pick less than the two others: 2.0.1 took the first of those two, the one picked
   it('finds the button 2.0.1 found, on the page it was picked on, when another with its id comes before it', async () => {

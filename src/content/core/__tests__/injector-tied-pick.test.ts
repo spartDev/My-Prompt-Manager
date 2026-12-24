@@ -6,13 +6,12 @@
  * src/test/setup.ts, which holds the pick. The timers are fake.
  */
 
-import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ElementFingerprint } from '../../../types';
 import { DOMUtils } from '../../utils/dom';
 import { getElementFingerprintGenerator } from '../../utils/element-fingerprint';
 import { ThemeManager } from '../../utils/theme-manager';
-import { IconPlacementController } from '../icon-placement';
 import { PromptLibraryInjector } from '../injector';
 
 vi.mock('../../utils/logger', () => ({
@@ -92,7 +91,7 @@ const start = async (selector: string, fingerprint: ElementFingerprint): Promise
   await vi.advanceTimersByTimeAsync(2000);
 };
 
-/** The element the Prompts button is anchored on, null when it stands by the text field for want of the picked one */
+/** The element the Prompts button is anchored on: the text field for want of the picked one, null once the page took it away */
 const anchor = (): Element | null => {
   const anchors = document.querySelectorAll('[data-mpm-anchor-name]');
   expect(anchors.length).toBeLessThan(2);
@@ -126,15 +125,33 @@ describe('the Prompts button of a Custom site, by a pick several elements fit as
     expect(anchor()).toBe(picked);
   });
 
-  it('stands by the second of two icon buttons under an id the page has made anew since the pick', async () => {
-    const toolbar = (id: string) => `${NOTE}<div id="${id}">${'<button type="button" class="icon" data-testid="toolbar-button"></button>'.repeat(2)}</div>`;
-    show(toolbar('ember123'));
-    const pick = pickOf(document.querySelectorAll('button')[1], 'now');
-    show(toolbar('ember456'));
+  describe('for the second of two icon buttons under an id the page has made anew since the pick', () => {
+    const toolbar = (id: string) => `<div id="${id}">${'<button type="button" class="icon" data-testid="toolbar-button"></button>'.repeat(2)}</div>`;
 
-    await start('#ember123 > button:nth-of-type(2)', pick);
+    beforeEach(async () => {
+      show(NOTE + toolbar('ember123'));
+      const pick = pickOf(document.querySelectorAll('button')[1], 'now');
+      show(NOTE + toolbar('ember456'));
 
-    expect(anchor()).toBe(document.querySelectorAll('button')[1]);
+      await start('#ember123 > button:nth-of-type(2)', pick);
+      expect(anchor()).toBe(document.querySelectorAll('button')[1]);
+    });
+
+    it.each([1500, 8000])('stands by it, and goes to the text field at no time the toolbar is rendered again, every %d ms', async (every) => {
+      const placed = document.querySelector('[data-mpm-placement]');
+      for (let time = 250; time <= 40_000; time += 250) {
+        if (time % every === 0) {
+          document.querySelector('#ember456')?.remove();
+          document.body.insertAdjacentHTML('beforeend', toolbar('ember456'));
+          layOut();
+        }
+        await vi.advanceTimersByTimeAsync(250);
+        expect(anchor()?.tagName).not.toBe('TEXTAREA');
+      }
+
+      // Placed once
+      expect(document.querySelector('[data-mpm-placement]')).toBe(placed);
+    });
   });
 
   // The page keeps the field of its narrow layout, hidden, before the one it shows, with the same id
@@ -190,161 +207,32 @@ describe('the Prompts button of a built-in Platform, by a pick several elements 
     expect(placed()).toEqual(['override', 'ember123']);
   });
 
-  it('goes by the one at the place picked, under an id the page has made anew, once the page had the time to render', async () => {
-    const pick = pickMade();
-    show(COMPOSER + toolbar('ember456'));
-
-    await startOnPlatform(PICKED, pick);
-    await vi.advanceTimersByTimeAsync(IconPlacementController.TOOLBAR_GRACE_MS - 1000);
-    expect(placed()).toEqual(['overlay', null]);
-    await vi.advanceTimersByTimeAsync(2000);
-
-    expect(placed()).toEqual(['override', 'ember456']);
-    // And it stays there while the page goes on changing
-    render('<p>A reply</p>');
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(placed()).toEqual(['override', 'ember456']);
-  });
-
-  it('goes there too from a later anchor of the Platform, which takes the icon until then', async () => {
-    const pick = pickMade();
-    show(COMPOSER.replace('</form>', '<button type="submit" data-testid="send-button"></button></form>') + toolbar('ember456'));
-
-    await startOnPlatform(PICKED, pick);
-    await vi.advanceTimersByTimeAsync(IconPlacementController.TOOLBAR_GRACE_MS - 1000);
-    expect(placed()).toEqual(['toolbar', null]);
-    await vi.advanceTimersByTimeAsync(2000);
-
-    expect(placed()).toEqual(['override', 'ember456']);
-  });
-
-  describe('once it stands by one like the picked one, which has not rendered', () => {
-    let atRest: number;
-    let search: MockInstance<Document['querySelector']>;
-    /** Gives the extension back to the page, for the clean-up of the test */
-    let comeBack = (): void => undefined;
-
-    /** The times the page is searched for the picked one over 10 s, while the page changes every 100 ms */
-    const searches = async (): Promise<number> => {
-      search.mockClear();
-      for (let change = 0; change < 100; change++) {
-        document.body.insertAdjacentHTML('beforeend', '<p>A reply</p>');
-        await vi.advanceTimersByTimeAsync(100);
-      }
-      return search.mock.calls.filter(([selector]) => selector === PICKED).length;
-    };
-    /** Past the 5 s the page is given, twice: one placement can wait before the next */
-    const settle = () => vi.advanceTimersByTimeAsync(2 * IconPlacementController.TOOLBAR_GRACE_MS + 2000);
-
-    beforeEach(async () => {
+  // The button went to the toolbar that stood for the picked one, back to its place each time the page rendered
+  // that toolbar again, and to it once more 5 s later
+  describe.each([
+    ['the text field', '', ['overlay', null]],
+    ['the send button, a later anchor of the Platform', '<button type="submit" data-testid="send-button"></button>', ['toolbar', null]]
+  ])('under ids the page has made anew, with %s for the button to stand by', (_place, send, home) => {
+    it.each([
+      ['never', Infinity],
+      ['every 1.5 s', 1500],
+      ['every 8 s', 8000]
+    ])('stays there when the toolbar is rendered again %s', async (_often, every) => {
       const pick = pickMade();
-      show(COMPOSER + toolbar('ember122'));
+      show(COMPOSER.replace('</form>', `${send}</form>`) + toolbar('ember456'));
+
       await startOnPlatform(PICKED, pick);
-      await settle();
-      expect(placed()).toEqual(['override', 'ember122']);
-      atRest = vi.getTimerCount();
-      search = vi.spyOn(document, 'querySelector');
-    });
-
-    afterEach(() => {
-      comeBack();
-      comeBack = () => undefined;
-    });
-
-    it('goes by the picked one when it renders, and looks for it no more', async () => {
-      render(toolbar('ember123'));
-      await vi.advanceTimersByTimeAsync(2000);
-
-      expect(placed()).toEqual(['override', 'ember123']);
-      expect(await searches()).toBe(0);
-      expect(placed()).toEqual(['override', 'ember123']);
-    });
-
-    it('goes to the first anchor of the Platform when that renders', async () => {
-      document.querySelector('form')?.insertAdjacentHTML('beforeend', '<button type="button" aria-label="Dictate"></button>');
-      await vi.advanceTimersByTimeAsync(2000);
-
-      expect(icon().getAttribute('data-mpm-placement')).toBe('toolbar');
-      expect(icon().nextElementSibling?.getAttribute('aria-label')).toBe('Dictate');
-      expect(await searches()).toBe(0);
-    });
-
-    it('looks for the picked one once a second at most, by its selector alone, however much the page changes', async () => {
-      const score = vi.spyOn(getElementFingerprintGenerator(), 'findElement');
-      const looks = await searches();
-      expect(score).not.toHaveBeenCalled();
-      expect(looks).toBeGreaterThan(5);
-      expect(looks).toBeLessThan(11);
-    });
-
-    it.each([
-      ['the site is turned off', async () => {
-        await chrome.storage.local.set({ promptLibrarySettings: { platformChoices: { 'chatgpt.com': false }, debugMode: false, customSites: [] } });
-      }],
-      ['the page is left', () => { injector.cleanup(); }],
-      ['the extension is updated', () => {
-        const { runtime, storage } = chrome;
-        Object.assign(chrome, { runtime: undefined, storage: undefined });
-        comeBack = () => { Object.assign(chrome, { runtime, storage }); };
-      }]
-    ])('looks for it no more once %s', async (_case, end) => {
-      await end();
-      await vi.advanceTimersByTimeAsync(2000);
-
-      expect(document.querySelectorAll('[data-mpm-placement]')).toHaveLength(0);
-      expect(await searches()).toBe(0);
-    });
-
-    it.each([
-      ['its toolbar went, and it is back on the text field', 1, () => { document.querySelector('#ember122')?.remove(); }, ['overlay', null]],
-      ['its toolbar was rendered again', 3, () => {
-        document.querySelector('#ember122')?.remove();
-        render(toolbar('ember122'));
-      }, ['override', 'ember122']],
-      ['the page went to another address, and the script started over', 3, (time: number) => { openPage(`${PLATFORM_URL}c/${time}`); }, ['override', 'ember122']]
-    ])('goes on with one look a second, and one timer, when %s', async (_case, times, change, where) => {
-      for (let time = 1; time <= times; time++) {
-        change(time);
-        await settle();
-        expect(placed()).toEqual(where);
+      const places = new Set<string>();
+      for (let time = 250; time <= 40_000; time += 250) {
+        await vi.advanceTimersByTimeAsync(250);
+        places.add(JSON.stringify(placed()));
+        if (time % every === 0) {
+          document.querySelector('#ember456')?.remove();
+          render(toolbar('ember456'));
+        }
       }
 
-      expect(vi.getTimerCount()).toBe(atRest);
-      const looks = await searches();
-      expect(looks).toBeGreaterThan(5);
-      expect(looks).toBeLessThan(11);
-    });
-
-    describe('while the user is at it', () => {
-      const selector = () => (injector as unknown as { selector: { isInUse: boolean; close(): void } }).selector;
-
-      it.each([
-        ['the Prompt selector is open', async () => {
-          icon().click();
-          await vi.waitFor(() => { expect(selector().isInUse).toBe(true); });
-          expect(icon().contains(document.activeElement)).toBe(false);
-        }, () => {
-          selector().close();
-        }],
-        ['it has the focus', () => { icon().focus(); expect(icon().contains(document.activeElement)).toBe(true); }, () => { icon().blur(); }],
-        // happy-dom has no pointer; in Chrome: tests/e2e/content/icon-placement-repair.spec.ts
-        ['the pointer is over it', () => { vi.spyOn(icon(), 'matches').mockImplementation((query) => query === ':hover'); }, () => { vi.mocked(icon().matches).mockRestore(); }]
-      ])('stays where it is, and goes by the picked one after that: %s', async (_case, come, leave) => {
-        await come();
-        const before = icon();
-        render(toolbar('ember123'));
-        search.mockClear();
-        await vi.advanceTimersByTimeAsync(10_000);
-
-        expect(icon()).toBe(before);
-        expect(placed()).toEqual(['override', 'ember122']);
-        expect(search.mock.calls.filter(([query]) => query === PICKED).length).toBeLessThan(11);
-
-        // Nothing changes on the page any more
-        leave();
-        await vi.advanceTimersByTimeAsync(2000);
-        expect(placed()).toEqual(['override', 'ember123']);
-      });
+      expect([...places]).toEqual([JSON.stringify(home)]);
     });
   });
 });

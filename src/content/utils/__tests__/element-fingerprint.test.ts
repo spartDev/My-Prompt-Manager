@@ -346,6 +346,8 @@ describe('ElementFingerprintGenerator', () => {
     const icon = (attributes = '') => `<button type="button" class="icon" data-testid="toolbar-button"${attributes}></button>`;
     const bar = (id: string, buttons = icon() + icon()) => `<div id="${id}">${buttons}</div>`;
     const buttonAt = (place: number) => document.querySelectorAll('button')[place];
+    /** The text field of the page, which tells that it is a Custom site */
+    const field = document.createElement('textarea');
 
     /** The fingerprint of the button at `place`, picked while `html` was on the page, then the page as it is `now` */
     const pickedAt = (place: number, html: string, now: string): ElementFingerprint => {
@@ -361,11 +363,11 @@ describe('ElementFingerprintGenerator', () => {
       ['their own ids', `<div>${icon(' id="ember123"')}${icon(' id="ember124"')}</div>`, '#ember124', `<div>${icon(' id="ember456"')}${icon(' id="ember457"')}</div>`],
       ['their own ids, with colons, as a release before je37 stored them', `<div>${icon(' id="radix-:r1:"')}${icon(' id="radix-:r2:"')}</div>`, '#radix-\\:r2\\:', `<div>${icon(' id="radix-:r8:"')}${icon(' id="radix-:r9:"')}</div>`]
     ])('finds the one at the place picked: %s', (_case, html, selector, now) => {
-      expect(generator.findElement(pickedAt(1, html, now), selector, { settled: true })).toBe(buttonAt(1));
+      expect(generator.findElement(pickedAt(1, html, now), selector, field)).toBe(buttonAt(1));
     });
 
-    it('finds neither while the page may still render the one picked, under the id it had', () => {
-      expect(generator.findElement(pickedAt(1, bar('ember123'), bar('ember122')), '#ember123 > button:nth-of-type(2)')).toBeNull();
+    it('finds neither on a Platform, which may still render the one picked under the id it had', () => {
+      expect(generator.findElement(pickedAt(1, bar('ember123'), bar('ember456')), '#ember123 > button:nth-of-type(2)')).toBeNull();
     });
 
     describe('in a parent whose test id is no identifier', () => {
@@ -378,11 +380,11 @@ describe('ElementFingerprintGenerator', () => {
       };
 
       it.each([['a pick up to 2.0.1, which keeps it', pickOf201], ['a pick made since, which does not', pick]])('finds the one at the place picked by %s', (_case, pickOn) => {
-        expect(generator.findElement(pickOn(barOf('ember456', 'composer.actions')), '#ember123 > button:nth-of-type(2)', { settled: true })).toBe(buttonAt(1));
+        expect(generator.findElement(pickOn(barOf('ember456', 'composer.actions')), '#ember123 > button:nth-of-type(2)', field)).toBe(buttonAt(1));
       });
 
       it('finds neither by a pick up to 2.0.1 when the test id now there is another', () => {
-        expect(generator.findElement(pickOf201(barOf('ember456', 'sidebar.actions')), '#ember123 > button:nth-of-type(2)', { settled: true })).toBeNull();
+        expect(generator.findElement(pickOf201(barOf('ember456', 'sidebar.actions')), '#ember123 > button:nth-of-type(2)', field)).toBeNull();
       });
     });
 
@@ -393,7 +395,7 @@ describe('ElementFingerprintGenerator', () => {
       const pick = pickedAt(1, composer('ember123'), composer('ember456'));
       Object.defineProperty(container.querySelector('form'), 'parentElement', { value: container.querySelector('input') });
 
-      expect(generator.findElement(pick, '#ember123 > form > div > button:nth-of-type(2)', { settled: true })).toBe(buttonAt(1));
+      expect(generator.findElement(pick, '#ember123 > form > div > button:nth-of-type(2)', field)).toBe(buttonAt(1));
     });
 
     it.each([
@@ -410,7 +412,7 @@ describe('ElementFingerprintGenerator', () => {
       ['its path cannot be read', bar('ember456'), '#ember123 > button['],
       ['it finds an element of what has that id now', `${bar('ember456')}<div id="ember123"><button></button><button></button></div>`, '#ember123 > button:nth-of-type(2)']
     ])('finds neither when the selector finds none of them and %s', (_case, now, selector) => {
-      expect(generator.findElement(pickedAt(1, bar('ember123'), now), selector, { settled: true })).toBeNull();
+      expect(generator.findElement(pickedAt(1, bar('ember123'), now), selector, field)).toBeNull();
     });
   });
 
@@ -521,8 +523,8 @@ describe('ElementFingerprintGenerator', () => {
         it('finds the text field of the caller before another, when it is one of them', () => {
           container.innerHTML = twin.repeat(3) + action('type="submit"');
 
-          expect(generator.findElement(pickedAt(0), '#action', { field: buttonAt(1) })).toBe(buttonAt(1));
-          expect(generator.findElement(pickedAt(0), '#action', { field: buttonAt(3) })).toBe(buttonAt(0));
+          expect(generator.findElement(pickedAt(0), '#action', buttonAt(1))).toBe(buttonAt(1));
+          expect(generator.findElement(pickedAt(0), '#action', buttonAt(3))).toBe(buttonAt(0));
         });
 
         it('finds none in a pick made since, whose selector matched one element alone: the caller takes the first it matches', () => {
@@ -540,7 +542,7 @@ describe('ElementFingerprintGenerator', () => {
         ])('finds none when the selector %s', (_case, selector) => {
           container.innerHTML = `${action('type="submit" class="send"')}<div id="ember456">${twin + twin}</div>`;
 
-          expect(generator.findElement(pickedAt(0), selector, { settled: true })).toBeNull();
+          expect(generator.findElement(pickedAt(0), selector, document.createElement('textarea'))).toBeNull();
         });
       });
     });

@@ -222,7 +222,7 @@ export class ElementFingerprintGenerator {
   findElement(
     fingerprint: ElementFingerprint,
     selector?: string,
-    options?: { field?: HTMLElement; settled?: boolean }
+    customSiteField?: HTMLElement
   ): HTMLElement | null {
     // Implementation
   }
@@ -411,8 +411,8 @@ if (referenceElement) {
 - On a tie, the selector stored with the pick decides among the elements that score highest
   (`toldBySelector`, My-Prompt-Manager-891m):
   - one scores highest, by its place alone: it is the match when the selector matches it (`#action`,
-    which 2.0.1 stored for one of two buttons with that ID), or when the selector finds nothing on the
-    page, once that has settled (`settled`), because the page makes its IDs anew at each load:
+    which 2.0.1 stored for one of two buttons with that ID) or, on a Custom site only, when the selector
+    finds nothing on the page because the page makes its IDs anew at each load:
     `#ember123 > button:nth-of-type(2)`, that ancestor `ember456` at the next visit
     (`standsUnderNewId`). The ID there must differ from the selector's by its digits alone, the rest of
     the path must be the one to the element, and its parent's tag and test ID, the number of its
@@ -431,27 +431,28 @@ if (referenceElement) {
   and imported since is taken for one made since. When several score highest, the caller then takes the
   first the selector matches: the button can go by another of two elements with one ID, where the pick
   itself, not exported, finds the one 2.0.1 found. Picking the element again settles it
-- Two pages that no pick tells apart: one that made the ID of the toolbar anew, and one that shows
-  another such toolbar and not the one picked, no longer or not yet. The button goes by the toolbar on
-  both, as 2.0.1 did, but on a built-in Platform only when the page has had the time to render
-  (`TOOLBAR_GRACE_MS`, 5 s after the button is placed): until then it waits on the text field, or at a
-  later anchor of the Platform, for the toolbar picked. One that renders later still gets the button
-  from the other: while the button stands there, the picked one is looked for by its selector, once a
-  second at most (`watch` in `src/content/core/icon-placement.ts`), and the button goes to it once the
-  user has the Prompt selector closed, and neither the pointer nor the focus on the button. That look
-  ends when it finds it, and with the button: the page removed it or went to another address, the site
-  was turned off, the page left or the extension updated. On a Custom site the button is placed at the
-  first look, and nothing waits
-- What these two rules hold to, measured on generated pages against 2.0.1 and against `findElement`
-  without them, for picks of 2.0.1 and picks made since:
+- The rule for an ID made anew is not for a built-in Platform. No pick tells apart a page that made the ID
+  of the toolbar anew and one that shows another such toolbar and not the one picked, no longer or not
+  yet:
+  - a Custom site's button is placed at the first look, and goes by the toolbar on both, as 2.0.1 did.
+    `injector.ts` asks for the rule there: it gives `findElement` its text field (`customSiteField`). Once
+    the page renders that toolbar again, without the text field, the button stands by it no more, as with
+    any pick on a Custom site, in 2.0.1 too: only a new text field has it placed again;
+  - a Platform renders its toolbars after its editor, and again while the user works. There the button
+    waits for the toolbar picked, on the text field or at a later anchor of the Platform, and goes to it
+    when it renders. With the rule, held back until that wait was over, it went to the other toolbar 5 s
+    after each time the page rendered that one, then back to its place at the next, without end.
+    Without it, the button stays at its place on a Platform that makes its IDs anew at each load, when
+    the element picked is told from its twins by its place alone: 2.0.1 found some of those (350 of its
+    own picks in the measure below, 594 of those made since)
+- What these rules hold to, measured on generated pages against 2.0.1 and against `findElement`
+  without them, for picks of 2.0.1 and picks made since, on a Platform and on a Custom site:
   - the picked part is on the page at the first look (301,912 picks): no placement right in both is lost,
-    and none right without the rules on a page unchanged since the pick. Of those right in 2.0.1, 1,839 of
-    its own picks are lost, 4,434 without the rules;
-  - the page renders in parts, some up to 15 s late (108,666 picks): the same, on a built-in Platform and on
-    a Custom site. The rule for an ID made anew gains 118 placements on the Platform. The look by the
-    selector, while the button stands by another toolbar, gives one up: on a page that makes its IDs anew, a
-    toolbar that renders later can have the very ID picked, and the button goes there, as it does from the
-    text field without the rules
+    and none right without the rules on a page unchanged since the pick. Of the placements right in 2.0.1,
+    its own picks lose 1,839 on a Custom site (4,887 without the rules) and 2,189 on a Platform (4,902);
+  - the page renders in parts, some up to 15 s late (108,666 picks): the same. The picks of 2.0.1 lose 362
+    on a Custom site (1,139 without the rules) and 364 on a Platform (999);
+  - a pick made since is placed on a Platform as without the rules, in every one of these trials
 - A pick made since does not take the first of several, and the caller takes the first the selector
   matches. Measured on 301,912 picks on generated pages, it would gain 103 placements and lose 26, 3 of
   them right in 2.0.1, which had the text too: the same toolbar shown once more, in a dialog say, fits

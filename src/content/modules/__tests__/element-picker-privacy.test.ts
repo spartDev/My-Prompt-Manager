@@ -460,7 +460,7 @@ describe('Element picker: the path of an element whose twin differs only further
   /** The pick, once checked: its selector matches the element alone, and so does its configuration code's */
   const expectPickKept = async (element: HTMLElement): Promise<string> => {
     const data = pick(element);
-    expect(getElementFingerprintGenerator().findElement(data.fingerprint, data.selector, { settled: true })).toBeNull();
+    expect(getElementFingerprintGenerator().findElement(data.fingerprint, data.selector, document.createElement('textarea'))).toBeNull();
     expectSelectorNamesOnly(data, element);
 
     const { positioning } = await ConfigurationEncoder.decode(await ConfigurationEncoder.encode(customSiteOf(data)));

@@ -9,8 +9,7 @@
  * the element the user picked, or at a later anchor while the picked element is missing), it also
  * waits for that place, which a Platform may render after its editor, and asks for the icon to be
  * placed again if it shows within a grace period (awaitToolbar); an icon on the overlay goes on
- * looking for its toolbar after that, at a slower pace (keepWatching), and so does one at an element that
- * stands for the picked one (watch).
+ * looking for its toolbar after that, at a slower pace (keepWatching).
  */
 
 import type { IconPlacement } from '../../config/platforms';
@@ -62,7 +61,7 @@ export class IconPlacementController {
   /** While the icon waits for where it belongs: whether that place is now found */
   private toolbarFound: ((settled: boolean) => boolean) | null = null;
   private toolbarTimer: number | null = null;
-  /** The grace period is over and the icon still looks for its toolbar (keepWatching, watch) */
+  /** The grace period is over and the icon still looks for its toolbar (keepWatching) */
   private watchingLate = false;
   private graceTimer: number | null = null;
   private readonly onLost: (editor: HTMLElement) => void;
@@ -146,31 +145,6 @@ export class IconPlacementController {
     // A toolbar rendered while the icon was being placed (Floating UI loading) made no change
     // this controller saw: it is looked for once now
     this.checkToolbar(record);
-  }
-
-  /**
-   * The wait of keepWatching without the grace period, for an icon placed once that was over: `found` is read
-   * on the settled changes, at most every LATE_TOOLBAR_CHECK_MS. It ends as that one does: once `found` is
-   * true, or the icon lost, placed again or forgotten (reset: a new pick, a cleanup). Found while the user is
-   * at the icon (`inUse`), it is looked for again after the same time, whether or not the page changes, and
-   * the icon goes there once they are done.
-   */
-  watch(found: () => boolean, inUse: () => boolean): void {
-    const record = this.record;
-    if (!record) {
-      return;
-    }
-    this.watchingLate = true;
-    this.toolbarFound = () => {
-      if (!found()) {
-        return false;
-      }
-      if (inUse()) {
-        this.checkToolbar(record);
-        return false;
-      }
-      return true;
-    };
   }
 
   /** True when the icon placed for this editor has left the document: the Platform removed it. */
