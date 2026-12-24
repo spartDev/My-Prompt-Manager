@@ -1,5 +1,5 @@
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../element-fingerprint';
@@ -511,6 +511,41 @@ describe('ElementFingerprintGenerator', () => {
           container.innerHTML = action('type="submit" class="send"') + twin + action('type="button" class="send"');
 
           expect(generator.findElement(pickedAt(0), 'button.send')).toBe(buttonAt(2));
+        });
+
+        // The composer of a narrow layout, or a folded comment, with the id of the one the page shows
+        describe('and the page hides some of them', () => {
+          const send = action('type="button" class="send"');
+          const hidden = (html: string) => `<div hidden>${html}</div>`;
+
+          beforeEach(() => {
+            // happy-dom gives each element a box; in Chrome, one in a hidden element has none
+            vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+              return (this.closest('[hidden]') ? [] : [this.getBoundingClientRect()]) as unknown as DOMRectList;
+            });
+          });
+
+          afterEach(() => {
+            vi.restoreAllMocks();
+          });
+
+          it('finds the first the page shows, of those the selector matches after one it does not', () => {
+            container.innerHTML = twin + hidden(send) + send + send;
+
+            expect(generator.findElement(pickedAt(0), 'button.send')).toBe(buttonAt(2));
+          });
+
+          it('finds the first of all, hidden or not, when the selector matches it: 2.0.1 took that one', () => {
+            container.innerHTML = hidden(send) + send;
+
+            expect(generator.findElement(pickedAt(0), 'button.send')).toBe(buttonAt(0));
+          });
+
+          it('finds none when the page hides all those the selector matches: the caller takes the first it matches', () => {
+            container.innerHTML = action('type="submit" class="send"') + twin + hidden(send + send);
+
+            expect(generator.findElement(pickedAt(0), 'button.send')).toBeNull();
+          });
         });
 
         it('finds it too in a pick 2.0.1 imported from a code, whose address it stored empty', () => {

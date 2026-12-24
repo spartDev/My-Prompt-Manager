@@ -335,8 +335,9 @@ export class ElementFingerprintGenerator {
    *   page because the id it starts at was made anew (standsUnderNewId).
    * - Several are, and the pick was stored up to 2.0.1, which alone kept the page's address and did not check that
    *   an id or a path matched one element (`#action`, the id of two buttons): the first of them that the selector
-   *   matches, which can be further down the page than the first it matches. As the caller, its own text field
-   *   before another.
+   *   matches, which can be further down the page than the first it matches. 2.0.1 took the first of them all: one
+   *   further down must show on the page, or the button could go into a hidden twin where 2.0.1 showed it. As the
+   *   caller, its own text field before another.
    */
   private toldBySelector(
     best: HTMLElement[],
@@ -347,7 +348,15 @@ export class ElementFingerprintGenerator {
     try {
       const matched = best.filter((element) => element.matches(selector));
       if (best.length > 1) {
-        return meta.url === undefined ? null : matched.find((element) => element === customSiteField) ?? matched[0] ?? null;
+        if (meta.url === undefined) {
+          return null;
+        }
+        const field = matched.find((element) => element === customSiteField);
+        if (field) {
+          return field;
+        }
+        const shown = (element: HTMLElement) => own(element, 'getClientRects')().length > 0;
+        return matched[0] === best[0] ? matched[0] : matched.find(shown) ?? null;
       }
       return matched[0] ?? best.find((element) => customSiteField && this.standsUnderNewId(element, context, selector)) ?? null;
     } catch {

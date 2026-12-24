@@ -51,6 +51,16 @@ const layOut = (): void => {
   }
 };
 
+/**
+ * Three comments, each with a toolbar of the same id, the second folded. The user picked the first button of the
+ * third. The second button of the first, which 2.0.1 took, fits the pick as well, and the selector of the pick,
+ * which does not match that one, matches the folded button before the one picked
+ */
+const COMMENTS = [['true', 'false'], ['false', 'true'], ['false', 'true']].map((pressed, index) =>
+  `<section${index === 1 ? ' hidden' : ''}><div id="toolbar">${pressed.map((value) => `<span><button type="button" aria-label="More" aria-pressed="${value}"></button></span>`).join('')}</div></section>`).join('');
+const COMMENTS_SELECTOR = '#toolbar > span:nth-of-type(1) > button';
+const pickedComment = (): HTMLElement => document.querySelectorAll<HTMLElement>('section:nth-of-type(3) button')[0];
+
 /** What a pick of the element keeps; up to 2.0.1 it kept the address of the page as well, which marks those picks */
 const pickOf = (element: Element, by: '2.0.1' | 'now'): ElementFingerprint => {
   const fingerprint = getElementFingerprintGenerator().generate(element as HTMLElement);
@@ -102,6 +112,10 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   openPage(PAGE_URL);
   vi.spyOn(DOMUtils, 'supportsCSSAnchorPositioning').mockReturnValue(true);
+  // happy-dom gives each element a box; in Chrome, one in a hidden element has none
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    return (this.closest('[hidden]') ? [] : [this.getBoundingClientRect()]) as unknown as DOMRectList;
+  });
 });
 
 afterEach(() => {
@@ -121,6 +135,15 @@ describe('the Prompts button of a Custom site, by a pick several elements fit as
     const picked = document.querySelectorAll('button')[1];
 
     await start('#action', pickOf(picked, '2.0.1'));
+
+    expect(anchor()).toBe(picked);
+  });
+
+  it('stands by the button the page shows, not by the one it hides before it with the same id', async () => {
+    show(NOTE + COMMENTS);
+    const picked = pickedComment();
+
+    await start(COMMENTS_SELECTOR, pickOf(picked, '2.0.1'));
 
     expect(anchor()).toBe(picked);
   });
@@ -192,6 +215,18 @@ describe('the Prompts button of a built-in Platform, by a pick several elements 
 
   beforeEach(() => {
     openPage(PLATFORM_URL);
+  });
+
+  // In Chrome too: tests/e2e/content/icon-placement-repair.spec.ts
+  it('stands before the button the page shows, not in the toolbar it hides before it with the same id', async () => {
+    show(COMPOSER + COMMENTS);
+    const picked = pickedComment();
+
+    await startOnPlatform(COMMENTS_SELECTOR, pickOf(picked, '2.0.1'));
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(icon().getAttribute('data-mpm-placement')).toBe('override');
+    expect(icon().nextElementSibling).toBe(picked);
   });
 
   it.each([300, 4000])('waits on the text field for the picked one, which renders %d ms after another like it', async (late) => {

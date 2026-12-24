@@ -420,10 +420,14 @@ if (referenceElement) {
   - several do, and the pick was stored up to 2.0.1, which did not check that an ID or a path matched
     one element: the match is the first of them that the selector matches. 2.0.1 took the first of
     them, whether or not the selector matched it; the first the selector matches on the page can be
-    another, which fits the pick less. The text field the injector works on comes before another, as it
-    does when the selector alone is used. `meta.url`, the page's address, marks such a pick, empty too,
-    as 2.0.1's import of a configuration code stored it: no release since keeps it. Only whether it is
-    there is read
+    another, which fits the pick less. When the selector does not match the one 2.0.1 took, the match is
+    the first it does that the page shows (`getClientRects`: an element in a `display: none` has no box),
+    and there is none when the page shows none of them. A page can keep a hidden twin with the same ID
+    before the one it shows, a folded comment or the composer of its narrow layout: the button would go
+    into it, and show nowhere, where 2.0.1 showed it. The text field the injector works on comes before
+    another, as it does when the selector alone is used. `meta.url`, the page's address, marks such a
+    pick, empty too, as 2.0.1's import of a configuration code stored it: no release since keeps it. Only
+    whether it is there is read
 - Otherwise `findElement` returns `null` and logs a warning: the caller uses the selector
   (`injector.ts`, `placement-repair.ts`), and when it finds nothing the button is placed as on a site
   with no pick
@@ -437,7 +441,8 @@ if (referenceElement) {
   - a Custom site's button is placed at the first look, and goes by the toolbar on both, as 2.0.1 did.
     `injector.ts` asks for the rule there: it gives `findElement` its text field (`customSiteField`). Once
     the page renders that toolbar again, without the text field, the button stands by it no more, as with
-    any pick on a Custom site, in 2.0.1 too: only a new text field has it placed again;
+    any pick on a Custom site, in 2.0.1 too: a new text field has it placed again, and so does an in-page
+    navigation, with the same text field too;
   - a Platform renders its toolbars after its editor, and again while the user works. There the button
     waits for the toolbar picked, on the text field or at a later anchor of the Platform, and goes to it
     when it renders. With the rule, held back until that wait was over, it went to the other toolbar 5 s
@@ -452,7 +457,13 @@ if (referenceElement) {
     its own picks lose 1,839 on a Custom site (4,887 without the rules) and 2,189 on a Platform (4,902);
   - the page renders in parts, some up to 15 s late (108,666 picks): the same. The picks of 2.0.1 lose 362
     on a Custom site (1,139 without the rules) and 364 on a Platform (999);
-  - a pick made since is placed on a Platform as without the rules, in every one of these trials
+  - a pick made since is placed on a Platform as without the rules, in every one of these trials;
+  - the button is in a hidden element only where it is in 2.0.1 or without the rules too;
+  - the rule for an ID made anew has a cost beside its gain. Of the picks made since, it finds 594 again on
+    a Custom site, all right in 2.0.1, and places 20 by a wrong element, 10 of them right in 2.0.1. On pages
+    whose buttons differ by their text alone and whose IDs are always new, 205 of 24,264 picks are right
+    again, and 12 are at a wrong element where 2.0.1 was right. Without the rule the button is on the text
+    field for all of these
 - A pick made since does not take the first of several, and the caller takes the first the selector
   matches. Measured on 301,912 picks on generated pages, it would gain 103 placements and lose 26, 3 of
   them right in 2.0.1, which had the text too: the same toolbar shown once more, in a dialog say, fits

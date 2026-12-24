@@ -10,7 +10,8 @@
  * knows (a release fixed the chain), the icon goes back to its anchor and the override is dropped.
  * Place the icon, reached with the keyboard, draws its focus ring whole and 3:1 or more against the
  * warning notice it sits on, read back from the pixels (My-Prompt-Manager-t4c9), in the popup and a
- * 320px side panel. Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
+ * 320px side panel. A pick 2.0.1 stored whose selector matches a hidden button before the one shown puts the
+ * icon by the one shown (My-Prompt-Manager-891m). Screenshots of the Settings row light and dark (test-results/icon-placement-repair/),
  * row-overlay-focused-<surface>-<theme>.png with the ring.
  */
 
@@ -18,7 +19,7 @@ import type { BrowserContext, Locator, Page } from '@playwright/test';
 
 import type { IconPlacementRepairs } from '../../../src/services/iconPlacementRepairs';
 import { withoutWritten } from '../../../src/test/helpers/icon-placement-repairs';
-import { DEFAULT_SETTINGS } from '../../../src/types';
+import { type CustomSitePositioning, DEFAULT_SETTINGS } from '../../../src/types';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { focusedAsDrawn, RING_TOLERANCE } from '../utils/focusRing';
 import { seedLibrary } from '../utils/storage';
@@ -269,6 +270,42 @@ test.describe('Repairing the icon placement of a Platform from Settings', () => 
     await claude.mouse.click(send.x + send.width / 2, send.y + send.height / 2);
     await expect(icon).toHaveAttribute('data-mpm-placement', 'override');
     await expect(overlay).toHaveCount(0);
+  });
+
+  // My-Prompt-Manager-891m: the icon went into the folded comment, and showed nowhere
+  test('a pick 2.0.1 stored puts the icon by the button the page shows, not into a hidden toolbar with the same id before it', async ({ context, storage }) => {
+    await seedLibrary(storage, { settings: { ...DEFAULT_SETTINGS, interfaceMode: 'popup' } });
+    // As 2.0.1 stores it for "More" of the third comment below, its first button
+    const override: CustomSitePositioning = {
+      mode: 'custom',
+      placement: 'before',
+      selector: '#toolbar > span:nth-of-type(1) > button',
+      fingerprint: {
+        primary: { ariaLabel: 'More' },
+        secondary: { tagName: 'button', type: 'button' },
+        content: {},
+        context: { parentTagName: 'span', siblingCount: 1, siblingIndex: 0, depth: 5 },
+        attributes: { 'aria-pressed': 'false' },
+        meta: { generatedAt: 1_760_000_000_000, url: 'https://claude.ai/new', confidence: 'high' }
+      }
+    };
+    await storage.seed({
+      promptLibrarySettings: { enabledSites: ['claude.ai'], customSites: [] },
+      iconPlacementRepairs: { 'claude.ai': { status: 'override', override } }
+    });
+    const claude = await openClaude(context);
+    // The second comment is folded. In the first, 2.0.1 took the second button, which fits the pick as well
+    await claude.evaluate(() => {
+      const comment = (attributes: string, pressed: boolean[]) => `<section ${attributes}><div id="toolbar" style="display: flex">${
+        pressed.map((value) => `<span><button type="button" aria-label="More" aria-pressed="${String(value)}" style="width: 32px; height: 32px"></button></span>`).join('')
+      }</div></section>`;
+      document.body.insertAdjacentHTML('beforeend', comment('', [true, false]) + comment('style="display: none"', [false, true]) + comment('data-e2e="picked"', [false, true]));
+    });
+
+    const icon = claude.locator(ICON_ROOT);
+    await expect(icon).toHaveAttribute('data-mpm-placement', 'override');
+    await expect(claude.locator(`[data-e2e="picked"] span:nth-of-type(1) > ${ICON_ROOT} + button`)).toHaveCount(1);
+    await expect(icon).toBeInViewport({ ratio: 1 });
   });
 
   test('a pick holds while another tab of the Platform shows the toolbar the chain knows', async ({ context, storage, extensionId }) => {
