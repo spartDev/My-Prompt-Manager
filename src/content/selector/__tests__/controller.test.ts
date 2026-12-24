@@ -153,6 +153,39 @@ describe('PromptSelectorController', () => {
     expect(dialog()?.getAttribute('data-closing')).toBe('false');
   });
 
+  // React subscribes to the store after it has moved the focus, and used to do it in a task of its own:
+  // a key typed in between found a search field that kept only the last letter (My-Prompt-Manager-gmrk)
+  it('keeps every letter typed at once, in order, as its search field takes the focus', async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    const type = (text: string): void => {
+      const search = shadow()?.activeElement as HTMLInputElement;
+      for (const letter of text) {
+        setter?.call(search, search.value + letter);
+        search.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      }
+    };
+    // Before any other task of the page: the letters were waiting for it
+    document.addEventListener('focusin', () => { queueMicrotask(() => { type('report'); }); }, { once: true });
+    await controller.open(field, button);
+    await vi.waitFor(() => { expect(shadow()?.querySelector('.mpm-search')?.getAttribute('data-collapsed')).toBe('false'); });
+
+    expect(shadow()?.querySelector<HTMLInputElement>('.mpm-search')?.value).toBe('report');
+    expect([...(shadow()?.querySelectorAll('[role="option"]') ?? [])].map((option) => option.getAttribute('data-prompt-id'))).toEqual(['p4']);
+  });
+
+  it('has the focus as soon as it is in the page: no key typed as it opens goes to the input field', async () => {
+    field.focus();
+    const focused = new Promise<Element | null>((resolve) => {
+      new MutationObserver((_records, observer) => {
+        observer.disconnect();
+        resolve(shadow()?.activeElement ?? document.activeElement);
+      }).observe(document.body, { childList: true });
+    });
+    await controller.open(field, button);
+
+    expect(await focused).toBe(shadow()?.querySelector('.mpm-search'));
+  });
+
   it('follows the extension theme, when it opens and when the theme changes', async () => {
     theme.current = 'dark';
     await controller.open(field, button);

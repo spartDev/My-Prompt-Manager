@@ -67,6 +67,21 @@ describe('PromptSelectorController, over a field the page replaces', () => {
     expect(insert).not.toHaveBeenCalled();
   });
 
+  it('replaced as the selector enters the page: it is over the new field, with the focus the page took for it', async () => {
+    new MutationObserver((_records, observer) => {
+      observer.disconnect();
+      field.replaceWith(next);
+      next.focus();
+    }).observe(document.body, { childList: true });
+    await controller.open(field, null, find);
+    await vi.waitFor(() => { expect(next.isConnected).toBe(true); });
+    await opened();
+    expect(dialog()?.getAttribute('data-closing')).toBe('false');
+
+    search()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => { expect(insert).toHaveBeenCalledWith(expect.anything(), expect.any(String), next); });
+  });
+
   it('takes the focus it did not have as the field was replaced: gone to nothing, or moved with no event while the page is not in front', async () => {
     await controller.open(field, null, find);
     await opened();

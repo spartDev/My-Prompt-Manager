@@ -255,8 +255,10 @@ export class PromptSelectorController {
         findReplacement, retakes: at.field === target ? null : FOCUS_RETAKES, teardown: this.listen(at.field, findReplacement !== null)
       };
       this.store.dispatch({ type: 'open', library });
-      this.render();
       this.callbacks.onOpenChange?.(true, current);
+      // In this task, not in later ones of React's: a key typed before the search field has the focus goes to
+      // the page, and one typed before React listens to the store replaces the last (My-Prompt-Manager-gmrk)
+      this.root.renderNow(() => { this.render(); });
       debug('Prompt selector opened', { promptCount: library.prompts.length, side });
     } catch (err) {
       logError('Failed to open the prompt selector', err instanceof Error ? err : new Error(String(err)));
