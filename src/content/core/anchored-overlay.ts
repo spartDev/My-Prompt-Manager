@@ -27,6 +27,11 @@ export interface OverlayOptions {
   zIndex?: number;
   /** A custom site's tracking id for the reference element, kept on data-mpm-anchor */
   anchorId?: string;
+  /**
+   * The page can take the reference away and leave the icon, which is on the body: the icon then shows
+   * nowhere until it is placed again, where Chrome would show it at the end of the page (a Custom site)
+   */
+  hideWithoutReference?: boolean;
 }
 
 export type OverlayMethod = 'css-anchor' | 'floating-ui';
@@ -35,6 +40,19 @@ export type OverlayMethod = 'css-anchor' | 'floating-ui';
 export const INSIDE_CORNER_INSET = 6;
 
 const DEFAULT_Z_INDEX = 999999;
+/**
+ * Added to a margin of the icon, it takes the icon far off the window while Chrome has no box to anchor it on, and is
+ * 0 while it has one. A margin, since an inset would change where Chrome puts the icon by a reference at the window's
+ * edge. In a Chrome that does not take anchor-size() in a margin (before 2025), the icon is at the end of the page
+ * for the frame in which the page hides its reference, before it is lifted
+ */
+const FAR_OFF_PX = 99999;
+const FAR_WITHOUT_REFERENCE = `min(0px, anchor-size(height, -${String(FAR_OFF_PX)}px))`;
+/** What a placement writes on the icon, but its position and its top */
+const PLACED_STYLES = [
+  'position-anchor', 'position-area', 'z-index', 'justify-self', 'align-self', 'left', 'visibility',
+  'margin-left', 'margin-top', 'margin-right', 'margin-bottom'
+];
 /** Floating UI keeps the icon this far from the viewport's edges */
 const VIEWPORT_PADDING = 8;
 
@@ -66,6 +84,8 @@ const describe = (element: HTMLElement): Record<string, string> => ({
 export class AnchoredOverlay {
   /** Floating UI autoUpdate subscriptions, by icon; a WeakMap, so a removed icon frees its entry */
   private readonly cleanups = new WeakMap<HTMLElement, () => void>();
+  /** The reference CSS Anchor Positioning keeps each icon on */
+  private readonly references = new WeakMap<HTMLElement, HTMLElement>();
 
   /**
    * Places the icon on its reference, CSS Anchor first, Floating UI second.
@@ -79,6 +99,25 @@ export class AnchoredOverlay {
       return 'floating-ui';
     }
     return null;
+  }
+
+  /**
+   * Undoes the placement of an icon that stays in the page, before it is placed on another reference. Until then
+   * it is far above the window: out of sight, but the same button, with the focus if it has it
+   */
+  lift(icon: HTMLElement): void {
+    this.release(icon);
+    const reference = this.references.get(icon);
+    if (reference) {
+      reference.style.anchorName = '';
+      reference.removeAttribute('data-mpm-anchor-name');
+      this.references.delete(icon);
+    }
+    for (const property of PLACED_STYLES) {
+      icon.style.removeProperty(property);
+    }
+    icon.style.position = 'fixed';
+    icon.style.top = `${String(-FAR_OFF_PX)}px`;
   }
 
   /**
@@ -131,8 +170,26 @@ export class AnchoredOverlay {
         }
       }
 
+      if (options.hideWithoutReference) {
+        // Lifted off another reference
+        icon.style.top = '';
+        // Chrome keeps the margins as they are above when it cannot read these
+        const top = placement === 'inside-bottom-end' ? 0 : options.offset?.y ?? 0;
+        icon.style.marginTop = `calc(${String(top)}px + ${FAR_WITHOUT_REFERENCE})`;
+        if (placement === 'inside-bottom-end') {
+          icon.style.marginBottom = `calc(${String(options.offset?.y ?? INSIDE_CORNER_INSET)}px - ${FAR_WITHOUT_REFERENCE})`;
+        }
+      }
+
       if (!icon.parentNode) {
         document.body.appendChild(icon);
+      }
+      this.references.set(icon, reference);
+      if (options.hideWithoutReference && icon.getBoundingClientRect().bottom < -FAR_OFF_PX / 2) {
+        // Shown, but no anchor to Chrome: a shape inside an SVG icon, an element of a dialog above the page
+        debug('CSS Anchor positioning has no box for this reference', describe(reference));
+        this.lift(icon);
+        return false;
       }
       icon.setAttribute('data-positioning-method', 'css-anchor');
 

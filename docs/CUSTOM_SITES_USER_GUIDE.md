@@ -29,6 +29,7 @@ Use this path when you want to make the integration from scratch.
 ### Tips for Manual Setup
 - If the site uses multiple subdomains (for example, `chat.example.ai` and `app.example.ai`), add the primary one first. You can come back and add more.
 - The **Pick Element** button lets you click directly on the chat box. With the side panel, you pick on the page itself; with the popup, which closes, a helper window opens. Follow the on-screen instructions and press **Escape** if you want to cancel.
+- If the page takes away the element you picked, for example while it answers, the icon waits in the corner of the chat box, and goes back to the element once the page shows it again.
 - If the icon doesn’t appear right away, reload the page or make sure the site is turned on in **AI sites**.
 
 ## Option 2: Import Configuration

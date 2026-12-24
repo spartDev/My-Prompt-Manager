@@ -10,10 +10,15 @@
  * waits for that place, which a Platform may render after its editor, and asks for the icon to be
  * placed again if it shows within a grace period (awaitToolbar); an icon on the overlay goes on
  * looking for its toolbar after that, at a slower pace (keepWatching).
+ *
+ * On a Custom site the icon is on the page's body, beside no toolbar: the page takes away what it stands by, and
+ * leaves the icon. The controller watches that element too (standOn), and asks for the icon to be placed again
+ * the same way (My-Prompt-Manager-tkl7).
  */
 
 import type { IconPlacement } from '../../config/platforms';
 import { debug, info } from '../utils/logger';
+import { isShown } from '../utils/own';
 
 /**
  * How the icon was placed: in the Platform's toolbar, as an anchored overlay on the editor
@@ -28,6 +33,8 @@ export interface PlacementRecord {
   kind: PlacementKind;
   /** The anchor of the chain the icon was placed at, for a Toolbar placement */
   anchorIndex?: number;
+  /** On a Custom site, the element the icon stands by or on, until the page takes it away (standOn) */
+  support?: HTMLElement;
 }
 
 /** The attribute the controller writes on the icon, read by tests and by the debug logs */
@@ -55,6 +62,12 @@ export class IconPlacementController {
    */
   static readonly LATE_TOOLBAR_CHECK_MS = 1000;
 
+  /**
+   * Time an icon whose element the page took away is out of sight before it goes to the text field: a page that
+   * renders its toolbar again has it back by then, and the icon with it, with no detour the user would see
+   */
+  static readonly SUPPORT_GRACE_MS = 1000;
+
   private record: PlacementRecord | null = null;
   private observer: MutationObserver | null = null;
   private replaceTimer: number | null = null;
@@ -64,6 +77,11 @@ export class IconPlacementController {
   /** The grace period is over and the icon still looks for its toolbar (keepWatching) */
   private watchingLate = false;
   private graceTimer: number | null = null;
+  /** The page took away what the icon stands by: whether it is back, asked at once, and at each change (standOn) */
+  private supportBack: (() => boolean) | null = null;
+  private onSupportLost: ((changes: MutationRecord[]) => void) | null = null;
+  /** Tells when the page shows or hides an element, which changes no element of the page */
+  private boxes: IntersectionObserver | null = null;
   private readonly onLost: (editor: HTMLElement) => void;
 
   /**
@@ -84,6 +102,7 @@ export class IconPlacementController {
   track(icon: HTMLElement, editor: HTMLElement, kind: PlacementKind, anchorIndex?: number): void {
     this.cancelReplacement();
     this.stopAwaitingToolbar();
+    this.stopWatchingBoxes();
     this.record = { icon, editor, kind, anchorIndex };
     icon.setAttribute(PLACEMENT_ATTRIBUTE, kind);
     if (anchorIndex === undefined) {
@@ -147,6 +166,42 @@ export class IconPlacementController {
     this.checkToolbar(record);
   }
 
+  /**
+   * Called right after a Custom site's icon is tracked: it is on the page's body, and stands by this element, or
+   * on it. When the page removes the element, or hides it, `onGone` gets the changes, and `isBack` is read at once,
+   * before the page is painted, then at each change during SUPPORT_GRACE_MS. As soon as it is true, or at the end,
+   * the icon is placed again.
+   */
+  standOn(support: HTMLElement, isBack: () => boolean, onGone: (changes: MutationRecord[]) => void): void {
+    const record = this.record;
+    if (!record) {
+      return;
+    }
+    record.support = support;
+    this.supportBack = () => (support.isConnected && isShown(support)) || isBack();
+    this.onSupportLost = onGone;
+    this.watchBox(support);
+    // Gone while the icon was being placed (Floating UI loading)
+    this.check();
+  }
+
+  /** Looks again, for what the icon waits for, when the page shows this element, or hides it */
+  watchBox(element: HTMLElement): void {
+    if (typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    // Far around the window, so that a page that scrolls says nothing
+    this.boxes ??= new IntersectionObserver(() => {
+      const record = this.record;
+      if (record?.support && !isShown(record.support)) {
+        this.loseSupport(record);
+      } else {
+        this.check();
+      }
+    }, { rootMargin: '100000px' });
+    this.boxes.observe(element);
+  }
+
   /** True when the icon placed for this editor has left the document: the Platform removed it. */
   isLost(editor: HTMLElement): boolean {
     return this.record !== null && this.record.editor === editor && !this.record.icon.isConnected;
@@ -162,6 +217,7 @@ export class IconPlacementController {
     this.cancelReplacement();
     this.record = null;
     this.stopAwaitingToolbar();
+    this.stopWatchingBoxes();
     if (this.observer) {
       this.observer.disconnect();
       this.observer = null;
@@ -172,8 +228,8 @@ export class IconPlacementController {
     if (this.observer) {
       return;
     }
-    this.observer = new MutationObserver(() => {
-      this.check();
+    this.observer = new MutationObserver((changes) => {
+      this.check(changes);
     });
     this.observer.observe(document.body, { childList: true, subtree: true });
   }
@@ -184,13 +240,19 @@ export class IconPlacementController {
    * placement that fails does not schedule another on the next change. While the icon waits for
    * its toolbar, the toolbar is looked for once the changes settle.
    */
-  private check(): void {
+  check(changes: MutationRecord[] = []): void {
     const record = this.record;
     if (!record || this.replaceTimer !== null) {
       return;
     }
     if (record.icon.isConnected) {
-      this.checkToolbar(record);
+      if (record.support && !record.support.isConnected) {
+        this.loseSupport(record, changes);
+      } else if (!record.support && record.editor.isConnected && this.supportBack?.()) {
+        this.moveIntoToolbar(record);
+      } else {
+        this.checkToolbar(record);
+      }
       return;
     }
     this.replaceTimer = window.setTimeout(() => {
@@ -215,6 +277,18 @@ export class IconPlacementController {
     }, IconPlacementController.REPLACE_DELAY_MS);
   }
 
+  /** The page took away what the icon stands by, or hides it: the icon is placed again as soon as it is back, or without it */
+  private loseSupport(record: PlacementRecord, changes: MutationRecord[] = []): void {
+    this.stopAwaitingToolbar();
+    record.support = undefined;
+    this.onSupportLost?.(changes);
+    if (record.editor.isConnected && this.supportBack?.()) {
+      this.moveIntoToolbar(record);
+      return;
+    }
+    this.graceTimer = window.setTimeout(() => { this.moveIntoToolbar(record); }, IconPlacementController.SUPPORT_GRACE_MS);
+  }
+
   /** Looks for the toolbar the icon waits for, once the batch of changes that may hold it settles */
   private checkToolbar(record: PlacementRecord): void {
     if (this.toolbarFound === null || this.toolbarTimer !== null) {
@@ -236,9 +310,17 @@ export class IconPlacementController {
   /** The toolbar the icon waited for is found: the icon is placed again, into it */
   private moveIntoToolbar(record: PlacementRecord): void {
     this.stopAwaitingToolbar();
+    this.stopWatchingBoxes();
     this.record = null;
     info('What the icon waited for showed, it is placed again', { kind: record.kind });
     this.onLost(record.editor);
+  }
+
+  private stopWatchingBoxes(): void {
+    this.supportBack = null;
+    this.onSupportLost = null;
+    this.boxes?.disconnect();
+    this.boxes = null;
   }
 
   private stopAwaitingToolbar(): void {
