@@ -1,5 +1,5 @@
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ElementFingerprint } from '../../../types';
 import { getElementFingerprintGenerator } from '../element-fingerprint';
@@ -339,6 +339,83 @@ describe('ElementFingerprintGenerator', () => {
     });
   });
 
+  // My-Prompt-Manager-891m: `#ember123 > button:nth-of-type(2)` finds nothing at the next visit, when the page
+  // names that ancestor `ember456`, and the two buttons are told apart by their place alone: neither was found,
+  // and the button left the one picked at each visit. Up to 2.0.1 the place found it
+  describe('siblings under an id the page makes anew at each load', () => {
+    const icon = (attributes = '') => `<button type="button" class="icon" data-testid="toolbar-button"${attributes}></button>`;
+    const bar = (id: string, buttons = icon() + icon()) => `<div id="${id}">${buttons}</div>`;
+    const buttonAt = (place: number) => document.querySelectorAll('button')[place];
+    /** The text field of the page, which tells that it is a Custom site */
+    const field = document.createElement('textarea');
+
+    /** The fingerprint of the button at `place`, picked while `html` was on the page, then the page as it is `now` */
+    const pickedAt = (place: number, html: string, now: string): ElementFingerprint => {
+      container.innerHTML = html;
+      const picked = generator.generate(buttonAt(place));
+      container.innerHTML = now;
+      return picked;
+    };
+
+    it.each([
+      ['their parent', bar('ember123'), '#ember123 > button:nth-of-type(2)', bar('ember456')],
+      ['an ancestor further up', `<section id="mat-group-7">${bar('')}</section>`, '#mat-group-7 > div > button:nth-of-type(2)', `<section id="mat-group-31">${bar('')}</section>`],
+      ['their own ids', `<div>${icon(' id="ember123"')}${icon(' id="ember124"')}</div>`, '#ember124', `<div>${icon(' id="ember456"')}${icon(' id="ember457"')}</div>`],
+      ['their own ids, with colons, as a release before je37 stored them', `<div>${icon(' id="radix-:r1:"')}${icon(' id="radix-:r2:"')}</div>`, '#radix-\\:r2\\:', `<div>${icon(' id="radix-:r8:"')}${icon(' id="radix-:r9:"')}</div>`]
+    ])('finds the one at the place picked: %s', (_case, html, selector, now) => {
+      expect(generator.findElement(pickedAt(1, html, now), selector, field)).toBe(buttonAt(1));
+    });
+
+    it('finds neither on a Platform, which may still render the one picked under the id it had', () => {
+      expect(generator.findElement(pickedAt(1, bar('ember123'), bar('ember456')), '#ember123 > button:nth-of-type(2)')).toBeNull();
+    });
+
+    describe('in a parent whose test id is no identifier', () => {
+      const barOf = (id: string, testId: string) => bar(id).replace('<div', `<div data-testid="${testId}"`);
+      const pick = (now: string) => pickedAt(1, barOf('ember123', 'composer.actions'), now);
+      /** The same pick, as 2.0.1 stored it: with that test id */
+      const pickOf201 = (now: string) => {
+        const { context, ...picked } = pick(now);
+        return { ...picked, context: { ...context, parentDataTestId: 'composer.actions' } };
+      };
+
+      it.each([['a pick up to 2.0.1, which keeps it', pickOf201], ['a pick made since, which does not', pick]])('finds the one at the place picked by %s', (_case, pickOn) => {
+        expect(generator.findElement(pickOn(barOf('ember456', 'composer.actions')), '#ember123 > button:nth-of-type(2)', field)).toBe(buttonAt(1));
+      });
+
+      it('finds neither by a pick up to 2.0.1 when the test id now there is another', () => {
+        expect(generator.findElement(pickOf201(barOf('ember456', 'sidebar.actions')), '#ember123 > button:nth-of-type(2)', field)).toBeNull();
+      });
+    });
+
+    // A form answers by the names of its fields first, as in element-picker-form-fields.test.ts: happy-dom's
+    // does not, so the test makes it, as Chrome does
+    it('finds the one at the place picked in a form with a field named "parentElement"', () => {
+      const composer = (id: string) => `<div id="${id}"><form><div>${icon() + icon()}</div><input name="parentElement"></form></div>`;
+      const pick = pickedAt(1, composer('ember123'), composer('ember456'));
+      Object.defineProperty(container.querySelector('form'), 'parentElement', { value: container.querySelector('input') });
+
+      expect(generator.findElement(pick, '#ember123 > form > div > button:nth-of-type(2)', field)).toBe(buttonAt(1));
+    });
+
+    it.each([
+      ['its path starts at no id', bar(''), 'main > div > button:nth-of-type(2)'],
+      ['the id now there is of another name', bar('sidebar456'), '#ember123 > button:nth-of-type(2)'],
+      ['its path is not the one to it', bar('ember456'), '#ember123 > button:nth-of-type(1)'],
+      ['its path is longer than the way to the id', bar('ember456'), '#ember123 > div > button:nth-of-type(2)'],
+      ['its path is longer than the page is deep', bar('ember456'), `#ember123 > ${'div > '.repeat(60)}button:nth-of-type(2)`],
+      ['there is one button more', bar('ember456', icon() + icon() + icon()), '#ember123 > button:nth-of-type(2)'],
+      ['they are one level deeper', `<div>${bar('ember456')}</div>`, '#ember123 > button:nth-of-type(2)'],
+      ['their parent has another tag', bar('ember456').replaceAll('div', 'nav'), '#ember123 > button:nth-of-type(2)'],
+      ['their parent has a test id', bar('ember456').replace('<div', '<div data-testid="sidebar"'), '#ember123 > button:nth-of-type(2)'],
+      ['another bar has them too', bar('ember456') + bar('ember457'), '#ember123 > button:nth-of-type(2)'],
+      ['its path cannot be read', bar('ember456'), '#ember123 > button['],
+      ['it finds an element of what has that id now', `${bar('ember456')}<div id="ember123"><button></button><button></button></div>`, '#ember123 > button:nth-of-type(2)']
+    ])('finds neither when the selector finds none of them and %s', (_case, now, selector) => {
+      expect(generator.findElement(pickedAt(1, bar('ember123'), now), selector, field)).toBeNull();
+    });
+  });
+
   // My-Prompt-Manager-je37, AC3: a fingerprint stored before the change keeps the page's address and
   // the element's text; it is read as stored, and finds its element as it did
   describe('a fingerprint stored before je37', () => {
@@ -417,10 +494,91 @@ describe('ElementFingerprintGenerator', () => {
         expect(generator.findElement(pickedAt(1), '#action')).toBe(container.querySelectorAll('button')[1]);
       });
 
-      it('finds neither when the place does not tell them apart either', () => {
-        container.innerHTML = '<div><button type="button" id="action"></button></div>'.repeat(2);
+      // My-Prompt-Manager-891m: 2.0.1 took the first of those that score highest, on the page it was picked on too;
+      // the caller, by the selector, took the first of all that have the id, the submit button
+      describe('and the place does not tell them apart either', () => {
+        const action = (attributes: string) => `<div><button id="action" ${attributes}></button></div>`;
+        const twin = action('type="button"');
+        const buttonAt = (index: number) => container.querySelectorAll('button')[index];
 
-        expect(generator.findElement(pickedAt(0), '#action')).toBeNull();
+        it('finds the first that scores highest, not the first the selector matches', () => {
+          container.innerHTML = action('type="submit"') + twin + twin;
+
+          expect(generator.findElement(pickedAt(0), '#action')).toBe(buttonAt(1));
+        });
+
+        it('finds the first of them that the selector matches', () => {
+          container.innerHTML = action('type="submit" class="send"') + twin + action('type="button" class="send"');
+
+          expect(generator.findElement(pickedAt(0), 'button.send')).toBe(buttonAt(2));
+        });
+
+        // The composer of a narrow layout, or a folded comment, with the id of the one the page shows
+        describe('and the page hides some of them', () => {
+          const send = action('type="button" class="send"');
+          const hidden = (html: string) => `<div hidden>${html}</div>`;
+
+          beforeEach(() => {
+            // happy-dom gives each element a box; in Chrome, one in a hidden element has none
+            vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+              return (this.closest('[hidden]') ? [] : [this.getBoundingClientRect()]) as unknown as DOMRectList;
+            });
+          });
+
+          afterEach(() => {
+            vi.restoreAllMocks();
+          });
+
+          it('finds the first the page shows, of those the selector matches after one it does not', () => {
+            container.innerHTML = twin + hidden(send) + send + send;
+
+            expect(generator.findElement(pickedAt(0), 'button.send')).toBe(buttonAt(2));
+          });
+
+          it('finds the first of all, hidden or not, when the selector matches it: 2.0.1 took that one', () => {
+            container.innerHTML = hidden(send) + send;
+
+            expect(generator.findElement(pickedAt(0), 'button.send')).toBe(buttonAt(0));
+          });
+
+          it('finds none when the page hides all those the selector matches: the caller takes the first it matches', () => {
+            container.innerHTML = action('type="submit" class="send"') + twin + hidden(send + send);
+
+            expect(generator.findElement(pickedAt(0), 'button.send')).toBeNull();
+          });
+        });
+
+        it('finds it too in a pick 2.0.1 imported from a code, whose address it stored empty', () => {
+          container.innerHTML = action('type="submit"') + twin + twin;
+          const { meta, ...picked } = pickedAt(0);
+
+          expect(generator.findElement({ ...picked, meta: { ...meta, url: '' } }, '#action')).toBe(buttonAt(1));
+        });
+
+        it('finds the text field of the caller before another, when it is one of them', () => {
+          container.innerHTML = twin.repeat(3) + action('type="submit"');
+
+          expect(generator.findElement(pickedAt(0), '#action', buttonAt(1))).toBe(buttonAt(1));
+          expect(generator.findElement(pickedAt(0), '#action', buttonAt(3))).toBe(buttonAt(0));
+        });
+
+        it('finds none in a pick made since, whose selector matched one element alone: the caller takes the first it matches', () => {
+          container.innerHTML = action('type="submit"') + twin + twin;
+          const { meta: { url: _address, ...meta }, ...picked } = pickedAt(0);
+
+          expect(generator.findElement({ ...picked, meta }, '#action')).toBeNull();
+        });
+
+        it.each([
+          ['matches none of them', 'button.send'],
+          ['starts at an id made anew since', '#ember123 > div > button'],
+          ['cannot be read', 'button['],
+          ['is empty', '']
+        ])('finds none when the selector %s', (_case, selector) => {
+          container.innerHTML = `${action('type="submit" class="send"')}<div id="ember456">${twin + twin}</div>`;
+
+          expect(generator.findElement(pickedAt(0), selector, document.createElement('textarea'))).toBeNull();
+        });
       });
     });
   });

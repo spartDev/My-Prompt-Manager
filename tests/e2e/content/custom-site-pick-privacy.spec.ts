@@ -19,10 +19,13 @@
  * button whose class holds a non-breaking space, beside one whose classes are the same words: the
  * button goes by the one its selector names (CodeRabbit on PR #639). A pick of the second of
  * two buttons with the same id, stored before the change with that id as its selector, still places the
- * button by the second (Copilot on PR #639). A pick of the second of two buttons told apart only by the
+ * button by the second (Copilot on PR #639), and one of a button whose id a submit button before it has too,
+ * by the one 2.0.1 stood by, on the page it was picked on (My-Prompt-Manager-891m). A pick of the second of two buttons told apart only by the
  * section around them, five levels up or more, places the button by the second, and still does once
  * exported and imported when its path is longer than a configuration code takes (Codex on PR #639). So does
- * one of two buttons in forms with a field named `parentElement`, which made the picker hang the tab.
+ * one of two buttons in forms with a field named `parentElement`, which made the picker hang the tab. So
+ * does one of two icon buttons in a toolbar whose id the page makes anew at each load, so that its selector
+ * finds nothing at the next visit (My-Prompt-Manager-891m).
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
@@ -447,6 +450,53 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expect(target.locator('#action').first()).not.toHaveAttribute('data-mpm-anchor-name');
   });
 
+  // My-Prompt-Manager-891m: the selector 2.0.1 stored matches the submit button first, which fits the pick less than
+  // the two others. 2.0.1 took the first of those two, the one picked; the button then went to the submit button
+  test('a pick 2.0.1 stored of a button whose id two others have still places the button by it, on the page it was picked on', async ({ context, storage }) => {
+    const threeBody = /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Team notes</title></head>
+  <body>
+    <header><button type="submit" id="action"><svg width="16" height="16"></svg></button></header>
+    <main>
+      <textarea class="composer-box" placeholder="Write a note"></textarea>
+      <div class="actions"><button type="button" id="action"><svg width="16" height="16"></svg></button></div>
+      <div class="actions"><button type="button" id="action"><svg width="16" height="16"></svg></button></div>
+    </main>
+  </body>
+</html>
+`;
+    // As 2.0.1 stores it for the second of the three buttons of this page
+    const pickedBy201: CustomSite = {
+      hostname: CUSTOM_SITE_HOSTNAME,
+      displayName: 'Team notes',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: {
+        mode: 'custom',
+        placement: 'after',
+        selector: '#action',
+        fingerprint: {
+          primary: { id: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingCount: 1, siblingIndex: 0, depth: 4 },
+          attributes: {},
+          meta: { generatedAt: 1_760_000_000_000, url: PAGE_URL, confidence: 'high' }
+        }
+      }
+    };
+    await seedLibrary(storage, { prompts: [note] });
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [pickedBy201] } });
+
+    const target = await openStandIn(context, PAGE_URL, threeBody);
+
+    await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
+    await expect(target.locator('#action').nth(1)).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(target.locator('[data-mpm-anchor-name]')).toHaveCount(1);
+  });
+
   // CodeRabbit on PR #639 (element-picker.ts:908): Send's class is `foo<U+00A0>bar`, one class for
   // CSS, which splits a class attribute on ASCII whitespace only; Attach's is `foo bar`. The
   // fingerprint fits both, so the button goes by the selector, which must name Send: `button.foo.bar`
@@ -560,6 +610,37 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expectPlacedByTheSecond(target);
     const [site] = await storedSites(storage);
     expect(site.positioning?.selector).toBe('main > section:nth-of-type(2) > div > form > button');
+  });
+
+  // My-Prompt-Manager-891m: the selector finds nothing at the next visit, and the button left the toolbar for the chat box
+  test('a pick of the second of two icon buttons in a toolbar whose id the page makes anew at each load places the button by it at the next visit', async ({ context, storage, extensionId }) => {
+    const toolbarBody = (id: string) => /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Team notes</title>
+    <style>
+      #${id} { display: flex; justify-content: space-between; }
+      #${id} button { width: 40px; height: 40px; }
+    </style>
+  </head>
+  <body>
+    <textarea class="composer-box" placeholder="Write a note"></textarea>
+    <div id="${id}"><button type="button" name="action"></button><button type="button" name="action"></button></div>
+  </body>
+</html>
+`;
+    await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/57`, toolbarBody('ember123'));
+
+    await addSiteByPicking(context, extensionId, storage, twins(target).nth(1));
+    const [site] = await storedSites(storage);
+    expect(site.positioning?.selector).toBe('#ember123 > button:nth-of-type(2)');
+
+    const nextVisit = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/58`, toolbarBody('ember456'));
+    await expect(nextVisit.locator(site.positioning?.selector ?? '')).toHaveCount(0);
+    await expectPlacedByTheSecond(nextVisit);
   });
 
   test('a pick of the second of two buttons told apart 21 levels up places the button by it, before and after its configuration code is imported', async ({ context, storage, extensionId }) => {

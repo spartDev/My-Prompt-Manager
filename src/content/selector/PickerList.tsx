@@ -7,6 +7,8 @@ import { variableCount } from './selectorData';
 interface PickerListProps {
   id: string;
   prompts: readonly Prompt[];
+  /** The DOM id of each Prompt's row, in the same order: one to each, which aria-activedescendant names. */
+  rowIds: readonly string[];
   /** Index of the selected row. */
   index: number;
   /** Changes with the tab or the search, so the rows of a new list animate in. */
@@ -22,9 +24,6 @@ interface PickerListProps {
   onChoose: (index: number) => void;
 }
 
-/** The DOM id of a Prompt's row, which aria-activedescendant names. */
-export const rowId = (listId: string, promptId: string): string => `${listId}-${promptId}`;
-
 /** "1 variable", "2 variables": how many distinct Variables a Prompt has. */
 const variablesLabel = (count: number): string => `${String(count)} variable${count > 1 ? 's' : ''}`;
 
@@ -33,10 +32,9 @@ const variablesLabel = (count: number): string => `${String(count)} variable${co
  * the search field, which holds the focus. Each row shows the Prompt's title, its Category and how many
  * Variables it has. Text is rendered as text, never as markup (Verbatim).
  */
-export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, query, categoryColors, emptyMessage, listRef, onSelect, onChoose }) => {
+export const PickerList: FC<PickerListProps> = ({ id, prompts, rowIds, index, listKey, query, categoryColors, emptyMessage, listRef, onSelect, onChoose }) => {
   const selectedRef = useRef<HTMLDivElement | null>(null);
-  const selected = prompts.at(index);
-  const selectedId = selected?.id;
+  const selectedId = rowIds.at(index);
 
   // The selected row stays visible when the keyboard moves it, and a new list or search starts at its top. The first
   // row is reached by the list's own scroll: while it rises (mpm-up), scrollIntoView would bring it into view
@@ -61,7 +59,7 @@ export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, q
       className="mpm-list"
       role="listbox"
       aria-label="Prompts"
-      aria-activedescendant={selected ? rowId(id, selected.id) : undefined}
+      aria-activedescendant={selectedId}
       tabIndex={-1}
     >
       {prompts.map((prompt, i) => {
@@ -71,9 +69,9 @@ export const PickerList: FC<PickerListProps> = ({ id, prompts, index, listKey, q
           // The listbox holds the focus and the keyboard; a row only answers the pointer
           // biome-ignore lint/a11y/useKeyWithClickEvents: keys are handled on the dialog (selectorKeys)
           <div
-            key={`${listKey}:${prompt.id}`}
+            key={`${listKey}:${rowIds[i]}`}
             ref={i === index ? selectedRef : undefined}
-            id={rowId(id, prompt.id)}
+            id={rowIds[i]}
             className="mpm-row"
             role="option"
             aria-selected={i === index}
