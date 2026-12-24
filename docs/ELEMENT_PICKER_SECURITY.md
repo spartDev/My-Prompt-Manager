@@ -62,7 +62,7 @@ A selector over 300 characters (`MAX_SELECTOR_LENGTH`) is not read by these rule
 
 `logAudit` records two actions, each with the page URL and a timestamp:
 
-- `blocked_selection`, at each warning, the Caution of a medium page included, with the reason, the selector and the hostname;
+- `blocked_selection`, at each warning, the Caution of a medium page included, with the reason, the path the information box shows (`shortPath`: at most five levels, an ID in it only when `keepsIdentifier` keeps it) and the hostname;
 - `element_selected`, with the selector, the tag, the hostname, `secure` (a low page), `hasFingerprintId` and `fingerprintConfidence`.
 
 Activation, Escape and deactivation are not recorded. The log keeps the last 50 entries (`MAX_AUDIT_ENTRIES`) in memory, and each entry copies it to the page's `sessionStorage` under `element-picker-audit`. That storage belongs to the page's origin, so the page's own scripts can read it. Each page load starts an empty log, whose first entry overwrites the stored one, and nothing reads the key back.

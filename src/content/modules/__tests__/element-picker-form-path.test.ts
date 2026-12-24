@@ -44,3 +44,11 @@ it.each(['parentElement', 'children', 'tagName'])('the path climbs out of a form
 
   expect(selectorPicked(document.querySelectorAll('button')[1])).toBe('main > section:nth-of-type(2) > form > div:nth-of-type(2) > button');
 });
+
+it('an element alone right under the body has its place there, in a form with a field named "parentElement" too', () => {
+  document.body.innerHTML = '<form><input name="parentElement"></form><main><form></form></main>';
+  const [form] = document.forms;
+  Object.defineProperty(form, 'parentElement', { value: form.firstElementChild });
+
+  expect(selectorPicked(form)).toBe('body > form:nth-child(1)');
+});
