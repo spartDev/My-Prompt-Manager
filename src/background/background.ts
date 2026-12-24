@@ -2208,6 +2208,11 @@ async function handleStartElementPicker(
           await injector.forceInjectContentScript(targetTabId, undefined, PICKER_PAGE_WAIT_MS);
 
         if (!injectionResult.success) {
+          // Stopped meanwhile, by the access taken back or the tab closed say, which may be why it failed
+          if (start.stopped) {
+            sendResponse(stoppedStartAnswer(start, targetTabId));
+            return;
+          }
           sendResponse({
             success: false,
             error:
@@ -2347,7 +2352,7 @@ async function handleStartElementPicker(
  */
 async function isPickedPageGranted({ url, tab }: chrome.runtime.MessageSender): Promise<boolean> {
   // The page's own address: its tab may show the next page by now
-  const page = pageToGrant(url ?? tab?.url);
+  const page = pageToGrant(url);
   if (page === null) {
     return true;
   }

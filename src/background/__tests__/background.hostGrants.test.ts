@@ -27,6 +27,7 @@ type MessageListener = (
   sendResponse: (response?: unknown) => void
 ) => boolean | undefined;
 type UpdatedListener = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => void;
+type RemovedListener = (tabId: number) => void;
 type InstalledListener = (details: chrome.runtime.InstalledDetails) => void;
 
 const COPILOT_COM_TAB = { id: 21, url: 'https://copilot.com/chats/1', status: 'complete' } as chrome.tabs.Tab;
@@ -137,6 +138,7 @@ async function startServiceWorker() {
     chromeMock.runtime.onMessage,
     chromeMock.runtime.onInstalled,
     chromeMock.tabs.onUpdated,
+    chromeMock.tabs.onRemoved,
     chromeMock.permissions.onAdded,
     chromeMock.permissions.onRemoved
   ]) {
@@ -166,6 +168,11 @@ async function startServiceWorker() {
     loading: (tab: chrome.tabs.Tab) => {
       for (const listener of listeners<UpdatedListener>(chromeMock.tabs.onUpdated)) {
         listener(tab.id as number, { status: 'loading' }, tab);
+      }
+    },
+    closed: (tab: chrome.tabs.Tab) => {
+      for (const listener of listeners<RemovedListener>(chromeMock.tabs.onRemoved)) {
+        listener(tab.id as number);
       }
     },
     installed: (details: chrome.runtime.InstalledDetails) => {
@@ -1211,7 +1218,9 @@ describe('background: the hosts the user grants', () => {
        * being added has no content script yet; `withScript`: one a service worker Chrome stopped since gave it
        */
       const pickerOnPageHeldAfter = async (scripts: number, { withScript = false, ...named }: { withScript?: boolean; pickId?: string } = {}) => {
-        const page = browser([CUSTOM_TAB], new Set(['custom-site.example']));
+        const tabs = [CUSTOM_TAB];
+        const granted = new Set(['custom-site.example']);
+        const page = browser(tabs, granted);
         Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(CUSTOM_TAB) });
         if (withScript) {
           await (await startServiceWorker()).ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id } }, {});
@@ -1236,7 +1245,7 @@ describe('background: the hosts the user grants', () => {
         void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id, ...named } }, {}).then((response) => { answer.response = response; });
         await vi.advanceTimersByTimeAsync(0);
         expect(ran).toBe(scripts);
-        return { page, worker, answer, free: () => { free(); }, activated: () => activations() - activatedBefore };
+        return { tabs, granted, page, worker, answer, free: () => { free(); }, activated: () => activations() - activatedBefore };
       };
 
       it.each([
@@ -1277,6 +1286,32 @@ describe('background: the hosts the user grants', () => {
 
         await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
         await vi.advanceTimersByTimeAsync(1_000);
+        expect(activated()).toBe(0);
+      });
+
+      // Its script then fails for that very reason: the user's own stop, which the form shows no error for
+      it.each([
+        ['the user takes the access to the page back', 'its content script there', { withScript: true }],
+        ['the user takes the access to the page back', 'no content script yet', {}],
+        ['the user closes the tab', 'its content script there', { withScript: true }],
+        ['the user closes the tab', 'no content script yet', {}]
+      ])('answers no failure when %s meanwhile (%s), and tells the page that asked its pick ended', async (stop, _script, options) => {
+        const { tabs, granted, worker, answer, free, activated } = await pickerOnPageHeldAfter(1, { pickId: 'the-pick', ...options });
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+        expect(answer.response).toBeUndefined();
+
+        if (stop === 'the user closes the tab') {
+          tabs.length = 0;
+          worker.closed(CUSTOM_TAB);
+        } else {
+          granted.clear();
+          worker.revoked();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        free();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
+        expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.map(([message]) => message)).toEqual([{ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: CUSTOM_TAB.id, pickId: 'the-pick' } }]);
         expect(activated()).toBe(0);
       });
     });

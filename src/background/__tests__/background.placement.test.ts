@@ -104,11 +104,6 @@ async function withPlainSendMessage(answer: () => Promise<unknown>, act: () => P
   return { sent, unhandled };
 }
 
-// A picker opens only where Chrome lets the extension in: it holds the access to every page, unless a test takes it back
-beforeEach(() => {
-  vi.mocked(chrome.permissions.contains).mockResolvedValue(true as never);
-});
-
 const storedRepairs = async (): Promise<unknown> => withoutWritten((await chrome.storage.local.get(ICON_PLACEMENT_REPAIRS_KEY))[ICON_PLACEMENT_REPAIRS_KEY]);
 
 describe('background: placing the icon of a built-in Platform', () => {
