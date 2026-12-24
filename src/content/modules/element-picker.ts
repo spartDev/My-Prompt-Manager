@@ -8,7 +8,7 @@ import { keepsAttribute, keepsIdentifier, MAX_SELECTOR_LENGTH } from '../../util
 import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, info, isDebugMode } from '../utils/logger';
 import { isOrphaned } from '../utils/orphan';
-import { own } from '../utils/own';
+import { countsBeside, own, PROMPTS_BUTTON } from '../utils/own';
 
 import { sensitiveAttributeOf } from './sensitive-attributes';
 
@@ -59,7 +59,15 @@ const keepStyle = (element: HTMLElement, style: Record<string, string>): void =>
   }
 };
 
-/** The highest count up to `most` that `holds`: 0 does, and none past the first that does not. By halves: each look can search the whole page */
+/**
+ * A level of a pick's path as the page that holds the Prompts button must be asked for it: the third button of
+ * its toolbar, that one not counted. Nothing is moved in the page, which could see it. `of` is in Chrome since 111
+ */
+const withoutPromptsButton = (level: string): string => level
+  .replace(/^(.+):nth-of-type\((\d+)\)$/s, `$1:nth-child($2 of $1:not(${PROMPTS_BUTTON}))`)
+  .replace(/:nth-child\((\d+)\)$/, `:nth-child($1 of :not(${PROMPTS_BUTTON}))`);
+
+/** The highest count up to `most` that `holds`: 0 does, whatever `most` is, and none past the first that does not. By halves: each look can search the whole page */
 const highestThat = (most: number, holds: (count: number) => boolean): number => {
   let [yes, no] = [0, most + 1];
   while (no - yes > 1) {
@@ -1185,11 +1193,12 @@ export class ElementPicker {
 
   /**
    * Whether this selector matches this element, and no other element of the page. One match is not
-   * enough: a selector that matches only another element names that one (CodeRabbit on PR #639)
+   * enough: a selector that matches only another element names that one (CodeRabbit on PR #639).
+   * The Prompts button is not of the page: the content script takes it out before it looks for the pick
    */
   private matchesOnlyOne(selector: string, element: Element): boolean {
     try {
-      const matches = document.querySelectorAll(selector);
+      const matches = Array.from(document.querySelectorAll(selector)).filter((match) => match === element || !own(match, 'closest')(PROMPTS_BUTTON));
       return matches.length === 1 && matches[0] === element;
     } catch {
       // Invalid selector
@@ -1229,7 +1238,7 @@ export class ElementPicker {
       }
       const tagName = own(current, 'tagName');
       const parent: Element | null = own(current, 'parentElement');
-      const siblings = parent ? Array.from(own(parent, 'children')) : [];
+      const siblings = parent ? Array.from(own(parent, 'children')).filter(countsBeside(current)) : [];
       const alike = siblings.filter(el => own(el, 'tagName') === tagName);
       let place = '';
       if (alike.length > 1) {
@@ -1301,7 +1310,8 @@ export class ElementPicker {
     // The path, further up than its five levels, or from the body, when they match another element too: the
     // fingerprints of two such elements tie, and the content script then places the button by the first
     // element the selector matches (Codex on PR #639)
-    const names = (levels: string[]): boolean => this.matchesOnlyOne(levels.join(' > '), element);
+    const counted = document.querySelector(PROMPTS_BUTTON) && !own(element, 'closest')(PROMPTS_BUTTON) ? withoutPromptsButton : (level: string) => level;
+    const names = (levels: string[]): boolean => this.matchesOnlyOne(levels.map(counted).join(' > '), element);
     const longest = this.pathOf(element, MAX_DOM_DEPTH, (level) => (level === element ? null : this.uniqueIdSelector(level)));
     const unique = [longest, ['body', ...longest]].find(names);
     if (!unique) {
@@ -1309,7 +1319,7 @@ export class ElementPicker {
       return longest.slice(-SELECTOR_PATH_DEPTH).join(' > ') || element.tagName.toLowerCase();
     }
     // A level more never makes a unique path match another element, nor does a `*` less
-    let path = unique.slice(highestThat(unique.length - Math.min(longest.length, SELECTOR_PATH_DEPTH), (count) => names(unique.slice(count))));
+    let path = unique.slice(highestThat(unique.length - SELECTOR_PATH_DEPTH, (count) => names(unique.slice(count))));
     // In a path longer than a configuration code takes, `*` stands for each level it can do without above the
     // five lowest, from below the top, which it needs. One that needs many stays too long, and Export refuses it
     const tooLong = (levels: string[]) => levels.join(' > ').length > MAX_SELECTOR_LENGTH;

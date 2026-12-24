@@ -13,16 +13,22 @@
  * address and the draft: it still places its button, stays stored as it was, and its configuration
  * code holds neither.
  *
+ * Then a chat box whose labels hold an e-mail address and a card number (My-Prompt-Manager-j6ge): what is
+ * stored and the code hold neither, and the button is placed by the pick, and by the code once imported.
+ *
  * Last, a pick of one of two buttons that differ only by their text, which its fingerprint fits
  * both, a pick of one of two sibling buttons that the page then swaps, which only their place told
  * apart, a pick, made with the picker, of one of two sibling buttons with the same id, and one of a
  * button whose class holds a non-breaking space, beside one whose classes are the same words: the
  * button goes by the one its selector names (CodeRabbit on PR #639). A pick of the second of
  * two buttons with the same id, stored before the change with that id as its selector, still places the
- * button by the second (Copilot on PR #639). A pick of the second of two buttons told apart only by the
+ * button by the second (Copilot on PR #639), and one of a button whose id a submit button before it has too,
+ * by the one 2.0.1 stood by, on the page it was picked on (My-Prompt-Manager-891m). A pick of the second of two buttons told apart only by the
  * section around them, five levels up or more, places the button by the second, and still does once
  * exported and imported when its path is longer than a configuration code takes (Codex on PR #639). So does
- * one of two buttons in forms with a field named `parentElement`, which made the picker hang the tab.
+ * one of two buttons in forms with a field named `parentElement`, which made the picker hang the tab. So
+ * does one of two icon buttons in a toolbar whose id the page makes anew at each load, so that its selector
+ * finds nothing at the next visit (My-Prompt-Manager-891m).
  *
  * Playwright cannot accept Chrome's prompt for an optional host permission: this spec loads the
  * test-only build of tests/e2e/fixtures/custom-site-build.ts, as custom-site.spec.ts does. The tab
@@ -215,6 +221,68 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await target.goto(`${CUSTOM_SITE_URL}workspace/notes/43`);
     await expectPlacedByTheTextarea(target);
   });
+
+  // My-Prompt-Manager-j6ge: a label was kept as the site wrote it, whatever it held
+  test('picked with an e-mail address and a card number in its labels', async ({ context, storage, extensionId }) => {
+    const cardNumber = ['4111', '1111', '1111', '1111'].join(' ');
+    const labelledBody = pageBody.replace(
+      'class="composer-box" placeholder="Write a note"',
+      `class="composer-box" aria-label="Message ${EMAIL}" placeholder="Pay with ${cardNumber}"`
+    );
+    await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+    const target = await openStandIn(context, PAGE_URL, labelledBody);
+    const field = target.locator('textarea');
+    await expect(field).toHaveAttribute('aria-label', `Message ${EMAIL}`);
+
+    const settings = await addSiteByPicking(context, extensionId, storage, field);
+
+    const [site] = await storedSites(storage);
+    const code = await exportCode(settings, site.displayName);
+    const payload = decompressFromEncodedURIComponent(code) ?? '';
+    expect(payload).toContain(CUSTOM_SITE_HOSTNAME);
+    for (const [where, serialized] of [['the stored Custom site', JSON.stringify(site)], ['the configuration code', payload]]) {
+      expectNoneOf(where, serialized);
+      expect(serialized, where).not.toContain(cardNumber);
+    }
+    expect(site.positioning?.selector).toBe('textarea.composer-box');
+    expect(site.positioning?.fingerprint).toMatchObject({ primary: { name: 'message' }, secondary: { tagName: 'textarea' }, classPatterns: ['composer-box'] });
+
+    // The pick places the button on another page of the site, and so does the site of the code
+    await target.goto(`${CUSTOM_SITE_URL}workspace/notes/43`);
+    await expectPlacedByTheTextarea(target);
+    const { p } = JSON.parse(payload) as { p: { s: string; fp: ElementFingerprint } };
+    expect(p.s).toBe('textarea.composer-box');
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [{ ...site, positioning: { mode: 'custom', placement: 'before', selector: p.s, fingerprint: p.fp } }] } });
+    await target.reload();
+    await expectPlacedByTheTextarea(target);
+  });
+
+  // My-Prompt-Manager-j6ge: Export asked for a CSS selector, which such a site has. 1.3.0 to 1.4.2 stored a selector
+  // alone. The reason is the alert's text: at this width the Notification shows only its start, as for any failure
+  for (const theme of ['light', 'dark'] as const) {
+    test(`a site with only a selector that names a value of the page: Export says why it gives no code, ${theme}`, async ({ context, storage, extensionId }, testInfo) => {
+      const site: CustomSite = {
+        hostname: CUSTOM_SITE_HOSTNAME,
+        displayName: 'Team notes',
+        enabled: true,
+        dateAdded: 1,
+        positioning: { mode: 'custom', placement: 'before', selector: '#Jane Doe' }
+      };
+      await seedLibrary(storage, { prompts: [note], settings: { theme } });
+      await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [site] } });
+      const settings = await openSettings(context, extensionId);
+      await settings.getByRole('button', { name: 'More actions for Team notes' }).click();
+      await settings.getByRole('menuitem', { name: 'Export configuration' }).click();
+
+      const failure = settings.getByRole('alert').filter({ hasText: "Couldn't export configuration" });
+      await expect(failure).toContainText('The CSS selector names a value taken from the page');
+      await expect(failure).toContainText('Pick the element on the site with the Element picker instead.');
+      await expect(failure).not.toContainText('Doe');
+      // Its entrance over, so the picture shows it at rest
+      await failure.evaluate((alert) => Promise.all(alert.getAnimations({ subtree: true }).map((animation) => animation.finished)));
+      await settings.screenshot({ path: testInfo.outputPath(`export-refused-${theme}.png`) });
+    });
+  }
 
   test('AC3: a Custom site stored before the change still places its button, stays as stored, and exports neither', async ({ context, storage, extensionId }) => {
     // As 2.0.0 stored a pick of this textarea, made at PAGE_URL with the draft typed
@@ -447,6 +515,53 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expect(target.locator('#action').first()).not.toHaveAttribute('data-mpm-anchor-name');
   });
 
+  // My-Prompt-Manager-891m: the selector 2.0.1 stored matches the submit button first, which fits the pick less than
+  // the two others. 2.0.1 took the first of those two, the one picked; the button then went to the submit button
+  test('a pick 2.0.1 stored of a button whose id two others have still places the button by it, on the page it was picked on', async ({ context, storage }) => {
+    const threeBody = /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head><meta charset="utf-8" /><title>Team notes</title></head>
+  <body>
+    <header><button type="submit" id="action"><svg width="16" height="16"></svg></button></header>
+    <main>
+      <textarea class="composer-box" placeholder="Write a note"></textarea>
+      <div class="actions"><button type="button" id="action"><svg width="16" height="16"></svg></button></div>
+      <div class="actions"><button type="button" id="action"><svg width="16" height="16"></svg></button></div>
+    </main>
+  </body>
+</html>
+`;
+    // As 2.0.1 stores it for the second of the three buttons of this page
+    const pickedBy201: CustomSite = {
+      hostname: CUSTOM_SITE_HOSTNAME,
+      displayName: 'Team notes',
+      enabled: true,
+      dateAdded: 1_760_000_000_000,
+      positioning: {
+        mode: 'custom',
+        placement: 'after',
+        selector: '#action',
+        fingerprint: {
+          primary: { id: 'action' },
+          secondary: { tagName: 'button', type: 'button' },
+          content: {},
+          context: { parentTagName: 'div', siblingCount: 1, siblingIndex: 0, depth: 4 },
+          attributes: {},
+          meta: { generatedAt: 1_760_000_000_000, url: PAGE_URL, confidence: 'high' }
+        }
+      }
+    };
+    await seedLibrary(storage, { prompts: [note] });
+    await storage.seed({ promptLibrarySettings: { enabledSites: [], customSites: [pickedBy201] } });
+
+    const target = await openStandIn(context, PAGE_URL, threeBody);
+
+    await expect(target.locator('.prompt-library-icon-base')).toHaveAttribute('data-mpm-placement', 'custom');
+    await expect(target.locator('#action').nth(1)).toHaveAttribute('data-mpm-anchor-name', /.+/);
+    await expect(target.locator('[data-mpm-anchor-name]')).toHaveCount(1);
+  });
+
   // CodeRabbit on PR #639 (element-picker.ts:908): Send's class is `foo<U+00A0>bar`, one class for
   // CSS, which splits a class attribute on ASCII whitespace only; Attach's is `foo bar`. The
   // fingerprint fits both, so the button goes by the selector, which must name Send: `button.foo.bar`
@@ -560,6 +675,37 @@ test.describe('A pick on a Custom site keeps nothing of the page address nor of 
     await expectPlacedByTheSecond(target);
     const [site] = await storedSites(storage);
     expect(site.positioning?.selector).toBe('main > section:nth-of-type(2) > div > form > button');
+  });
+
+  // My-Prompt-Manager-891m: the selector finds nothing at the next visit, and the button left the toolbar for the chat box
+  test('a pick of the second of two icon buttons in a toolbar whose id the page makes anew at each load places the button by it at the next visit', async ({ context, storage, extensionId }) => {
+    const toolbarBody = (id: string) => /* html */ `
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Team notes</title>
+    <style>
+      #${id} { display: flex; justify-content: space-between; }
+      #${id} button { width: 40px; height: 40px; }
+    </style>
+  </head>
+  <body>
+    <textarea class="composer-box" placeholder="Write a note"></textarea>
+    <div id="${id}"><button type="button" name="action"></button><button type="button" name="action"></button></div>
+  </body>
+</html>
+`;
+    await seedLibrary(storage, { prompts: [note], settings: { interfaceMode: 'sidepanel' } });
+    const target = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/57`, toolbarBody('ember123'));
+
+    await addSiteByPicking(context, extensionId, storage, twins(target).nth(1));
+    const [site] = await storedSites(storage);
+    expect(site.positioning?.selector).toBe('#ember123 > button:nth-of-type(2)');
+
+    const nextVisit = await openStandIn(context, `${CUSTOM_SITE_URL}workspace/notes/58`, toolbarBody('ember456'));
+    await expect(nextVisit.locator(site.positioning?.selector ?? '')).toHaveCount(0);
+    await expectPlacedByTheSecond(nextVisit);
   });
 
   test('a pick of the second of two buttons told apart 21 levels up places the button by it, before and after its configuration code is imported', async ({ context, storage, extensionId }) => {

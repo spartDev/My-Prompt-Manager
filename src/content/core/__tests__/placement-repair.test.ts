@@ -550,4 +550,52 @@ describe('PlacementRepair.findAnchor', () => {
       swapped.dispose();
     }
   });
+
+  // My-Prompt-Manager-891m: Send of the third form is now Stop, so it scores below the two others, which tie.
+  // The selector still names it: refusing it for its score would take the icon from the element picked
+  it('finds the picked element by its selector after a tie, though it now scores below the ones that tie', async () => {
+    document.body.innerHTML = `<main>${'<form><button type="button" aria-label="Send"></button></form>'.repeat(3)}</main>`;
+    const [, , third] = Array.from(document.querySelectorAll('button'));
+    const fingerprint = getElementFingerprintGenerator().generate(third);
+    third.setAttribute('aria-label', 'Stop');
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': { status: 'override', override: { ...PICK, selector: 'main > form:nth-of-type(3) > button', fingerprint } }
+      }
+    });
+    const stopping = new PlacementRepair('claude.ai', vi.fn());
+    await stopping.load();
+
+    try {
+      expect(stopping.findAnchor()).toBe(third);
+    } finally {
+      stopping.dispose();
+    }
+  });
+
+  // My-Prompt-Manager-891m: three buttons have the id 2.0.1 stored as the selector, and the first, a submit
+  // button, fits the pick less than the two others: 2.0.1 took the first of those two, the one picked
+  it('finds the button 2.0.1 found, on the page it was picked on, when another with its id comes before it', async () => {
+    const action = (type: string) => `<div><button type="${type}" id="action"></button></div>`;
+    document.body.innerHTML = action('submit') + action('button') + action('button');
+    const picked = document.querySelectorAll('button')[1];
+    const { meta, ...fingerprint } = getElementFingerprintGenerator().generate(picked);
+    await chrome.storage.local.set({
+      [ICON_PLACEMENT_REPAIRS_KEY]: {
+        'claude.ai': {
+          status: 'override',
+          // 2.0.1 kept the address of the page, which marks its picks
+          override: { ...PICK, selector: '#action', fingerprint: { ...fingerprint, meta: { ...meta, url: 'https://claude.ai/new' } } }
+        }
+      }
+    });
+    const before = new PlacementRepair('claude.ai', vi.fn());
+    await before.load();
+
+    try {
+      expect(before.findAnchor()).toBe(picked);
+    } finally {
+      before.dispose();
+    }
+  });
 });

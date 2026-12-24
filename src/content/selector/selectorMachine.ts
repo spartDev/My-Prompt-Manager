@@ -13,7 +13,8 @@ export type SelectorPhase = 'closed' | 'list' | 'variables' | 'closing';
 
 /** An Insertion to perform once the selector has closed. `values` is null for a Prompt inserted as saved. */
 export interface PendingInsertion {
-  promptId: string;
+  /** The Prompt of the row chosen, the library's own object: two Prompts can share an id (My-Prompt-Manager-nbve) */
+  prompt: Prompt;
   values: Readonly<Record<string, string>> | null;
 }
 
@@ -25,8 +26,8 @@ export interface SelectorState {
   index: number;
   /** The search text; empty when not searching. */
   query: string;
-  /** The Prompt whose Variables are being filled in; kept while the selector closes from that step. */
-  promptId: string | null;
+  /** The Prompt whose Variables are being filled in, the library's own object; kept while the selector closes from that step. */
+  prompt: Prompt | null;
   values: Readonly<Record<string, string>>;
   pending: PendingInsertion | null;
 }
@@ -53,14 +54,10 @@ export const closedState: SelectorState = {
   tab: 'all',
   index: 0,
   query: '',
-  promptId: null,
+  prompt: null,
   values: {},
   pending: null
 };
-
-/** The Prompt whose Variables are being filled in, if any. */
-export const chosenPrompt = (state: SelectorState): Prompt | undefined =>
-  state.promptId === null ? undefined : state.library.prompts.find((prompt) => prompt.id === state.promptId);
 
 /** The Prompts the list shows in this state. */
 export const listedPrompts = (state: SelectorState): Prompt[] =>
@@ -90,13 +87,13 @@ export function selectorReducer(state: SelectorState, action: SelectorAction): S
   if (state.phase === 'variables') {
     switch (action.type) {
       case 'back':
-        return { ...state, phase: 'list', promptId: null, values: {} };
+        return { ...state, phase: 'list', prompt: null, values: {} };
       case 'setValue':
         return { ...state, values: { ...state.values, [action.name]: action.value } };
       case 'submit':
-        return state.promptId === null
+        return state.prompt === null
           ? state
-          : { ...state, phase: 'closing', pending: { promptId: state.promptId, values: state.values } };
+          : { ...state, phase: 'closing', pending: { prompt: state.prompt, values: state.values } };
       default:
         return state;
     }
@@ -130,9 +127,9 @@ export function selectorReducer(state: SelectorState, action: SelectorAction): S
         return state;
       }
       if (variableCount(prompt) > 0) {
-        return { ...state, index, phase: 'variables', promptId: prompt.id, values: {} };
+        return { ...state, index, phase: 'variables', prompt, values: {} };
       }
-      return { ...state, index, phase: 'closing', pending: { promptId: prompt.id, values: null } };
+      return { ...state, index, phase: 'closing', pending: { prompt, values: null } };
     }
     default:
       return state;

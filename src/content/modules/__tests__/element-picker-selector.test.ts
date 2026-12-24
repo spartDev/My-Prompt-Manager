@@ -6,6 +6,9 @@
  * src/utils/pickedValues.ts's to say (My-Prompt-Manager-je37): an id that is a token, a UUID or a text is
  * left out, and the selector names the element by another route.
  *
+ * Nor does a pick count the Prompts button, which stands among a toolbar's buttons at "Place again": the content
+ * script takes it out before it looks for the element (My-Prompt-Manager-j6ge).
+ *
  * In jsdom, which reads escapes in a selector as Chrome does; happy-dom refuses them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,5 +60,86 @@ describe('Element picker: the selector of a pick parses and finds the element', 
     if (leftOut !== undefined) { expect(selector).not.toContain(leftOut); }
     if (keeps !== undefined) { expect(selector).toBe(keeps); }
     expect(isSelectorSafe(selector) && selectorKeepsOnlyKeptValues(selector), 'its configuration code keeps it').toBe(true);
+  });
+});
+
+// My-Prompt-Manager-j6ge: the third button of a toolbar was written as its fourth, and the Prompts button went beside a neighbour
+describe('Element picker: a pick beside the Prompts button is the pick of the page without it', () => {
+  beforeEach(() => { vi.mocked(chrome.runtime.sendMessage).mockResolvedValue({ success: true } as never); });
+
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  const ICON = '<button type="button" class="prompt-library-cleanup-target" data-prompt-library-icon="true"><span></span><span>Prompts</span></button>';
+  const WRAPPED = '<div class="prompt-library-cleanup-target" data-prompt-library-icon="true"><button type="button">Prompts</button></div>';
+  const BUTTON = '<button type="button"></button>';
+  const PICKED = '<button type="button" data-note="the one picked"></button>';
+
+  /** The pick of the element marked `data-note`, an attribute no pick keeps: its selector, and its description but for the time it was made */
+  const pickMarked = () => {
+    const element = document.querySelector('[data-note]');
+    if (!element) { throw new Error('no element is marked'); }
+    const { selector = '', fingerprint } = pickInJsdom(element);
+    return { element, selector, fingerprint: { ...fingerprint, meta: { ...fingerprint?.meta, generatedAt: 0 } } };
+  };
+
+  /** A toolbar seven levels down, one more than a path takes when it can do without */
+  const deep = (tools: string) => `<section>${'<div>'.repeat(6)}${tools}${'</div>'.repeat(6)}</section>`;
+
+  it.each([
+    ['before the button picked', `<main><div>${BUTTON}${ICON}${BUTTON}${PICKED}</div></main>`, 'main > div > button:nth-of-type(3)'],
+    ['after it', `<main><div>${BUTTON}${PICKED}${ICON}</div></main>`, 'main > div > button:nth-of-type(2)'],
+    ['the only other button', `<main><div>${ICON}${PICKED}</div></main>`, 'main > div > button'],
+    ['in an element of its own, among elements of that tag', `<main><div>${BUTTON}</div>${WRAPPED}<div>${PICKED}</div></main>`, 'main > div:nth-of-type(2) > button'],
+    ['after the button picked, both in the body', `<textarea></textarea>${PICKED}${ICON}`, 'button:nth-child(2)'],
+    ['before the button picked, both in the body', `${ICON}<textarea></textarea>${PICKED}`, 'button:nth-child(2)'],
+    ['before the button picked, both in the body, with a button at the same place in a toolbar', `${ICON}<main>${BUTTON}${BUTTON}</main>${PICKED}`, 'body > button:nth-child(2)'],
+    ['whose own button is at the path of the one picked', deep(`<div>${BUTTON}</div>`) + deep(`<div>${PICKED}</div>${WRAPPED}`), 'section:nth-of-type(2) > div > div > div > div > div > div > div > button'],
+    ['which alone told the toolbar from its twin', deep(`${BUTTON}${BUTTON}`) + deep(`${BUTTON}${ICON}${PICKED}`), 'section:nth-of-type(2) > div > div > div > div > div > div > button:nth-of-type(2)'],
+    ['which made a twin of another toolbar', deep(`${BUTTON}${ICON}${BUTTON}`) + deep(`${BUTTON}${BUTTON}${PICKED}`), 'div > div > div > div > button:nth-of-type(3)']
+  ])('the Prompts button %s', (_name, html, expected) => {
+    document.body.innerHTML = html;
+    const withButton = pickMarked();
+    document.querySelector('[data-prompt-library-icon]')?.remove();
+    const without = pickMarked();
+
+    expect(withButton.selector).toBe(expected);
+    expect(withButton.fingerprint).toEqual(without.fingerprint);
+    expect(without.selector).toBe(expected);
+    expect(Array.from(document.querySelectorAll(expected))).toEqual([without.element]);
+  });
+
+  it('leaves the page as it is: no change of its toolbar, and the focus where it was', () => {
+    document.body.innerHTML = `<main><div>${BUTTON}${ICON}${PICKED}</div></main>`;
+    const icon = document.querySelector<HTMLElement>('[data-prompt-library-icon]');
+    const main = document.querySelector('main') as HTMLElement;
+    const seen = new MutationObserver(() => undefined);
+    seen.observe(main, { attributes: true, childList: true, characterData: true, subtree: true });
+    icon?.focus();
+
+    pickMarked();
+
+    expect(seen.takeRecords()).toEqual([]);
+    expect(document.activeElement).toBe(icon);
+  });
+
+  it('names the Prompts button as before when it is the element picked', () => {
+    document.body.innerHTML = `<main><div>${BUTTON}${ICON.replace('data-p', 'data-note="the one picked" data-p')}${BUTTON}</div></main>`;
+
+    const { selector, fingerprint } = pickMarked();
+
+    expect(selector).toBe('button[data-prompt-library-icon="true"]');
+    expect(fingerprint.context).toMatchObject({ siblingIndex: 1, siblingCount: 3 });
+  });
+
+  it('names an element inside the Prompts button as before', () => {
+    const inside = ICON.replace('<span>Prompts', '<span data-note="the one picked">Prompts');
+    document.body.innerHTML = deep(`${BUTTON}<button type="button"><span></span><span></span></button>`) + deep(`${BUTTON}${inside}`);
+
+    const { element, selector } = pickMarked();
+
+    expect(selector).toBe('section:nth-of-type(2) > div > div > div > div > div > div > button:nth-of-type(2) > span:nth-of-type(2)');
+    expect(Array.from(document.querySelectorAll(selector))).toEqual([element]);
   });
 });
