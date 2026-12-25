@@ -174,8 +174,8 @@ export class PickedElement {
   }
 
   /**
-   * The button is placed by this element: remembers what tells it, for when the page renders it again. Nothing of one
-   * in a draft: only its selector can give it again (renderedLate)
+   * The button is placed by this element: remembers what tells it, for when the page renders it again. Of one in a
+   * draft, only which element it is: rendered anew, only its selector can give it again (renderedLate)
    */
   standsBy(element: HTMLElement): void {
     const now = Date.now();
