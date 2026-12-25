@@ -517,8 +517,9 @@ Prompts button dropped to the bottom left of the page and stayed there (My-Promp
   here. When the button is placed, the content script remembers what the element shows (its type, role, name,
   labels and test id, and those, the text and the icon of the button that holds it), its place, what stands
   beside it, and which other elements of its tag are on the page. Nothing in an editable part is read for this,
-  labels included: a picked element that is in one is not remembered, and only its selector gives it again. All
-  this stays in memory while the site is on: nothing of it is stored, exported or logged
+  labels included: of a picked element that is in one, only which element it is is remembered: the button goes by it
+  when the page shows it again; once rendered anew, only its selector gives it. All this stays in memory while the
+  site is on: nothing of it is stored, exported or logged
 - The picked element rendered again is an element that shows the same, in the part of the page where no other did;
   or, when another did, the one that shows the same at the same place. What stands at its place and shows
   something else (Stop in the place of Send) counts too, when all that stands beside it is as it was. A toolbar

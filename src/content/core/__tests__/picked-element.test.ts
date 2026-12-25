@@ -505,6 +505,24 @@ describe('PickedElement', () => {
       }
     });
 
+    it.each([true, false])('is not read when it is the element, which is the same once the page shows it again (picked up to 2.0.1: %s)', (old) => {
+      document.body.innerHTML = `<form><div id="editor" contenteditable="true" role="textbox" aria-label="Message">my draft</div></form><textarea></textarea>`;
+      const element = at('#editor');
+      positioning = { mode: 'custom', placement: 'after', selector: 'form > div:nth-of-type(1)', fingerprint: getElementFingerprintGenerator().generate(element) };
+      if (old && positioning.fingerprint) { positioning.fingerprint.meta.url = 'https://notes.example/'; }
+      const reads = readsOf(() => {
+        picked.standsBy(element);
+        at('form').hidden = true;
+        picked.lost([]);
+        expect(again()).toBe(element);
+        at('form').hidden = false;
+        expect(again()).toBe(element);
+      });
+      expect(reads.filter(inDraft)).toEqual([]);
+      picked.forget();
+      expect(again()).toBeNull();
+    });
+
     it('is not read nor taken for the element when it stands in its place', () => {
       // Two toolbars that show the same: the place tells the element
       const bar = toolbar(...BUTTONS);

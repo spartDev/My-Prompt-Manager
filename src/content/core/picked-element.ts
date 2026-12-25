@@ -130,6 +130,8 @@ const ancestorsOf = (element: Element): Element[] => {
 
 export class PickedElement {
   private stood: Stood | null = null;
+  /** The element the button stood by last, when it is in a draft: which one it is, and nothing read of it */
+  private drafted: HTMLElement | null = null;
   /** The page navigated since: what it renders can be another page, where the element is not */
   private navigated = false;
   private placements = 0;
@@ -180,7 +182,8 @@ export class PickedElement {
     this.placements = now - this.lastPlacement < PAUSE_MS ? this.placements + 1 : 1;
     this.lastPlacement = now;
     this.navigated = false;
-    if (inDraft(element)) {
+    this.drafted = inDraft(element) ? element : null;
+    if (this.drafted) {
       this.stood = null;
       return;
     }
@@ -209,7 +212,7 @@ export class PickedElement {
     }
     let found: HTMLElement | null = null;
     try {
-      found = this.stood ? this.renderedAgain(this.stood) : this.renderedLate(positioning);
+      found = this.stood ? this.renderedAgain(this.stood) : this.drafted?.isConnected ? this.drafted : this.renderedLate(positioning);
       if (found && this.navigated && this.find(positioning, field) !== found) {
         found = null;
       }
@@ -233,6 +236,7 @@ export class PickedElement {
   /** The site is turned off, or its pick changes */
   forget(): void {
     this.stood = null;
+    this.drafted = null;
     this.placements = 0;
   }
 
