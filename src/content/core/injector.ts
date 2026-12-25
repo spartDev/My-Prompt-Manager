@@ -8,7 +8,7 @@
 
 import { getPlatformByHostname, type IconPlacement } from '../../config/platforms';
 import { isHostnameEnabled, onSiteSettingsChanged, type SiteSettings } from '../../services/siteSettings';
-import type { CustomSite } from '../../types/index';
+import type { CustomSite, PromptIdAsRead } from '../../types/index';
 import { PromptSelectorController } from '../selector/controller';
 import { loadSelectorFont } from '../selector/font';
 import { editorSettled, endsWithSelectorTrigger, MODIFIER_KEYS, removeTypedTrigger, takesPrompt, takesPromptByKind, textBeforeCaret } from '../selector/inputText';
@@ -17,9 +17,9 @@ import type { InsertionResult, Prompt } from '../types/index';
 import { BAR_SEARCH_DEPTH, fitPromptsPill, syncPromptsPillTheme, UIElementFactory } from '../ui/element-factory';
 import { EventManager } from '../ui/event-manager';
 import { DOMUtils } from '../utils/dom';
-import { getElementFingerprintGenerator } from '../utils/element-fingerprint';
 import { debug, error, info, isDebugMode, refreshDebugMode, warn } from '../utils/logger';
 import { isOrphaned } from '../utils/orphan';
+import { isShown } from '../utils/own';
 import { getCategories, getPrompts, getSettings, isSiteEnabled } from '../utils/storage';
 import { injectCSS } from '../utils/styles';
 import { ThemeManager } from '../utils/theme-manager';
@@ -27,6 +27,7 @@ import { ThemeManager } from '../utils/theme-manager';
 import { AnchoredOverlay, INSIDE_CORNER_INSET } from './anchored-overlay';
 import { IconPlacementController, placeAtAnchor, resolveIconPlacement } from './icon-placement';
 import { PlatformInsertionManager } from './insertion-manager';
+import { PickedElement } from './picked-element';
 import { PlacementRepair } from './placement-repair';
 
 export interface InjectorState {
@@ -79,6 +80,8 @@ export class PromptLibraryInjector {
   private readonly placement: IconPlacementController;
   /** The element the user picked for a built-in Platform whose chain's first anchor is not found, and the placement reports */
   private readonly repair: PlacementRepair;
+  /** The element the user picked on a Custom site, on the page and once the page has rendered it again */
+  private readonly picked = new PickedElement();
   /** The picked element showed in the wait just read: the placement that follows was asked for by the pick (pickShowsBeside) */
   private pickShowed = false;
   /**
@@ -120,7 +123,7 @@ export class PromptLibraryInjector {
     this.uiFactory = new UIElementFactory(this.state.instanceId);
     this.selector = new PromptSelectorController({
       loadLibrary: () => this.loadSelectorLibrary(),
-      insert: (prompt, content, target) => this.insertSelectedPrompt(prompt, content, target),
+      insert: (prompt, content, target, asRead) => this.insertSelectedPrompt(prompt, content, target, asRead),
       restore: (text, target) => this.restoreInputText(text, target),
       onOpenChange: (open, trigger) => { this.markIconOpen(open, trigger); }
     });
@@ -1199,54 +1202,14 @@ export class PromptLibraryInjector {
         const positioning = customConfig?.positioning;
         if (positioning) {
           try {
-            let referenceElement: HTMLElement | null = null;
-
-            // PRIORITY 1: Try fingerprint matching (most robust)
-            if (positioning.fingerprint &&
-                typeof positioning.fingerprint === 'object' &&
-                'meta' in positioning.fingerprint) {
-               
-              const fpData = positioning.fingerprint;
-              const fingerprintGenerator = getElementFingerprintGenerator();
-               
-              referenceElement = fingerprintGenerator.findElement(fpData, positioning.selector);
-
-              if (referenceElement) {
-                debug('Found element using fingerprint matching', {
-                  tag: referenceElement.tagName,
-                  id: referenceElement.id,
-                   
-                  confidence: fpData.meta.confidence
-                });
-              } else {
-                debug('Fingerprint matching failed, trying fallback selector');
-              }
+            const referenceElement = this.picked.onStart(positioning, textarea);
+            if (referenceElement) {this.picked.standsBy(referenceElement);}
+            // In a part of the page that is hidden: the icon waits for it on the text field
+            if (referenceElement && !isShown(referenceElement)) {
+              await this.placeOnEditor(icon, textarea, iconPlacement);
+              return;
             }
-            
-            // PRIORITY 2: Try legacy selector as fallback
-            if (!referenceElement && positioning.selector) {
-              const customSelector = positioning.selector;
-              
-              if (textarea.matches(customSelector)) {
-                // Use custom positioning for the textarea itself
-                referenceElement = textarea;
-                debug('Using textarea as custom positioning reference element (selector fallback)');
-              } else {
-                // Try to find the custom reference element
-                const foundElement = document.querySelector(customSelector);
-                if (foundElement) {
-                  referenceElement = foundElement as HTMLElement;
-                  debug('Found custom positioning reference element using selector', { 
-                    selector: customSelector,
-                    tag: referenceElement.tagName,
-                    id: referenceElement.id
-                  });
-                } else {
-                  debug('Custom reference element not found with selector', { selector: customSelector });
-                }
-              }
-            }
-            
+
             // If we have a reference element, try 4-tier fallback positioning (hybrid approach)
             if (referenceElement) {
               // TIER 0: Try CSS Anchor Positioning (best - native browser API, 71% support)
@@ -1261,7 +1224,7 @@ export class PromptLibraryInjector {
                     browser: 'chrome-125+',
                     bundleSaved: '14KB (Floating UI not loaded)'
                   });
-                  this.placement.track(icon, textarea, 'custom');
+                  this.standByPicked(icon, textarea, referenceElement);
                   return; // Exit here - positioning is complete
                 } else {
                   debug('CSS Anchor positioning failed, trying Floating UI');
@@ -1292,7 +1255,7 @@ export class PromptLibraryInjector {
                     browser: 'chrome-114-124 or firefox/safari',
                     bundleLoaded: '14KB (Floating UI lazy loaded)'
                   });
-                  this.placement.track(icon, textarea, 'custom');
+                  this.standByPicked(icon, textarea, referenceElement);
                   return; // Exit here - positioning is complete
                 }
               } catch (floatingErr) {
@@ -1437,8 +1400,67 @@ export class PromptLibraryInjector {
         // late
         { keepWatching: () => resolveIconPlacement(textarea, iconPlacement)?.index === 0 || this.pickShowsBeside(icon, true) }
       );
+    } else if (this.platformManager.getCustomSiteConfig()?.positioning) {
+      this.placement.awaitToolbar(this.pickedIsBack, undefined, { keepWatching: this.pickedIsBack });
     }
     debug('Icon anchored on the editor', { method: method ?? 'static' });
+  }
+
+  /** The icon of a Custom site was just placed by the picked element */
+  private standByPicked(icon: HTMLElement, textarea: HTMLElement, element: HTMLElement): void {
+    this.placement.track(icon, textarea, 'custom');
+    this.placement.standOn(element, this.pickedIsBack, (changes) => {
+      this.picked.lost(changes);
+      this.overlay.lift(icon);
+    });
+  }
+
+  /**
+   * On a Custom site, whether the page shows the picked element again, or for the first time. An icon the user is
+   * using on the text field stays there until they are done: the pointer on it, or its Prompt selector open.
+   */
+  private readonly pickedIsBack = (): boolean => {
+    const { icon, currentTextarea } = this.state;
+    const positioning = this.platformManager.getCustomSiteConfig()?.positioning;
+    const element = icon && currentTextarea && positioning ? this.picked.again(positioning, currentTextarea) : null;
+    if (!icon || !element) {
+      return false;
+    }
+    if (!isShown(element)) {
+      this.placement.watchBox(element);
+      return false;
+    }
+    if (this.placement.current?.kind === 'overlay' && icon.matches(':hover')) {
+      icon.addEventListener('pointerleave', this.lookForPicked, { once: true });
+      return false;
+    }
+    return !(this.placement.current?.kind === 'overlay' && this.selector.isOpen);
+  };
+
+  private readonly lookForPicked = (): void => { this.placement.check(); };
+
+  /**
+   * On a Custom site, moves the icon already in the page: by the picked element when the page shows it, else on the
+   * text field, shown or not: the icon is there once it shows. It is the same button, so it keeps the focus, the
+   * pointer and the Prompt selector it opened.
+   */
+  private async moveIcon(icon: HTMLElement, textarea: HTMLElement): Promise<void> {
+    if (this.standDownIfOrphaned()) {return;}
+    this.overlay.lift(icon);
+    const positioning = this.platformManager.getCustomSiteConfig()?.positioning;
+    const element = positioning ? this.picked.again(positioning, textarea) : null;
+    if (positioning && element && isShown(element)) {
+      icon.removeAttribute('data-prompt-library-floating');
+      this.picked.standsBy(element);
+      const method = await this.overlay.place(icon, element, positioning);
+      if (this.dropIfStale(icon, textarea)) {return;}
+      if (method) {
+        this.standByPicked(icon, textarea, element);
+        return;
+      }
+      this.picked.refuse(element);
+    }
+    await this.placeOnEditor(icon, textarea, undefined);
   }
 
   /**
@@ -1553,7 +1575,8 @@ export class PromptLibraryInjector {
 
   /**
    * The Platform removed the icon placed for this editor (its composer re-rendered): place it
-   * again on the same editor, or look for the editor anew when it went with the icon.
+   * again on the same editor, or look for the editor anew when it went with the icon. On a Custom
+   * site the icon is still in the page, and what it stood by is gone, or is back.
    */
   private handleIconLost(editor: HTMLElement): void {
     if (!this.state.isSiteEnabled) {
@@ -1561,10 +1584,16 @@ export class PromptLibraryInjector {
     }
     if (editor.isConnected) {
       this.state.currentTextarea = editor;
-      this.injectIcon(editor).catch((err: unknown) => {
+      const { icon } = this.state;
+      const placed = icon?.isConnected && !this.platformManager.getIconPlacement() ? this.moveIcon(icon, editor) : this.injectIcon(editor);
+      placed.catch((err: unknown) => {
         error('Icon re-placement failed', err instanceof Error ? err : new Error(String(err)));
       });
       return;
+    }
+    if (this.state.icon?.isConnected) {
+      this.disposeIcon(this.state.icon);
+      this.state.icon = null;
     }
     this.state.currentTextarea = null;
     this.selectorCache.clear();
@@ -1835,7 +1864,7 @@ export class PromptLibraryInjector {
    * Inserts the Prompt the user chose, once the selector has closed, and reports the use.
    * Resolves to whether the text arrived: a failed Insertion counts no use.
    */
-  private async insertSelectedPrompt(prompt: Prompt, content: string, targetElement: HTMLElement): Promise<boolean> {
+  private async insertSelectedPrompt(prompt: Prompt, content: string, targetElement: HTMLElement, asRead: PromptIdAsRead): Promise<boolean> {
     try {
       const result = await this.insertPrompt(targetElement, content);
 
@@ -1853,7 +1882,7 @@ export class PromptLibraryInjector {
 
       // The use is reported without being waited for: the confirmation, and the Undo it offers,
       // must not come after the user has gone on typing
-      this.reportUse(prompt);
+      this.reportUse(prompt, asRead);
       return true;
     } catch (err) {
       error('[CONTENT] Error handling prompt selection', err instanceof Error ? err : new Error(String(err)), {
@@ -1863,8 +1892,11 @@ export class PromptLibraryInjector {
     }
   }
 
-  /** Tells the background that the Prompt was inserted here. Never throws, and is not waited for. */
-  private reportUse(prompt: Prompt): void {
+  /**
+   * Tells the background that the Prompt was inserted here: its id, and what the selector's read said of
+   * it (`asRead`), as two Prompts can share an id. Never throws, and is not waited for.
+   */
+  private reportUse(prompt: Prompt, asRead: PromptIdAsRead): void {
     const failed = (reason: unknown): void => {
       debug('[CONTENT] Failed to report prompt usage', {
         promptId: prompt.id,
@@ -1881,7 +1913,8 @@ export class PromptLibraryInjector {
         data: {
           promptId: prompt.id,
           platform,
-          categoryId: prompt.category || null
+          categoryId: prompt.category || null,
+          asRead
         }
       })).catch(failed);
     } catch (sendMessageError) {
@@ -1972,6 +2005,7 @@ export class PromptLibraryInjector {
 
     // Clean up UI elements
     this.placement.reset();
+    this.picked.forget();
     this.runIconCleanups();
     ThemeManager.getInstance().removeObserver(this.onThemeChange);
     if (this.state.icon) {
@@ -2052,6 +2086,7 @@ export class PromptLibraryInjector {
     // Clean up UI elements (including all Floating UI icons with cleanup functions). An orphaned script
     // takes its own button only, below: another one is of the script that replaced it
     this.placement.reset();
+    this.picked.startOver();
     if (!isOrphaned()) {
       this.removeAllExistingIcons();
     }

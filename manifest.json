@@ -58,6 +58,7 @@
         "assets/categoryChip-*.js",
         "assets/truncate-*.js",
         "assets/render-*.js",
+        "assets/listKeys-*.js",
         "assets/jsx-runtime-*.js",
         "fonts/SchibstedGrotesk-latin.woff2"
       ],

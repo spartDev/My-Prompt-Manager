@@ -531,7 +531,7 @@ describe('An Insertion as the site is turned off, or the page left', () => {
   /** The user has chosen the Prompt, its selector has closed: Claude's strategy waits 50 ms before it writes */
   const choosePrompt = (): Promise<void> => {
     const controller = (injector as unknown as { selector: { insert(...args: unknown[]): Promise<void> } }).selector;
-    return controller.insert(prompt, { promptId: prompt.id, values: null }, { target: field, trigger: null, focusBefore: null, point: null }, false);
+    return controller.insert({ prompt, values: null }, { bearers: 1, rank: 0, createdAt: prompt.createdAt }, { target: field, trigger: null, focusBefore: null, point: null }, false);
   };
   const usesReported = () => vi.mocked(chrome.runtime.sendMessage).mock.calls
     .filter(([message]) => (message as unknown as { type?: string }).type === 'PROMPT_USAGE_INCREMENT');
@@ -770,7 +770,7 @@ describe('An in-page navigation while the user is in the Prompt selector', () =>
     navigate('1');
     await vi.advanceTimersByTimeAsync(980);
     // Claude's strategy waits 50 ms before it writes: the restart comes due meanwhile
-    const inserting = controller().insert(prompt, { promptId: prompt.id, values: null }, { target: field, trigger: null, focusBefore: null, point: null }, false);
+    const inserting = controller().insert({ prompt, values: null }, { bearers: 1, rank: 0, createdAt: prompt.createdAt }, { target: field, trigger: null, focusBefore: null, point: null }, false);
     await vi.advanceTimersByTimeAsync(45);
     expect(cleanup).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);

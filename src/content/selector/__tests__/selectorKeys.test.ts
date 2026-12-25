@@ -24,8 +24,8 @@ describe('Keyboard in the list step', () => {
   });
 
   it('Enter chooses the selected Prompt', () => {
-    expect(press(list, 'ArrowDown', 'Enter')).toMatchObject({ phase: 'closing', pending: { promptId: 'p5', values: null } });
-    expect(press(list, 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter')).toMatchObject({ phase: 'variables', promptId: 'p3' });
+    expect(press(list, 'ArrowDown', 'Enter')).toMatchObject({ phase: 'closing', pending: { prompt: { id: 'p5' }, values: null } });
+    expect(press(list, 'ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter')).toMatchObject({ phase: 'variables', prompt: { id: 'p3' } });
   });
 
   it('Enter is the selector\'s even when the list is empty, so it never reaches the Platform', () => {
@@ -86,7 +86,7 @@ describe('Keyboard in the list step', () => {
       const two = selectorReducer(searching, { type: 'setQuery', query: 'home' });
 
       expect(press(two, 'ArrowDown').index).toBe(1);
-      expect(press(two, 'ArrowDown', 'Enter').pending).toEqual({ promptId: 'p4', values: null });
+      expect(press(two, 'ArrowDown', 'Enter').pending).toMatchObject({ prompt: { id: 'p4' }, values: null });
     });
 
     it('Escape first leaves the search, then closes', () => {
@@ -100,13 +100,13 @@ describe('Keyboard in the list step', () => {
 
 describe('Keyboard in the variables step', () => {
   it('Escape goes back to the list', () => {
-    expect(press(variables, 'Escape')).toMatchObject({ phase: 'list', promptId: null });
+    expect(press(variables, 'Escape')).toMatchObject({ phase: 'list', prompt: null });
   });
 
   it('Enter inserts', () => {
     const filled = selectorReducer(variables, { type: 'setValue', name: 'name', value: 'Ada' });
 
-    expect(press(filled, 'Enter')).toMatchObject({ phase: 'closing', pending: { promptId: 'p3', values: { name: 'Ada' } } });
+    expect(press(filled, 'Enter')).toMatchObject({ phase: 'closing', pending: { prompt: { id: 'p3' }, values: { name: 'Ada' } } });
   });
 
   it('the arrows, Tab and characters are left to the Variable field', () => {

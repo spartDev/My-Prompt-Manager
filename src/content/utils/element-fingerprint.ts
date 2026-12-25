@@ -226,18 +226,19 @@ export class ElementFingerprintGenerator {
    * Find an element in the current DOM that matches the given fingerprint.
    *
    * Uses a scoring system to match elements against the fingerprint's attributes.
-   * Only returns elements with a confidence score of at least MIN_CONFIDENCE_SCORE (30), and only
-   * when no other element scores as high, with or without the points of the place among its
-   * siblings: with a tie, it finds none, and the caller falls back to the pick's selector. A page can
-   * reorder siblings, so their place alone chooses between two elements that match the fingerprint's
-   * other values as well only when the selector matches the one at the place picked. Performance is
-   * monitored and logged if matching takes
-   * longer than 50ms.
+   * Only returns elements with a confidence score of at least MIN_CONFIDENCE_SCORE (30). When another
+   * element scores as high, or would with the points of the place among its siblings set aside (a page
+   * can reorder siblings), the pick's selector decides (toldBySelector); when it does not tell either,
+   * none is found, and the caller falls back to the selector. Performance is monitored and logged if
+   * matching takes longer than 50ms.
    *
    * @param fingerprint - The element fingerprint to search for
    * @param selector - The selector stored with the pick, which the caller falls back to
-   * @returns The best matching HTML element if found with sufficient confidence and alone at its
-   *          score, its place set aside too unless the selector matches it, null otherwise
+   * @param customSiteField - On a Custom site, its text field, which the caller falls back to before any other
+   *   the selector matches. There, an element that stands where the selector led, under an id made anew, can be
+   *   the picked one (standsUnderNewId). Left out on a Platform, where it cannot
+   * @returns The best matching HTML element if found with sufficient confidence, and told from any
+   *          other that matches as well by the selector, null otherwise
    *
    * @example
    * ```typescript
@@ -250,7 +251,7 @@ export class ElementFingerprintGenerator {
    * }
    * ```
    */
-  findElement(fingerprint: ElementFingerprint, selector?: string): HTMLElement | null {
+  findElement(fingerprint: ElementFingerprint, selector?: string, customSiteField?: HTMLElement): HTMLElement | null {
     const startTime = performance.now();
     
     // Find all candidate elements with matching tag name
@@ -273,17 +274,16 @@ export class ElementFingerprintGenerator {
       return { element, ...this.calculateMatchScore(element, fingerprint) };
     });
     const best = scored.reduce<(typeof scored)[number] | null>((top, entry) => (!top || entry.score > top.score ? entry : top), null);
-    const bestMatch = best?.element ?? null;
     const bestScore = best?.score ?? 0;
     // Another candidate scores as high as the best, or would with the place among siblings set
     // aside: a pick keeps no text (ticket My-Prompt-Manager-je37), so twins that differ only by their
     // text tie, and the first of them, or the one that now stands at the place picked, is no more the
-    // picked one than the others. The place decides when the pick's selector matches that one: alone, it
-    // is the one the caller would take; with another, the first of the two is no better told (`#action`,
-    // which releases before je37 stored for one of two buttons with that id)
-    const others = scored.filter((entry) => entry !== best);
-    const tied = best !== null && (others.some((entry) => entry.score === best.score)
-      || (others.some((entry) => entry.score - entry.place >= best.score - best.place) && !this.matchesSelector(best.element, selector)));
+    // picked one than the others
+    const tied = best !== null && bestScore >= MIN_CONFIDENCE_SCORE && scored.some((entry) => entry !== best
+      && (entry.score === bestScore || entry.score - entry.place >= bestScore - best.place));
+    const bestMatch = tied
+      ? this.toldBySelector(scored.filter((entry) => entry.score === bestScore).map((entry) => entry.element), fingerprint, selector, customSiteField)
+      : best?.element ?? null;
 
     const duration = performance.now() - startTime;
 
@@ -297,7 +297,7 @@ export class ElementFingerprintGenerator {
       });
     }
 
-    if (bestMatch && bestScore >= MIN_CONFIDENCE_SCORE && tied) {
+    if (tied && !bestMatch) {
       // No match: the caller falls back to the pick's selector
       warn('[ElementFingerprint] Several elements match the fingerprint as well', {
         score: bestScore,
@@ -327,15 +327,65 @@ export class ElementFingerprintGenerator {
     return null;
   }
 
-  private matchesSelector(element: HTMLElement, selector: string | undefined): boolean {
-    if (!selector) {
-      return false;
-    }
+  /**
+   * Of the elements that fit a pick best, when others fit it as well or would but for their place, the one its
+   * selector tells (My-Prompt-Manager-891m), or null: the caller then takes the first it matches.
+   *
+   * - One is best, by its place alone: it, if the selector matches it or, on a Custom site, finds nothing on the
+   *   page because the id it starts at was made anew (standsUnderNewId).
+   * - Several are, and the pick was stored up to 2.0.1, which alone kept the page's address and did not check that
+   *   an id or a path matched one element (`#action`, the id of two buttons): the first of them that the selector
+   *   matches, which can be further down the page than the first it matches. 2.0.1 took the first of them all: one
+   *   further down must show on the page, or the button could go into a hidden twin where 2.0.1 showed it. As the
+   *   caller, its own text field before another.
+   */
+  private toldBySelector(
+    best: HTMLElement[],
+    { context, meta }: ElementFingerprint,
+    selector = '',
+    customSiteField?: HTMLElement
+  ): HTMLElement | null {
     try {
-      return element.matches(selector);
+      const matched = best.filter((element) => element.matches(selector));
+      if (best.length > 1) {
+        if (meta.url === undefined) {
+          return null;
+        }
+        const field = matched.find((element) => element === customSiteField);
+        if (field) {
+          return field;
+        }
+        const shown = (element: HTMLElement) => own(element, 'getClientRects')().length > 0;
+        return matched[0] === best[0] ? matched[0] : matched.find(shown) ?? null;
+      }
+      return matched[0] ?? best.find((element) => customSiteField && this.standsUnderNewId(element, context, selector)) ?? null;
     } catch {
-      return false; // The browser cannot read it: the caller says so as it falls back to it
+      return null; // The browser cannot read it, or there is none: the caller says so as it falls back to it
     }
+  }
+
+  /**
+   * Whether the selector finds nothing because the page makes the id it starts at anew at each load, and the
+   * element stands where it led: `#ember123 > button:nth-of-type(2)`, when the ancestor there is `ember456` now.
+   * That id is the selector's but for its digits, the rest of the path is the one to the element, and what the
+   * pick says of where it stood, its parent's own id aside, is still so. When the page does not show the element
+   * picked, or not yet, a twin elsewhere can stand so too, and nothing tells the two pages apart: nothing less
+   * will do. Not on a Platform, whose toolbars render after its editor and again and again: the button waits there
+   * for the picked one, and would leave its place for a twin and come back at each new render. The parent's test
+   * id is read as it is on the page: a pick up to 2.0.1 holds some that no pick keeps since (`composer.actions`)
+   */
+  private standsUnderNewId(element: HTMLElement, context: ElementFingerprint['context'], selector: string): boolean {
+    const [start, ...path] = selector.split(' > ');
+    const holder = path.reduce<Element | null>((level) => level && own(level, 'parentElement'), element);
+    const withoutDigits = (id: string) => id.replace(/\d+/g, '0');
+    const now = this.extractContextIdentifiers(element);
+    const parent = own(element, 'parentElement');
+    const testIds = [now.parentDataTestId, parent && own(parent, 'getAttribute')('data-testid')];
+    return holder !== null && withoutDigits(`#${CSS.escape(own(holder, 'id'))}`) === withoutDigits(start)
+      && (path.length === 0 || element.matches(path.join(' > ')))
+      && document.querySelector(selector) === null
+      && testIds.includes(context.parentDataTestId)
+      && (['parentTagName', 'siblingCount', 'depth'] as const).every((key) => now[key] === context[key]);
   }
 
   /**

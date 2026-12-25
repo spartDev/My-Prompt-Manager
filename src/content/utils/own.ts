@@ -7,3 +7,6 @@ export const own = <Name extends keyof Element>(element: Element, name: Name): E
   const member = Reflect.get(Element.prototype, name, element) as Element[Name];
   return typeof member === 'function' ? member.bind(element) as Element[Name] : member;
 };
+
+/** Whether the page lays the element out: one it hides (`display: none`), or in a part it hides, has no box */
+export const isShown = (element: Element): boolean => own(element, 'getClientRects')().length > 0;

@@ -101,6 +101,34 @@ describe('AnchoredOverlay', () => {
       expect(reference.getAttribute('data-mpm-anchor')).toBe('kept-id');
     });
 
+    it('lift() undoes the placement and keeps the icon in the page, out of sight, until it is placed again', () => {
+      overlay.placeWithCSSAnchor(icon, reference, { placement: 'after', offset: { x: 4, y: -2 } });
+
+      overlay.lift(icon);
+
+      expect(icon.isConnected).toBe(true);
+      expect(icon.style.top).toBe('-99999px');
+      expect([icon.style.positionAnchor, icon.style.positionArea, icon.style.marginTop, icon.style.marginLeft].join('')).toBe('');
+      expect(reference.style.anchorName).toBe('');
+      expect(reference.hasAttribute('data-mpm-anchor-name')).toBe(false);
+
+      const field = document.createElement('div');
+      document.body.appendChild(field);
+      overlay.placeWithCSSAnchor(icon, field, { placement: 'inside-bottom-end' });
+      expect(icon.style.top).toBe('');
+      expect(icon.style.positionAnchor).toBe(field.style.anchorName);
+    });
+
+    it('lift() writes nothing on a reference the page has removed: its observers still hear of it', () => {
+      overlay.placeWithCSSAnchor(icon, reference, { placement: 'after' });
+      reference.remove();
+      const written = reference.outerHTML;
+
+      overlay.lift(icon);
+
+      expect(reference.outerHTML).toBe(written);
+    });
+
     it('does not append the icon a second time when it is already in the document', () => {
       const holder = document.createElement('div');
       holder.appendChild(icon);
@@ -175,6 +203,15 @@ describe('AnchoredOverlay', () => {
       await expect(overlay.placeWithFloatingUI(icon, flat, { placement: 'after' })).resolves.toBe(false);
 
       expect(computePosition).not.toHaveBeenCalled();
+    });
+
+    it('lift() stops the autoUpdate subscription', async () => {
+      await overlay.placeWithFloatingUI(icon, reference, { placement: 'after' });
+
+      overlay.lift(icon);
+
+      expect(overlay.release(icon)).toBe(false);
+      expect(icon.style.top).toBe('-99999px');
     });
 
     it('release() stops the autoUpdate subscription once', async () => {

@@ -188,9 +188,9 @@ const HIGH_CONFIDENCE_SCORE = 50; // High confidence match
    d. Score based on context
    e. Score based on attributes
 3. Return element with highest score (if >= threshold), unless another element scores as high, or
-   would with the place among siblings set aside: then there is no match, since the fingerprint
-   keeps no text that would tell twins apart, and a page can reorder siblings. The place decides only
-   when the selector stored with the pick matches the element there
+   would with the place among siblings set aside: the fingerprint keeps no text that would tell twins
+   apart, and a page can reorder siblings. Then the selector stored with the pick decides among those
+   that score highest, or there is no match (section "Multiple Matches")
 4. If no match, try fallback selector
 5. If still no match, return null
 ```
@@ -219,7 +219,11 @@ export class ElementFingerprintGenerator {
   /**
    * Find element by fingerprint
    */
-  findElement(fingerprint: ElementFingerprint, selector?: string): HTMLElement | null {
+  findElement(
+    fingerprint: ElementFingerprint,
+    selector?: string,
+    customSiteField?: HTMLElement
+  ): HTMLElement | null {
     // Implementation
   }
   
@@ -290,6 +294,7 @@ export interface CustomSitePositioning {
 Replace element finding logic:
 
 ```typescript
+// As designed. Now in src/content/core/picked-element.ts (PickedElement.onStart)
 // OLD:
 const customSelector = customConfig.positioning.selector;
 const referenceElement = document.querySelector(customSelector);
@@ -400,17 +405,74 @@ if (referenceElement) {
 **Solution**:
 - Scoring system ranks matches by confidence
 - Context (parent, sibling position) disambiguates
-- If two or more elements share the best score, `findElement` returns `null` and logs a warning: the
-  caller uses the fallback selector (`injector.ts`, `placement-repair.ts`), and with no selector the
-  button is placed as on a site with no pick. Since ticket My-Prompt-Manager-je37 a fingerprint keeps
-  no text, so two buttons that differ only by their text tie (35 each with the same `name` and `type`)
-- The place among siblings (`siblingIndexMatch`, 3 points) does not choose on its own: when another
-  element would score as high as the best with that place set aside, `findElement` returns `null`
-  too. Two sibling buttons that differ only by their text are told apart by their place alone, and a
-  page that swaps them would give the button to the other one (CodeRabbit on PR #639). It
-  chooses when the selector stored with the pick matches the element at that place. Up to 2.0.1 the
-  picker stored the ID as the selector though two elements had it (`#action`): such a selector tells
-  them apart no better, and the place decides, as it did (Copilot on PR #639)
+- Since ticket My-Prompt-Manager-je37 a fingerprint keeps no text, so two buttons that differ only by
+  their text tie (35 each with the same `name` and `type`). Two that would tie with the place among
+  siblings (`siblingIndexMatch`, 3 points) set aside tie as well: a page that swaps them would give
+  the button to the other one (CodeRabbit on PR #639)
+- On a tie, the selector stored with the pick decides among the elements that score highest
+  (`toldBySelector`, My-Prompt-Manager-891m):
+  - one scores highest, by its place alone: it is the match when the selector matches it (`#action`,
+    which 2.0.1 stored for one of two buttons with that ID) or, on a Custom site only, when the selector
+    finds nothing on the page because the page makes its IDs anew at each load:
+    `#ember123 > button:nth-of-type(2)`, that ancestor `ember456` at the next visit
+    (`standsUnderNewId`). The ID there must differ from the selector's by its digits alone, the rest of
+    the path must be the one to the element, and its parent's tag and test ID, the number of its
+    siblings and its depth must be those of the pick;
+  - several do, and the pick was stored up to 2.0.1, which did not check that an ID or a path matched
+    one element: the match is the first of them that the selector matches. 2.0.1 took the first of
+    them, whether or not the selector matched it; the first the selector matches on the page can be
+    another, which fits the pick less. When the selector does not match the one 2.0.1 took, the match is
+    the first it does that the page shows (`getClientRects`: an element in a `display: none` has no box),
+    and there is none when the page shows none of them. A page can keep a hidden twin with the same ID
+    before the one it shows, a folded comment or the composer of its narrow layout: the button would go
+    into it, and show nowhere, where 2.0.1 showed it. The text field the injector works on comes before
+    another, as it does when the selector alone is used. `meta.url`, the page's address, marks such a
+    pick, empty too, as 2.0.1's import of a configuration code stored it: no release since keeps it. Only
+    whether it is there is read
+- Otherwise `findElement` returns `null` and logs a warning: the caller uses the selector
+  (`picked-element.ts`, `placement-repair.ts`), and when it finds nothing the button is placed as on a site
+  with no pick
+- A configuration code holds no `meta.url` (`sanitizeFingerprint` drops it), so a pick of 2.0.1 exported
+  and imported since is taken for one made since. When several score highest, the caller then takes the
+  first the selector matches: the button can go by another of two elements with one ID, where the pick
+  itself, not exported, finds the one 2.0.1 found. Picking the element again settles it
+- The rule for an ID made anew is not for a built-in Platform. No pick tells apart a page that made the ID
+  of the toolbar anew and one that shows another such toolbar and not the one picked, no longer or not
+  yet:
+  - a Custom site's button is placed at the first look, and goes by the toolbar on both, as 2.0.1 did.
+    `picked-element.ts` asks for the rule there: it gives `findElement` its text field (`customSiteField`).
+    Once the page has rendered that toolbar again, the fingerprint no longer says which element it is
+    (section 6);
+  - a Platform renders its toolbars after its editor, and again while the user works. There the button
+    waits for the toolbar picked, on the text field or at a later anchor of the Platform, and goes to it
+    when it renders. With the rule, held back until that wait was over, it went to the other toolbar 5 s
+    after each time the page rendered that one, then back to its place at the next, without end.
+    Without it, the button stays at its place on a Platform that makes its IDs anew at each load, when
+    the element picked is told from its twins by its place alone: 2.0.1 found some of those (350 of its
+    own picks in the measure below, 594 of those made since)
+- What these rules hold to, measured on generated pages against 2.0.1 and against `findElement`
+  without them, for picks of 2.0.1 and picks made since, on a Platform and on a Custom site:
+  - the picked part is on the page at the first look (301,912 picks): no placement right in both is lost,
+    and none right without the rules on a page unchanged since the pick. Of the placements right in 2.0.1,
+    its own picks lose 1,839 on a Custom site (4,887 without the rules) and 2,189 on a Platform (4,902);
+  - the page renders in parts, some up to 15 s late (108,666 picks): the same. The picks of 2.0.1 lose 362
+    on a Custom site (1,139 without the rules) and 364 on a Platform (999);
+  - a pick made since is placed on a Platform as without the rules, in every one of these trials;
+  - the button is in a hidden element only where it is in 2.0.1 or without the rules too;
+  - the rule for an ID made anew has a cost beside its gain. Of the picks made since, it finds 594 again on
+    a Custom site, all right in 2.0.1, and places 20 by a wrong element, 10 of them right in 2.0.1. On pages
+    whose buttons differ by their text alone and whose IDs are always new, 205 of 24,264 picks are right
+    again, and 12 are at a wrong element where 2.0.1 was right. Without the rule the button is on the text
+    field for all of these
+- A pick made since does not take the first of several, and the caller takes the first the selector
+  matches. Measured on 301,912 picks on generated pages, it would gain 103 placements and lose 26, 3 of
+  them right in 2.0.1, which had the text too: the same toolbar shown once more, in a dialog say, fits
+  the pick better than the picked one, whose state or neighbors have changed
+- After a tie, the selector's element is taken even when it scores below the elements that tie: the
+  picked one may have changed since (its label from Send to Stop, a button added to its toolbar) while
+  its twins have not. Refusing it was measured on generated chat pages: of 66,266 picks looked for
+  again on a page changed since, 1,834 that were right found no element any more, to spare 838 that
+  were wrong
 
 ### 4. No Matches
 
@@ -431,6 +493,67 @@ if (referenceElement) {
 - Keep `fallbackSelector` field for legacy support
 - Migrate automatically on next element pick
 - Both systems work in parallel during transition
+
+### 6. The Page Renders the Picked Element Again (Custom Site)
+
+**Scenario**: the page takes the picked element away, or hides it, and keeps the text field. Up to 2.0.1 the
+Prompts button dropped to the bottom left of the page and stayed there (My-Prompt-Manager-tkl7).
+
+**Solution** (`src/content/core/picked-element.ts`, `icon-placement.ts`):
+- The button goes by the element again as soon as the page shows it, in the same frame when the page takes the
+  old toolbar away and puts the new one in at once. Otherwise it is out of sight for up to a second
+  (`SUPPORT_GRACE_MS`), then on the text field, in its corner, until the element is back. It is the same button
+  throughout: it keeps the focus and the Prompt selector it opened. On the text field, it does not leave the
+  pointer that is on it, nor an open Prompt selector: it goes once the user is done
+- The page is looked at when it changes: at each change during that second, at most every 100 ms during the 5
+  seconds after, then at most once a second. An `IntersectionObserver` tells when the page shows or hides the
+  element with a style alone: Chrome tells it once the page is painted, so the button is at the bottom left for
+  that one frame. All of it stops when the site is turned off or the content script cleaned up
+- A page can also keep the element and take the anchor name off it (it writes the `style` attribute anew, or takes
+  off the attributes it did not write), or move it where Chrome does not anchor on it (a dialog above the page).
+  Nothing tells the content script, and the button is where Chrome puts it, as in 2.0.1: at a wrong place, but
+  visible
+- The best match of a fingerprint is a look-alike while the page is rendering, so the fingerprint is not used
+  here. When the button is placed, the content script remembers what the element shows (its type, role, name,
+  labels and test id, and those, the text and the icon of the button that holds it), its place, what stands
+  beside it, and which other elements of its tag are on the page. Nothing in an editable part is read for this,
+  labels included: of a picked element that is in one, only which element it is is remembered: the button goes by it
+  when the page shows it again; once rendered anew, only its selector gives it. All this stays in memory while the
+  site is on: nothing of it is stored, exported or logged
+- The picked element rendered again is an element that shows the same, in the part of the page where no other did;
+  or, when another did, the one that shows the same at the same place. What stands at its place and shows
+  something else (Stop in the place of Send) counts too, when all that stands beside it is as it was. A toolbar
+  rendered in part has neither. When two fit, or none, the button stays on the text field. An element with a look
+  that others share stays told by its place alone, whichever of them the page has rendered again so far
+- An element that was not on the page as the site started is taken only when its selector names one element, and
+  tells no place (`:nth-of-type`). A pick made up to 2.0.1 (`meta.url`) never is, since its selector could name
+  several: the button stays on the text field until the content script starts over, or the text field is rendered
+  again. An element that comes back after a navigation inside the page is taken when the fingerprint gives it too
+- When the page shows neither the element nor the text field, the button is placed on the text field all the same:
+  after the second out of sight it is where Chrome puts it, at the bottom left as in 2.0.1, and on the text field
+  or by the element once one of them shows
+- Each placement writes on the element, and a page that observes its toolbar can answer by rendering it again, on
+  and on. After 20 placements by the element, each less than a second after the last (`TOO_MANY_PLACEMENTS`,
+  `PAUSE_MS`), the button stays on the text field, where nothing is written in the toolbar, and such a page stops.
+  It goes by the element again once the page is loaded again, navigates in place, or renders its text field again
+- When the text field is rendered again as well, the button is placed as when the site starts, by the rules of
+  section 3 (Multiple Matches), but for one: an element that stood beside the picked one is not taken for it,
+  unless the selector names it
+
+**Known limits**:
+- With two composers on the page, when the one with the picked element closes, the button stays in the corner of
+  the other's text field, also after a navigation inside the page, until the first is back or the page is loaded
+  again: the like button there stood beside the picked one. Up to 2.0.1 it went by that button
+- A page that renders its toolbar at each key, 20 keys less than a second apart, is not told from one that answers
+  the button: the button stays in the corner of the text field until one of these three
+- A page that answers the button a second later or more is not stopped, nor one that answers by rendering its text
+  field again as well, which goes on as up to 2.0.1: the button goes by the element each time
+- A toolbar that comes back with one more button, when several buttons of it show the same, leaves the button on
+  the text field: neither what the picked one shows nor its place tells it. So does, at times, a page that puts
+  the new toolbar in before it takes the old one out
+
+A built-in Platform is not concerned: its button is in the Platform's toolbar, and leaves the page with it
+(`IconPlacementController`).
 
 ---
 

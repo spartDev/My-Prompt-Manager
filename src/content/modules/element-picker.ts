@@ -59,7 +59,7 @@ const keepStyle = (element: HTMLElement, style: Record<string, string>): void =>
   }
 };
 
-/** The highest count up to `most` that `holds`: 0 does, and none past the first that does not. By halves: each look can search the whole page */
+/** The highest count up to `most` that `holds`: 0 does, whatever `most` is, and none past the first that does not. By halves: each look can search the whole page */
 const highestThat = (most: number, holds: (count: number) => boolean): number => {
   let [yes, no] = [0, most + 1];
   while (no - yes > 1) {
@@ -1309,7 +1309,7 @@ export class ElementPicker {
       return longest.slice(-SELECTOR_PATH_DEPTH).join(' > ') || element.tagName.toLowerCase();
     }
     // A level more never makes a unique path match another element, nor does a `*` less
-    let path = unique.slice(highestThat(unique.length - Math.min(longest.length, SELECTOR_PATH_DEPTH), (count) => names(unique.slice(count))));
+    let path = unique.slice(highestThat(unique.length - SELECTOR_PATH_DEPTH, (count) => names(unique.slice(count))));
     // In a path longer than a configuration code takes, `*` stands for each level it can do without above the
     // five lowest, from below the top, which it needs. One that needs many stays too long, and Export refuses it
     const tooLong = (levels: string[]) => levels.join(' > ').length > MAX_SELECTOR_LENGTH;

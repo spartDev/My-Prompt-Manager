@@ -475,7 +475,8 @@ src/content/
 └── core/
     ├── injector.ts                # Main orchestrator
     ├── insertion-manager.ts       # Platform insertion coordinator
-    ├── icon-placement.ts          # Resolves a Platform's anchor chain; watches the placed icon, places it again after a re-render or once a toolbar rendered after the editor shows (5 s grace, then a look a second for an icon on the overlay)
+    ├── icon-placement.ts          # Resolves a Platform's anchor chain; watches the placed icon, places it again after a re-render or once a toolbar rendered after the editor shows (5 s grace, then a look a second for an icon on the overlay). On a Custom site, watches the element the icon stands by
+    ├── picked-element.ts          # Custom site: which element of the page is the picked one, at the start and once the page has rendered it again
     └── anchored-overlay.ts        # Icon anchored on an element: CSS Anchor, then Floating UI
 ```
 
@@ -484,7 +485,8 @@ src/content/
 | Component | Responsibility | Pattern |
 |-----------|---------------|---------|
 | `PromptLibraryInjector` | Detect inputs, inject icons, manage lifecycle | Orchestrator |
-| `IconPlacementController` | Remember which icon was placed for which editor, ask for a new placement when the Platform removes it, or when the toolbar it waited for renders within a grace period, after which the overlay is reported and an icon on the overlay keeps looking for the chain's first anchor or the user's pick, once a second at most | Controller |
+| `IconPlacementController` | Remember which icon was placed for which editor, ask for a new placement when the Platform removes it, or when the toolbar it waited for renders within a grace period, after which the overlay is reported and an icon on the overlay keeps looking for the chain's first anchor or the user's pick, once a second at most. On a Custom site, the same when the page takes away or hides the element the icon stands by, or shows it again | Controller |
+| `PickedElement` | On a Custom site, find the element the user picked: the best match of its fingerprint as the site starts, then the one that shows the same, or stands at its place, once the page has rendered it again | Matcher |
 | `AnchoredOverlay` | Keep the icon on its reference element when no toolbar holds it: CSS Anchor Positioning, then Floating UI | Strategy |
 | `PlatformInsertionManager` | Coordinate strategy selection and insertion | Mediator |
 | `PlatformManager` | Manage strategy registry and instantiation | Factory |

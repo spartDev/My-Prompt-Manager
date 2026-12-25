@@ -95,7 +95,7 @@ The row of buttons in a Platform's input area (attach, voice, send…) where the
 _Avoid_: Button container, actions bar
 
 **Anchored overlay**:
-Where the icon goes when a Platform's Toolbar is not found, or where a custom site's positioning says: a layer that follows the element it is anchored on. On a Platform, inside the editor's bottom-end corner. An icon that stays there on a Platform means its Toolbar changed.
+Where the icon goes when a Platform's Toolbar is not found, or where a custom site's positioning says: a layer that follows the element it is anchored on. On a Platform, inside the editor's bottom-end corner. An icon that stays there on a Platform means its Toolbar changed. On a Custom site, by the element the user picked, or in that corner of the text field while the page does not show that element.
 _Avoid_: Floating icon (the custom-site icon's look, not its placement), absolute fallback
 
 **Insertion**:
