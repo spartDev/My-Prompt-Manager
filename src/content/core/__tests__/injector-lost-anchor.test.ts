@@ -254,6 +254,26 @@ describe('the Prompts button of a Custom site whose page takes its element away'
     expect(anchor()).toBe(at('[aria-label="Send"]'));
   });
 
+  it('goes by the element once the Prompt selector closes, on a page that does nothing more', async () => {
+    const [icon] = icons();
+    render('');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const button = icon.matches('button') ? icon : icon.querySelector('button') as HTMLElement;
+    button.click();
+    await vi.dynamicImportSettled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+
+    render(TOOLBAR);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(anchor()).toBe(at('textarea'));
+
+    button.click();
+    await vi.advanceTimersByTimeAsync(2 * IconPlacementController.LATE_TOOLBAR_CHECK_MS);
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(anchor()).toBe(at('[aria-label="Send"]'));
+  });
+
   it('is not by the element picked before, when the page does not have the one picked now', async () => {
     await chrome.storage.local.set(siteSettings(true, { mode: 'custom', placement: 'after', selector: '[aria-label="Dictate"]' }));
     await vi.advanceTimersByTimeAsync(2000);

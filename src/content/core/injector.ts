@@ -125,7 +125,11 @@ export class PromptLibraryInjector {
       loadLibrary: () => this.loadSelectorLibrary(),
       insert: (prompt, content, target, asRead) => this.insertSelectedPrompt(prompt, content, target, asRead),
       restore: (text, target) => this.restoreInputText(text, target),
-      onOpenChange: (open, trigger) => { this.markIconOpen(open, trigger); }
+      onOpenChange: (open, trigger) => {
+        this.markIconOpen(open, trigger);
+        // The button that waited for the end of its use (pickedIsBack) goes by the picked element
+        if (!open) {this.lookForPicked();}
+      }
     });
 
     // Initialize platform manager

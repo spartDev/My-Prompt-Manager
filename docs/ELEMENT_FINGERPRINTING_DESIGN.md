@@ -506,9 +506,10 @@ Prompts button dropped to the bottom left of the page and stayed there (My-Promp
   throughout: it keeps the focus and the Prompt selector it opened. On the text field, it does not leave the
   pointer that is on it, nor an open Prompt selector: it goes once the user is done
 - The page is looked at when it changes: at each change during that second, at most every 100 ms during the 5
-  seconds after, then at most once a second. An `IntersectionObserver` tells when the page shows or hides the
-  element with a style alone: Chrome tells it once the page is painted, so the button is at the bottom left for
-  that one frame. All of it stops when the site is turned off or the content script cleaned up
+  seconds after, then at most once a second. It is looked at once more when the Prompt selector closes, which changes
+  nothing in the page. An `IntersectionObserver` tells when the page shows or hides the element with a style alone:
+  Chrome tells it once the page is painted, so the button is at the bottom left for that one frame. All of it stops
+  when the site is turned off or the content script cleaned up
 - A page can also keep the element and take the anchor name off it (it writes the `style` attribute anew, or takes
   off the attributes it did not write), or move it where Chrome does not anchor on it (a dialog above the page).
   Nothing tells the content script, and the button is where Chrome puts it, as in 2.0.1: at a wrong place, but
