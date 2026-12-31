@@ -258,8 +258,24 @@ export class PromptSelectorController {
         findReplacement, retakes: at.field === target ? null : FOCUS_RETAKES, teardown: this.listen(at.field, findReplacement !== null)
       };
       this.store.dispatch({ type: 'open', library });
-      this.render();
       this.callbacks.onOpenChange?.(true, current);
+      // Open from here on: a click on the Prompts button that the page makes as it reacts closes it
+      this.loading = null;
+      // The page's observers see the host enter and the button change first: one that gives the page's field
+      // the focus does so before the selector takes it. Still the same task, so no key comes in between
+      await Promise.resolve();
+      if (opening !== this.openings) {
+        return;
+      }
+      // In this task, not in later ones of React's: a key typed before the search field has the focus goes to
+      // the page, and one typed before React listens to the store replaces the last (My-Prompt-Manager-gmrk)
+      this.root.renderNow(() => { this.render(); });
+      // An observer of the page can also give its field the focus a moment later: taken back, once
+      window.setTimeout(() => {
+        if (opening === this.openings && this.isOpen && target.contains(document.activeElement)) {
+          this.host?.shadowRoot?.querySelector<HTMLElement>('.mpm-search')?.focus({ preventScroll: true });
+        }
+      }, 0);
       debug('Prompt selector opened', { promptCount: library.prompts.length, side });
     } catch (err) {
       logError('Failed to open the prompt selector', err instanceof Error ? err : new Error(String(err)));
