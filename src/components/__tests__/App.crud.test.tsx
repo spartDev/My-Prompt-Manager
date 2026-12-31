@@ -6,6 +6,7 @@ import App from '../../App';
 import { PROMPT_LIMITS } from '../../services/promptAdmission';
 import { buildDeletedCategory } from '../../test/builders';
 import { getChromeMock, getMockPromptManager, getMockStorageManager } from '../../test/mocks';
+import { EDITOR_LEAVES } from '../../test/utils/editorLeaves';
 import type { AppError, Category, Prompt } from '../../types';
 
 const defaultCategories: Category[] = [
@@ -72,7 +73,7 @@ describe('App prompt workflows', () => {
       expect(promptMock.createPrompt).toHaveBeenCalledWith('Greeting', 'Hello testers', 'Work');
     });
 
-    const created = await screen.findByTestId('toast');
+    const created = await screen.findByTestId('toast', {}, EDITOR_LEAVES);
     expect(created).toHaveTextContent('Prompt created');
     expect(created).toHaveTextContent('Greeting');
 
@@ -127,7 +128,7 @@ describe('App prompt workflows', () => {
       }, { bearers: 1, rank: 0, createdAt: basePrompt.createdAt });
     });
 
-    expect(await screen.findByTestId('toast')).toHaveTextContent('Prompt saved');
+    expect(await screen.findByTestId('toast', {}, EDITOR_LEAVES)).toHaveTextContent('Prompt saved');
   });
 
   it('deletes a prompt from the edit form after confirming the dialog', async () => {
