@@ -4,9 +4,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Prompt } from '../../types/index';
 import { PromptSelectorController, SELECTOR_HOST_ID, type SelectorCallbacks } from '../controller';
 
-import { library } from './selector.fixtures';
+import { library, prompt } from './selector.fixtures';
 
 vi.mock('../../utils/logger', () => ({
   info: vi.fn(),
@@ -191,7 +192,7 @@ describe('PromptSelectorController', () => {
     await vi.waitFor(() => { expect(dialog()?.getAttribute('data-closing')).toBe('true'); });
 
     await closed();
-    expect(callbacks.insert).toHaveBeenCalledWith(library.prompts[0], 'Content p1', field);
+    expect(callbacks.insert).toHaveBeenCalledWith(library.prompts[0], 'Content p1', field, { bearers: 1, rank: 0, createdAt: 1 });
     expect(callbacks.onOpenChange).toHaveBeenLastCalledWith(false, button);
     expect(controller.isOpen).toBe(false);
   });
@@ -216,7 +217,7 @@ describe('PromptSelectorController', () => {
 
     press('Enter', inputs[0]);
     await closed();
-    expect(callbacks.insert).toHaveBeenCalledWith(library.prompts[2], 'Dear Ada, about {{topic}}. Bye Ada', field);
+    expect(callbacks.insert).toHaveBeenCalledWith(library.prompts[2], 'Dear Ada, about {{topic}}. Bye Ada', field, { bearers: 1, rank: 0, createdAt: 1 });
   });
 
   it('Escape in the variables step goes back to the list; Escape there closes and gives the focus back', async () => {
@@ -1727,6 +1728,166 @@ describe('PromptSelectorController', () => {
       controller.destroy();
 
       expect(document.getElementById(SELECTOR_HOST_ID)).toBeNull();
+    });
+  });
+
+  // Storage too full for a read to give the later one its own id (My-Prompt-Manager-3dh7): found by its id, the later
+  // one's row inserted the first one's text, and the two rows had one element id and one React key
+  describe('two Prompts that share an id (My-Prompt-Manager-nbve, My-Prompt-Manager-vfly)', () => {
+    const SHARED = 'restored-\uFFFD';
+    const weekly = prompt(SHARED, { title: 'Weekly report', content: '  Summarize my week\nin five lines.\n', createdAt: 10 });
+    const standup = prompt(SHARED, { title: 'Standup notes', content: 'List what I did <yesterday>:\n\n  - one line each  ', createdAt: 20 });
+    const review = prompt('review', { title: 'Code review', content: 'Review this diff.', createdAt: 30 });
+
+    const rows = (): HTMLElement[] => [...(shadow()?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    const titleOf = (option: Element | null | undefined): string => option?.querySelector('.mpm-row-title')?.textContent ?? '';
+    const titled = (title: string): HTMLElement => rows().find((option) => titleOf(option) === title) as HTMLElement;
+    const search = (): HTMLInputElement => shadow()?.querySelector('input.mpm-search') as HTMLInputElement;
+    /** The one row selected, once the search field and the listbox both name it, and nothing but it */
+    const selected = (): string => {
+      const options = rows().filter((option) => option.getAttribute('aria-selected') === 'true');
+      expect(options).toHaveLength(1);
+      for (const owner of [search(), shadow()?.querySelector('[role="listbox"]')]) {
+        const named = rows().filter((option) => option.id === owner?.getAttribute('aria-activedescendant'));
+        expect(named).toEqual(options);
+      }
+      return titleOf(options[0]);
+    };
+    const type = (text: string): void => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(search(), text);
+      search().dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const openOn = async (...prompts: Prompt[]): Promise<void> => {
+      callbacks.loadLibrary.mockResolvedValue({ prompts, categories: [] });
+      await controller.open(field, button);
+      await vi.waitFor(() => { expect(rows()).toHaveLength(prompts.length); });
+    };
+    /** Chooses the row titled `title` */
+    const choose = async (title: string, by: 'keyboard' | 'pointer'): Promise<void> => {
+      if (by === 'pointer') {
+        titled(title).click();
+        return;
+      }
+      for (let i = rows().indexOf(titled(selected())); i < rows().indexOf(titled(title)); i++) {
+        press('ArrowDown');
+      }
+      await vi.waitFor(() => { expect(selected()).toBe(title); });
+      press('Enter');
+    };
+    /** What the controller handed over for Insertion */
+    const insertedCall = async (): Promise<unknown[]> => {
+      await closed();
+      expect(callbacks.insert).toHaveBeenCalledTimes(1);
+      return callbacks.insert.mock.calls[0] as unknown[];
+    };
+
+    it.each(['keyboard', 'pointer'] as const)('the second chosen by %s: its own text, Verbatim, handed over with its rank under the id', async (by) => {
+      await openOn(weekly, standup, review);
+      await choose('Standup notes', by);
+
+      const [chosen, content, target, asRead] = await insertedCall();
+      expect(chosen).toBe(standup);
+      expect(content).toBe(standup.content);
+      expect(target).toBe(field);
+      expect(asRead).toEqual({ bearers: 2, rank: 1, createdAt: 20 });
+      await vi.waitFor(() => { expect(pill()?.textContent).toContain('Standup notes'); });
+    });
+
+    it.each(['keyboard', 'pointer'] as const)('the second, with Variables, chosen by %s: its own step, and its own text filled in', async (by) => {
+      const dear = prompt(SHARED, { title: 'Dear', content: 'Dear {{name}},', createdAt: 10 });
+      const bye = prompt(SHARED, { title: 'Bye', content: 'Bye {{name}}.\n{{ sender }}', createdAt: 20 });
+      await openOn(dear, bye);
+      await choose('Bye', by);
+      await vi.waitFor(() => { expect(dialog()?.getAttribute('aria-label')).toBe('Fill in the variables of Bye'); });
+      expect(shadow()?.querySelector('.mpm-fill-text')?.textContent).toBe('Bye .\n');
+
+      // Back to the list, its row is still the one selected
+      press('Escape', shadow()?.querySelector('input.mpm-variable') ?? null);
+      await vi.waitFor(() => { expect(rows()).toHaveLength(2); });
+      expect(selected()).toBe('Bye');
+      press('Enter');
+      await vi.waitFor(() => { expect(shadow()?.querySelectorAll('input.mpm-variable')).toHaveLength(2); });
+
+      const name = shadow()?.querySelector('input.mpm-variable') as HTMLInputElement;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(name, 'Ada');
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+      await vi.waitFor(() => { expect(name.dataset.filled).toBe('true'); });
+      press('Enter', name);
+
+      expect(await insertedCall()).toEqual([bye, 'Bye Ada.\n{{ sender }}', field, { bearers: 2, rank: 1, createdAt: 20 }]);
+    });
+
+    it('each has a row of its own to React and to aria-activedescendant, which follows the arrows and the pointer', async () => {
+      const reactErrors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await openOn(weekly, standup, review);
+        expect(new Set(rows().map((option) => option.id)).size).toBe(3);
+        expect(selected()).toBe('Weekly report');
+
+        for (const title of ['Standup notes', 'Code review']) {
+          press('ArrowDown');
+          await vi.waitFor(() => { expect(selected()).toBe(title); });
+        }
+        titled('Standup notes').dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+        await vi.waitFor(() => { expect(selected()).toBe('Standup notes'); });
+        // "Encountered two children with the same key"
+        expect(reactErrors).not.toHaveBeenCalled();
+      } finally {
+        reactErrors.mockRestore();
+      }
+    });
+
+    it('a search that finds only the second selects it and inserts it; its row keeps its element id, never the first one\'s', async () => {
+      await openOn(weekly, standup, review);
+      const ids = new Map(rows().map((option) => [titleOf(option), option.id]));
+
+      type('standup');
+      await vi.waitFor(() => { expect(rows()).toHaveLength(1); });
+      expect(selected()).toBe('Standup notes');
+      expect(rows()[0].id).toBe(ids.get('Standup notes'));
+
+      // The search left, then typed again
+      press('Escape', search());
+      await vi.waitFor(() => { expect(rows()).toHaveLength(3); });
+      expect(selected()).toBe('Weekly report');
+      expect(rows().map((option) => option.id)).toEqual([...ids.values()]);
+      type('one line');
+      await vi.waitFor(() => { expect(rows()).toHaveLength(1); });
+      press('Enter', search());
+
+      expect((await insertedCall()).slice(0, 2)).toEqual([standup, standup.content]);
+    });
+
+    it('the second pinned, listed before the first: each row inserts its own Prompt, its rank the stored one', async () => {
+      const pinned = { ...standup, pinned: true };
+      await openOn(weekly, pinned, review);
+      expect(rows().map(titleOf)).toEqual(['Standup notes', 'Weekly report', 'Code review']);
+      expect(selected()).toBe('Standup notes');
+      await choose('Weekly report', 'keyboard');
+
+      expect(await insertedCall()).toEqual([weekly, weekly.content, field, { bearers: 2, rank: 0, createdAt: 10 }]);
+    });
+
+    it('two copies of one Prompt: the row chosen is told by its place, not by its text', async () => {
+      const copy = { ...weekly };
+      await openOn(weekly, copy);
+      rows()[1].click();
+
+      const [chosen, , , asRead] = await insertedCall();
+      expect(chosen).toBe(copy);
+      expect(asRead).toEqual({ bearers: 2, rank: 1, createdAt: 10 });
+    });
+
+    it('opened again once the second has an id of its own: the same list, each Prompt alone under its id', async () => {
+      await openOn(weekly, standup, review);
+      await vi.waitFor(() => { expect(selected()).toBe('Weekly report'); });
+      press('Escape');
+      const own = { ...standup, id: 'standup-own' };
+      await openOn(weekly, own, review);
+      await vi.waitFor(() => { expect(selected()).toBe('Weekly report'); });
+      await choose('Standup notes', 'keyboard');
+
+      expect(await insertedCall()).toEqual([own, own.content, field, { bearers: 1, rank: 0, createdAt: 20 }]);
     });
   });
 });

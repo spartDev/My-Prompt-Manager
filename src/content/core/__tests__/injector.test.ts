@@ -331,12 +331,13 @@ describe('PromptLibraryInjector', () => {
 
     it('reports the use after a successful insertion', async () => {
       vi.mocked(chrome.runtime.sendMessage).mockResolvedValue(undefined);
+      const asRead = { bearers: 1, rank: 0, createdAt: 1 };
 
-      await selector().callbacks.insert(prompt, prompt.content, mockTextarea);
+      await selector().callbacks.insert(prompt, prompt.content, mockTextarea, asRead);
 
       expect(chrome.runtime.sendMessage).toHaveBeenCalledWith({
         type: 'PROMPT_USAGE_INCREMENT',
-        data: { promptId: 'track1', platform: 'localhost', categoryId: 'Tracking' }
+        data: { promptId: 'track1', platform: 'localhost', categoryId: 'Tracking', asRead }
       });
     });
 
