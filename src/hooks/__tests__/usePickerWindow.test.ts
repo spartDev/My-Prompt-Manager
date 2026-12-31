@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RETRY_FAILURE_HOLD_MS } from '../../constants/ui';
 import { followedTabs } from '../../test/helpers/followed-tabs';
-import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
 import type { CustomSite } from '../../types';
 import { permissionRequestUnderWay } from '../usePermissionRequest';
 import { usePickerWindow } from '../usePickerWindow';
@@ -71,8 +70,7 @@ describe('usePickerWindow: whether the site of the current tab is integrated', (
     }
   );
 
-  // copilot.cloud.microsoft is no Platform's host in 2.0.0 (ticket My-Prompt-Manager-totf)
-  it.each(['https://chat.example.com/', 'https://copilot.cloud.microsoft/chat'])('is not integrated at %s, a site that is no Platform and no Custom site', async (url) => {
+  it.each(['https://chat.example.com/'])('is not integrated at %s, a site that is no Platform and no Custom site', async (url) => {
     activeTabAt(url);
 
     const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
@@ -105,20 +103,19 @@ describe('usePickerWindow: whether the site of the current tab is integrated', (
     expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
   });
 
-  describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {
-    withTheWorkAccountHost();
-
-    it('is integrated at copilot.cloud.microsoft, a host of a Platform without a row of its own in Settings', async () => {
-      activeTabAt('https://copilot.cloud.microsoft/chat');
+  it.each(['https://copilot.cloud.microsoft/chat', 'https://copilot.com/'])(
+    'is integrated at %s, a host of a Platform the user grants',
+    async (url) => {
+      activeTabAt(url);
 
       const { result } = renderHook(() => usePickerWindow({ interfaceMode: 'popup', siteConfigs: {}, customSites: [] }));
 
       await waitFor(() => {
-        expect(result.current.currentTabState.currentTabUrl).toBe('https://copilot.cloud.microsoft/chat');
+        expect(result.current.currentTabState.currentTabUrl).toBe(url);
       });
       expect(result.current.currentTabState.isCurrentSiteIntegrated).toBe(true);
-    });
-  });
+    }
+  );
 });
 
 // My-Prompt-Manager-fou2: the form offered such a page, "Current page detected", and filled its address and name in
@@ -825,11 +822,13 @@ describe('usePickerWindow: Settings left while a pick is under way', () => {
     expect(permissionRequestUnderWay()).toBe(false);
   });
 
-  it('before the start has its answer: that pick ends too', async () => {
+  // My-Prompt-Manager-1c88: a page held by a dialog keeps that answer up to 15 s, Chrome's prompt gone
+  it('before the start has its answer: that pick ends too, and this page asks Chrome for nothing any more', async () => {
     vi.mocked(chrome.runtime.sendMessage).mockImplementation((() => new Promise(() => undefined)) as never);
     const { result, unmount } = renderHook(() => usePickerWindow({ interfaceMode: 'sidepanel', siteConfigs: {}, customSites: [] }));
     act(() => { void result.current.startElementPicker(); });
     await waitFor(() => { expect(sentPickId()).toEqual(expect.any(String)); });
+    expect(permissionRequestUnderWay()).toBe(false);
 
     unmount();
 

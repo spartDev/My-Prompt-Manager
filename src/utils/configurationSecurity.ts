@@ -279,6 +279,16 @@ const keptLabel = (value: unknown, maxLength: number): string | undefined => {
   return keepsLabel(sanitized) ? sanitized : undefined;
 };
 
+/**
+ * A tag, a `type`, a `role` or a class name, read as stored: left out when sanitizing would change it, by its
+ * spaces or its length. A type ` button ` made into `button` is a value the page never gave the element, which the
+ * matcher would find on another one (My-Prompt-Manager-j6ge)
+ */
+const keptAsStored = (value: unknown, maxLength: number): string | undefined => {
+  const sanitized = sanitizeTextValue(value, maxLength);
+  return sanitized === value ? sanitized : undefined;
+};
+
 const sanitizeNumericValue = (value: unknown): number | undefined => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return undefined;
@@ -324,24 +334,13 @@ const sanitizeStringRecord = (
   return Object.fromEntries(entries);
 };
 
-const sanitizeStringArray = (
-  value: unknown,
-  { maxEntries, maxItemLength }: { maxEntries: number; maxItemLength: number }
-): string[] | undefined => {
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-
-  const sanitized = value
-    .map(item => sanitizeTextValue(item, maxItemLength))
-    .filter((item): item is string => typeof item === 'string')
+/** The class names of a fingerprint, each read as stored (keptAsStored), without repeats and in order */
+const keptClassPatterns = (value: unknown, { maxEntries, maxItemLength }: { maxEntries: number; maxItemLength: number }): string[] => {
+  const names = (Array.isArray(value) ? value : [])
+    .map((name) => keptAsStored(name, maxItemLength))
+    .filter((name) => name !== undefined)
     .slice(0, maxEntries);
-
-  if (sanitized.length === 0) {
-    return undefined;
-  }
-
-  return Array.from(new Set(sanitized)).sort();
+  return Array.from(new Set(names)).sort();
 };
 
 /**
@@ -365,8 +364,10 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
     meta?: Partial<ElementFingerprint['meta']>;
   };
 
-  const tagName = sanitizeTextValue(input.secondary?.tagName, 40);
-  if (!tagName) {
+  // A tag with a space at an end is no element's: trimmed, it would be another's. One too long is cut, and finds nothing
+  const typedTag: unknown = input.secondary?.tagName;
+  const tagName = sanitizeTextValue(typedTag, 40);
+  if (!tagName || sanitizeText(typedTag) !== typedTag) {
     return undefined;
   }
 
@@ -400,7 +401,7 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
   const secondarySource: Partial<ElementFingerprint['secondary']> = input.secondary ?? {};
   const secondaryKeys = ['type', 'role'] as const;
   for (const key of secondaryKeys) {
-    const value = sanitizeTextValue(secondarySource[key], 120);
+    const value = keptAsStored(secondarySource[key], 120);
     if (value) {
       sanitized.secondary[key] = value;
     }
@@ -421,7 +422,7 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
         sanitized.context[key] = value;
       }
     }
-    const parentTagName = sanitizeTextValue(context.parentTagName, 40);
+    const parentTagName = keptAsStored(context.parentTagName, 40);
     if (parentTagName) {
       sanitized.context.parentTagName = parentTagName;
     }
@@ -442,11 +443,11 @@ const sanitizeFingerprint = (fingerprint: unknown): ElementFingerprint | undefin
     keeps: keepsAttribute
   });
 
-  const classPatterns = sanitizeStringArray(input.classPatterns, {
+  const classPatterns = keptClassPatterns(input.classPatterns, {
     maxEntries: 20,
     maxItemLength: 80
   });
-  if (classPatterns) {
+  if (classPatterns.length > 0) {
     sanitized.classPatterns = classPatterns;
   }
 
@@ -481,13 +482,72 @@ const withoutCommentsAndUrls = (selector: string): string =>
     .map((token) => (token.type === 'comment' || token.type === 'url' || token.type === 'bad-url' ? ' ' : token.source))
     .join('');
 
+/**
+ * The tags of HTML, SVG and MathML, in lower case. Not MathML's `mi`, `mn`, `mo` and `ms`, which are names too
+ * (`#Jane Mo`), nor its content markup, which is made of ordinary words (`real`, `card`)
+ */
+const KNOWN_TAGS: ReadonlySet<string> = new Set((
+  'a abbr acronym address applet area article aside audio b base basefont bdi bdo big blink blockquote body br button canvas caption '
+  + 'center cite code col colgroup data datalist dd del details dfn dialog dir div dl dt em embed fieldset figcaption figure font '
+  + 'footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main '
+  + 'map mark marquee menu meta meter nav nobr noframes noscript object ol optgroup option output p param picture pre progress q rp '
+  + 'rt ruby s samp script search section select slot small source span strike strong style sub summary sup svg table tbody td '
+  + 'template textarea tfoot th thead time title tr track tt u ul var video wbr '
+  + 'altglyph altglyphdef altglyphitem animate animatecolor animatemotion animatetransform circle clippath cursor defs desc discard '
+  + 'ellipse feblend fecolormatrix fecomponenttransfer fecomposite feconvolvematrix fediffuselighting fedisplacementmap '
+  + 'fedistantlight fedropshadow feflood fefunca fefuncb fefuncg fefuncr fegaussianblur feimage femerge femergenode femorphology '
+  + 'feoffset fepointlight fespecularlighting fespotlight fetile feturbulence filter foreignobject g glyph glyphref hkern image line '
+  + 'lineargradient marker mask metadata mpath path pattern polygon polyline radialgradient rect set stop switch symbol text textpath '
+  + 'tref tspan use view vkern '
+  + 'annotation maction maligngroup malignmark math menclose merror mfenced mfrac mglyph mlabeledtr mlongdiv mmultiscripts mover '
+  + 'mpadded mphantom mprescripts mroot mrow mscarries mscarry msgroup msline mspace msqrt msrow mstack mstyle msub msubsup msup '
+  + 'mtable mtd mtext mtr munder munderover none semantics'
+).split(' '));
+
+/** The tag of a site's own element, which always has a dash and no capital: an address with a dash is none */
+const CUSTOM_ELEMENT_TAG = /^[a-z][^A-Z@]*-[^A-Z@]*$/;
+
+/**
+ * Whether a selector goes on with words that are no tag, set apart from an id by a space: the rest of an id that
+ * holds a space (`#Jane Doe`). 1.3.0 to 2.0.1 escaped the punctuation of an id, not its spaces, so such a
+ * selector never found the element, but names what the page wrote in its id: a person, or an address, whose
+ * escapes are read here (My-Prompt-Manager-j6ge). An id that starts with a space left a `#` alone (`# Jane Doe`).
+ * The other combinators and the punctuation of a selector end the id: `#chat > message` is a path
+ */
+export const holdsRestOfId = (tokens: readonly CssToken[]): boolean => {
+  let afterId = false;
+  return tokens.some((token, index) => {
+    const isApart = afterId && tokens[index - 1]?.type === 'whitespace';
+    switch (token.type) {
+      case 'hash':
+        afterId = true;
+        return false;
+      case 'whitespace':
+      case 'comment':
+        return false;
+      case 'ident':
+        return isApart && !KNOWN_TAGS.has(token.value.toLowerCase()) && !CUSTOM_ELEMENT_TAG.test(token.value);
+      case 'number':
+      case 'dimension':
+        return isApart;
+      default:
+        if (isApart && isDelim(token, '-')) {
+          return true;
+        }
+        afterId = isDelim(token, '#');
+        return false;
+    }
+  });
+};
+
 const sanitizePositioning = (positioning: CustomSitePositioning): CustomSitePositioning => {
   const typed = sanitizeSelector(positioning.selector);
   // A selector a pick stored before ticket My-Prompt-Manager-je37 can name a value of the page (an id
   // that is a token, a draft copied into an attribute): it is left out, and only the fingerprint can
   // place the button. With no fingerprint either, the configuration has no element and is refused.
   // A selector longer than isSelectorSafe allows is kept as it is, unread, and refused as unsafe
-  const selector = typed.length > MAX_SELECTOR_LENGTH || selectorKeepsOnlyKeptValues(withoutCommentsAndUrls(typed)) ? typed : '';
+  const keepsOnlyKeptValues = () => selectorKeepsOnlyKeptValues(withoutCommentsAndUrls(typed)) && !holdsRestOfId(tokenizeCss(typed));
+  const selector = typed.length > MAX_SELECTOR_LENGTH || keepsOnlyKeptValues() ? typed : '';
   const sanitized: CustomSitePositioning = {
     mode: 'custom',
     selector,

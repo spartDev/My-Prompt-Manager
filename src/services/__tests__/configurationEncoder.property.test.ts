@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { anyText, EMOJI, FLAGS, hiddenCharacter, pastedText, removedPassByPass, runs, SPACES } from '../../test/arbitraries';
 import { asChromeStoresIt } from '../../test/helpers/chrome-stored-text';
 import type { CustomSite, CustomSiteConfiguration, ElementFingerprint } from '../../types';
+import { holdsRestOfId } from '../../utils/configurationSecurity';
 import { tokenizeCss } from '../../utils/cssTokenizer';
 import { keepsAttribute, keepsIdentifier, keepsLabel, selectorKeepsOnlyKeptValues } from '../../utils/pickedValues';
 import { ConfigurationEncoder, ConfigurationEncoderError } from '../configurationEncoder';
@@ -62,6 +63,8 @@ const selector: fc.Arbitrary<string> = fc.oneof(
       'textarea[data-placeholder="/api/*"]',
       '#curl\\(1\\)',
       '#curl\\(1\\)\u00A0',
+      '#Jane Doe',
+      '#chat textarea',
       'div[data-content="composer"]',
       '   '
     )
@@ -213,12 +216,12 @@ const cleanedSelector = (selector: string | undefined): string => {
   return selector.slice(start, end);
 };
 
-/** The fields of `source` named in `lengths`, each cleaned to its length, the empty ones left out */
-const cleanedFields = (source: object | undefined, lengths: Record<string, number>): Record<string, string> =>
+/** The fields of `source` named in `lengths`, those that cleaning to their length would change left out (My-Prompt-Manager-j6ge) */
+const unchangedFields = (source: object | undefined, lengths: Record<string, number>): Record<string, string> =>
   Object.fromEntries(
     Object.entries(lengths).flatMap(([key, maxLength]) => {
-      const value = cleaned((source as Record<string, unknown> | undefined)?.[key], maxLength);
-      return value === undefined ? [] : [[key, value]];
+      const value = (source as Record<string, unknown> | undefined)?.[key];
+      return typeof value === 'string' && cleaned(value, maxLength) === value ? [[key, value]] : [];
     })
   );
 
@@ -249,25 +252,24 @@ const keptLabel = (text: unknown, maxLength: number): string | undefined => {
 };
 
 /**
- * The fingerprint as the encoder must clean it: none without a tag name; what a pick keeps
+ * The fingerprint as the encoder must clean it: none without a tag name, or with one that has a space at an end; what a pick keeps
  * (My-Prompt-Manager-je37): no page address and no text content; an id, a test id, a data id, a name, a
  * parent id or a parent test id only when it is an identifier a pick keeps, as stored; an aria-label
  * (160 characters) or a placeholder (120) a pick keeps, an attribute a pick keeps as stored and once
  * trimmed (60 characters of a name, 160 of a value), each trimmed and whole, left out when longer;
- * the other texts cut to their length (40 characters of a tag name, 120 of a type or a role, 80 of a
- * class), the empty ones left out, the classes without repeats and in order
+ * the tag name cut to 40 characters; a type or a role (120 characters), a parent's tag name (40) and a class
+ * (80) left out when cleaning would change it; the classes without repeats and in order
  */
 const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): ElementFingerprint | undefined => {
   const tagName = cleaned(fingerprint?.secondary.tagName, 40);
-  if (fingerprint === undefined || tagName === undefined) {
+  if (fingerprint === undefined || tagName === undefined || cleaned(fingerprint.secondary.tagName) !== fingerprint.secondary.tagName) {
     return undefined;
   }
 
   const classPatterns = [
     ...new Set(
       (fingerprint.classPatterns ?? [])
-        .map((name) => cleaned(name, 80))
-        .filter((name): name is string => name !== undefined)
+        .filter((name) => cleaned(name, 80) === name)
         .slice(0, 20)
     )
   ].sort();
@@ -282,13 +284,13 @@ const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): Eleme
     },
     secondary: {
       tagName,
-      ...cleanedFields(fingerprint.secondary, { type: 120, role: 120 }),
+      ...unchangedFields(fingerprint.secondary, { type: 120, role: 120 }),
       ...(placeholder !== undefined && { placeholder })
     },
     content: {},
     context: {
       ...keptIdentifiers(fingerprint.context, ['parentId', 'parentDataTestId']),
-      ...cleanedFields(fingerprint.context, { parentTagName: 40 }),
+      ...unchangedFields(fingerprint.context, { parentTagName: 40 }),
       ...Object.fromEntries(
         (['siblingIndex', 'siblingCount', 'depth'] as const).flatMap((key) => {
           const value = fingerprint.context[key];
@@ -318,7 +320,7 @@ const expectedFingerprint = (fingerprint: ElementFingerprint | undefined): Eleme
 /**
  * The selector as the encoder must keep it: cleaned (cleanedSelector); left out when it names an id or an attribute's
  * value that a pick does not keep (My-Prompt-Manager-je37), outside a comment or a url() not quoted,
- * where the browser reads neither, but for one over the 300 characters isSelectorSafe reads, which is
+ * where the browser reads neither, or goes on after an id with words that are no tag (My-Prompt-Manager-j6ge), but for one over the 300 characters isSelectorSafe reads, which is
  * kept to be refused
  */
 const expectedSelector = (selector: string | undefined): string => {
@@ -326,7 +328,7 @@ const expectedSelector = (selector: string | undefined): string => {
   const read = tokenizeCss(typed)
     .map((token) => (['comment', 'url', 'bad-url'].includes(token.type) ? ' ' : token.source))
     .join('');
-  return typed.length > 300 || selectorKeepsOnlyKeptValues(read) ? typed : '';
+  return typed.length > 300 || (selectorKeepsOnlyKeptValues(read) && !holdsRestOfId(tokenizeCss(typed))) ? typed : '';
 };
 
 /**

@@ -274,7 +274,7 @@ export interface ElementFingerprint {
     depth?: number; // Depth in DOM tree from body
   };
   
-  // Stable attributes (framework/library specific, non-sensitive only)
+  // Other attributes: test ids, switches and ARIA tokens (keepsAttribute, src/utils/pickedValues.ts)
   attributes: {
     [key: string]: string;
   };

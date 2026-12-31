@@ -70,6 +70,10 @@ A file containing a user's Library, exported so it can be restored or moved.
 **Platform**:
 An AI chat site the extension works on (for example Claude or ChatGPT).
 
+**Host to grant**:
+A host a Platform is also served on that the extension reaches only once the user grants it from the Site settings (copilot.com for Copilot, copilot.cloud.microsoft for M365 Copilot). Chrome holds the grant; the Platform's switch still decides there.
+_Avoid_: Optional host, extra domain
+
 **Custom site**:
 A site the user has added themselves so that the extension works on it, beside the Platforms. The user says where the Prompts button goes on it with the Element picker. Its name and its description hold no Hidden character once it is added, by hand or from a configuration code: they are cleaned as Admission cleans a Category name, and a name of which nothing is left counts as none. A Custom site stored before this rule keeps its own.
 _Avoid_: Custom platform, user site
@@ -83,7 +87,7 @@ What the user turned on or off in the Site settings, Platform by Platform. A Pla
 _Avoid_: enabled sites, enabled list
 
 **Prompt selector**:
-The list a user opens inside a Platform, from the Prompts button shown in its input area or by typing `//` in the input field, to choose a Prompt to insert. It lists All Prompts, the Pinned Prompts, the Recent Prompts, or the Prompts of one Category. `//` opens it only at the start of the field or after a space or a line break, so the `//` of a URL does not, nor does one typed in a field that takes no Prompt, such as a password, which stays as typed and is not read; the two characters are removed, and where they cannot be the selector stays closed.
+The list a user opens inside a Platform, from the Prompts button shown in its input area or by typing `//` in the input field, to choose a Prompt to insert. It lists All Prompts, the Pinned Prompts, the Recent Prompts, or the Prompts of one Category. `//` opens it only at the start of the field or after a space or a line break, so the `//` of a URL does not, nor does one typed in a field that takes no Prompt, such as a password, which stays as typed and is not read; the two characters are removed, and where they cannot be the selector stays closed. When ChatGPT, as it loads, puts its editor in the place of the field a `//` was typed in, the selector opens, or stays open, over that editor; with any other field there, it closes.
 _Avoid_: Picker (the Element picker is the tool that picks where the button goes on a custom site), palette, popover
 
 **Recent**:
