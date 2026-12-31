@@ -10,6 +10,9 @@ import { expect } from 'vitest';
  * (My-Prompt-Manager-sq2i). One that holds either gave up just before its end too once the worker was stopped for
  * 1.2 s (My-Prompt-Manager-ed9v). 3 s still fails an editor that never leaves before Vitest's 5 s for the test,
  * unless the test has spent 2 s before the wait: give that one a longer limit of its own.
+ *
+ * These waits do not hold how long either timer lasts: the tests of PromptEditor.test.tsx and
+ * App.navigation.test.tsx on a fake clock do.
  */
 export const EDITOR_LEAVES = { timeout: 3000 };
 

@@ -76,7 +76,14 @@ const deleteFromItsEditor = async (user: ReturnType<typeof userEvent.setup>, tit
   }
 };
 
-/** The Notification: after a Save, it shows as the editor closes */
+/**
+ * The longest a wait for the reason of a refused Save lasts. A save that fails at once holds its busy state
+ * RETRY_FAILURE_HOLD_MS (300 ms) from the press, then the editor shows why (302 to 310 ms measured). On Testing
+ * Library's default of 1 s, each of these waits failed once the worker was stopped for 1.2 s (My-Prompt-Manager-ed9v)
+ */
+const REFUSAL_SHOWS = { timeout: 3000 };
+
+/** The Notification of a deletion, a Pin or a Save. A Save's shows as the editor closes, so all have that long to show */
 const notification = async (): Promise<{ message: string | null; sub: string | null }> => {
   const toast = await screen.findByTestId('toast', {}, EDITOR_LEAVES);
   return {
@@ -221,7 +228,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
       await user.click(editor.getByRole('button', { name: 'Save' }));
 
-      expect(await editor.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
+      expect(await editor.findByRole('alert', {}, REFUSAL_SHOWS)).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(editor.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
       // Nothing written: Weekly report keeps its title and its text, Verbatim
       expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual([
@@ -266,7 +273,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(refused.getByLabelText('Title'));
       await user.type(refused.getByLabelText('Title'), 'Standup');
       await user.click(refused.getByRole('button', { name: 'Save' }));
-      expect(await refused.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
+      expect(await refused.findByRole('alert', {}, REFUSAL_SHOWS)).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(refused.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
       // The read as the editor closes reads the Prompts at once, and lands only once released
       const storage = StorageManager.getInstance();
@@ -342,7 +349,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(refused.getByLabelText('Title'));
       await user.type(refused.getByLabelText('Title'), 'Standup');
       await user.click(refused.getByRole('button', { name: 'Save' }));
-      expect(await refused.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
+      expect(await refused.findByRole('alert', {}, REFUSAL_SHOWS)).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(refused.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
       // The next read reads the Prompts at once, and lands only once released
       const storage = StorageManager.getInstance();
@@ -420,7 +427,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
       await user.clear(editor.getByLabelText('Title'));
       await user.type(editor.getByLabelText('Title'), 'Standup');
       await user.click(editor.getByRole('button', { name: 'Save' }));
-      expect(await editor.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
+      expect(await editor.findByRole('alert', {}, REFUSAL_SHOWS)).toHaveTextContent(SAVE_REFUSED);
       await waitFor(() => { expect(editor.getByRole('button', { name: 'Save' })).not.toHaveAttribute('aria-disabled'); });
 
       act(() => { editor.getByRole('button', { name: 'Cancel' }).focus(); });
@@ -848,7 +855,7 @@ describe('App: deleting one of two Prompts stored under one id, after storage fr
 
         await user.click(editor.getByRole('button', { name: 'Save' }));
 
-        expect(await editor.findByRole('alert')).toHaveTextContent(SAVE_REFUSED);
+        expect(await editor.findByRole('alert', {}, REFUSAL_SHOWS)).toHaveTextContent(SAVE_REFUSED);
         expect((await storedPrompts()).map(({ title, content, category }) => ({ title, content, category }))).toEqual(unchanged);
       });
 

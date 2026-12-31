@@ -12,6 +12,7 @@ import * as promptEncoder from '../../services/promptEncoder';
 import { alertsReadOut } from '../../test/utils/alertsReadOut';
 import { EDITOR_LEAVES } from '../../test/utils/editorLeaves';
 import { keyboardAtCommits } from '../../test/utils/keyboardAtCommits';
+import { MOTION } from '../../theme/motion';
 import type { Category, Prompt } from '../../types';
 import PromptEditor from '../PromptEditor';
 
@@ -1048,6 +1049,21 @@ describe('PromptEditor - save', () => {
     expect(props.onSubmit).toHaveBeenCalledWith({ title: 'My Title', content: 'My Content', category: 'Uncategorized' });
     expect(props.onClose).not.toHaveBeenCalled();
     await waitFor(() => { expect(props.onClose).toHaveBeenCalledTimes(1); }, EDITOR_LEAVES);
+  });
+
+  it(`closes ${String(MOTION.savedPause)} ms after "Saved" shows, not before`, async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { props } = renderEditor();
+    fireEvent.change(content(), { target: { value: 'My Content' } });
+
+    await act(async () => { fireEvent.click(save()); await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('button', { name: 'Saved' })).toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(MOTION.savedPause - 1); });
+    expect(props.onClose).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 
   it('gives the title the keyboard as it opens', () => {
