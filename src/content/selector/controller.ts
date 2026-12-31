@@ -10,6 +10,8 @@
  * field and a pill with Undo, which puts back the plain text the field held before.
  */
 
+import type { PromptIdAsRead } from '../../types/index';
+import { promptIdAsRead } from '../../utils/promptIdAsRead';
 import { fillVariables } from '../../utils/promptVariables';
 import type { Prompt } from '../types/index';
 import { debug, error as logError } from '../utils/logger';
@@ -39,9 +41,10 @@ export interface SelectorCallbacks {
   /**
    * Inserts the chosen Prompt, once the selector has closed. `content` has its Variables filled in.
    * It goes where the selection of `target` is, which is by then the caret the field had when the
-   * selector opened. Resolves to whether the text arrived in the input field.
+   * selector opened. `asRead` is what the selector's read said of the Prompt's id, which names it
+   * among those that share it (promptIdAsRead). Resolves to whether the text arrived in the input field.
    */
-  insert: (prompt: Prompt, content: string, target: HTMLElement) => boolean | Promise<boolean>;
+  insert: (prompt: Prompt, content: string, target: HTMLElement, asRead: PromptIdAsRead) => boolean | Promise<boolean>;
   /** Undo: puts `text` back as the whole content of the input field. Resolves to whether it did. */
   restore: (text: string, target: HTMLElement) => boolean | Promise<boolean>;
   /** Called when the selector opens and when it has closed, with the button that opened it. */
@@ -592,9 +595,7 @@ export class PromptSelectorController {
     // another control of the page, the user took it there (Tab or Shift+Tab while it was closing)
     const focusLeft = this.focusElsewhere(session.target) !== null;
 
-    const state = this.store.getState();
-    const pending = state.pending;
-    const prompt = pending ? state.library.prompts.find((candidate) => candidate.id === pending.promptId) : undefined;
+    const { library, pending } = this.store.getState();
 
     this.session = null;
     session.teardown();
@@ -606,13 +607,13 @@ export class PromptSelectorController {
       this.render();
       return;
     }
-    if (pending && prompt && session.target.isConnected) {
+    if (pending && session.target.isConnected) {
       // A click elsewhere while the selector was closing, or the focus taken to another control
       // with the keyboard, already put the focus where the user wants it
-      void this.insert(prompt, pending, session, !session.restoreFocus || focusLeft);
-    } else if (pending && prompt) {
+      void this.insert(pending, promptIdAsRead(library.prompts, pending.prompt), session, !session.restoreFocus || focusLeft);
+    } else if (pending) {
       // The Platform replaced its input field while the selector closed: the Prompt has nowhere to go
-      this.showFeedback({ kind: 'failed', title: prompt.title, target: null, field: session.field, previous: '' });
+      this.showFeedback({ kind: 'failed', title: pending.prompt.title, target: null, field: session.field, previous: '' });
     } else {
       this.returnFocus(session);
     }
@@ -627,7 +628,7 @@ export class PromptSelectorController {
    * another control when the field takes no Prompt (focusInstead). A field that takes none by its kind,
    * such as a password, fails at once: nothing of it is read, and no strategy is asked. Never throws.
    */
-  private async insert(prompt: Prompt, pending: PendingInsertion, session: OpenSession, movedOnAlready: boolean): Promise<void> {
+  private async insert({ prompt, values }: PendingInsertion, asRead: PromptIdAsRead, session: OpenSession, movedOnAlready: boolean): Promise<void> {
     const { target, point } = session;
     const destructions = this.destructions;
     // What Undo puts back; null for a field that takes no Prompt by its kind, which is not read
@@ -665,11 +666,11 @@ export class PromptSelectorController {
     this.writing++;
     try {
       // A Prompt inserted as saved arrives Verbatim; filling its Variables in is the user's own change
-      const content = pending.values === null ? prompt.content : fillVariables(prompt.content, pending.values);
+      const content = values === null ? prompt.content : fillVariables(prompt.content, values);
       if (previous !== null) {
         // The field takes the Prompt where its caret was when the selector opened
         selectInsertionPoint(target, point);
-        inserted = await this.callbacks.insert(prompt, content, target);
+        inserted = await this.callbacks.insert(prompt, content, target, asRead);
       }
     } catch (err) {
       logError('Failed to insert the chosen prompt', err instanceof Error ? err : new Error(String(err)), { promptId: prompt.id });

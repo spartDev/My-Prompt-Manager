@@ -13,7 +13,7 @@ import { prompt } from './selector.fixtures';
 
 /** The list of a search for `query`, its first row selected */
 const search = (query: string, prompts: Prompt[]) => (
-  <PickerList id="list" prompts={prompts} index={0} listKey="search" query={query} categoryColors={new Map()} emptyMessage="" listRef={null} onSelect={vi.fn()} onChoose={vi.fn()} />
+  <PickerList id="list" prompts={prompts} rowIds={prompts.map(({ id }) => id)} index={0} listKey="search" query={query} categoryColors={new Map()} emptyMessage="" listRef={null} onSelect={vi.fn()} onChoose={vi.fn()} />
 );
 
 /** The list of a search for `query`, then scrolled by the user */
