@@ -16,7 +16,7 @@ export interface SiteConfig {
 interface SupportedSitesListProps {
   siteConfigs: Record<string, SiteConfig>;
   enabledPlatforms: string[];
-  /** The Custom sites: one kept at a host to grant decides there, and its row says so */
+  /** The Custom sites: one kept at a host to grant decides there and needs its grant, and the host's line says so */
   customSites?: CustomSite[];
   onSiteToggle: (hostname: string, enabled: boolean) => Promise<void> | void;
   /** The hostnames whose switch's change is saving: each of those switches waits, the others stay free */
