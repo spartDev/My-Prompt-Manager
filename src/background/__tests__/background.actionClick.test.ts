@@ -29,6 +29,8 @@ const SITE_HTTPS = tabAt(3, 'https://chat.example.com/thread');
 const SITE_HTTP = tabAt(4, 'http://chat.example.com:3000/thread');
 const OTHER_HTTP = tabAt(5, 'http://other.example.com/');
 const BROWSER_PAGE = tabAt(6, 'chrome://newtab/');
+const COPILOT_COM = tabAt(17, 'https://copilot.com/chats/1');
+const COPILOT_WORK = tabAt(18, 'https://copilot.cloud.microsoft/chat');
 
 const HTTPS_GRANT = 'https://chat.example.com/*';
 const HTTP_GRANT = 'http://chat.example.com/*';
@@ -49,7 +51,7 @@ describe('background: a click on the toolbar icon', () => {
 
   beforeEach(async () => {
     const mock = getChromeMock();
-    tabs = [CHATGPT, CLAUDE, SITE_HTTPS, SITE_HTTP, OTHER_HTTP, BROWSER_PAGE];
+    tabs = [CHATGPT, CLAUDE, SITE_HTTPS, SITE_HTTP, OTHER_HTTP, BROWSER_PAGE, COPILOT_COM, COPILOT_WORK];
     granted = new Set(['https://chatgpt.com/*', 'https://claude.ai/*']);
     scripted = [];
     vi.mocked(chrome.permissions.contains).mockImplementation((async ({ origins = [] }: chrome.permissions.Permissions) =>
@@ -119,6 +121,51 @@ describe('background: a click on the toolbar icon', () => {
 
       await vi.waitFor(() => { expect(scripted).toEqual([tab.id]); });
       expect(await takeNotice()).toBe(false);
+    });
+  });
+
+  // Chrome calls a tab loading for either: only the page that stays gets the script (My-Prompt-Manager-1c88)
+  it.each([
+    ['adds the content script to a page that still loads a frame it added', {}, [CLAUDE.id, CHATGPT.id]],
+    ['adds nothing to a page the tab is leaving, and says nothing', { pendingUrl: 'https://claude.ai/chat/1' }, [CHATGPT.id]]
+  ])('%s', async (_what, leaving, expected) => {
+    const loading = { ...CLAUDE, status: 'loading', ...leaving } as chrome.tabs.Tab;
+    tabs.splice(tabs.indexOf(CLAUDE), 1, loading);
+
+    await clickAndWait(loading);
+
+    expect([...scripted].sort((a, b) => b - a)).toEqual(expected);
+    expect(await takeNotice()).toBe(false);
+    expect(Logger.error).not.toHaveBeenCalled();
+  });
+
+  // The hosts Copilot's row lists under "Allow in Chrome" (My-Prompt-Manager-1c88 and j74b): Copilot's
+  // switch and Chrome's grant decide there, as at every site
+  describe.each([
+    ['copilot.com', COPILOT_COM],
+    ['copilot.cloud.microsoft', COPILOT_WORK]
+  ])('at %s', (hostname, tab) => {
+    it('adds the content script once Chrome granted it, Copilot on', async () => {
+      granted.add(`https://${hostname}/*`);
+      await clickAndWait(tab);
+
+      expect(scripted).toEqual(expect.arrayContaining([tab.id]));
+      expect(await takeNotice()).toBe(false);
+    });
+
+    it.each([
+      ['while Chrome has not granted it', false, true],
+      ['while Copilot is off, though Chrome granted it', true, false]
+    ])('adds nothing %s, and says nothing', async (_when, isGranted, isOn) => {
+      if (isGranted) {
+        granted.add(`https://${hostname}/*`);
+      }
+      await storeSiteSettings({ platformChoices: { 'copilot.microsoft.com': isOn } });
+      await clickAndWait(tab);
+
+      expect(scripted).toEqual([CHATGPT.id]);
+      expect(await takeNotice()).toBe(false);
+      expect(Logger.error).not.toHaveBeenCalled();
     });
   });
 

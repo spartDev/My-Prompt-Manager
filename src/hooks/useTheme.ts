@@ -98,7 +98,7 @@ export const applyThemeCopy = (): void => {
 async function notifyContentScriptsOfThemeChange(newTheme: Theme): Promise<void> {
   if (typeof chrome === 'undefined') { return; }
 
-  // Every host of every Platform, as manifest.json content_scripts.matches lists them
+  // Every host of every Platform: the manifest's, and the hosts the user grants (a content script runs there once granted)
   const builtInUrls = getAllSupportedHostnames().map((hostname) => `https://${hostname}/*`);
 
   const { customSites } = await readSiteSettings();

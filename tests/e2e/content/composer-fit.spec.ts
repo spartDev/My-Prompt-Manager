@@ -215,7 +215,8 @@ const CASES: ComposerCase[] = [
   },
   {
     platform: 'm365copilot',
-    // The composer of copilot.cloud.microsoft, where 2.0.0 does not run (ticket My-Prompt-Manager-totf)
+    // The composer of copilot.cloud.microsoft, a host the user grants (ticket My-Prompt-Manager-j74b),
+    // served where no grant is needed
     url: 'https://m365.cloud.microsoft/chat',
     html: m365copilotComposer,
     composer: '.fai-BebopLiteChatInput__inputWrapper',

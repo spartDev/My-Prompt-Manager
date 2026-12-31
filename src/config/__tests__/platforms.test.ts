@@ -3,18 +3,20 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { withTheWorkAccountHost } from '../../test/helpers/work-account-host';
 import {
+  allHostsToGrant,
+  COPILOT_REDIRECT_HOSTNAME,
   getAllHostnamePatterns,
   getAllSupportedHostnames,
   getDefaultEnabledPlatforms,
-  getLinkedPlatformHostnames, 
+  getLinkedPlatformHostnames,
   getPlatformByHostname,
   getPlatformById,
   getPlatformsByPriority,
+  hostsToGrant,
   isHostnameSupported,
+  isHostToGrant,
   M365_WORK_ACCOUNT_HOSTNAME,
-  platformHostnames,
   SUPPORTED_PLATFORMS
 } from '../platforms';
 
@@ -157,26 +159,22 @@ describe('Platform Linking Configuration', () => {
 describe('getLinkedPlatformHostnames', () => {
   it('should return every Copilot host when given copilot.microsoft.com', () => {
     expect(getLinkedPlatformHostnames('copilot.microsoft.com'))
-      .toEqual(['copilot.microsoft.com', 'm365.cloud.microsoft']);
+      .toEqual(['copilot.microsoft.com', 'copilot.com', 'm365.cloud.microsoft', 'copilot.cloud.microsoft']);
   });
 
   it('should return every Copilot host when given m365.cloud.microsoft', () => {
     expect(getLinkedPlatformHostnames('m365.cloud.microsoft'))
-      .toEqual(['m365.cloud.microsoft', 'copilot.microsoft.com']);
+      .toEqual(['m365.cloud.microsoft', 'copilot.cloud.microsoft', 'copilot.microsoft.com', 'copilot.com']);
   });
 
-  describe('with M365 Copilot at copilot.cloud.microsoft too, as ticket My-Prompt-Manager-j74b brings it back', () => {
-    withTheWorkAccountHost();
+  it('should return the host first, then the other hosts of its Platform, then the linked ones, given copilot.cloud.microsoft', () => {
+    expect(getLinkedPlatformHostnames('copilot.cloud.microsoft'))
+      .toEqual(['copilot.cloud.microsoft', 'm365.cloud.microsoft', 'copilot.microsoft.com', 'copilot.com']);
+  });
 
-    it('should return every Copilot host when given copilot.microsoft.com', () => {
-      expect(getLinkedPlatformHostnames('copilot.microsoft.com'))
-        .toEqual(['copilot.microsoft.com', 'm365.cloud.microsoft', 'copilot.cloud.microsoft']);
-    });
-
-    it('should return the host first, then the other hosts of its Platform, then the linked ones, given copilot.cloud.microsoft', () => {
-      expect(getLinkedPlatformHostnames('copilot.cloud.microsoft'))
-        .toEqual(['copilot.cloud.microsoft', 'm365.cloud.microsoft', 'copilot.microsoft.com']);
-    });
+  it('should return the host first, then the other hosts of its Platform, then the linked ones, given copilot.com', () => {
+    expect(getLinkedPlatformHostnames('copilot.com'))
+      .toEqual(['copilot.com', 'copilot.microsoft.com', 'm365.cloud.microsoft', 'copilot.cloud.microsoft']);
   });
 
   it('should return just the hostname for non-linked platforms', () => {
@@ -245,31 +243,48 @@ describe('Icon placement selectors', () => {
   });
 });
 
-describe('the other hosts of a Platform', () => {
-  it('finds no Platform at copilot.cloud.microsoft in 2.0.0, where a work account is redirected: the extension neither runs nor claims to work there (ticket My-Prompt-Manager-totf)', () => {
-    expect(M365_WORK_ACCOUNT_HOSTNAME).toBe('copilot.cloud.microsoft');
-    expect(SUPPORTED_PLATFORMS.m365copilot.otherHostnames).toEqual([]);
-    expect(getPlatformByHostname('copilot.cloud.microsoft')).toBeUndefined();
-    expect(getPlatformByHostname('m365.cloud.microsoft')?.id).toBe('m365copilot');
-    expect(isHostnameSupported('copilot.cloud.microsoft')).toBe(false);
-    expect(getAllSupportedHostnames()).not.toContain('copilot.cloud.microsoft');
-    expect(getDefaultEnabledPlatforms()).not.toContain('copilot.cloud.microsoft');
-    expect(getLinkedPlatformHostnames('copilot.cloud.microsoft')).toEqual(['copilot.cloud.microsoft']);
+describe('the other hosts of a Platform: the hosts the user grants', () => {
+  it('serves Copilot at copilot.com too, where copilot.microsoft.com redirects (ticket My-Prompt-Manager-1c88)', () => {
+    expect(COPILOT_REDIRECT_HOSTNAME).toBe('copilot.com');
+    expect(SUPPORTED_PLATFORMS.copilot.otherHostnames).toEqual(['copilot.com']);
+    expect(getPlatformByHostname('copilot.com')?.id).toBe('copilot');
+    expect(isHostnameSupported('copilot.com')).toBe(true);
   });
 
-  describe('once ticket My-Prompt-Manager-j74b gives copilot.cloud.microsoft back to M365 Copilot', () => {
-    withTheWorkAccountHost();
-
-    it('finds Microsoft 365 Copilot at copilot.cloud.microsoft, where a work account is redirected', () => {
-      expect(getPlatformByHostname('copilot.cloud.microsoft')?.id).toBe('m365copilot');
-      expect(getPlatformByHostname('m365.cloud.microsoft')?.id).toBe('m365copilot');
-      expect(isHostnameSupported('copilot.cloud.microsoft')).toBe(true);
-      expect(getAllSupportedHostnames()).toContain('copilot.cloud.microsoft');
-    });
+  it('serves Microsoft 365 Copilot at copilot.cloud.microsoft too, where a work account is redirected (ticket My-Prompt-Manager-j74b)', () => {
+    expect(M365_WORK_ACCOUNT_HOSTNAME).toBe('copilot.cloud.microsoft');
+    expect(SUPPORTED_PLATFORMS.m365copilot.otherHostnames).toEqual(['copilot.cloud.microsoft']);
+    expect(getPlatformByHostname('copilot.cloud.microsoft')?.id).toBe('m365copilot');
+    expect(getPlatformByHostname('m365.cloud.microsoft')?.id).toBe('m365copilot');
+    expect(isHostnameSupported('copilot.cloud.microsoft')).toBe(true);
   });
 
   it('keeps copilot.microsoft.com on Copilot, for an account that stays there', () => {
     expect(getPlatformByHostname('copilot.microsoft.com')?.id).toBe('copilot');
+  });
+
+  it('names the hosts to grant of the Platform served at a hostname, any of its hosts', () => {
+    expect(hostsToGrant('copilot.microsoft.com')).toEqual(['copilot.com']);
+    expect(hostsToGrant('copilot.com')).toEqual(['copilot.com']);
+    expect(hostsToGrant('m365.cloud.microsoft')).toEqual(['copilot.cloud.microsoft']);
+    expect(hostsToGrant('copilot.cloud.microsoft')).toEqual(['copilot.cloud.microsoft']);
+    expect(hostsToGrant('claude.ai')).toEqual([]);
+    expect(hostsToGrant('chat.example.com')).toEqual([]);
+  });
+
+  it('tells a host to grant from a host the manifest lists, and from a site that is no Platform', () => {
+    expect(allHostsToGrant()).toEqual(['copilot.com', 'copilot.cloud.microsoft']);
+    for (const hostname of allHostsToGrant()) {
+      expect(isHostToGrant(hostname)).toBe(true);
+    }
+    for (const hostname of ['copilot.microsoft.com', 'm365.cloud.microsoft', 'claude.ai', 'chat.example.com', 'www.copilot.com']) {
+      expect(isHostToGrant(hostname)).toBe(false);
+    }
+  });
+
+  it('has them on by default with their Platform', () => {
+    expect(getDefaultEnabledPlatforms()).toEqual(expect.arrayContaining(['copilot.com', 'copilot.cloud.microsoft']));
+    expect(getAllSupportedHostnames()).toEqual(expect.arrayContaining(['copilot.com', 'copilot.cloud.microsoft']));
   });
 
   it('gives no Platform two of the same host', () => {
@@ -278,14 +293,30 @@ describe('the other hosts of a Platform', () => {
   });
 });
 
+/**
+ * The hosts of manifest.json stay those of 1.9.0 (src/test/guardrails/manifestHosts.test.ts): a new one
+ * disables the extension on update for every user (ticket My-Prompt-Manager-totf). A Platform's
+ * `hostname` is there; each of its other hosts is not, and is reached through the optional host
+ * permission the user grants (owner decision of 2026-12-07, tickets My-Prompt-Manager-1c88 and
+ * My-Prompt-Manager-j74b).
+ */
 describe('manifest.json', () => {
   const manifest = JSON.parse(readFileSync(resolve(__dirname, '../../../manifest.json'), 'utf8')) as {
     host_permissions: string[];
+    optional_host_permissions: string[];
     content_scripts: Array<{ matches: string[] }>;
   };
 
-  it.each(Object.values(SUPPORTED_PLATFORMS).flatMap(platformHostnames))('runs the content script on %s, and holds its host permission', (hostname) => {
+  it.each(Object.values(SUPPORTED_PLATFORMS).map((platform) => platform.hostname))('runs the content script on %s, and holds its host permission', (hostname) => {
     expect(manifest.host_permissions).toContain(`https://${hostname}/*`);
     expect(manifest.content_scripts[0].matches).toContain(`https://${hostname}/*`);
+  });
+
+  it.each(allHostsToGrant())('lists %s nowhere, and lets the user grant it through the optional host permission', (hostname) => {
+    expect(manifest.host_permissions).not.toContain(`https://${hostname}/*`);
+    for (const script of manifest.content_scripts) {
+      expect(script.matches).not.toContain(`https://${hostname}/*`);
+    }
+    expect(manifest.optional_host_permissions).toContain('https://*/*');
   });
 });
