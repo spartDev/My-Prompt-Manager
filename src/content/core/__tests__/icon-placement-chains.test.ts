@@ -49,6 +49,13 @@ function loadComposer(platformId: string, html = readFileSync(fixtureOf(platform
   return editor;
 }
 
+/** The Prompts button as the injector marks it before it places it */
+function promptsButton(): HTMLElement {
+  const icon = document.createElement('button');
+  icon.setAttribute('data-prompt-library-icon', 'true');
+  return icon;
+}
+
 describe('icon placement chains on the live composers', () => {
   afterEach(() => {
     document.body.innerHTML = '';
@@ -74,7 +81,7 @@ describe('icon placement chains on the live composers', () => {
     const chain = SUPPORTED_PLATFORMS.m365copilot.iconPlacement;
     const resolution = resolveIconPlacement(editor, chain);
     expect(resolution?.index).toBe(0);
-    const icon = document.createElement('button');
+    const icon = promptsButton();
 
     placeAtAnchor(icon, resolution as NonNullable<typeof resolution>);
 
@@ -107,6 +114,25 @@ describe('icon placement chains on the live composers', () => {
     document.querySelector('input[type="file"]')?.remove();
 
     expect(resolveIconPlacement(editor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)).toBeNull();
+  });
+
+  it('m365copilot gives no anchor before today\'s composer has its "+", though the page holds another file input before other buttons', () => {
+    // An icon placed beside such a button would stay there once the composer has its toolbar
+    const editor = loadComposer('m365copilot', `
+      <div>
+        <div><div>${readFileSync(fixtureOf('m365copilot'), 'utf8')}</div></div>
+        <div><input type="file"></div>
+        <div><div><button type="button" id="elsewhere"></button></div></div>
+      </div>`);
+    const composer = document.querySelector('button')?.parentElement?.parentElement as HTMLElement;
+    const toolbar = Array.from(composer.children).slice(1);
+    for (const element of toolbar) { element.remove(); }
+    const chain = SUPPORTED_PLATFORMS.m365copilot.iconPlacement;
+
+    expect(resolveIconPlacement(editor, chain)).toBeNull();
+
+    composer.append(...toolbar);
+    expect(resolveIconPlacement(editor, chain)).toEqual({ index: 0, anchor: toolbar[1].querySelector('button'), relation: 'before' });
   });
 
   it('m365copilot gives another editor on the page, such as a message being edited, no anchor of today\'s composer', () => {
@@ -175,14 +201,55 @@ describe('icon placement chains on the live composers', () => {
     const actions = document.querySelector('.fai-BebopLiteChatInput__actions') as HTMLElement;
     const dictation = actions.firstElementChild;
     const resolution = resolveIconPlacement(editor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement);
-    expect(resolution?.index).toBe(2);
-    const icon = document.createElement('button');
+    // The first anchor: a toolbar rendered long after the editor still takes the icon, and a pick does not
+    expect(resolution?.index).toBe(0);
+    const icon = promptsButton();
 
     placeAtAnchor(icon, resolution as NonNullable<typeof resolution>);
 
     expect(icon.parentElement).toBe(actions);
     expect(icon.nextElementSibling).toBe(dictation);
     expect(plus.parentElement?.contains(icon)).toBe(false);
+    // The chain still finds the dictation button, not the icon that now comes before it
+    expect(resolveIconPlacement(editor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)?.anchor).toBe(dictation);
+  });
+
+  it('m365copilot puts the icon first in the actions of the November 2026 composer that hold no button yet', () => {
+    const editor = loadComposer('m365copilot', otherComposer(NOVEMBER_2026));
+    const actions = document.querySelector('.fai-BebopLiteChatInput__actions') as HTMLElement;
+    actions.replaceChildren();
+
+    const resolution = resolveIconPlacement(editor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement);
+
+    expect(resolution).toEqual({ index: 2, anchor: actions, relation: 'inside-start' });
+  });
+
+  // One selector list finds the button of either composer: each editor must get its own
+  it.each([
+    ['today\'s first', false],
+    ['the November 2026 one first', true]
+  ])('m365copilot gives each editor the button of its own composer when the page holds both, %s, and none to one whose toolbar is not there', (_order, novemberFirst) => {
+    const composers = [readFileSync(fixtureOf('m365copilot'), 'utf8'), otherComposer(NOVEMBER_2026)];
+    document.body.innerHTML = `<main>${(novemberFirst ? composers.reverse() : composers).map((html) => `<section><div>${html}</div></section>`).join('')}</main>`;
+    const chain = SUPPORTED_PLATFORMS.m365copilot.iconPlacement;
+    const novemberActions = document.querySelector('.fai-BebopLiteChatInput__actions') as HTMLElement;
+    const november = novemberActions.parentElement as HTMLElement;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLElement;
+    const today = fileInput.parentElement?.parentElement as HTMLElement;
+    const editorOf = (composer: HTMLElement) => composer.querySelector('[data-lexical-editor]') as HTMLElement;
+    const todayDictation = today.querySelector(':scope > div:last-child > div > button');
+
+    expect(resolveIconPlacement(editorOf(today), chain)).toEqual({ index: 0, anchor: todayDictation, relation: 'before' });
+    expect(resolveIconPlacement(editorOf(november), chain)).toEqual({ index: 0, anchor: novemberActions.firstElementChild, relation: 'before' });
+
+    // Its toolbar not rendered yet, only its field (after the November attachments' div): the other
+    // composer's button is not its anchor
+    const novemberToolbar = Array.from(november.children).slice(2);
+    for (const element of novemberToolbar) { element.remove(); }
+    expect(resolveIconPlacement(editorOf(november), chain)).toBeNull();
+    november.append(...novemberToolbar);
+    for (const element of Array.from(today.children).slice(1)) { element.remove(); }
+    expect(resolveIconPlacement(editorOf(today), chain)).toBeNull();
   });
 
   it('m365copilot puts the icon beside the November 2026 plus menu\'s div, on its row, once the actions lose their class', () => {
@@ -207,7 +274,7 @@ describe('icon placement chains on the live composers', () => {
     const editor = document.querySelector<HTMLElement>('[contenteditable="true"]') as HTMLElement;
     expect(editor.parentElement?.tagName).toBe('DIV');
 
-    expect(resolveIconPlacement(editor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)?.index).toBe(2);
+    expect(resolveIconPlacement(editor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)?.index).toBe(0);
   });
 
   it('m365copilot gives no anchor once the November 2026 plus menu loses its test id: the icon goes on the editor', () => {
@@ -228,7 +295,7 @@ describe('icon placement chains on the live composers', () => {
 
     expect(resolveIconPlacement(edited, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)).toBeNull();
     // The composer's own editor still finds its toolbar
-    expect(resolveIconPlacement(composerEditor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)?.index).toBe(2);
+    expect(resolveIconPlacement(composerEditor, SUPPORTED_PLATFORMS.m365copilot.iconPlacement)?.index).toBe(0);
   });
 
   it('m365copilot takes no button of the page outside the composer, such as a dictation button in a header', () => {

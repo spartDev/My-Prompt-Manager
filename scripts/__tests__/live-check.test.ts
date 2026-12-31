@@ -2037,6 +2037,20 @@ describe('runCase icon-steady holds the anchor across the typing', () => {
 
     expect(verdict).toEqual({ pass: true, detail: 'placement toolbar, anchor 0, moved 0.0px from its anchor (0.0px on the page)' });
   });
+
+  // copilot.microsoft.com sends a work account to copilot.cloud.microsoft, a host of m365copilot: the
+  // chain of copilot finds no composer there
+  it.each([
+    ['of the host the page landed on', 'https://copilot.cloud.microsoft/home', ' from its anchor (0.0px on the page)'],
+    ['of the Platform checked, at a host of none', 'about:blank', ', anchor not found, measured on the page']
+  ])('reads the chain %s', async (_which, url, measured) => {
+    const page = domPage('<div><div><span><span contenteditable="true" data-lexical-editor="true"></span></span></div>'
+      + `<div><button>+</button><input type="file"></div><div><div>${toolbarIcon}<button>m</button></div></div></div>`, 'en', undefined, url);
+
+    const verdict = await runCase(page, SUPPORTED_PLATFORMS.copilot, 'icon-steady', 10);
+
+    expect(verdict).toEqual({ pass: true, detail: `placement toolbar, anchor 0, moved 0.0px${measured}` });
+  });
 });
 
 describe('runCase late-toolbar reads the chain in the page', () => {

@@ -47,8 +47,6 @@ interface ComposerCase {
   platform: string;
   /** Names the test and its screenshots, when the Platform has more than one composer here */
   name?: string;
-  /** The anchor of the Platform's chain found there: the first, unless said */
-  anchor?: string;
   url: string;
   html: (theme: Theme) => string;
   /** The element whose box clips the composer's content */
@@ -286,7 +284,6 @@ const CASES: ComposerCase[] = [
   {
     platform: 'm365copilot',
     name: 'm365copilot-november-2026',
-    anchor: '2',
     url: 'https://m365.cloud.microsoft/chat',
     html: m365copilotComposerOfNovember,
     composer: '.fai-BebopLiteChatInput__inputWrapper',
@@ -323,7 +320,7 @@ const openComposer = async (context: BrowserContext, url: string, html: string):
 };
 
 test.describe('The Prompts button fits in the composer', () => {
-  for (const { platform, name = platform, anchor = '0', url, html, composer, neighbour, field, shiftWithText } of CASES) {
+  for (const { platform, name = platform, url, html, composer, neighbour, field, shiftWithText } of CASES) {
     for (const theme of ['light', 'dark'] as const) {
       test(`PROOF: on ${name}, the button sits inside the composer next to its own buttons (${theme})`, async ({
         context,
@@ -335,7 +332,7 @@ test.describe('The Prompts button fits in the composer', () => {
         const icon = page.locator(ICON_ROOT);
         await expect(icon).toHaveCount(1);
         await expect(icon).toHaveAttribute('data-mpm-placement', 'toolbar');
-        await expect(icon).toHaveAttribute('data-mpm-anchor', anchor);
+        await expect(icon).toHaveAttribute('data-mpm-anchor', '0');
 
         const button = page.locator(ICON_BUTTON);
         await expect(button).toBeVisible();

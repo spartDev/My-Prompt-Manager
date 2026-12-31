@@ -180,3 +180,40 @@ test.describe('Microsoft 365 Copilot, in the composer of copilot.cloud.microsoft
     await expect.poll(() => page.evaluate(readEditor), { message: 'empty again' }).toBe('');
   });
 });
+
+/**
+ * Other accounts than the one read on 2026-12-31 may still get the composer of November 2026. Its
+ * toolbar was the one seen 44 s late (live check, 2026-11-16), and only the chain's first anchor takes
+ * the Prompts button after the grace period, or from the element the user picked.
+ */
+test.describe('Microsoft 365 Copilot, in the composer copilot.cloud.microsoft served in November 2026', () => {
+  const HOSTNAME = 'm365.cloud.microsoft';
+
+  test.beforeEach(async ({ storage }) => {
+    await seedLibrary(storage);
+  });
+
+  test('the Prompts button goes into the toolbar rendered long after the grace period, before the dictation button', async ({ context }) => {
+    await context.addInitScript(() => { (window as Window & { __toolbarDelay?: number }).__toolbarDelay = 7_000; });
+    const page = await openPlatform(context, 'm365copilot-november-late');
+
+    const button = promptsButton(page);
+    await expect(button).toHaveAttribute('data-mpm-placement', 'overlay');
+    await expect(button).toHaveAttribute('data-mpm-placement', 'toolbar', { timeout: 20_000 });
+    await expect(button).toHaveAttribute('data-mpm-anchor', '0');
+    expect(await button.evaluate((element) => element.nextElementSibling?.getAttribute('aria-label'))).toBe('Start dictation');
+  });
+
+  test('the Prompts button goes into the toolbar found on time, and the element the user picked while it was not is dropped', async ({ context, storage }) => {
+    const override = { mode: 'custom', selector: '[data-testid="PlusMenuButton"]', placement: 'before' };
+    await storage.seed({ iconPlacementRepairs: { [HOSTNAME]: { status: 'overlay', override } } });
+
+    const page = await openPlatform(context, 'm365copilot-november');
+
+    const button = promptsButton(page);
+    await expect(button).toHaveAttribute('data-mpm-placement', 'toolbar');
+    await expect(button).toHaveAttribute('data-mpm-anchor', '0');
+    expect(await button.evaluate((element) => element.nextElementSibling?.getAttribute('aria-label'))).toBe('Start dictation');
+    await expect.poll(async () => (await storage.get<{ iconPlacementRepairs?: object }>('iconPlacementRepairs')).iconPlacementRepairs).toEqual({});
+  });
+});

@@ -41,7 +41,8 @@ import { expect } from './extension';
  * at copilot.com, through `options.url`, before and after the grant.
  *
  * And one keeps the Fluent composer m365.cloud.microsoft served before it redirected a work account
- * to copilot.cloud.microsoft, so the content script is proven to run on that host still.
+ * to copilot.cloud.microsoft, so the content script is proven to run on that host still. Two more keep
+ * the composer copilot.cloud.microsoft served in November 2026, its toolbar on time or late.
  *
  * Every page counts the Enter keys that reach it, other than on a button, in
  * `window.__enterKeys`: the live sites send the message on Enter, so a test can prove a key
@@ -317,6 +318,22 @@ const LATE_TOOLBAR = /* html */ `
     </script>`;
 
 /**
+ * The composer copilot.cloud.microsoft served in November 2026, whose anchors the chain keeps, without
+ * the editor library: the editor, a span in a span, in the composer div, which also holds the
+ * plus menu in a div beside an svg, and the dictation button in a span, Fluent's actions
+ * (.fai-BebopLiteChatInput__actions, read on 2026-11-18, ticket My-Prompt-Manager-14v). Its toolbar is
+ * on the page from the start, or rendered after the editor (LATE_TOOLBAR), as it was live.
+ */
+const M365COPILOT_NOVEMBER_HTML = plainPage(
+  'Microsoft 365 Copilot',
+  '<span><span class="field" data-lexical-editor="true" contenteditable="true" role="textbox" aria-label="Message Copilot"></span><span></span></span>',
+  '<div><svg width="0" height="0"></svg><div><button type="button" data-testid="PlusMenuButton" aria-label="Add and manage sources">+</button></div></div>' +
+  '<span class="bar fai-BebopLiteChatInput__actions" data-e2e="toolbar"><button type="button" aria-label="Start dictation">Mic</button></span>',
+  'div'
+);
+const M365COPILOT_NOVEMBER_LATE_HTML = M365COPILOT_NOVEMBER_HTML.replace('</body>', `${LATE_TOOLBAR}\n  </body>`);
+
+/**
  * What a ProseMirror editor does with text it did not build itself: after each input it reads its
  * DOM back, and a line break found inside a text node is white space, so it becomes a space.
  * Lines typed, pasted or inserted through the browser's editing command arrive as paragraphs and
@@ -477,11 +494,15 @@ const M365COPILOT_EDITOR_HTML = plainPage('Microsoft 365 Copilot', M365COPILOT_F
  * The stand-ins for the live composers that are rich text editors: ProseMirror on ChatGPT and
  * Mistral (see PARAGRAPH_EDITOR), Lexical on Perplexity and on Microsoft 365 Copilot (see lexicalEditor).
  */
-export type EditorFixture = 'chatgpt-editor' | 'mistral-editor' | 'perplexity-editor' | 'm365copilot-editor' | 'm365copilot-fluent';
+export type EditorFixture = 'chatgpt-editor' | 'mistral-editor' | 'perplexity-editor' | 'm365copilot-editor' | 'm365copilot-fluent' | 'm365copilot-november' | 'm365copilot-november-late';
 
 export const EDITOR_FIXTURES: readonly EditorFixture[] = ['chatgpt-editor', 'mistral-editor'];
 
-/** Every stand-in page: the seven Platforms, the rich text editors four of them have live, and the composer M365 Copilot had at m365.cloud.microsoft. */
+/**
+ * Every stand-in page: the seven Platforms, the rich text editors four of them have live, and the
+ * composer M365 Copilot had at m365.cloud.microsoft. Not its composer of November 2026, whose field is
+ * the one of 'm365copilot': only where the Prompts button goes differs.
+ */
 export const ALL_FIXTURES: readonly (PlatformFixture | EditorFixture)[] = [...PLATFORM_FIXTURES, ...EDITOR_FIXTURES, 'perplexity-editor', 'm365copilot-editor', 'm365copilot-fluent'];
 
 /** The input field of each stand-in page. */
@@ -491,6 +512,8 @@ export const PLATFORM_FIELD: Record<PlatformFixture | EditorFixture, string> = {
   'perplexity-editor': '#ask-input',
   'm365copilot-editor': '[data-lexical-editor]',
   'm365copilot-fluent': '#m365-chat-editor-target-element',
+  'm365copilot-november': '[data-lexical-editor]',
+  'm365copilot-november-late': '[data-lexical-editor]',
   chatgpt: '#prompt-textarea',
   claude: '.ProseMirror',
   mistral: '.field',
@@ -507,6 +530,8 @@ const FIXTURES: Record<PlatformFixture | EditorFixture, { url: string; html: str
   // The composer of copilot.cloud.microsoft, served where no grant is needed (see the header)
   'm365copilot-editor': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_EDITOR_HTML },
   'm365copilot-fluent': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_FLUENT_HTML },
+  'm365copilot-november': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_NOVEMBER_HTML },
+  'm365copilot-november-late': { url: 'https://m365.cloud.microsoft/', html: M365COPILOT_NOVEMBER_LATE_HTML },
   chatgpt: { url: 'https://chatgpt.com/', html: CHATGPT_REACT_HTML },
   claude: { url: 'https://claude.ai/', html: CLAUDE_EDITOR_HTML },
   mistral: { url: 'https://chat.mistral.ai/', html: MISTRAL_HTML },
