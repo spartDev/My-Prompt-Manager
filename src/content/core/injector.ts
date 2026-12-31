@@ -417,8 +417,10 @@ export class PromptLibraryInjector {
    * at most, and the selector opens on them (My-Prompt-Manager-hlok). A user who does anything else in
    * the field, a space or a slash right after the `//` included, or clicks elsewhere, wants their text or
    * that other field, not a selector that takes the focus from them: the opening is then dropped. So does one
-   * who types in another field, a password for one, once ChatGPT has replaced the loading one. Dropped,
-   * failed or closed by a cleanup, it gives the letters held to the field, before that action has its effect.
+   * who types in another field, a password for one, where the page has moved the focus: nothing typed there
+   * is held (My-Prompt-Manager-qxto). A focus moved with nothing typed is looked at as the selector would show
+   * (PromptSelectorController.open), since a page can give it back. Dropped, failed or closed by a cleanup, it
+   * gives the letters held to the field, before that action has its effect, or once the user is back in it.
    * `removed` is called once the removal is over, whatever its outcome, before the Library is read.
    * `letter` is the key being handled, when that key made the `//` be read (listenForSelectorTrigger).
    */
@@ -427,7 +429,7 @@ export class PromptLibraryInjector {
     const teardowns = this.teardowns;
     const page = heardOn(field, this.state.hostname);
     const findReplacement = replacementOf(field, this.state.hostname);
-    const letters = new HeldLetters(field, findReplacement);
+    const letters = new HeldLetters(field, findReplacement, (element) => this.isInputField(element));
     this.typedOpenings++;
     const drop = (reason: string): void => {
       debug('Prompt selector opening dropped while it was loading', { reason });
@@ -442,21 +444,19 @@ export class PromptLibraryInjector {
         drop('time limit');
       }
     }, HOLD_LETTERS_MS);
-    // A key, a paste, a drop or a composed character in the field, or a click anywhere (another
-    // field takes the focus): the user's own actions only, which are trusted events
+    // A key, a paste, a drop or a composed character in the field or in another one, or a click
+    // anywhere: the user's own actions only, which are trusted events
     const onUserAction = (event: Event): void => {
       if (dropped || !event.isTrusted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
         return;
       }
       const here = letters.isTypedHere(event);
-      if (!here && field.isConnected && event.type !== 'pointerdown') {
-        return;
-      }
       if (here && holding && letters.hold(event)) {
         return;
       }
-      // In the field, text that comes with no key is only heard to be held with the letters before it
-      if (event.type !== 'beforeinput' || (!here && findReplacement)) {
+      // In the field, text that comes with no key is only heard to be held with the letters before it. A
+      // key on what is no field, a button for one, is not text
+      if (here ? event.type !== 'beforeinput' : event.type === 'pointerdown' || letters.isTypedElsewhere(event)) {
         drop(event.type);
       }
     };
@@ -516,24 +516,19 @@ export class PromptLibraryInjector {
       // field) is not for the Prompt selector
       return path.includes(current) ? current : null;
     }
-    const selectors = this.platformManager.getAllSelectors();
-    for (const node of path) {
-      if (!(node instanceof HTMLElement)) {
-        continue;
+    return path.find((node): node is HTMLElement => node instanceof HTMLElement && this.isInputField(node)) ?? null;
+  }
+
+  /** Whether the Platform's selectors name `element` */
+  private isInputField(element: HTMLElement): boolean {
+    return this.platformManager.getAllSelectors().some((selector) => {
+      try {
+        return element.matches(selector);
+      } catch {
+        // A custom site's selector the browser does not parse
+        return false;
       }
-      const named = selectors.some((selector) => {
-        try {
-          return node.matches(selector);
-        } catch {
-          // A custom site's selector the browser does not parse
-          return false;
-        }
-      });
-      if (named) {
-        return node;
-      }
-    }
-    return null;
+    });
   }
 
   /**

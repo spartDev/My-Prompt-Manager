@@ -9,7 +9,7 @@
 
 import { debug } from '../utils/logger';
 
-import { type InsertionPoint, insertionPointOf, takesPrompt, typeAtCaret } from './inputText';
+import { type InsertionPoint, insertionPointOf, isFocusIn, isInAnotherField, selectInsertionPoint, takesPrompt, typeAtCaret } from './inputText';
 import type { FindReplacement, Replacement } from './loadingField';
 
 /** The code of every key an input method takes (Chinese, Japanese, Korean...), the first of a word included, which `isComposing` misses. */
@@ -41,10 +41,13 @@ const keepFromPage = (event: Event): true => {
  * The keys kept from the page that are still down. It has not had them go down, so it does not have them go
  * up, when some sites send the message, nor an Enter among them repeat. They can go up once the opening is
  * over, so they are listened for apart from it: until the last one is up, or is pressed again, having gone up
- * unheard, or the window loses the focus, and the keys with it.
+ * unheard, or the window loses the focus, and the keys with it. In another field, which `isElsewhere` tells,
+ * nothing is kept from the page.
  */
 class KeysDown {
   private readonly codes = new Set<string>();
+
+  constructor(private readonly isElsewhere: (event: Event) => boolean) {}
 
   add(event: KeyboardEvent): void {
     this.codes.add(event.code || event.key);
@@ -68,7 +71,7 @@ class KeysDown {
         this.codes.delete(event.code || event.key);
       }
       // A letter that repeats is text, as one pressed again: for the opening to hold, or for who has the focus
-      if (repeats || event.type === 'keyup') {
+      if ((repeats || event.type === 'keyup') && !this.isElsewhere(event)) {
         keepFromPage(event);
       }
     }
@@ -84,30 +87,78 @@ class KeysDown {
 const WAITING_KEYS_MS = 1000;
 
 /**
- * Keeps from the page an Enter pressed before now, which `isForField` tells is for the input field, and which
- * still waits: the user pressed it for the Prompt selector the page has just closed as it opened, and on the
- * page it would send the message. One pressed from now on is the page's.
+ * Keeps from the page an Enter pressed in the input field before now, which still waits: the user pressed it for
+ * the Prompt selector the page has just closed as it opened, and on the page it would send the message. One
+ * pressed from now on is the page's, and so is one that comes after a click, which waited with it. `fieldNow` is
+ * asked at each key: the field can be replaced meanwhile.
  */
-export function keepWaitingEnter(isForField: (event: Event) => boolean): void {
+export function keepWaitingEnter(fieldNow: () => HTMLElement): void {
   const now = performance.now();
-  const down = new KeysDown();
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (event.isTrusted && event.timeStamp <= now && isSendingEnter(event) && isForField(event)) {
+  const down = new KeysDown((event) => isInAnotherField(event, fieldNow()));
+  const over = new AbortController();
+  const listening = { capture: true, signal: over.signal };
+  window.addEventListener('keydown', (event) => {
+    if (event.isTrusted && event.timeStamp <= now && isSendingEnter(event) && event.composedPath().includes(fieldNow())) {
       down.add(event);
       keepFromPage(event);
     }
+  }, listening);
+  window.addEventListener('pointerdown', (event) => {
+    if (event.isTrusted) {
+      over.abort();
+    }
+  }, listening);
+  window.setTimeout(() => { over.abort(); }, WAITING_KEYS_MS);
+}
+
+/**
+ * Types `text`, which the user typed in the input field, there (typeAtCaret): at once when the field, or no field,
+ * has the focus. Another field that has it keeps it, and hears nothing: the text then waits for the user to be
+ * back in theirs, or to press the mouse with no field in focus, and is there before what they do next.
+ * `findPlace` gives the field and its caret, or null once it is gone, and the text with it.
+ */
+export function typeOnceBack(text: string, findPlace: () => Replacement | null): void {
+  const typed = new AbortController();
+  // The focus the typing itself gives the field is heard too
+  let typing = false;
+  const type = (isBack: boolean): void => {
+    if (typing) {
+      return;
+    }
+    const place = findPlace();
+    if (!place) {
+      debug('The input field left the page with the letters typed after a //');
+      typed.abort();
+      return;
+    }
+    typing = true;
+    if (isBack && isFocusIn(place.field)) {
+      // A contenteditable that gets the focus has its caret at its start
+      selectInsertionPoint(place.field, place.point);
+    }
+    if (typeAtCaret(place.field, text, place.point)) {
+      typed.abort();
+    }
+    typing = false;
   };
-  window.addEventListener('keydown', onKeyDown, true);
-  window.setTimeout(() => { window.removeEventListener('keydown', onKeyDown, true); }, WAITING_KEYS_MS);
+  type(false);
+  for (const back of typed.signal.aborted ? [] : ['focusin', 'pointerdown']) {
+    window.addEventListener(back, () => { type(true); }, { capture: true, signal: typed.signal });
+  }
 }
 
 export class HeldLetters {
   private letters = '';
-  private readonly down = new KeysDown();
+  private readonly down = new KeysDown((event) => this.isTypedElsewhere(event));
   /** The last caret known in the field, for when the page has taken the focus elsewhere */
   private caret: InsertionPoint;
 
-  constructor(private readonly field: HTMLElement, private readonly findReplacement: FindReplacement | null) {
+  /** @param isInputField - Whether an element is the Platform's input field: the one in the place of `field`, on a page that replaces it */
+  constructor(
+    private readonly field: HTMLElement,
+    private readonly findReplacement: FindReplacement | null,
+    private readonly isInputField: (element: HTMLElement) => boolean = () => false
+  ) {
     this.caret = insertionPointOf(field);
   }
 
@@ -126,8 +177,7 @@ export class HeldLetters {
 
   /**
    * Whether the user made `event` where the letters are typed: in the field. Once ChatGPT's loading field has
-   * left the page, that is in the one in its place, or in none. What is typed in any other field, which can
-   * be a password, is that field's.
+   * left the page, that is in the one in its place, or in none.
    */
   isTypedHere(event: Event): boolean {
     const path = event.composedPath();
@@ -137,8 +187,13 @@ export class HeldLetters {
     if (!this.findReplacement) {
       return false;
     }
-    const place = this.place();
-    return path[0] === document.body || path[0] === document.documentElement || (place !== null && path.includes(place.field));
+    const next = this.replacement();
+    return path[0] === document.body || path[0] === document.documentElement || (next !== null && path.includes(next.field));
+  }
+
+  /** Whether the user made `event` in another field than that one, which can be a password: it is that field's, and the letters stop there. */
+  isTypedElsewhere(event: Event): boolean {
+    return isInAnotherField(event, this.replacement()?.field ?? this.field);
   }
 
   /**
@@ -183,33 +238,31 @@ export class HeldLetters {
   }
 
   /**
-   * The selector does not open with the letters: the field takes them, before anything else happens in
-   * it. A field that left the page gives them to the one in its place: the one ChatGPT's loading field
-   * is followed into, else the one that has the focus, where the next key goes too.
+   * The selector does not open with the letters: the field takes them, before anything else happens in it, or
+   * once the user is back in it (typeOnceBack). A field that left the page gives them to the one in its place:
+   * the one ChatGPT's loading field is followed into, else the Platform's input field that has the focus now. One
+   * that has it later can be another conversation's: with none now, they are gone, as the draft they went on is.
    */
   giveBack(): void {
     const letters = this.take();
     if (letters === '') {
       return;
     }
-    const place = this.place() ?? focusedField();
-    if (!place) {
-      debug('The input field left the page with the letters typed after a //');
-      return;
-    }
-    typeAtCaret(place.field, letters, place.point);
-  }
-
-  /** The field and its caret, or those of the one ChatGPT put in its place; null when there is none. */
-  private place(): Replacement | null {
     this.followCaret();
-    return this.field.isConnected ? { field: this.field, point: this.caret } : this.findReplacement?.(this.field, this.caret) ?? null;
+    const inItsPlace = this.field.isConnected ? null : this.focusedInputField();
+    typeOnceBack(letters, () => this.field.isConnected ? { field: this.field, point: this.caret } : this.replacement() ?? inItsPlace);
   }
-}
 
-/** The text field of the page that has the focus and the caret, or null. */
-function focusedField(): { field: HTMLElement; point: InsertionPoint } | null {
-  const active = document.activeElement;
-  const point = active instanceof HTMLElement && takesPrompt(active) ? insertionPointOf(active) : null;
-  return point && { field: active as HTMLElement, point };
+  /** The field ChatGPT put in the place of its loading one, once that one has left the page, and its caret; null when there is none. */
+  private replacement(): Replacement | null {
+    return this.field.isConnected ? null : this.findReplacement?.(this.field, this.caret) ?? null;
+  }
+
+  /** The Platform's input field, when it has the focus: no other field gets letters that were not typed in it. */
+  private focusedInputField(): Replacement | null {
+    const active = document.activeElement;
+    return active instanceof HTMLElement && takesPrompt(active) && this.isInputField(active)
+      ? { field: active, point: insertionPointOf(active) }
+      : null;
+  }
 }

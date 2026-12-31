@@ -14,6 +14,8 @@ import {
   endsWithSelectorTrigger,
   focusAtEnd,
   insertionPointOf,
+  isFocusInAnotherField,
+  isInAnotherField,
   plainTextOf,
   readInputText,
   removeTypedTrigger,
@@ -1435,6 +1437,127 @@ describe('the fields of a page served as XHTML', () => {
   });
 });
 
+describe('removeTypedTrigger, the page having moved the user to another field', () => {
+  it('leaves the // where it is, and asks for no command, which would delete in that field', async () => {
+    const command = vi.fn(() => true);
+    document.execCommand = command;
+    const password = document.body.appendChild(document.createElement('input'));
+    password.type = 'password';
+    try {
+      const field = textarea('Hi //');
+      password.focus();
+      expect([await removeTypedTrigger(field), field.value]).toEqual([false, 'Hi //']);
+
+      // An editor that deletes the // itself, and puts its caret back, is not asked
+      const editor = editable('<p>Hi //</p>');
+      editor.setAttribute('data-lexical-editor', 'true');
+      const asked = vi.fn();
+      editor.addEventListener('beforeinput', asked);
+      document.getSelection()?.collapse(editor.querySelector('p')?.firstChild ?? null, 5);
+      expect([await removeTypedTrigger(editor), editor.textContent]).toEqual([false, 'Hi //']);
+      expect(asked).not.toHaveBeenCalled();
+
+      // Asked, it leaves the //, and the page moves them meanwhile
+      (document.activeElement as HTMLElement).blur();
+      const removal = removeTypedTrigger(editor);
+      password.focus();
+      expect([await removal, editor.textContent]).toEqual([false, 'Hi //']);
+      expect(asked).toHaveBeenCalled();
+      expect(command).not.toHaveBeenCalled();
+    } finally {
+      delete (document as Partial<Document>).execCommand;
+    }
+  });
+});
+
+describe('whether the user is in another field', () => {
+  /** The element with the id `focused` in `html`, with the focus */
+  const focusIn = (html: string): HTMLElement => {
+    const page = document.body.appendChild(document.createElement('div'));
+    page.innerHTML = html;
+    const focused = page.querySelector<HTMLElement>('#focused') as HTMLElement;
+    focused.tabIndex = 0;
+    focused.focus();
+    expect(document.activeElement).toBe(focused);
+    return focused;
+  };
+
+  it.each([
+    ...['password', 'text', 'search', 'email', 'number', 'date', 'made-up'].map((type) => `<input id="focused" type="${type}">`),
+    '<textarea id="focused"></textarea>', '<div id="focused" contenteditable="true"></div>', '<input id="focused" readonly>',
+    '<select id="focused"></select>', '<iframe id="focused"></iframe>',
+  ])('in %s, they are', (html) => {
+    const field = textarea('Hi ');
+    focusIn(html);
+    expect(isFocusInAnotherField(field)).toBe(true);
+  });
+
+  it.each([
+    '<button id="focused"></button>', '<a id="focused" href="#"></a>', '<div id="focused"></div>',
+    ...['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'].map((type) => `<input id="focused" type="${type}">`),
+  ])('on %s, where no text is typed, they are not', (html) => {
+    const field = textarea('Hi ');
+    focusIn(html);
+    expect(isFocusInAnotherField(field)).toBe(false);
+  });
+
+  it('in the field itself, what it holds, what holds it, or nowhere, they are not', () => {
+    const outer = editable('<div id="field"><span id="inner" contenteditable="true"></span><div id="part"></div></div>');
+    const [field, inner, part] = ['#field', '#inner', '#part'].map((id) => outer.querySelector<HTMLElement>(id) as HTMLElement);
+    expect(isFocusInAnotherField(field)).toBe(false);
+    for (const element of [field, inner, outer]) {
+      element.tabIndex = 0;
+      element.focus();
+      expect([document.activeElement === element, isFocusInAnotherField(field)]).toEqual([true, false]);
+    }
+    // What a component in the field keeps in its shadow root is in the field, as a key typed there is
+    part.attachShadow({ mode: 'open' }).appendChild(document.createElement('input')).focus();
+    expect([document.activeElement === part, isFocusInAnotherField(field)]).toEqual([true, false]);
+  });
+
+  it('in the search field of the Prompt selector, they are not', () => {
+    const field = textarea('Hi ');
+    const host = document.body.appendChild(document.createElement('div'));
+    host.attachShadow({ mode: 'open' }).appendChild(document.createElement('input')).focus();
+    expect(isFocusInAnotherField(field)).toBe(true);
+    host.id = 'mpm-prompt-selector';
+    expect(isFocusInAnotherField(field)).toBe(false);
+  });
+
+  it('in a shadow root, a closed one too, they are, unless Chrome answers the script no more', () => {
+    const field = textarea('Hi ');
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = host.attachShadow({ mode: 'open' });
+    const password = root.appendChild(document.createElement('input'));
+    password.type = 'password';
+    password.focus();
+    expect(isFocusInAnotherField(field)).toBe(true);
+
+    // A closed one: the page's script does not have it, chrome.dom does
+    Object.defineProperty(host, 'shadowRoot', { value: null });
+    const find = vi.mocked(chrome.dom.openOrClosedShadowRoot);
+    find.mockImplementation((element) => element === host ? root : null);
+    expect(isFocusInAnotherField(field)).toBe(true);
+    find.mockImplementation(() => { throw new Error('Extension context invalidated.'); });
+    expect(isFocusInAnotherField(field)).toBe(false);
+    find.mockImplementation((element) => element.shadowRoot);
+  });
+
+  it('an event is in the field it is dropped on, or in the one that has the focus', () => {
+    const field = textarea('Hi ');
+    const [other, button] = [textarea(''), document.body.appendChild(document.createElement('button'))];
+    const isElsewhere = (target: EventTarget): boolean => {
+      let elsewhere = false;
+      window.addEventListener('drop', (event) => { elsewhere = isInAnotherField(event, field); }, { capture: true, once: true });
+      target.dispatchEvent(new Event('drop', { bubbles: true, composed: true }));
+      return elsewhere;
+    };
+    expect([field, other, button, document.body, document].map(isElsewhere)).toEqual([false, true, false, false, false]);
+    other.focus();
+    expect(isElsewhere(document)).toBe(true);
+  });
+});
+
 describe('typeAtCaret', () => {
   /** The browser's editing command, which the test DOM lacks: writes in the <textarea> that has the focus */
   const editingCommand = vi.fn((_command: string, _showsUi?: boolean, text?: string): boolean => {
@@ -1466,149 +1589,50 @@ describe('typeAtCaret', () => {
     expect(editingCommand).toHaveBeenCalledExactlyOnceWith('insertText', false, ' a  b ');
   });
 
-  it('gives a field that lost the focus the text at the point, and the focus back to what had it', () => {
+  it('takes the focus for a field when no other has it, and types at the point', () => {
     withEditingCommand();
-    const field = textarea('Hi  there', 0);
-    const dialog = document.body.appendChild(document.createElement('input'));
-    dialog.focus();
+    const button = document.body.appendChild(document.createElement('button'));
+    for (const elsewhere of [() => { button.focus(); }, () => { (document.activeElement as HTMLElement).blur(); }]) {
+      const field = textarea('Hi  there', 0);
+      elsewhere();
 
-    typeAtCaret(field, 'you', { start: 3, end: 3 });
+      expect(typeAtCaret(field, 'you', { start: 3, end: 3 })).toBe(true);
 
-    expect([field.value, dialog.value]).toEqual(['Hi you there', '']);
-    expect(document.activeElement).toBe(dialog);
-  });
-
-  it('writes in the field, not in the dialog that keeps the focus, and tells the page', () => {
-    withEditingCommand();
-    const field = textarea('Hi ');
-    const dialog = document.body.appendChild(document.createElement('textarea'));
-    dialog.focus();
-    // Behind a modal dialog, nothing can have the focus
-    field.focus = () => { /* refused */ };
-    const types = heard(field);
-
-    typeAtCaret(field, 'you', { start: 3, end: 3 });
-
-    expect([field.value, dialog.value, types]).toEqual(['Hi you', '', ['insertText']]);
-    expect(document.activeElement).toBe(dialog);
-  });
-
-  it('leaves the selection of the page where it is when the field cannot have the focus', () => {
-    withEditingCommand();
-    const [field, read] = [editable('<p>Hi there</p>'), document.body.appendChild(document.createElement('p'))];
-    field.focus = () => { /* refused */ };
-    read.textContent = 'a text';
-    const point = document.createRange();
-    point.setStart(field.querySelector('p')?.firstChild as Text, 3);
-    document.getSelection()?.setBaseAndExtent(read.firstChild as Text, 0, read.firstChild as Text, 6);
-
-    typeAtCaret(field, 'you', point);
-
-    expect([field.textContent, document.getSelection()?.toString()]).toEqual(['Hi youthere', 'a text']);
-  });
-
-  it('has a Lexical editor behind a modal dialog write the text itself, at the point; no other editor is asked', () => {
-    withEditingCommand();
-    for (const lexical of [true, false]) {
-      const field = editable('<p>Hi there</p>');
-      if (lexical) { field.setAttribute('data-lexical-editor', 'true'); }
-      field.focus = () => { /* refused */ };
-      const asked: unknown[] = [];
-      field.addEventListener('beforeinput', (event) => {
-        asked.push([event.inputType, event.data, textBeforeCaret(field)]);
-        event.preventDefault();
-      });
-      const point = document.createRange();
-      point.setStart(field.querySelector('p')?.firstChild as Text, 3);
-
-      typeAtCaret(field, 'you', point);
-
-      expect([field.textContent, asked]).toEqual(lexical ? ['Hi there', [['insertText', 'you', 'Hi ']]] : ['Hi youthere', []]);
-      field.remove();
+      expect([field.value, document.activeElement === field]).toEqual(['Hi you there', true]);
     }
   });
 
-  describe('while the page has given another control the focus', () => {
-    const MOVES = ['focus', 'focusin', 'blur', 'focusout'];
+  it('knows a field in a shadow root to have the focus', () => {
+    const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+    const field = root.appendChild(document.createElement('textarea'));
+    field.value = 'Hi ';
+    expect([typeAtCaret(field, 'you', null), field.value]).toEqual([true, 'Hi you']);
+  });
 
-    it('does not let the page hear the focus come and go; it hears the next move', async () => {
-      withEditingCommand();
-      const field = textarea('Hi ');
-      const popover = document.body.appendChild(document.createElement('input'));
-      popover.focus();
-      const page = vi.fn((event: Event) => event.type);
-      for (const type of MOVES) {
-        document.addEventListener(type, page, true);
-      }
-      try {
-        typeAtCaret(field, 'you', { start: 3, end: 3 });
-        expect([field.value, document.activeElement === popover, page.mock.calls.length]).toEqual(['Hi you', true, 0]);
-        // The script of the page that made the letters go back goes on, and moves the focus itself
-        textarea('').focus();
-        expect(page.mock.calls.map(([event]) => event.type)).toEqual(expect.arrayContaining(['blur', 'focus']));
+  it('does nothing while another field has the focus, which hears nothing', () => {
+    withEditingCommand();
+    const field = textarea('Hi ');
+    const password = document.body.appendChild(document.createElement('input'));
+    password.type = 'password';
+    password.focus();
+    const page = vi.fn();
+    const moves = ['focus', 'focusin', 'blur', 'focusout', 'change', 'input'];
+    for (const type of moves) { window.addEventListener(type, page, true); }
 
-        popover.focus();
-        await Promise.resolve();
-        page.mockClear();
-        field.focus();
-        expect(page).toHaveBeenCalled();
-      } finally {
-        for (const type of MOVES) {
-          document.removeEventListener(type, page, true);
-        }
-      }
-    });
+    expect(typeAtCaret(field, 'you', { start: 3, end: 3 })).toBe(false);
 
-    it('gives another editor its caret back, in the middle of its text', () => {
-      const [field, other] = [editable('<p>Hi there</p>'), editable('abcdef')];
-      field.tabIndex = 0;
-      other.tabIndex = 0;
-      const point = document.createRange();
-      point.setStart(field.querySelector('p')?.firstChild as Text, 3);
-      other.focus();
-      document.getSelection()?.collapse(other.firstChild, 3);
+    for (const type of moves) { window.removeEventListener(type, page, true); }
+    expect([field.value, document.activeElement === password, page.mock.calls.length]).toEqual(['Hi ', true, 0]);
+    expect(editingCommand).not.toHaveBeenCalled();
+  });
 
-      typeAtCaret(field, 'you', point);
+  it('does nothing in a field that cannot have the focus, behind a modal dialog', () => {
+    withEditingCommand();
+    const field = textarea('Hi ');
+    field.focus = () => { /* refused */ };
 
-      expect([field.textContent, document.activeElement === other, textBeforeCaret(other)]).toEqual(['Hi youthere', true, 'abc']);
-    });
-
-    // As Lexical does, which draws its text in a microtask
-    it('gives the focus back again when the editor takes it as it draws its text, before the next key', async () => {
-      const field = editable('<p>Hi </p>');
-      field.tabIndex = 0;
-      const password = document.body.appendChild(document.createElement('input'));
-      password.type = 'password';
-      password.focus();
-      const left = vi.fn();
-      password.addEventListener('blur', left);
-      // Behind a modal dialog, the caret alone goes to the field
-      for (const draw of [() => { field.focus(); }, () => { document.getSelection()?.collapse(field.firstChild, 0); }]) {
-        document.execCommand = () => {
-          queueMicrotask(draw);
-          return true;
-        };
-
-        typeAtCaret(field, 'you', null);
-        await Promise.resolve();
-
-        expect([document.activeElement === password, left.mock.calls.length]).toEqual([true, 0]);
-      }
-    });
-
-    it('gives it back inside a component of the page', () => {
-      withEditingCommand();
-      const field = textarea('Hi ');
-      const host = document.body.appendChild(document.createElement('div'));
-      const inner = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('input'));
-      inner.focus();
-      const back = vi.spyOn(inner, 'focus');
-
-      typeAtCaret(field, 'you', { start: 3, end: 3 });
-
-      expect(field.value).toBe('Hi you');
-      expect(back).toHaveBeenCalled();
-    });
+    expect([typeAtCaret(field, 'you', { start: 3, end: 3 }), field.value]).toEqual([false, 'Hi ']);
+    expect(editingCommand).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -75,7 +75,8 @@ describe('PromptSelectorController, over a field the page replaces', () => {
       field.replaceWith(next);
       next.focus();
     }).observe(document.body, { childList: true });
-    await controller.open(field, null, find);
+    // Opened by a //: a field that is not in the place of the first would keep the focus
+    await controller.open(field, null, find, () => '');
     await vi.waitFor(() => { expect(next.isConnected).toBe(true); });
     await opened();
     expect(dialog()?.getAttribute('data-closing')).toBe('false');

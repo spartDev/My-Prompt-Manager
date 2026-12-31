@@ -320,6 +320,107 @@ describe('PromptSelectorController', () => {
       expect(field.value).toBe('Draft ');
     });
 
+    describe('the page moving the user to another field', () => {
+      const other = document.createElement('input');
+      other.type = 'password';
+      const heard = vi.fn();
+      for (const type of ['blur', 'focusout', 'change']) { other.addEventListener(type, heard); }
+      beforeEach(() => {
+        document.body.append(other);
+        heard.mockClear();
+      });
+      afterEach(() => { other.remove(); });
+      /** Opens as `open` does, the page doing `meanwhile` before the Library is read */
+      const openedAfter = async (open: () => Promise<void>, meanwhile: () => void): Promise<void> => {
+        let read: () => void = () => { /* set below */ };
+        callbacks.loadLibrary.mockReturnValueOnce(new Promise((resolve) => { read = () => { resolve(library); }; }));
+        const opening = open();
+        meanwhile();
+        read();
+        await opening;
+      };
+
+      it('while it loads: it stays closed, that field hears nothing, and the letters are left to who holds them', async () => {
+        const takeTyped = vi.fn(() => 'su');
+        await openedAfter(() => controller.open(field, button, null, takeTyped), () => { other.focus(); });
+
+        expect([controller.isOpen, document.getElementById(SELECTOR_HOST_ID), document.activeElement === other]).toEqual([false, null, true]);
+        expect(heard).not.toHaveBeenCalled();
+        expect(takeTyped).not.toHaveBeenCalled();
+        expect(callbacks.onOpenChange).not.toHaveBeenCalled();
+
+        // The next // opens
+        field.focus();
+        await controller.open(field, button, null, takeTyped);
+        expect(search()?.value).toBe('su');
+      });
+
+      it('while it loads, and giving the focus back: it opens', async () => {
+        await openedAfter(() => controller.open(field, button, null, () => 'su'), () => { other.focus(); field.focus(); });
+        expect([search()?.value, shadow()?.activeElement === search()]).toEqual(['su', true]);
+      });
+
+      it('to the one in the place of the field typed in: it opens there; to a password beside it, it does not', async () => {
+        const next = document.body.appendChild(document.createElement('textarea'));
+        for (const [focused, opens] of [[other, false], [next, true]] as const) {
+          const old = document.body.appendChild(document.createElement('textarea'));
+          await openedAfter(() => controller.open(old, button, () => ({ field: next, point: null }), () => ''), () => { old.remove(); focused.focus(); });
+          expect(controller.isOpen).toBe(opens);
+        }
+        next.remove();
+      });
+
+      it('as it enters the page: it closes, takes no focus, and its letters wait for the user to be back', async () => {
+        field.value = 'Hi ';
+        field.setSelectionRange(3, 3);
+        callbacks.onOpenChange.mockImplementationOnce(() => { other.focus(); });
+        await controller.open(field, button, null, () => 'su');
+
+        expect([controller.isOpen, document.activeElement === other, field.value]).toEqual([false, true, 'Hi ']);
+        expect(heard).not.toHaveBeenCalled();
+        field.focus();
+        expect(field.value).toBe('Hi su');
+      });
+
+      it('once it has entered, then closing it: that field keeps the focus', async () => {
+        await controller.open(field, button, null, () => 'su');
+        const draft = field.value;
+        other.focus();
+        controller.close();
+
+        expect([document.activeElement === other, field.value]).toEqual([true, draft]);
+        expect(heard).not.toHaveBeenCalled();
+        field.focus();
+        expect(field.value).toBe(`${draft}su`);
+      });
+
+      it('as it enters the page, and the first field gone: its letters are gone with it', async () => {
+        const draft = field.value;
+        callbacks.onOpenChange.mockImplementationOnce(() => { other.focus(); });
+        await controller.open(field, button, null, () => 'su');
+        field.remove();
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        document.body.append(field);
+        field.focus();
+        expect(field.value).toBe(draft);
+      });
+
+      it('the Prompts button opens it as before', async () => {
+        await openedAfter(() => controller.open(field, button), () => { other.focus(); });
+        expect(shadow()?.activeElement).toBe(search());
+      });
+    });
+
+    it('leaves the page an Enter that waits after a click of the user, which closed it', async () => {
+      field.value = '';
+      await controller.open(field, button, null, () => 're');
+      const click = new Event('pointerdown', { bubbles: true, composed: true });
+      Object.defineProperty(click, 'isTrusted', { value: true });
+      document.body.dispatchEvent(click);
+      expect([controller.isOpen, field.value]).toEqual([false, 're']);
+      expect(enterPressed(5, field)).toBe(true);
+    });
+
     it.each([
       ['presses the Prompts button', () => { controller.toggle(field, button); }],
       ['takes the selector out', () => { document.getElementById(SELECTOR_HOST_ID)?.remove(); }],

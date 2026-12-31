@@ -5,7 +5,7 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { HeldLetters, keepWaitingEnter } from '../heldLetters';
+import { HeldLetters, keepWaitingEnter, typeOnceBack } from '../heldLetters';
 
 const textarea = (value: string): HTMLTextAreaElement => {
   const field = document.body.appendChild(document.createElement('textarea'));
@@ -150,6 +150,27 @@ describe('the keys held that are still down', () => {
     expect(up('Enter')).toBe(true);
   });
 
+  it('in another field, the page hears them go up and repeat', () => {
+    for (const type of ['keyup', 'keydown']) {
+      holding('s', 'Enter');
+      const other = textarea('');
+      other.focus();
+      expect(byUser(pressed('Enter', { repeat: type === 'keydown' }, type), other)).toBe(true);
+      expect(byUser(pressed('s', {}, 'keyup'), other)).toBe(true);
+      other.remove();
+    }
+  });
+
+  it('in the field ChatGPT put in the place of theirs, they go up unheard too', () => {
+    const [old, next] = [textarea('Hi '), textarea('Hi ')];
+    const letters = new HeldLetters(old, () => ({ field: next, point: null }));
+    letters.hold(pressed('s'));
+    letters.hold(pressed('Enter'));
+    old.remove();
+    next.focus();
+    expect([byUser(pressed('Enter', { repeat: true }), next), byUser(pressed('Enter', {}, 'keyup'), next)]).toEqual([false, false]);
+  });
+
   it('are not what a script of the page sends', () => {
     holding('s', 'Enter');
     const heard = vi.fn();
@@ -161,9 +182,13 @@ describe('the keys held that are still down', () => {
 });
 
 describe('an Enter that waits as the page closes the selector', () => {
-  const isForField = (event: Event): boolean => event.target === document.body;
+  let field: HTMLTextAreaElement;
 
-  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout'] }); });
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    field = textarea('Hi ');
+    field.focus();
+  });
   afterEach(() => {
     vi.runAllTimers();
     vi.useRealTimers();
@@ -171,34 +196,55 @@ describe('an Enter that waits as the page closes the selector', () => {
 
   it('is kept from the page, going up and repeating too, when it was pressed before; the next one is the page\'s', () => {
     const before = performance.now() - 5;
-    keepWaitingEnter(isForField);
+    keepWaitingEnter(() => field);
 
-    expect([byUser(pressed('s'), document.body, before), up('s')]).toEqual([true, true]);
-    expect(byUser(pressed('Enter'), document.body, before)).toBe(false);
-    expect([byUser(pressed('Enter', { repeat: true })), up('Enter')]).toEqual([false, false]);
-    expect([byUser(pressed('Enter'), document.body, performance.now() + 5), up('Enter')]).toEqual([true, true]);
+    expect([byUser(pressed('s'), field, before), up('s')]).toEqual([true, true]);
+    expect(byUser(pressed('Enter'), field, before)).toBe(false);
+    expect([byUser(pressed('Enter', { repeat: true }), field), up('Enter')]).toEqual([false, false]);
+    expect([byUser(pressed('Enter'), field, performance.now() + 5), up('Enter')]).toEqual([true, true]);
   });
 
   it.each<[string, KeyboardEventInit]>([['with Shift', { shiftKey: true }], ['with Alt', { altKey: true }], ['of an input method', { isComposing: true }]])('%s is a line break or a word: the page has it', (_which, how) => {
-    keepWaitingEnter(isForField);
-    expect(byUser(pressed('Enter', how), document.body, 0)).toBe(true);
+    keepWaitingEnter(() => field);
+    expect(byUser(pressed('Enter', how), field, 0)).toBe(true);
   });
 
   it('in another field, it is that field\'s; and after a second none is looked at', () => {
-    keepWaitingEnter(isForField);
+    keepWaitingEnter(() => field);
     expect(byUser(pressed('Enter'), textarea(''), 0)).toBe(true);
     vi.advanceTimersByTime(1000);
-    expect(byUser(pressed('Enter'), document.body, 0)).toBe(true);
+    expect(byUser(pressed('Enter'), field, 0)).toBe(true);
+  });
+
+  it('pressed after a click of the user, which waited too, it is the page\'s; a click of a script changes nothing', () => {
+    keepWaitingEnter(() => field);
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    expect(byUser(pressed('Enter'), field, 0)).toBe(false);
+    byUser(new Event('pointerdown', { bubbles: true }));
+    expect(byUser(pressed('Enter'), field, 0)).toBe(true);
+  });
+
+  it('still down as the page moves the user to another field, it is that field\'s: it goes up there', () => {
+    keepWaitingEnter(() => field);
+    expect(byUser(pressed('Enter'), field, 0)).toBe(false);
+    const password = document.body.appendChild(document.createElement('input'));
+    password.type = 'password';
+    password.focus();
+    expect(byUser(pressed('Enter', {}, 'keyup'), password)).toBe(true);
   });
 });
 
 describe('where the letters are typed', () => {
-  /** Whether a key heard on `target` is typed here */
-  const typedIn = (letters: HeldLetters, target: EventTarget): boolean => {
-    let here = false;
-    window.addEventListener('keydown', (event) => { here = letters.isTypedHere(event); }, { capture: true, once: true });
+  /** Where a key heard on `target` is typed: here, in another field, or in none */
+  const typedIn = (letters: HeldLetters, target: EventTarget): 'here' | 'elsewhere' | 'nowhere' => {
+    let where: ReturnType<typeof typedIn> = 'nowhere';
+    window.addEventListener('keydown', (event) => {
+      const [here, elsewhere] = [letters.isTypedHere(event), letters.isTypedElsewhere(event)];
+      expect(here && elsewhere).toBe(false);
+      if (here) { where = 'here'; } else if (elsewhere) { where = 'elsewhere'; }
+    }, { capture: true, once: true });
     target.dispatchEvent(pressed('s'));
-    return here;
+    return where;
   };
 
   it('is the field; once it left the page, the one in its place or none, and never another one, a password among them', () => {
@@ -208,13 +254,15 @@ describe('where the letters are typed', () => {
     const inPlace = new HeldLetters(old, () => ({ field: next, point: null }));
     const unknown = new HeldLetters(old, () => null);
     const gone = new HeldLetters(old, null);
-    const targets = [next, other, password, document.body, document.documentElement];
+    const button = document.body.appendChild(document.createElement('button'));
+    const targets = [next, other, password, button, document.body, document.documentElement];
+    const [here, elsewhere, nowhere] = ['here', 'elsewhere', 'nowhere'];
 
-    expect([old, ...targets].map((target) => typedIn(inPlace, target))).toEqual([true, false, false, false, false, false]);
+    expect([old, ...targets].map((target) => typedIn(inPlace, target))).toEqual([here, elsewhere, elsewhere, elsewhere, nowhere, nowhere, nowhere]);
     old.remove();
-    expect(targets.map((target) => typedIn(inPlace, target))).toEqual([true, false, false, true, true]);
-    expect(targets.map((target) => typedIn(unknown, target))).toEqual([false, false, false, true, true]);
-    expect(targets.map((target) => typedIn(gone, target))).toEqual([false, false, false, false, false]);
+    expect(targets.map((target) => typedIn(inPlace, target))).toEqual([here, elsewhere, elsewhere, nowhere, here, here]);
+    expect(targets.map((target) => typedIn(unknown, target))).toEqual([elsewhere, elsewhere, elsewhere, nowhere, here, here]);
+    expect(targets.map((target) => typedIn(gone, target))).toEqual([elsewhere, elsewhere, elsewhere, nowhere, nowhere, nowhere]);
   });
 });
 
@@ -249,7 +297,6 @@ describe('the letters given back', () => {
   it('go where the field ChatGPT put in the place of its loading one has its caret', () => {
     const [old, next, other] = [textarea('Hi '), textarea('Hi '), textarea('')];
     old.remove();
-    other.focus();
     holding(old, 'summ', () => ({ field: next, point: { start: 3, end: 3 } })).giveBack();
     expect([next.value, other.value]).toEqual(['Hi summ', '']);
   });
@@ -271,22 +318,134 @@ describe('the letters given back', () => {
     document.getSelection()?.collapse(document.body, 0);
 
     letters.giveBack();
+    expect([field.textContent, document.activeElement === other]).toEqual(['Hi there', true]);
+    // Focused again, the editor has its caret at its start
+    document.getSelection()?.collapse(field.firstChild?.firstChild ?? null, 0);
+    field.focus();
 
     expect(field.textContent).toBe('Hi sthere');
-    expect(document.activeElement).toBe(other);
   });
 
-  it('go to the field that has the focus when theirs left the page, to none that takes no text', () => {
-    const [old, next] = [textarea('Hi '), textarea('Hi ')];
-    const password = document.body.appendChild(document.createElement('input'));
-    password.type = 'password';
-    old.remove();
-    next.focus();
-    holding(old, 'summ').giveBack();
-    expect(next.value).toBe('Hi summ');
+  it('go where the caret is now, in an editor that has drawn its text again since the last letter, then lost the focus', () => {
+    const field = document.body.appendChild(document.createElement('div'));
+    field.contentEditable = 'true';
+    field.tabIndex = 0;
+    field.innerHTML = '<p>Hi there</p>';
+    const caretIn = (): void => { document.getSelection()?.collapse(field.firstChild?.firstChild ?? null, 3); };
+    caretIn();
+    const letters = new HeldLetters(field, null);
+    letters.hold(key('s'));
+    field.innerHTML = '<p>Hi there</p>';
+    caretIn();
 
-    password.focus();
-    holding(old, 'summ', () => null).giveBack();
-    expect([next.value, password.value]).toEqual(['Hi summ', '']);
+    letters.giveBack();
+
+    expect(field.textContent).toBe('Hi sthere');
+  });
+
+  it('go to the Platform\'s input field that has the focus when theirs left the page, and to no other field', () => {
+    const [old, next, search] = [textarea('Hi '), textarea('Hi '), textarea('')];
+    const isInputField = (element: HTMLElement): boolean => element === next;
+    old.remove();
+    const gone = (): HeldLetters => {
+      const letters = new HeldLetters(old, null, isInputField);
+      for (const letter of 'summ') { letters.hold(key(letter)); }
+      return letters;
+    };
+    search.focus();
+    gone().giveBack();
+    next.focus();
+    expect([next.value, search.value]).toEqual(['Hi ', '']);
+
+    gone().giveBack();
+    expect([next.value, search.value]).toEqual(['Hi summ', '']);
+  });
+
+  it('are gone with a field that leaves the page while they wait: the next to have the focus can be another conversation\'s', () => {
+    const [field, other] = [textarea('Hi '), textarea('')];
+    const letters = new HeldLetters(field, null, () => true);
+    letters.hold(key('s'));
+    other.focus();
+    letters.giveBack();
+    field.remove();
+    const next = textarea('');
+    next.focus();
+    expect([next.value, other.value]).toEqual(['', '']);
+  });
+});
+
+describe('the letters that wait for the user to be back', () => {
+  const add = vi.spyOn(window, 'addEventListener');
+  afterAll(() => { add.mockRestore(); });
+  const press = (target: EventTarget): void => { target.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true })); };
+
+  it('leave the other field alone, and are typed once, at their place, as soon as theirs has the focus', () => {
+    const [field, other] = [textarea('Hi there'), textarea('')];
+    other.focus();
+    const heard = vi.fn();
+    for (const type of ['blur', 'focusout', 'change', 'input']) { other.addEventListener(type, heard); }
+
+    typeOnceBack('su ', () => ({ field, point: { start: 3, end: 3 } }));
+    press(other);
+    press(field);
+    expect([field.value, other.value, heard.mock.calls.length, document.activeElement === other]).toEqual(['Hi there', '', 0, true]);
+
+    field.focus();
+    expect(field.value).toBe('Hi su there');
+    other.focus();
+    field.focus();
+    press(document.body);
+    expect(field.value).toBe('Hi su there');
+  });
+
+  it('leave the caret where it is as the mouse is pressed in the other field, an editor', () => {
+    const [field, other] = ['Hi there', 'abc'].map((text) => {
+      const editor = document.body.appendChild(document.createElement('div'));
+      editor.contentEditable = 'true';
+      editor.tabIndex = 0;
+      editor.textContent = text;
+      return editor;
+    });
+    other.focus();
+    document.getSelection()?.collapse(other.firstChild, 2);
+
+    typeOnceBack('su', () => ({ field, point: null }));
+    press(other);
+
+    const { focusNode, focusOffset } = document.getSelection() as Selection;
+    expect([focusNode === other.firstChild, focusOffset, field.textContent]).toEqual([true, 2, 'Hi there']);
+  });
+
+  it('are typed as the mouse is pressed once no field has the focus: the other one is gone', () => {
+    const [field, other] = [textarea('Hi '), textarea('')];
+    other.focus();
+    typeOnceBack('su', () => ({ field, point: null }));
+    other.remove();
+    expect(field.value).toBe('Hi ');
+    press(document.body);
+    expect(field.value).toBe('Hi su');
+  });
+
+  it('go with their field', () => {
+    const [field, other] = [textarea('Hi '), textarea('')];
+    let isThere = true;
+    other.focus();
+    const findPlace = vi.fn(() => isThere ? { field, point: null } : null);
+    typeOnceBack('su', findPlace);
+    isThere = false;
+    press(document.body);
+    findPlace.mockClear();
+    isThere = true;
+    field.focus();
+    expect(field.value).toBe('Hi ');
+    expect(findPlace).not.toHaveBeenCalled();
+  });
+
+  it('listen to nothing when typed at once', () => {
+    const field = textarea('Hi ');
+    field.focus();
+    add.mockClear();
+    typeOnceBack('su', () => ({ field, point: null }));
+    expect([field.value, add.mock.calls.length]).toEqual(['Hi su', 0]);
   });
 });

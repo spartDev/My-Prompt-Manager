@@ -4,13 +4,14 @@
  * On a live page 40 to 110 ms pass between the second slash and the selector, and a key comes every 30 to
  * 80. The first letter used to drop the opening: the search stayed in the message, for the next Enter to
  * send. It is now held out of the field with those after it, and the selector opens on their search. When
- * it does not open, the field has them back, in order and before anything else.
+ * it does not open, the field has them back, in order and before anything else. A page that moves the user to
+ * another field meanwhile is in selector-focus-elsewhere.spec.ts.
  */
 
 import type { BrowserContext, CDPSession, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
-import { contentScriptWorld } from '../fixtures/content-script-world';
+import { contentScriptWorld, holdLibrary, silenceLibrary } from '../fixtures/content-script-world';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { fieldText, insertionPill } from '../fixtures/insertion-flow';
 import { draft, type Fixture, type HeldWindow, openDraft, pressKey, pressPaste, prompt, search, typeAtPace, typeHeld, typeLetters } from '../fixtures/keys-in-a-burst';
@@ -55,24 +56,6 @@ const typeSlashesThen = async (page: Page, platform: Fixture, keys: () => Promis
     document.addEventListener('input', look);
   }, PLATFORM_FIELD[platform]);
   await typeHeld(page, () => page.keyboard.type('//'), keys);
-};
-
-/** The Library never answers: the opening ends another way */
-const silenceLibrary = async (page: Page, extensionId: string): Promise<void> => {
-  await (await contentScriptWorld(page, extensionId)).evaluate('chrome.storage.local.get = () => { /* never answers */ };');
-};
-
-/** The Library answers once the function this returns is called */
-const holdLibrary = async (page: Page, extensionId: string): Promise<() => Promise<unknown>> => {
-  const world = await contentScriptWorld(page, extensionId);
-  await world.evaluate(`{
-    const area = chrome.storage.local;
-    const get = area.get.bind(area);
-    const asked = [];
-    area.get = (keys, done) => { asked.push(() => { get(keys, done); }); };
-    globalThis.__readLibrary = () => { area.get = get; for (const read of asked) { read(); } };
-  }`);
-  return () => world.evaluate('__readLibrary()');
 };
 
 /** The keys the page hears go up from now on */
@@ -259,47 +242,6 @@ test.describe('A user who goes on in the field has the letters there', () => {
     await expectStillInField(page, 'copilot', 'Hi //summ');
   });
 
-  // Typed there with the browser's editing command, the letters need the focus for a moment: the page does not notice
-  for (const [what, html, modal, start] of [
-    ['a field', '<input id="taker" value="abcdef">', false, 'Hi '],
-    ['a modal dialog', '<dialog open><input id="taker" value="abcdef"></dialog>', true, 'Hi '],
-    ['a modal dialog', '<dialog open><input id="taker" value="abcdef"></dialog>', true, ''],
-    ['a popover that closes as it loses the focus', '<dialog open><input id="taker" value="abcdef"></dialog>', false, 'Hi '],
-    ['another editor', '<div id="taker" contenteditable="true">abcdef</div>', false, 'Hi '],
-  ] as const) {
-    for (const platform of FIELDS) {
-      test(`${platform}, "${start}//summ": the page moves the focus to ${what}, which keeps it with its caret`, async ({ context, storage }) => {
-        const { page, cdp } = await openDraft(context, storage, platform, start);
-        await page.evaluate(([markup, isModal]) => {
-          let letters = 0;
-          window.addEventListener('keyup', (event) => {
-            if (event.key === '/' || ++letters !== 4) { return; }
-            document.body.insertAdjacentHTML('beforeend', markup);
-            const dialog = document.querySelector('dialog');
-            if (isModal) { dialog?.close(); dialog?.showModal(); }
-            dialog?.addEventListener('focusout', () => { dialog.close(); });
-            const taker = document.querySelector<HTMLElement>('#taker');
-            taker?.focus();
-            if (taker instanceof HTMLInputElement) { taker.setSelectionRange(3, 3); } else { getSelection()?.collapse(taker?.firstChild ?? null, 3); }
-            // The opening is cancelled
-            document.querySelector<HTMLElement>('.prompt-library-pill')?.click();
-          }, true);
-        }, [html, modal] as const);
-        await typeSlashesThen(page, platform, () => typeLetters(cdp, 'summ'));
-        await expect.poll(() => draft(page, platform)).toBe(`${start}summ`);
-        await expect(page.locator('#taker')).toBeFocused();
-        await page.keyboard.type('X');
-        expect(await page.locator('#taker').evaluate((taker) => taker instanceof HTMLInputElement ? taker.value : taker.textContent)).toBe('abcXdef');
-        // The editor has them, not the page alone: it draws its text again as the user goes on
-        await page.waitForTimeout(200);
-        await page.evaluate(() => { document.querySelector('dialog')?.remove(); document.querySelector('#taker')?.remove(); });
-        await page.locator(PLATFORM_FIELD[platform]).click();
-        await page.keyboard.type('.');
-        expect(await draft(page, platform)).toBe(`${start}summ.`);
-      });
-    }
-  }
-
   test('a field the page replaces meanwhile: the letters are in the one that has the focus', async ({ context, storage }) => {
     const { page, cdp } = await openDraft(context, storage, 'copilot');
     await page.evaluate((selector) => {
@@ -394,7 +336,10 @@ test.describe('Letters typed fast after the //, in ChatGPT as it loads', () => {
             await expect(promptSelector(page)).toBeHidden();
             await expect(page.locator('#other')).toBeFocused();
             expect(await page.locator('#other').evaluate((field) => field instanceof HTMLInputElement ? field.value : field.textContent)).toBe(then);
-            expect((await text(page)).trimEnd()).toBe(`Hi ${before}`.trimEnd());
+            // Once the user is back
+            await page.evaluate(() => { document.querySelector('dialog')?.close(); });
+            await page.locator(FIELD).click();
+            await expect.poll(async () => (await text(page)).trimEnd()).toBe(`Hi ${before}`.trimEnd());
           });
         }
       }

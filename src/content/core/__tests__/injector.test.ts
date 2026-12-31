@@ -788,6 +788,7 @@ describe('PromptLibraryInjector', () => {
             asUser(elsewhere, new Event('pointerdown', { bubbles: true, composed: true }));
             elsewhere.remove();
           }],
+          ['a click on what is no field', () => asUser(document.body, new Event('pointerdown', { bubbles: true, composed: true }))],
           ['the site turned off', () => { injector.cleanup(); }],
         ])('gives them to the field on %s, before it has its effect', async (_what, goOn) => {
           const { opened } = await typeOver();
@@ -875,14 +876,51 @@ describe('PromptLibraryInjector', () => {
           try {
             expect(goOn(elsewhere)).toBe(true);
             expect(selector().close).toHaveBeenCalledWith(false);
-            expect(written.mock.calls).toEqual([['insertText', 'hi!']]);
             expect(document.activeElement).toBe(elsewhere);
             expect(pressAsUser(elsewhere, 'q')).toBe(true);
+            // They wait for the user to be back
+            expect(written).not.toHaveBeenCalled();
+            next.focus();
+            expect(written.mock.calls).toEqual([['insertText', 'hi!']]);
           } finally {
             vi.mocked(getPlatformByHostname).mockReturnValue(undefined);
             elsewhere.remove();
             elsewhere.type = 'text';
           }
+        });
+
+        // The page has moved the user there, the field of the // still in the page
+        it.each<[string, () => boolean]>([
+          ['a key', () => pressAsUser(elsewhere, 'p')],
+          ['a space', () => pressAsUser(elsewhere, ' ')],
+          ['text with no key', () => asUser(elsewhere, new InputEvent('beforeinput', { data: '🙂', inputType: 'insertText', bubbles: true, composed: true, cancelable: true }))],
+          ['a composed word', () => asUser(elsewhere, new Event('compositionstart', { bubbles: true, composed: true, cancelable: true }))],
+          ['a paste', () => asUser(elsewhere, new Event('paste', { bubbles: true, composed: true, cancelable: true }))],
+          ['a drop', () => asUser(elsewhere, new Event('drop', { bubbles: true, composed: true, cancelable: true }))],
+        ])('leaves %s to another field it is typed in, and drops the opening, letters held or not', async (_what, goOn) => {
+          elsewhere.type = 'password';
+          for (const held of ['', 'hi']) {
+            const { opened } = await typeOver();
+            for (const letter of held) { pressAsUser(mockTextarea, letter); }
+            document.body.append(elsewhere);
+            elsewhere.focus();
+            expect(selector().close).not.toHaveBeenCalled();
+
+            expect(goOn()).toBe(true);
+            expect(selector().close).toHaveBeenCalledExactlyOnceWith(false);
+            expect(document.activeElement).toBe(elsewhere);
+            opened();
+            await handled();
+            expect(written).not.toHaveBeenCalled();
+
+            mockTextarea.focus();
+            expect(written.mock.calls).toEqual(held === '' ? [] : [['insertText', 'hi']]);
+            elsewhere.remove();
+            document.body.innerHTML = '';
+            document.body.append(mockTextarea);
+            injector.cleanup();
+          }
+          elsewhere.type = 'text';
         });
 
         it('keeps the Enter held from the page until it is up, the opening dropped', async () => {
@@ -1021,13 +1059,14 @@ describe('PromptLibraryInjector', () => {
           expect(selector().close, type).toHaveBeenCalledWith(false);
         }
 
-        // A paste in another field is not a click, and is not in this field: the opening stays
+        // What a script sends is not the user, and a key on a button is no text
         await typeAgain();
-        asUser(elsewhere, new Event('paste', { bubbles: true, composed: true }));
-        expect(selector().close).not.toHaveBeenCalled();
-        // And what a script sends is not the user
+        const button = document.body.appendChild(document.createElement('button'));
         mockTextarea.dispatchEvent(new Event('paste', { bubbles: true, composed: true }));
+        elsewhere.dispatchEvent(new Event('paste', { bubbles: true, composed: true }));
+        pressAsUser(button, 'x');
         expect(selector().close).not.toHaveBeenCalled();
+        button.remove();
         elsewhere.remove();
       });
 
