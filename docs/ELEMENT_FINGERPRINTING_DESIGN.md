@@ -294,6 +294,7 @@ export interface CustomSitePositioning {
 Replace element finding logic:
 
 ```typescript
+// As designed. Now in src/content/core/picked-element.ts (PickedElement.onStart)
 // OLD:
 const customSelector = customConfig.positioning.selector;
 const referenceElement = document.querySelector(customSelector);
@@ -429,7 +430,7 @@ if (referenceElement) {
     pick, empty too, as 2.0.1's import of a configuration code stored it: no release since keeps it. Only
     whether it is there is read
 - Otherwise `findElement` returns `null` and logs a warning: the caller uses the selector
-  (`injector.ts`, `placement-repair.ts`), and when it finds nothing the button is placed as on a site
+  (`picked-element.ts`, `placement-repair.ts`), and when it finds nothing the button is placed as on a site
   with no pick
 - A configuration code holds no `meta.url` (`sanitizeFingerprint` drops it), so a pick of 2.0.1 exported
   and imported since is taken for one made since. When several score highest, the caller then takes the
@@ -439,10 +440,9 @@ if (referenceElement) {
   of the toolbar anew and one that shows another such toolbar and not the one picked, no longer or not
   yet:
   - a Custom site's button is placed at the first look, and goes by the toolbar on both, as 2.0.1 did.
-    `injector.ts` asks for the rule there: it gives `findElement` its text field (`customSiteField`). Once
-    the page renders that toolbar again, without the text field, the button stands by it no more, as with
-    any pick on a Custom site, in 2.0.1 too: a new text field has it placed again, and so does an in-page
-    navigation, with the same text field too;
+    `picked-element.ts` asks for the rule there: it gives `findElement` its text field (`customSiteField`).
+    Once the page has rendered that toolbar again, the fingerprint no longer says which element it is
+    (section 6);
   - a Platform renders its toolbars after its editor, and again while the user works. There the button
     waits for the toolbar picked, on the text field or at a later anchor of the Platform, and goes to it
     when it renders. With the rule, held back until that wait was over, it went to the other toolbar 5 s
@@ -490,9 +490,10 @@ if (referenceElement) {
   - The pick is made on the finished page, so its path counts a notice the page adds above the composer a second
     later. At its first look, the content script does not find that path, or finds another element there. On a
     Platform it looks again as the page renders, but a button already by another element can stay there; on a
-    Custom site it does not, and the Prompts button stays on the text field or goes by another element. At worst,
-    with such a value in every label, on the same page rendered in parts, a Custom site loses 40 picks of 3,962,
-    a Platform 13 of 3,216.
+    Custom site it does too, but only for a selector that names one element and tells no place (section 6): else
+    the Prompts button stays on the text field, or by another element. At worst, with such a value in every label,
+    on the same page rendered in parts, a Custom site loses 40 picks of 3,962, a Platform 13 of 3,216 (measured
+    before section 6).
   - When the page also makes its ids anew at each load, a path that starts at one finds nothing: at worst again,
     a Custom site loses 105 picks of 1,551, a Platform 93 of 1,257.
 - **The Prompts button in the toolbar** (My-Prompt-Manager-j6ge). At "Place again" it stands among the buttons, and
@@ -527,6 +528,68 @@ an element whose only label holds an e-mail address or a card number.
 - Keep `fallbackSelector` field for legacy support
 - Migrate automatically on next element pick
 - Both systems work in parallel during transition
+
+### 6. The Page Renders the Picked Element Again (Custom Site)
+
+**Scenario**: the page takes the picked element away, or hides it, and keeps the text field. Up to 2.0.1 the
+Prompts button dropped to the bottom left of the page and stayed there (My-Prompt-Manager-tkl7).
+
+**Solution** (`src/content/core/picked-element.ts`, `icon-placement.ts`):
+- The button goes by the element again as soon as the page shows it, in the same frame when the page takes the
+  old toolbar away and puts the new one in at once. Otherwise it is out of sight for up to a second
+  (`SUPPORT_GRACE_MS`), then on the text field, in its corner, until the element is back. It is the same button
+  throughout: it keeps the focus and the Prompt selector it opened. On the text field, it does not leave the
+  pointer that is on it, nor an open Prompt selector: it goes once the user is done
+- The page is looked at when it changes: at each change during that second, at most every 100 ms during the 5
+  seconds after, then at most once a second. It is looked at once more when the Prompt selector closes, which changes
+  nothing in the page. An `IntersectionObserver` tells when the page shows or hides the element with a style alone:
+  Chrome tells it once the page is painted, so the button is at the bottom left for that one frame. All of it stops
+  when the site is turned off or the content script cleaned up
+- A page can also keep the element and take the anchor name off it (it writes the `style` attribute anew, or takes
+  off the attributes it did not write), or move it where Chrome does not anchor on it (a dialog above the page).
+  Nothing tells the content script, and the button is where Chrome puts it, as in 2.0.1: at a wrong place, but
+  visible
+- The best match of a fingerprint is a look-alike while the page is rendering, so the fingerprint is not used
+  here. When the button is placed, the content script remembers what the element shows (its type, role, name,
+  labels and test id, and those, the text and the icon of the button that holds it), its place, what stands
+  beside it, and which other elements of its tag are on the page. Nothing in an editable part is read for this,
+  labels included: of a picked element that is in one, only which element it is is remembered: the button goes by it
+  when the page shows it again; once rendered anew, only its selector gives it. All this stays in memory while the
+  site is on: nothing of it is stored, exported or logged
+- The picked element rendered again is an element that shows the same, in the part of the page where no other did;
+  or, when another did, the one that shows the same at the same place. What stands at its place and shows
+  something else (Stop in the place of Send) counts too, when all that stands beside it is as it was. A toolbar
+  rendered in part has neither. When two fit, or none, the button stays on the text field. An element with a look
+  that others share stays told by its place alone, whichever of them the page has rendered again so far
+- An element that was not on the page as the site started is taken only when its selector names one element, and
+  tells no place (`:nth-of-type`). A pick made up to 2.0.1 (`meta.url`) never is, since its selector could name
+  several: the button stays on the text field until the content script starts over, or the text field is rendered
+  again. An element that comes back after a navigation inside the page is taken when the fingerprint gives it too
+- When the page shows neither the element nor the text field, the button is placed on the text field all the same:
+  after the second out of sight it is where Chrome puts it, at the bottom left as in 2.0.1, and on the text field
+  or by the element once one of them shows
+- Each placement writes on the element, and a page that observes its toolbar can answer by rendering it again, on
+  and on. After 20 placements by the element, each less than a second after the last (`TOO_MANY_PLACEMENTS`,
+  `PAUSE_MS`), the button stays on the text field, where nothing is written in the toolbar, and such a page stops.
+  It goes by the element again once the page is loaded again, navigates in place, or renders its text field again
+- When the text field is rendered again as well, the button is placed as when the site starts, by the rules of
+  section 3 (Multiple Matches), but for one: an element that stood beside the picked one is not taken for it,
+  unless the selector names it
+
+**Known limits**:
+- With two composers on the page, when the one with the picked element closes, the button stays in the corner of
+  the other's text field, also after a navigation inside the page, until the first is back or the page is loaded
+  again: the like button there stood beside the picked one. Up to 2.0.1 it went by that button
+- A page that renders its toolbar at each key, 20 keys less than a second apart, is not told from one that answers
+  the button: the button stays in the corner of the text field until one of these three
+- A page that answers the button a second later or more is not stopped, nor one that answers by rendering its text
+  field again as well, which goes on as up to 2.0.1: the button goes by the element each time
+- A toolbar that comes back with one more button, when several buttons of it show the same, leaves the button on
+  the text field: neither what the picked one shows nor its place tells it. So does, at times, a page that puts
+  the new toolbar in before it takes the old one out
+
+A built-in Platform is not concerned: its button is in the Platform's toolbar, and leaves the page with it
+(`IconPlacementController`).
 
 ---
 

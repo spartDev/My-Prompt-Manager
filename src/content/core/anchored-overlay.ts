@@ -35,6 +35,13 @@ export type OverlayMethod = 'css-anchor' | 'floating-ui';
 export const INSIDE_CORNER_INSET = 6;
 
 const DEFAULT_Z_INDEX = 999999;
+/** Where a lifted icon is: far above the window */
+const LIFTED_TOP = '-99999px';
+/** What a placement writes on the icon, but its position and its top */
+const PLACED_STYLES = [
+  'position-anchor', 'position-area', 'z-index', 'justify-self', 'align-self', 'left', 'visibility',
+  'margin-left', 'margin-top', 'margin-right', 'margin-bottom'
+];
 /** Floating UI keeps the icon this far from the viewport's edges */
 const VIEWPORT_PADDING = 8;
 
@@ -66,6 +73,8 @@ const describe = (element: HTMLElement): Record<string, string> => ({
 export class AnchoredOverlay {
   /** Floating UI autoUpdate subscriptions, by icon; a WeakMap, so a removed icon frees its entry */
   private readonly cleanups = new WeakMap<HTMLElement, () => void>();
+  /** The reference CSS Anchor Positioning keeps each icon on */
+  private readonly references = new WeakMap<HTMLElement, HTMLElement>();
 
   /**
    * Places the icon on its reference, CSS Anchor first, Floating UI second.
@@ -79,6 +88,24 @@ export class AnchoredOverlay {
       return 'floating-ui';
     }
     return null;
+  }
+
+  /**
+   * Undoes the placement of an icon that stays in the page, before it is placed on another reference. Until then
+   * it is far above the window: out of sight, but the same button, with the focus if it has it
+   */
+  lift(icon: HTMLElement): void {
+    this.release(icon);
+    // Off the page, it is left as it is: an observer of the page still hears of an element just removed
+    const reference = this.references.get(icon);
+    if (reference?.isConnected) {
+      reference.style.anchorName = '';
+      reference.removeAttribute('data-mpm-anchor-name');
+    }
+    for (const property of PLACED_STYLES) {
+      icon.style.removeProperty(property);
+    }
+    icon.style.top = LIFTED_TOP;
   }
 
   /**
@@ -111,6 +138,9 @@ export class AnchoredOverlay {
       // The injector's cleanup clears the anchor name through this attribute
       reference.setAttribute('data-mpm-anchor-name', cssAnchorName);
 
+      if (icon.style.top === LIFTED_TOP) {
+        icon.style.top = '';
+      }
       icon.style.position = 'fixed';
       icon.style.positionAnchor = cssAnchorName;
       icon.style.positionArea = positionArea;
@@ -134,6 +164,7 @@ export class AnchoredOverlay {
       if (!icon.parentNode) {
         document.body.appendChild(icon);
       }
+      this.references.set(icon, reference);
       icon.setAttribute('data-positioning-method', 'css-anchor');
 
       debug('CSS Anchor positioning applied (Tier 0)', {

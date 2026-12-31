@@ -18,3 +18,6 @@ export const PROMPTS_BUTTON = '[data-prompt-library-icon]';
  */
 export const countsBeside = (element: Element) => (sibling: Element): boolean =>
   sibling === element || !own(sibling, 'matches')(PROMPTS_BUTTON);
+
+/** Whether the page lays the element out: one it hides (`display: none`), or in a part it hides, has no box */
+export const isShown = (element: Element): boolean => own(element, 'getClientRects')().length > 0;
