@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { StorageManager } from '../../services/storage';
 import { getChromeMock } from '../../test/mocks';
+import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
+import { pauseRead, settle, settledWithin, slowClear } from '../../test/utils/storageGates';
 
 vi.mock('../../utils/logger', () => ({
   info: vi.fn(),
@@ -267,6 +270,127 @@ describe('background: the open tabs of a site Chrome granted (REQUEST_PERMISSION
 
     expect(injectedTabs()).toEqual([HTTPS_TAB.id]);
     expect(Logger.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+// My-Prompt-Manager-x1fg: the record is read, changed and written back under a lock of its own
+describe('background: the record of the origins allowed, changed from two places at once (REQUEST_PERMISSION)', () => {
+  const HTTPS_ORIGIN = 'https://chat.example.com/*';
+  const HTTP_ORIGIN = 'http://chat.example.com/*';
+  const NOTES_ORIGIN = 'https://notes.example.com/*';
+  /** An operation that waits for a lock nobody lets go of fails its test before Vitest's own 5 s do */
+  const BOUND_MS = 3000;
+
+  const recorded = async (): Promise<unknown> => (await chrome.storage.local.get('grantedPermissions')).grantedPermissions;
+
+  it('two requests at once, from two windows: the record holds the origins of both', async () => {
+    await givenSites([CUSTOM_SITE]);
+    givenChrome([], [HTTPS_ORIGIN, NOTES_ORIGIN]);
+    const { send } = await startServiceWorker();
+
+    await Promise.all([HTTPS_ORIGIN, NOTES_ORIGIN].map((origin) => send('REQUEST_PERMISSION', { origins: [origin] })));
+
+    expect(await recorded()).toEqual([HTTPS_ORIGIN, NOTES_ORIGIN]);
+  });
+
+  it('keeps an origin another window is granted while a request finds that Chrome does not hold it', async () => {
+    await givenSites([]);
+    await chrome.storage.local.set({ grantedPermissions: [HTTP_ORIGIN] });
+    const granted = [HTTPS_ORIGIN];
+    givenChrome([], granted);
+    const { send } = await startServiceWorker();
+    await attemptsEnded();
+    // Chrome's answer on http, read before the other window is granted it, comes after
+    const contains = vi.mocked(chrome.permissions.contains);
+    const read = contains.getMockImplementation() as unknown as (permissions: chrome.permissions.Permissions) => Promise<boolean>;
+    let letItAnswer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { letItAnswer = resolve; });
+    const readBefore = new Promise<void>((reached) => {
+      contains.mockImplementation((async (permissions: chrome.permissions.Permissions) => {
+        const answer = await read(permissions);
+        if (!answer) {
+          reached();
+          await held;
+        }
+        return answer;
+      }) as never);
+    });
+
+    const first = send('REQUEST_PERMISSION', { origins: [HTTPS_ORIGIN] });
+    await readBefore;
+    granted.push(HTTP_ORIGIN);
+    const second = send('REQUEST_PERMISSION', { origins: [HTTP_ORIGIN] });
+    await attemptsEnded();
+    letItAnswer();
+    await Promise.all([first, second]);
+
+    expect(await recorded()).toEqual([HTTPS_ORIGIN, HTTP_ORIGIN]);
+  });
+
+  describe.each([
+    ['Clear All Data', () => StorageManager.getInstance().clearAllData()],
+    ['Reset Data', () => StorageManager.getInstance().resetData()]
+  ])('%s in another window', (_name, clear) => {
+    beforeEach(async () => {
+      await givenSites([CUSTOM_SITE]);
+      await chrome.storage.local.set({ grantedPermissions: [NOTES_ORIGIN] });
+      givenChrome([], [HTTPS_ORIGIN]);
+    });
+
+    it('during a request that has read the record: the old origins do not come back', async () => {
+      const { send } = await startServiceWorker();
+      const { reached, resume } = pauseRead('grantedPermissions');
+
+      const answered = send('REQUEST_PERMISSION', { origins: [HTTPS_ORIGIN] });
+      await reached;
+      const cleared = clear();
+      await settle();
+      resume();
+      await settledWithin(BOUND_MS, Promise.all([answered, cleared]));
+
+      // It waited for the request, whose origin it cleared with the rest
+      expect(await chrome.storage.local.get(null)).toEqual({});
+    });
+
+    it('running as a request comes: the origin just allowed alone is recorded, on the emptied store', async () => {
+      const { send } = await startServiceWorker();
+      const removing = slowClear();
+
+      const cleared = clear();
+      await removing;
+      const answered = send('REQUEST_PERMISSION', { origins: [HTTPS_ORIGIN] });
+
+      await expect(settledWithin(BOUND_MS, Promise.all([answered, cleared]))).resolves.toEqual([{ success: true }, undefined]);
+      expect(await chrome.storage.local.get(null)).toEqual({ grantedPermissions: [HTTPS_ORIGIN] });
+    });
+  });
+
+  // One that held it as it asked for another could wait for Clear All Data, which waits for this one
+  it('takes the lock of the record alone, never with another', async () => {
+    await givenSites([CUSTOM_SITE]);
+    givenChrome(TABS, [HTTPS_ORIGIN]);
+    const { send } = await startServiceWorker();
+    await attemptsEnded();
+    const locks = new FakeLockManager();
+    installNavigatorLocks(locks);
+
+    await send('REQUEST_PERMISSION', { origins: [HTTPS_ORIGIN] });
+    await attemptsEnded();
+
+    expect(locks.log).toEqual(['acquire GrantedPermissions:grantedPermissions', 'release GrantedPermissions:grantedPermissions']);
+  });
+
+  it('a record that cannot be written lets go of the lock: the next request is recorded', async () => {
+    await givenSites([CUSTOM_SITE]);
+    givenChrome([], [HTTPS_ORIGIN, NOTES_ORIGIN]);
+    const { send } = await startServiceWorker();
+    await attemptsEnded();
+    vi.mocked(chrome.storage.local.set).mockRejectedValueOnce(new Error('QUOTA_BYTES quota exceeded'));
+
+    await expect(send('REQUEST_PERMISSION', { origins: [HTTPS_ORIGIN] })).resolves.toMatchObject({ success: false });
+    await expect(settledWithin(BOUND_MS, send('REQUEST_PERMISSION', { origins: [NOTES_ORIGIN] }))).resolves.toEqual({ success: true });
+
+    expect(await recorded()).toEqual([NOTES_ORIGIN]);
   });
 });
 

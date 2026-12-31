@@ -409,6 +409,7 @@ describe('Welcome record: kept across Clear All Data', () => {
         'acquire UsageTracker:usageHistory',
         'acquire SiteSettings:promptLibrarySettings',
         'acquire IconPlacementRepairs:iconPlacementRepairs',
+        'acquire GrantedPermissions:grantedPermissions',
         `acquire WhatsNew:${WHATS_NEW_KEY}`,
         `acquire Welcome:${WELCOME_KEY}`
       ]);
