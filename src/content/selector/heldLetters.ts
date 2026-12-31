@@ -111,40 +111,77 @@ export function keepWaitingEnter(fieldNow: () => HTMLElement): void {
   window.setTimeout(() => { over.abort(); }, WAITING_KEYS_MS);
 }
 
+interface Wait {
+  text: string;
+  /** The field and its caret, or null once it is gone, and the text with it */
+  findPlace: () => Replacement | null;
+  /** The page's address as the user typed the text: at another one, the same field is another conversation's */
+  address: string;
+}
+
 /**
- * Types `text`, which the user typed in the input field, there (typeAtCaret): at once when the field, or no field,
- * has the focus. Another field that has it keeps it, and hears nothing: the text then waits for the user to be
- * back in theirs, or to press the mouse with no field in focus, and is there before what they do next.
- * `findPlace` gives the field and its caret, or null once it is gone, and the text with it.
+ * The letters typed after a `//` that wait for the user to be back in its field. Until the field has the focus,
+ * they are not typed, and nothing is taken from what has it: a button or a link the user went to is theirs to
+ * press, and the search of the Prompt selector is theirs to type in. Every cleanup forgets them.
  */
-export function typeOnceBack(text: string, findPlace: () => Replacement | null): void {
-  const typed = new AbortController();
-  // The focus the typing itself gives the field is heard too
-  let typing = false;
-  const type = (isBack: boolean): void => {
-    if (typing) {
-      return;
-    }
+export class WaitingLetters {
+  private readonly waits = new Set<Wait>();
+
+  /** Types `text` where the caret is when the field has the focus, else keeps it until it has. */
+  type(text: string, findPlace: Wait['findPlace'], address = window.location.href): void {
     const place = findPlace();
-    if (!place) {
-      debug('The input field left the page with the letters typed after a //');
-      typed.abort();
-      return;
+    if (place && !typeAtCaret(place.field, text, place.point)) {
+      this.waits.add({ text, findPlace, address });
+      window.addEventListener('focusin', this.look, true);
     }
-    typing = true;
-    if (isBack && isFocusIn(place.field)) {
-      // A contenteditable that gets the focus has its caret at its start
-      selectInsertionPoint(place.field, place.point);
-    }
-    if (typeAtCaret(place.field, text, place.point)) {
-      typed.abort();
-    }
-    typing = false;
-  };
-  type(false);
-  for (const back of typed.signal.aborted ? [] : ['focusin', 'pointerdown']) {
-    window.addEventListener(back, () => { type(true); }, { capture: true, signal: typed.signal });
   }
+
+  /**
+   * Gives `field` the focus when letters wait for it, and types them: for what brings the user back there, the
+   * selector that closes or the Prompts button. Returns whether it did.
+   */
+  bringBack(field: HTMLElement): boolean {
+    const { size } = this.waits;
+    if (![...this.waits].some((wait) => this.placeOf(wait)?.field === field)) {
+      return false;
+    }
+    field.focus({ preventScroll: true });
+    // The focus moves with no event while another window has it
+    this.look();
+    return this.waits.size < size;
+  }
+
+  /** Forgets them, and listens to nothing. */
+  forget(): void {
+    this.waits.clear();
+    window.removeEventListener('focusin', this.look, true);
+  }
+
+  private placeOf({ findPlace, address }: Wait): Replacement | null {
+    return window.location.href === address ? findPlace() : null;
+  }
+
+  /** Types what waits for the field that has the focus now, where its caret was, and forgets what can be typed no more. */
+  private readonly look = (): void => {
+    for (const wait of this.waits) {
+      const place = this.placeOf(wait);
+      if (place && !isFocusIn(place.field)) {
+        continue;
+      }
+      // First: the page can move the focus as it hears them typed
+      this.waits.delete(wait);
+      if (place) {
+        // A contenteditable that gets the focus has its caret at its start
+        selectInsertionPoint(place.field, place.point);
+        typeAtCaret(place.field, wait.text, place.point);
+      } else {
+        debug('The input field, or its page, is gone with the letters typed after a //');
+      }
+    }
+    if (this.waits.size === 0) {
+      this.forget();
+    }
+  };
 }
 
 export class HeldLetters {
@@ -152,6 +189,8 @@ export class HeldLetters {
   private readonly down = new KeysDown((event) => this.isTypedElsewhere(event));
   /** The last caret known in the field, for when the page has taken the focus elsewhere */
   private caret: InsertionPoint;
+  /** The page's address at the `//` */
+  private readonly address = window.location.href;
 
   /** @param isInputField - Whether an element is the Platform's input field: the one in the place of `field`, on a page that replaces it */
   constructor(
@@ -239,18 +278,18 @@ export class HeldLetters {
 
   /**
    * The selector does not open with the letters: the field takes them, before anything else happens in it, or
-   * once the user is back in it (typeOnceBack). A field that left the page gives them to the one in its place:
+   * once the user is back in it (`waiting`). A field that left the page gives them to the one in its place:
    * the one ChatGPT's loading field is followed into, else the Platform's input field that has the focus now. One
    * that has it later can be another conversation's: with none now, they are gone, as the draft they went on is.
    */
-  giveBack(): void {
+  giveBack(waiting: WaitingLetters): void {
     const letters = this.take();
     if (letters === '') {
       return;
     }
     this.followCaret();
     const inItsPlace = this.field.isConnected ? null : this.focusedInputField();
-    typeOnceBack(letters, () => this.field.isConnected ? { field: this.field, point: this.caret } : this.replacement() ?? inItsPlace);
+    waiting.type(letters, () => this.field.isConnected ? { field: this.field, point: this.caret } : this.replacement() ?? inItsPlace, this.address);
   }
 
   /** The field ChatGPT put in the place of its loading one, once that one has left the page, and its caret; null when there is none. */

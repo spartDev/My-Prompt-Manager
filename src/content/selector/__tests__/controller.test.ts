@@ -399,15 +399,104 @@ describe('PromptSelectorController', () => {
         callbacks.onOpenChange.mockImplementationOnce(() => { other.focus(); });
         await controller.open(field, button, null, () => 'su');
         field.remove();
-        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        button.focus();
         document.body.append(field);
         field.focus();
         expect(field.value).toBe(draft);
       });
 
+      // Not a field: the user did not press it to close the selector either
+      it.each([
+        ['takes the selector out', () => { document.getElementById(SELECTOR_HOST_ID)?.remove(); }],
+        ['closes the selector', () => { controller.close(); }],
+      ])('to a button, as it %s, just entered: the button keeps the focus, and the letters wait', async (_what, close) => {
+        const draft = field.value;
+        const signIn = document.body.appendChild(document.createElement('button'));
+        await controller.open(field, button, null, () => 'su');
+        signIn.focus();
+        close();
+        await Promise.resolve();
+
+        expect([controller.isOpen, document.activeElement === signIn, field.value]).toEqual([false, true, draft]);
+        field.focus();
+        expect(field.value).toBe(`${draft}su`);
+      });
+
+      it('once it is open for good, then closing it: its field has the focus back from a button, not from another field', async () => {
+        const signIn = document.body.appendChild(document.createElement('button'));
+        const draft = field.value;
+        for (const [moved, focused] of [[signIn, field], [other, other]]) {
+          await controller.open(field, button, null, () => 'su');
+          await pageIsDone();
+          moved.focus();
+          controller.close();
+          expect([document.activeElement === focused, field.value]).toEqual([true, draft]);
+          await closed();
+        }
+      });
+
       it('the Prompts button opens it as before', async () => {
         await openedAfter(() => controller.open(field, button), () => { other.focus(); });
         expect(shadow()?.activeElement).toBe(search());
+      });
+
+      describe('the letters of a // waiting for them to be back', () => {
+        beforeEach(() => {
+          field.value = 'Hi there';
+          field.setSelectionRange(3, 3);
+          other.focus();
+          controller.waiting.type('su ', () => ({ field, point: { start: 3, end: 3 } }));
+          // The browser's editing command, which the test DOM lacks
+          document.execCommand = (_command, _showsUi, text = '') => {
+            const { selectionStart: at, value } = field;
+            field.value = `${value.slice(0, at)}${text}${value.slice(at)}`;
+            field.setSelectionRange(at + text.length, at + text.length);
+            field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+            return true;
+          };
+        });
+        afterEach(() => { delete (document as Partial<Document>).execCommand; });
+
+        it('the Prompts button opens it, the letters in the field, and a Prompt goes after them', async () => {
+          // An editor that draws its text again, and puts its caret back, once it has them
+          field.addEventListener('input', () => {
+            field.setSelectionRange(0, 0);
+            queueMicrotask(() => { field.setSelectionRange(6, 6); });
+          }, { once: true });
+          let into: unknown;
+          callbacks.insert.mockImplementationOnce((_prompt, _content, target: HTMLTextAreaElement) => {
+            into = [target.value, target.selectionStart, target.selectionEnd];
+            return Promise.resolve(true);
+          });
+          await controller.open(field, button);
+          expect([field.value, shadow()?.activeElement === search(), controller.isOpen]).toEqual(['Hi su there', true, true]);
+          await opened();
+          row('p1')?.click();
+          await vi.waitFor(() => { expect(pill()).not.toBeNull(); });
+          expect(into).toEqual(['Hi su there', 6, 6]);
+        });
+
+        it('closed with no Prompt, it leaves the caret after them', async () => {
+          await controller.open(field, button);
+          controller.close();
+          expect([document.activeElement === field, field.value, field.selectionStart]).toEqual([true, 'Hi su there', 6]);
+        });
+
+        it.each([
+          ['a second press on the Prompts button', () => { controller.toggle(field, button); }],
+          ['the site turned off', () => { controller.destroy(); }],
+        ])('an opening that %s cancels as it loads takes the focus from nobody', async (_what, cancel) => {
+          await openedAfter(() => { controller.toggle(field, button); return Promise.resolve(); }, cancel);
+          await Promise.resolve();
+          await pageIsDone();
+          expect([document.activeElement === other, field.value, controller.isOpen]).toEqual([true, 'Hi there', false]);
+        });
+
+        it('destroyed, it forgets them', () => {
+          controller.destroy();
+          field.focus();
+          expect(field.value).toBe('Hi there');
+        });
       });
     });
 
@@ -423,6 +512,7 @@ describe('PromptSelectorController', () => {
 
     it.each([
       ['presses the Prompts button', () => { controller.toggle(field, button); }],
+      ['presses the Prompts button, which has the focus then', () => { button.focus(); controller.toggle(field, button); }],
       ['takes the selector out', () => { document.getElementById(SELECTOR_HOST_ID)?.remove(); }],
       ['presses elsewhere', () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true })); }],
       ['has the site turned off', () => { controller.destroy(); }],

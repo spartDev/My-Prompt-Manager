@@ -435,7 +435,7 @@ export class PromptLibraryInjector {
       debug('Prompt selector opening dropped while it was loading', { reason });
       dropped = true;
       this.selector.close(false);
-      letters.giveBack();
+      letters.giveBack(this.selector.waiting);
     };
     let holding = true;
     const limit = window.setTimeout(() => {
@@ -470,7 +470,7 @@ export class PromptLibraryInjector {
       if (this.pending.delete(stop)) {
         this.typedOpenings--;
       }
-      letters.giveBack();
+      letters.giveBack(this.selector.waiting);
     };
     for (const type of actions) {
       page.addEventListener(type, onUserAction, true);

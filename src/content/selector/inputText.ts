@@ -716,21 +716,13 @@ export function isInAnotherField(event: Event, field: HTMLElement): boolean {
  * selector opened (heldLetters.ts). Exactly as given, and before the next key. The browser's editing command
  * writes it, so the Platform's editor hears of it as of typing.
  *
- * That command writes where the focus is. A field that has it takes the text at its caret; with no field in
- * focus, it takes the focus first, its caret at `point`. Returns false, with nothing done, when another field
- * has the focus, which stays there, or when the field cannot have it, as behind a modal dialog.
+ * That command writes where the focus is: returns false, with nothing done, when it is not in the field. A field
+ * that has it takes the text at its caret, or at `point` when it has none.
  */
 export function typeAtCaret(field: HTMLElement, text: string, point: InsertionPoint): boolean {
   const document = field.ownerDocument;
-  if (isFocusInAnotherField(field)) {
-    return false;
-  }
   if (!isFocusIn(field)) {
-    field.focus({ preventScroll: true });
-    if (!isFocusIn(field)) {
-      return false;
-    }
-    selectInsertionPoint(field, point);
+    return false;
   }
   if (!(typeof document.execCommand === 'function' && document.execCommand('insertText', false, text))) {
     writeAtCaret(field, text, point);

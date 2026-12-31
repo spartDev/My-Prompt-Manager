@@ -1589,32 +1589,28 @@ describe('typeAtCaret', () => {
     expect(editingCommand).toHaveBeenCalledExactlyOnceWith('insertText', false, ' a  b ');
   });
 
-  it('takes the focus for a field when no other has it, and types at the point', () => {
-    withEditingCommand();
-    const button = document.body.appendChild(document.createElement('button'));
-    for (const elsewhere of [() => { button.focus(); }, () => { (document.activeElement as HTMLElement).blur(); }]) {
-      const field = textarea('Hi  there', 0);
-      elsewhere();
-
-      expect(typeAtCaret(field, 'you', { start: 3, end: 3 })).toBe(true);
-
-      expect([field.value, document.activeElement === field]).toEqual(['Hi you there', true]);
-    }
-  });
-
   it('knows a field in a shadow root to have the focus', () => {
     const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
     const field = root.appendChild(document.createElement('textarea'));
     field.value = 'Hi ';
+    field.focus();
     expect([typeAtCaret(field, 'you', null), field.value]).toEqual([true, 'Hi you']);
   });
 
-  it('does nothing while another field has the focus, which hears nothing', () => {
+  it.each([
+    ['a password', '<input type="password">'],
+    ['a button', '<button type="button"></button>'],
+    ['a link', '<a href="#sign-in">Sign in</a>'],
+    ['a checkbox', '<input type="checkbox">'],
+    ['a dialog', '<div role="dialog" tabindex="-1"></div>'],
+    ['nothing', ''],
+  ])('does nothing while %s has the focus, which stays there: the page hears nothing', (_what, markup) => {
     withEditingCommand();
     const field = textarea('Hi ');
-    const password = document.body.appendChild(document.createElement('input'));
-    password.type = 'password';
-    password.focus();
+    document.body.insertAdjacentHTML('beforeend', markup);
+    if (markup !== '') { (document.body.lastElementChild as HTMLElement).focus(); }
+    const focused = document.activeElement;
+    expect(focused === document.body).toBe(markup === '');
     const page = vi.fn();
     const moves = ['focus', 'focusin', 'blur', 'focusout', 'change', 'input'];
     for (const type of moves) { window.addEventListener(type, page, true); }
@@ -1622,16 +1618,7 @@ describe('typeAtCaret', () => {
     expect(typeAtCaret(field, 'you', { start: 3, end: 3 })).toBe(false);
 
     for (const type of moves) { window.removeEventListener(type, page, true); }
-    expect([field.value, document.activeElement === password, page.mock.calls.length]).toEqual(['Hi ', true, 0]);
-    expect(editingCommand).not.toHaveBeenCalled();
-  });
-
-  it('does nothing in a field that cannot have the focus, behind a modal dialog', () => {
-    withEditingCommand();
-    const field = textarea('Hi ');
-    field.focus = () => { /* refused */ };
-
-    expect([typeAtCaret(field, 'you', { start: 3, end: 3 }), field.value]).toEqual([false, 'Hi ']);
+    expect([field.value, document.activeElement === focused, page.mock.calls.length]).toEqual(['Hi ', true, 0]);
     expect(editingCommand).not.toHaveBeenCalled();
   });
 

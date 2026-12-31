@@ -5,13 +5,14 @@
  * for one, showed in clear in its search. An opening now lives only while what the user types goes to the field
  * of the `//`, to the one in its place, or to none. In another field it is dropped, which takes nothing from
  * that field: no key, no focus, no caret, no event. The letters typed after the `//` are in the draft once the
- * user is back in it.
+ * user is back in it: until then no button, link or dialog of the page loses the focus to the draft either. A site
+ * turned off, or another page, forgets them.
  */
 
 import type { BrowserContext, Page } from '@playwright/test';
 
 import { DEFAULT_SETTINGS } from '../../../src/types';
-import { holdLibrary, silenceLibrary } from '../fixtures/content-script-world';
+import { contentScriptWorld, holdLibrary, type Listener, silenceLibrary } from '../fixtures/content-script-world';
 import { type ExtensionStorage, expect, test } from '../fixtures/extension';
 import { fieldText } from '../fixtures/insertion-flow';
 import { draft, type Fixture, type HeldWindow, openDraft, pressKey, prompt, search, typeAtPace, typeHeld, typeLetters } from '../fixtures/keys-in-a-burst';
@@ -71,10 +72,10 @@ const addOther = async (page: Page, other: Other) => {
   };
 };
 
-/** Types `//` in the draft, and the letters after it once it is out: the selector then waits for the Library */
-const typeSlashes = async (page: Page, cdp: Awaited<ReturnType<typeof openDraft>>['cdp'], platform: Fixture, letters: string): Promise<void> => {
+/** Types `//` in the draft, which holds `text`, and the letters after it once it is out: the selector then waits for the Library */
+const typeSlashes = async (page: Page, cdp: Awaited<ReturnType<typeof openDraft>>['cdp'], platform: Fixture, letters: string, text = 'Hi '): Promise<void> => {
   await typeAtPace(cdp, '//', 30);
-  await expect.poll(() => draft(page, platform)).toBe('Hi ');
+  await expect.poll(() => draft(page, platform)).toBe(text);
   await typeAtPace(cdp, letters, 10);
 };
 
@@ -211,6 +212,207 @@ test.describe('The letters typed after the // are in the draft once the user is 
         await page.locator(PLATFORM_FIELD[platform]).click();
         await page.waitForTimeout(100);
         expect(await draft(page, platform)).toBe(way === 'on a click' ? 'Hi su there' : 'Hi su Xthere');
+      });
+    }
+  }
+});
+
+/** What a key presses, beside the password the page moved the user to */
+const CONTROLS = {
+  'a button': ['<button id="control" type="button">Sign in</button>', 'Enter'],
+  'a link': ['<a id="control" href="#sign-in">Sign in</a>', 'Enter'],
+  'a checkbox': ['<input id="control" type="checkbox">', 'Space'],
+} as const;
+
+/** Adds a dialog of the page, not a modal one, with a password and `control` after it. `trapped`, it keeps the focus as Radix's do */
+const addDialog = async (page: Page, control: keyof typeof CONTROLS, trapped = false) => {
+  await page.evaluate(([markup, password, keepsFocus]) => {
+    document.body.insertAdjacentHTML('beforeend', `<div id="dialog" role="dialog" tabindex="-1">${password}${markup}</div>`);
+    const dialog = document.getElementById('dialog') as HTMLElement;
+    const pressed = { times: 0 };
+    Object.assign(window, { __pressed: pressed });
+    document.getElementById('control')?.addEventListener('click', (event) => {
+      pressed.times++;
+      if (event.currentTarget instanceof HTMLAnchorElement) { event.preventDefault(); }
+    });
+    let last: HTMLElement | null = null;
+    document.addEventListener('focusin', (event) => {
+      if (!keepsFocus || !dialog.isConnected) { return; }
+      if (dialog.contains(event.target as Node)) { last = event.target as HTMLElement; } else { last?.focus(); }
+    });
+  }, [CONTROLS[control][0], PASSWORD, trapped] as const);
+  return {
+    focus: (id: 'other' | 'control' | 'dialog') => page.evaluate((focused) => { document.getElementById(focused)?.focus(); }, id),
+    focused: () => page.evaluate(() => document.activeElement?.id),
+    pressed: () => page.evaluate(() => (window as unknown as { __pressed: { times: number } }).__pressed.times),
+    remove: () => page.evaluate(() => { document.getElementById('dialog')?.remove(); }),
+  };
+};
+
+test.describe('While the letters wait, the page keeps the focus and the key that follows', () => {
+  for (const platform of ['claude', 'copilot', 'perplexity-editor'] as const) {
+    for (const [control, library, trapped] of [
+      ['a button', 'late', false], ['a link', 'late', false], ['a checkbox', 'late', false],
+      ['a button', 'silent', false], ['a button', 'late', true],
+    ] as const) {
+      test(`${platform}: Tab from a password to ${control}, then ${CONTROLS[control][1]}, the Library ${library}${trapped ? ', the dialog keeping the focus' : ''}`, async ({ context, storage, extensionId }) => {
+        const { page, cdp } = await openDraft(context, storage, platform);
+        const dialog = await addDialog(page, control, trapped);
+        const readLibrary = await holdLibrary(page, extensionId);
+        await typeSlashes(page, cdp, platform, 'su');
+        await dialog.focus('other');
+        await typeAtPace(cdp, 'pass', 20);
+        if (library === 'late') { await readLibrary(); }
+        await page.waitForTimeout(library === 'late' ? 200 : 1100);
+
+        await page.keyboard.press('Tab');
+        expect(await dialog.focused()).toBe('control');
+        await page.keyboard.press(CONTROLS[control][1]);
+        expect([await dialog.pressed(), await dialog.focused(), await draft(page, platform)]).toEqual([1, 'control', 'Hi ']);
+
+        await dialog.remove();
+        const before = await enterKeys(page);
+        await page.locator(PLATFORM_FIELD[platform]).click();
+        await expect.poll(() => draft(page, platform)).toBe('Hi su');
+        await page.keyboard.type('.');
+        expect([await draft(page, platform), await enterKeys(page) - before]).toEqual(['Hi su.', 0]);
+      });
+    }
+
+    // Nothing is typed there: the opening goes on up to its limit, a second
+    for (const [where, id] of [['a button', 'control'], ['a dialog', 'dialog'], ['nothing', null]] as const) {
+      test(`${platform}: the page gives ${where} the focus, the Library silent`, async ({ context, storage, extensionId }) => {
+        const { page, cdp } = await openDraft(context, storage, platform);
+        const dialog = await addDialog(page, 'a button');
+        await silenceLibrary(page, extensionId);
+        await typeAtPace(cdp, '//', 30);
+        await expect.poll(() => draft(page, platform)).toBe('Hi ');
+        await typeAtPace(cdp, 'su', 10);
+        await page.evaluate((focused) => {
+          (document.activeElement as HTMLElement).blur();
+          if (focused) { document.getElementById(focused)?.focus(); }
+        }, id);
+        const focused = await dialog.focused();
+        await page.waitForTimeout(1100);
+        expect([await dialog.focused(), await draft(page, platform)]).toEqual([focused, 'Hi ']);
+        // On the page's own background, a click gives the focus to nothing: it does not bring the user back
+        if (id === null) { await page.mouse.click(2, 2); }
+        await page.keyboard.press('Enter');
+        expect([await dialog.pressed(), await draft(page, platform)]).toEqual([id === 'control' ? 1 : 0, 'Hi ']);
+
+        await dialog.remove();
+        await page.locator(PLATFORM_FIELD[platform]).click();
+        await expect.poll(() => draft(page, platform)).toBe('Hi su');
+      });
+    }
+
+    test(`${platform}: the page gives a button the focus as it takes the selector out, just entered`, async ({ context, storage }) => {
+      const { page, cdp } = await openDraft(context, storage, platform);
+      const dialog = await addDialog(page, 'a button');
+      await page.evaluate(() => {
+        new MutationObserver((_records, observer) => {
+          const host = document.getElementById('mpm-prompt-selector');
+          if (!host) { return; }
+          observer.disconnect();
+          (window as unknown as HeldWindow).__holdPage();
+          // In the page's next task, once the selector has the focus
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => { host.remove(); document.getElementById('control')?.focus(); };
+          port2.postMessage(null);
+        }).observe(document.body, { childList: true });
+      });
+      await typeHeld(page, () => page.keyboard.type('//'), () => typeLetters(cdp, 'su'));
+      await expect(promptSelector(page)).toBeHidden();
+      await page.waitForTimeout(200);
+      expect([await dialog.focused(), await draft(page, platform)]).toEqual(['control', 'Hi ']);
+      await page.keyboard.press('Enter');
+      expect([await dialog.pressed(), await enterKeys(page)]).toEqual([1, 0]);
+      await dialog.remove();
+      await expectBack(page, platform, 'Hi su');
+    });
+  }
+});
+
+test.describe('The Prompts button pressed while the letters wait', () => {
+  const presses = {
+    'the mouse': (page: Page) => promptsButton(page).click(),
+    'the keyboard': async (page: Page) => { await promptsButton(page).focus(); await page.keyboard.press('Enter'); },
+    // As an assistive technology does: the focus does not move
+    'a script': (page: Page) => promptsButton(page).evaluate((button: HTMLElement) => { button.click(); }),
+  } as const;
+  for (const platform of ['claude', 'copilot', 'perplexity-editor', 'chatgpt-editor', 'm365copilot-editor'] as const) {
+    for (const [by, press] of Object.entries(presses)) {
+      test(`${platform}: by ${by}, its search has the keys, and the Prompt comes after the letters`, async ({ context, storage, extensionId }) => {
+        const { page, cdp } = await openDraft(context, storage, platform);
+        const field = await addOther(page, 'a password');
+        const readLibrary = await holdLibrary(page, extensionId);
+        await typeSlashes(page, cdp, platform, 'su');
+        await field.focus();
+        await typeAtPace(cdp, 'pass', 20);
+        await readLibrary();
+        await page.waitForTimeout(100);
+
+        await press(page);
+        await expect(search(page)).toBeFocused();
+        // Closed without a Prompt, the letters are in the draft, and the caret after them
+        await page.keyboard.press('Escape');
+        await expect(promptSelector(page)).toBeHidden();
+        await page.keyboard.type('m ');
+        await expect.poll(() => draft(page, platform)).toBe('Hi sum ');
+
+        // The same again, with a Prompt
+        const readAgain = await holdLibrary(page, extensionId);
+        await typeSlashes(page, cdp, platform, 'up', 'Hi sum ');
+        await field.focus();
+        await typeAtPace(cdp, 'word', 20);
+        await readAgain();
+        await page.waitForTimeout(100);
+        await press(page);
+        await expect(search(page)).toBeFocused();
+        await typeAtPace(cdp, 'summar', 30);
+        await expect(search(page)).toHaveValue('summar');
+        await page.keyboard.press('Enter');
+        await expect.poll(async () => (await draft(page, platform)).trimEnd()).toBe('Hi sum upSummarize this thread.');
+        expect(await field.text()).toBe('password');
+      });
+    }
+  }
+});
+
+test.describe('The letters that wait are forgotten', () => {
+  const FOCUS_AND_KEYS: Listener[] = ['window focusin', 'window pointerdown', 'window keydown', 'document focusin', 'document pointerdown', 'document keydown'];
+  const letters = async (page: Page, cdp: Awaited<ReturnType<typeof openDraft>>['cdp'], platform: Fixture, extensionId: string) => {
+    const field = await addOther(page, 'a password');
+    const readLibrary = await holdLibrary(page, extensionId);
+    await typeSlashes(page, cdp, platform, 'su');
+    await field.focus();
+    await typeAtPace(cdp, 'pass', 20);
+    await readLibrary();
+    await page.waitForTimeout(100);
+    return field;
+  };
+
+  test('when the site is turned off: nothing listens to the focus or the clicks, and nothing is typed', async ({ context, storage, extensionId }) => {
+    const { page, cdp } = await openDraft(context, storage, 'claude');
+    const world = await contentScriptWorld(page, extensionId);
+    await letters(page, cdp, 'claude', extensionId);
+    await storage.seed({ promptLibrarySettings: { platformChoices: { 'claude.ai': false }, customSites: [], debugMode: false } });
+    await expect(promptsButton(page)).toHaveCount(0);
+    await expect.poll(async () => (await world.listeners()).filter((listener) => FOCUS_AND_KEYS.includes(listener))).toEqual([]);
+
+    await expectBack(page, 'claude', 'Hi ');
+  });
+
+  // The page's address is looked at each second, and the injector starts over a second later
+  for (const platform of ['claude', 'copilot', 'perplexity-editor'] as const) {
+    for (const [when, wait] of [['at once', 0], ['once the injector has started over', 2600]] as const) {
+      test(`${platform}: when the page goes to another conversation and keeps the field, the user back in it ${when}`, async ({ context, storage, extensionId }) => {
+        const { page, cdp } = await openDraft(context, storage, platform);
+        await letters(page, cdp, platform, extensionId);
+        await page.evaluate(() => { history.pushState(null, '', '/another'); });
+        await page.waitForTimeout(wait);
+        await expect(promptsButton(page)).toHaveCount(1);
+        await expectBack(page, platform, 'Hi ');
       });
     }
   }

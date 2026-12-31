@@ -18,7 +18,7 @@ import { debug, error as logError } from '../utils/logger';
 import { ThemeManager } from '../utils/theme-manager';
 
 import { loadSelectorFont } from './font';
-import { keepWaitingEnter, typeOnceBack } from './heldLetters';
+import { keepWaitingEnter, WaitingLetters } from './heldLetters';
 import { SELECTOR_HOST_ID } from './host';
 import type { FieldBox } from './InsertionFeedback';
 import { focusAtEnd, focusedElement, type InsertionPoint, insertionPointOf, isFocusInAnotherField, MODIFIER_KEYS, readInputText, selectInsertionPoint, takesPrompt, takesPromptByKind } from './inputText';
@@ -112,6 +112,8 @@ const boxOf = (target: HTMLElement): FieldBox => {
 };
 
 export class PromptSelectorController {
+  /** The letters typed after a `//` that wait for the user to be back in its field. destroy() forgets them */
+  readonly waiting = new WaitingLetters();
   private readonly store: SelectorStore = createSelectorStore();
   private host: HTMLElement | null = null;
   private root: SelectorRoot | null = null;
@@ -229,7 +231,8 @@ export class PromptSelectorController {
    * selector shows, the letters typed since: it opens on their search, and gives them to the field should
    * the page close it as it opens. It is not called when nothing shows. A `//` shows nothing, and takes no
    * focus, when the user is in another field by then: what they type there, a password for one, would go on in
-   * the search, in clear (My-Prompt-Manager-qxto). The Prompts button opens the selector wherever they are.
+   * the search, in clear (My-Prompt-Manager-qxto). The Prompts button opens the selector wherever they are. The
+   * letters that wait for them to be back in the field go in it first: a Prompt comes after them.
    */
   async open(target: HTMLElement, trigger: HTMLElement | null, findReplacement: FindReplacement | null = null, takeTyped: (() => string) | null = null): Promise<void> {
     const opening = ++this.openings;
@@ -245,7 +248,12 @@ export class PromptSelectorController {
 
       const [library, { createSelectorRoot }] = await Promise.all([this.callbacks.loadLibrary(), import('./render')]);
       // Opened again, closed or destroyed while these loaded: this opening is no longer wanted
-      const at = target.isConnected ? { field: target, point } : findReplacement?.(target, point);
+      const isTyped = opening === this.openings && this.waiting.bringBack(target);
+      if (isTyped) {
+        // An editor that draws its text again puts its caret back then
+        await Promise.resolve();
+      }
+      const at = target.isConnected ? { field: target, point: isTyped ? insertionPointOf(target) : point } : findReplacement?.(target, point);
       if (opening !== this.openings || !at) {
         return;
       }
@@ -414,6 +422,8 @@ export class PromptSelectorController {
     }
     // Nothing is inserted from a selector that is being removed (the site was disabled)
     this.finishClose(true);
+    // The site is turned off, or its page is another one: nothing more is typed there, nor the focus listened to
+    this.waiting.forget();
     for (const stopListening of this.insertionListeners) {
       stopListening();
     }
@@ -674,7 +684,11 @@ export class PromptSelectorController {
     }
     session.entering = false;
     if (query !== '') {
-      typeOnceBack(query, () => session.target.isConnected ? { field: session.target, point: session.point } : null);
+      this.waiting.type(query, () => session.target.isConnected ? { field: session.target, point: session.point } : null);
+      // The focus was the selector's, and goes back with them
+      if (!this.isFocusOnPage(session)) {
+        this.waiting.bringBack(session.target);
+      }
     }
   }
 
@@ -695,8 +709,9 @@ export class PromptSelectorController {
       return;
     }
     session.restoreFocus = false;
-    // Closed by the page, once it has given another field the focus: that field keeps it
-    if (isFocusInAnotherField(session.target)) {
+    // Closed by the page, once it has given another field the focus: that field keeps it. So does any control, a
+    // button for one, as the selector enters: the next Enter is for it, not for the draft
+    if (isFocusInAnotherField(session.target) || (session.entering && this.isFocusOnPage(session))) {
       return;
     }
     // The caret comes back with the focus: a contenteditable focused again takes it at its start
@@ -709,6 +724,12 @@ export class PromptSelectorController {
   private focusElsewhere(target: HTMLElement): HTMLElement | null {
     const active = focusedElement();
     return active !== null && document.activeElement !== this.host && !target.contains(active) ? active : null;
+  }
+
+  /** Whether a control of the page has the focus: neither the input field, the selector, nor the Prompts button */
+  private isFocusOnPage({ target, trigger }: OpenSession): boolean {
+    const elsewhere = this.focusElsewhere(target);
+    return elsewhere !== null && elsewhere !== trigger;
   }
 
   /**
