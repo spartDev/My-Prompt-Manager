@@ -98,7 +98,7 @@ interface AttributeRule {
 export interface SanitizeRules {
   classes: ReadonlySet<string>;
   attributes: ReadonlyMap<string, AttributeRule>;
-  /** The anchors of the chain: a wrapper one of them finds is not folded, or the chain would miss it */
+  /** The anchors of the chain: a wrapper one of them finds, or finds its element by, is not folded, or the chain would miss it */
   anchors: readonly string[];
 }
 
@@ -132,7 +132,8 @@ const ID_SELECTOR = /#(-?[_a-zA-Z][\w-]*)/g;
 
 /**
  * The rules for a Platform, from its editor selectors and its anchor chain: what the anchors read is
- * kept as what the selectors read is, and an element an anchor finds is not folded away
+ * kept as what the selectors read is, and an element an anchor finds, or finds another by, is not
+ * folded away
  */
 export function sanitizeRulesOf(editorSelectors: readonly string[], anchors: readonly string[] = []): SanitizeRules {
   const selectors = [...editorSelectors, ...anchors];
@@ -253,18 +254,36 @@ function isAnchor(element: Element, anchors: readonly string[]): boolean {
   });
 }
 
+/** What each anchor of the chain finds in the composer, as resolveIconPlacement looks for it */
+function anchorsFound(root: Element, anchors: readonly string[]): (Element | null)[] {
+  return anchors.map((anchor) => {
+    try {
+      return root.querySelector(anchor);
+    } catch {
+      return null;
+    }
+  });
+}
+
 /**
  * Folds each attribute-less div or span with exactly one child into that child, deepest first,
  * unless an anchor of the chain finds it (Mistral's voice button sits alone in a <div> the chain
- * places the icon before)
+ * places the icon before), or finds another element, or none, without it (Copilot's dictation button
+ * is found in a <div> of its own: `div > button`)
  */
-function fold(element: Element, isRoot: boolean, anchors: readonly string[]): void {
+function fold(element: Element, root: Element, anchors: readonly string[]): void {
   for (const child of Array.from(element.children)) {
-    fold(child, false, anchors);
+    fold(child, root, anchors);
   }
   const only = element.children.length === 1 ? element.firstElementChild : null;
-  if (!isRoot && only && element.attributes.length === 0 && FOLDED_TAGS.has(element.tagName.toLowerCase()) && !isAnchor(element, anchors)) {
-    element.replaceWith(only);
+  if (element === root || !only || element.attributes.length > 0 || !FOLDED_TAGS.has(element.tagName.toLowerCase()) || isAnchor(element, anchors)) {
+    return;
+  }
+  const found = anchorsFound(root, anchors);
+  element.replaceWith(only);
+  if (anchorsFound(root, anchors).some((anchor, index) => anchor !== found[index])) {
+    only.replaceWith(element);
+    element.append(only);
   }
 }
 
@@ -278,7 +297,7 @@ function fold(element: Element, isRoot: boolean, anchors: readonly string[]): vo
 export function sanitizeComposer(root: Element, rules: SanitizeRules = sanitizeRulesOf([])): void {
   sanitizeAttributes(root, rules);
   strip(root, root.tagName.toLowerCase() === 'svg', rules);
-  fold(root, true, rules.anchors);
+  fold(root, root, rules.anchors);
 }
 
 const escapeAttribute = (value: string): string => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
@@ -334,7 +353,7 @@ export function composerFixture(root: Element, header: FixtureHeader): string {
     '  Sanitized: text, links, media and SVG content removed; of the attributes, only contenteditable, role',
     '  and type of the web platform\'s values, disabled and readonly with no value, and what the Platform\'s',
     '  selectors read, with the selector\'s value; wrappers with no attribute and one child folded into that',
-    '  child, unless an anchor of the chain finds them.',
+    '  child, unless an anchor of the chain finds them or finds its element by them.',
     '-->',
     serializeComposer(root),
     ''

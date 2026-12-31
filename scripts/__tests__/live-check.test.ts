@@ -1625,6 +1625,7 @@ function fakePage({ editor, typeThrows = false, text = '', restore, backspaceLea
   };
   const waitForFunction = vi.fn(() => (editor ? Promise.resolve({ asElement: () => element }) : Promise.reject(new Error('Timeout exceeded'))));
   const page = {
+    url: () => 'about:blank',
     keyboard: {
       press: vi.fn((key: string) => {
         keys.push(key);
@@ -1792,8 +1793,9 @@ describe('runCase on a field the Platform replaces before the click', () => {
  * The editor is the first one in the page, found again at each lookup.
  *
  * @param onType - What the Platform does to its DOM while the case types
+ * @param url - Where the page landed: at a host of no Platform, unless said
  */
-function domPage(html: string, lang: string, onType?: () => void) {
+function domPage(html: string, lang: string, onType?: () => void, url = 'about:blank') {
   document.documentElement.lang = lang;
   document.body.innerHTML = html;
   const handles = new Map<object, unknown>();
@@ -1815,6 +1817,7 @@ function domPage(html: string, lang: string, onType?: () => void) {
       ? Object.fromEntries(Object.entries(arg).map(([key, value]) => [key, typeof value === 'object' && value !== null && handles.has(value) ? handles.get(value) : value]))
       : arg);
   return {
+    url: () => url,
     evaluate: (fn: (arg: unknown) => unknown, arg: unknown) => Promise.resolve(fn(unwrap(arg))),
     evaluateHandle: (fn: (arg: unknown) => unknown, arg: unknown) => {
       const jsHandle = { dispose: () => Promise.resolve() };

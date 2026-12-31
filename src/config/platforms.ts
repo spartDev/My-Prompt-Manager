@@ -295,7 +295,17 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
       'div[contenteditable="true"]', // Generic contenteditable fallback
       'textarea[placeholder*="Message"]', // Legacy textarea fallback
     ],
-    // copilot.cloud.microsoft first (M365_WORK_ACCOUNT_HOSTNAME): the composer is the div two levels above the editor, which
+    // The composer copilot.cloud.microsoft serves today first (M365_WORK_ACCOUNT_HOSTNAME; read signed
+    // in with a work account on 2026-12-31, ticket My-Prompt-Manager-1e9e). Its class names are hashed
+    // and its labels follow the user's language, so it is found by what its parts are: three divs side
+    // by side, the one around the Lexical editor, the one that holds the file input beside the "+",
+    // and the actions. The icon goes before the dictation button, alone in the actions' first div
+    // (display: contents, so the icon is laid out in the actions' row): the actions are as wide as the
+    // field, and the icon moves with the dictation button when the send button shows. The dictation
+    // button is the last of its div, which the icon before it never is; the send button is one div
+    // deeper, in a div with no width while the draft is empty. With no dictation button, the icon goes
+    // first in the actions.
+    // Then the composer it served in November 2026: the div two levels above the editor, which
     // holds it in a span beside an empty span (or the editor alone, as a capture folds a wrapper
     // that holds one element), then the plus menu and the dictation button (nesting read on the live
     // page signed in, 2026-11-15, ticket My-Prompt-Manager-axv). The plus menu is found by its
@@ -308,10 +318,12 @@ export const SUPPORTED_PLATFORMS: Readonly<Record<string, Readonly<PlatformDefin
     // the actions lose their class name, beside the plus menu's div, still on the row. Then Fluent's
     // component class names of m365.cloud.microsoft, not its hashed ones, on the composer that holds
     // its actions or its send button (an inner .fai-ChatInput holding neither is not the composer).
-    // Neither is captured, since both need sign-in: see tests/fixtures/composers/m365copilot.html.
+    // None is captured, since all need sign-in: see tests/fixtures/composers/m365copilot.html.
     iconPlacement: {
-      composer: 'div:has(> span > [data-lexical-editor]):has([data-testid="PlusMenuButton"]), div:has(> [data-lexical-editor]):has([data-testid="PlusMenuButton"]), .fai-ChatInput:has(.fai-ChatInput__actions, button[type="submit"])',
+      composer: 'div:has(> div + div > input[type="file"]), div:has(> span > [data-lexical-editor]):has([data-testid="PlusMenuButton"]), div:has(> [data-lexical-editor]):has([data-testid="PlusMenuButton"]), .fai-ChatInput:has(.fai-ChatInput__actions, button[type="submit"])',
       anchors: [
+        { find: 'div:has([data-lexical-editor]) ~ div:has(> input[type="file"]) + div > div > button:last-child', relation: "before" },
+        { find: 'div:has([data-lexical-editor]) ~ div:has(> input[type="file"]) + div', relation: "inside-start" },
         { find: ".fai-BebopLiteChatInput__actions", relation: "inside-start" },
         { find: 'div:has(> [data-testid="PlusMenuButton"])', relation: "after" },
         { find: ".fai-ChatInput__actions", relation: "inside-start" },

@@ -31,7 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 import { type BrowserContext, type BrowserType, chromium, type ElementHandle, errors, type JSHandle, type Page, type Worker } from 'playwright';
 
-import { type PlatformDefinition, SUPPORTED_PLATFORMS } from '../src/config/platforms';
+import { getPlatformByHostname, type PlatformDefinition, SUPPORTED_PLATFORMS } from '../src/config/platforms';
 import { IconPlacementController } from '../src/content/core/icon-placement';
 import type { EditorFixture, PlatformFixture } from '../tests/e2e/fixtures/platform-pages';
 
@@ -425,6 +425,15 @@ export const liveCheckExitCode = (results: readonly CaseResult[]): number =>
 
 // ---- In the browser ----
 
+/**
+ * The Platform whose chain places the Prompts button on the page: the one of the host the page is at,
+ * as the extension reads it, and not always the one checked. `copilot` opens copilot.microsoft.com,
+ * which sends a work account to copilot.cloud.microsoft, a host of `m365copilot`. The one checked at
+ * a host of no Platform. Read once the button has settled, past any redirect
+ */
+const platformServing = (page: Page, checked: PlatformDefinition): PlatformDefinition =>
+  getPlatformByHostname(new URL(page.url()).hostname) ?? checked;
+
 /** What the page needs to find the Prompts button and the element of its chain it stands against */
 const iconLookup = (platform: PlatformDefinition) => ({
   selector: ICON,
@@ -733,7 +742,8 @@ export const CASE_FIELDS: Record<Exclude<CaseId, 'late-toolbar'>, { typed: reado
 const DRAFT_NOT_RUN: Verdict = { pass: false, detail: 'the field holds a draft: case not run, field left as it was' };
 
 /**
- * Runs one case on its page
+ * Runs one case on its page. The two icon cases read the chain of the Platform the page landed on
+ * (platformServing)
  *
  * @param progress - Set to typed, with the case's text, once the caret is in the field, before the
  *   first key: read by the cleanup even when the case throws
@@ -741,9 +751,10 @@ const DRAFT_NOT_RUN: Verdict = { pass: false, detail: 'the field holds a draft: 
 export async function runCase(page: Page, platform: PlatformDefinition, id: CaseId, timeout: number, progress: CaseProgress = { typed: false, owned: [] }): Promise<Verdict> {
   if (id === 'late-toolbar') {
     await settlePlacement(page, timeout);
+    const serving = platformServing(page, platform);
     const pageLanguage = await page.evaluate(() => document.documentElement.lang);
-    const fallback = overlayIsFallback(platform, pageLanguage, await probeChain(page, platform));
-    return judgeLateToolbar(await readIcon(page, platform), fallback ? pageLanguage : undefined);
+    const fallback = overlayIsFallback(serving, pageLanguage, await probeChain(page, serving));
+    return judgeLateToolbar(await readIcon(page, serving), fallback ? pageLanguage : undefined);
   }
   if (id === 'icon-steady') {
     // Settled first, as the late-composer case waits for it: the case is about typing, not about
@@ -760,7 +771,7 @@ export async function runCase(page: Page, platform: PlatformDefinition, id: Case
     return DRAFT_NOT_RUN;
   }
   if (id === 'icon-steady') {
-    return runSteady(page, platform, progress);
+    return runSteady(page, platformServing(page, platform), progress);
   }
   const fields = CASE_FIELDS[id];
   progress.owned = [...fields.typed, ...fields.typing];
