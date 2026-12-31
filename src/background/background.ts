@@ -1472,8 +1472,8 @@ async function handleIconPlacementReported(
 
 /**
  * Gives the content script to the tab of a Custom site a page of the extension just saved, if the Site
- * settings still have the site on: one turned off or removed since gets nothing in its tab. Answered at
- * once, as handleRequestPermission is
+ * settings still have the site on: one turned off or removed since gets nothing in its tab. The answer
+ * waits for no tab, as handleRequestPermission's
  */
 async function handleRequestInjection(
   tabId: number | undefined,

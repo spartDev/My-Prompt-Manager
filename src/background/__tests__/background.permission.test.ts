@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { withGrantedPermissionsLock } from '../../services/grantedPermissionsLock';
 import { StorageManager } from '../../services/storage';
 import { getChromeMock } from '../../test/mocks';
 import { FakeLockManager, installNavigatorLocks } from '../../test/utils/FakeLockManager';
@@ -378,6 +379,30 @@ describe('background: the record of the origins allowed, changed from two places
     await attemptsEnded();
 
     expect(locks.log).toEqual(['acquire GrantedPermissions:grantedPermissions', 'release GrantedPermissions:grantedPermissions']);
+  });
+
+  it('the lock held in another window, as while it clears all data: the open tabs get the content script meanwhile, the answer comes after', async () => {
+    await givenSites([CUSTOM_SITE]);
+    givenChrome(TABS, [HTTPS_ORIGIN]);
+    const { send } = await startServiceWorker();
+    let letGo: () => void = () => undefined;
+    let held: Promise<void> = Promise.resolve();
+    await new Promise<void>((holding) => {
+      held = withGrantedPermissionsLock(() => new Promise<void>((resolve) => {
+        letGo = resolve;
+        holding();
+      }));
+    });
+
+    const answered = send('REQUEST_PERMISSION', { origins: [HTTPS_ORIGIN] });
+    await vi.waitFor(() => { expect(injectedTabs()).toEqual([HTTPS_TAB.id]); });
+    await expect(answerOf(answered)).resolves.toBe('none');
+    expect(await recorded()).toBeUndefined();
+
+    letGo();
+    await held;
+    await expect(settledWithin(BOUND_MS, answered)).resolves.toEqual({ success: true });
+    expect(await recorded()).toEqual([HTTPS_ORIGIN]);
   });
 
   it('a record that cannot be written lets go of the lock: the next request is recorded', async () => {
