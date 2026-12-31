@@ -5,7 +5,7 @@
  * the side panel it opens, or finds open, says how to give access; anywhere else it says nothing. Nothing
  * is stored.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SITE_SETTINGS_KEY } from '../../services/siteSettings';
 import { getChromeMock } from '../../test/mocks';
@@ -48,6 +48,7 @@ describe('background: a click on the toolbar icon', () => {
   let Logger: typeof import('../../utils/logger');
   let click: ClickListener;
   let onMessage: MessageListener;
+  let PAGE_PROBE_TIMEOUT_MS: number;
 
   beforeEach(async () => {
     const mock = getChromeMock();
@@ -77,7 +78,7 @@ describe('background: a click on the toolbar icon', () => {
     const addMessage = vi.mocked(mock.runtime.onMessage.addListener);
     addClick.mockClear();
     addMessage.mockClear();
-    await import('../background');
+    ({ PAGE_PROBE_TIMEOUT_MS } = await import('../background'));
     Logger = await import('../../utils/logger');
     const clickListeners = addClick.mock.calls.map(([listener]) => listener as ClickListener);
     click = (tab) => {
@@ -86,6 +87,10 @@ describe('background: a click on the toolbar icon', () => {
       }
     };
     onMessage = addMessage.mock.calls[0]?.[0] as MessageListener;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   /** Clicks in the tab, then in ChatGPT's, on and granted: once that one has its script, the first click has ended */
@@ -355,6 +360,18 @@ describe('background: a click on the toolbar icon', () => {
 
       expect(await takeNotice()).toBe(false);
     });
+  });
+
+  // The side panel the click opens waits for this word: the Element picker's longer wait is not the click's
+  it('answers the side panel within the bound of a probe while the page is held, by a dialog say', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    vi.mocked(chrome.scripting.executeScript).mockReturnValue(new Promise(() => undefined) as never);
+
+    click(CLAUDE);
+    const word = takeNotice();
+    await vi.advanceTimersByTimeAsync(PAGE_PROBE_TIMEOUT_MS);
+
+    expect(await Promise.race([word, Promise.resolve('no answer yet')])).toBe(false);
   });
 
   it('leaves the Element picker its own way in: it opens on the http page of a site not added, once Chrome granted that page', async () => {

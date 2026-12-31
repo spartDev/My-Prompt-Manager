@@ -8,7 +8,7 @@
  * background.placement.test.ts.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import type { HostGrantChangedMessage } from '../../services/hostGrants';
 import { SITE_SETTINGS_KEY } from '../../services/siteSettings';
@@ -27,6 +27,7 @@ type MessageListener = (
   sendResponse: (response?: unknown) => void
 ) => boolean | undefined;
 type UpdatedListener = (tabId: number, changeInfo: chrome.tabs.OnUpdatedInfo, tab: chrome.tabs.Tab) => void;
+type RemovedListener = (tabId: number) => void;
 type InstalledListener = (details: chrome.runtime.InstalledDetails) => void;
 
 const COPILOT_COM_TAB = { id: 21, url: 'https://copilot.com/chats/1', status: 'complete' } as chrome.tabs.Tab;
@@ -137,6 +138,7 @@ async function startServiceWorker() {
     chromeMock.runtime.onMessage,
     chromeMock.runtime.onInstalled,
     chromeMock.tabs.onUpdated,
+    chromeMock.tabs.onRemoved,
     chromeMock.permissions.onAdded,
     chromeMock.permissions.onRemoved
   ]) {
@@ -166,6 +168,11 @@ async function startServiceWorker() {
     loading: (tab: chrome.tabs.Tab) => {
       for (const listener of listeners<UpdatedListener>(chromeMock.tabs.onUpdated)) {
         listener(tab.id as number, { status: 'loading' }, tab);
+      }
+    },
+    closed: (tab: chrome.tabs.Tab) => {
+      for (const listener of listeners<RemovedListener>(chromeMock.tabs.onRemoved)) {
+        listener(tab.id as number);
       }
     },
     installed: (details: chrome.runtime.InstalledDetails) => {
@@ -1118,6 +1125,33 @@ describe('background: the hosts the user grants', () => {
       expect(page.injections).toEqual([COPILOT_COM_TAB.id]);
     });
 
+    // Its probes answered, only the Element picker gives the content script itself a time
+    it('waits as long as it takes for a page held at the content script itself, and logs nothing', async () => {
+      const { page, worker, done } = await busyAt(COPILOT_COM_TAB, ['copilot.com']);
+      done();
+      const runScript = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: { files?: string[] }) => Promise<unknown>;
+      let free = (): void => undefined;
+      vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: { files?: string[] }) => {
+        if (injection.files) {
+          await new Promise<void>((resolve) => { free = resolve; });
+        }
+        return runScript(injection);
+      }) as never);
+
+      // Past the first seconds of the service worker, when a tab that refuses its script is logged by none
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000);
+      onTestFinished(() => { now.mockRestore(); });
+
+      worker.loaded(COPILOT_COM_TAB);
+      await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS * 2);
+      expect(page.injections).toEqual([]);
+      free();
+
+      await vi.waitFor(() => { expect(page.injections).toEqual([COPILOT_COM_TAB.id]); });
+      expect(worker.Logger.warn).not.toHaveBeenCalled();
+      expect(worker.Logger.error).not.toHaveBeenCalled();
+    });
+
     it('starts nothing from the answer of a page the tab left: the next page loads on its own', async () => {
       const { page, worker, done } = await busyAt(COPILOT_COM_TAB, ['copilot.com']);
       worker.loaded(COPILOT_COM_TAB);
@@ -1200,6 +1234,117 @@ describe('background: the hosts the user grants', () => {
         await vi.advanceTimersByTimeAsync(1_000);
 
         expect(answer.response).toEqual({ success: false, error: 'The element picker was stopped' });
+      });
+    });
+
+    // The start runs several scripts in the page, one after the other: free for one, a page can be held at the
+    // next (CodeRabbit on PR #952, My-Prompt-Manager-jkgw)
+    describe('the Element picker started there, the page free for a moment then held again', () => {
+      /**
+       * The picker started in a page granted, which is held once it has run `scripts` scripts of the start. A site
+       * being added has no content script yet; `withScript`: one a service worker Chrome stopped since gave it
+       */
+      const pickerOnPageHeldAfter = async (scripts: number, { withScript = false, ...named }: { withScript?: boolean; pickId?: string } = {}) => {
+        const tabs = [CUSTOM_TAB];
+        const granted = new Set(['custom-site.example']);
+        const page = browser(tabs, granted);
+        Object.assign(getChromeMock().tabs, { update: vi.fn().mockResolvedValue(CUSTOM_TAB) });
+        if (withScript) {
+          await (await startServiceWorker()).ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id } }, {});
+          expect(page.injections).toEqual([CUSTOM_TAB.id]);
+        }
+        const worker = await startServiceWorker();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const runScript = vi.mocked(chrome.scripting.executeScript).getMockImplementation() as (injection: unknown) => Promise<unknown>;
+        let free = (): void => undefined;
+        let ran = 0;
+        vi.mocked(chrome.scripting.executeScript).mockImplementation((async (injection: unknown) => {
+          const result = await runScript(injection);
+          ran += 1;
+          if (ran === scripts) {
+            free = page.busy(CUSTOM_TAB.id as number);
+          }
+          return result;
+        }) as never);
+        const activations = () => vi.mocked(chrome.tabs.sendMessage).mock.calls.filter(([, message]) => (message as { type?: string }).type === 'ACTIVATE_ELEMENT_PICKER').length;
+        const activatedBefore = activations();
+        const answer: { response?: unknown } = {};
+        void worker.ask({ type: 'START_ELEMENT_PICKER', data: { tabId: CUSTOM_TAB.id, ...named } }, {}).then((response) => { answer.response = response; });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(ran).toBe(scripts);
+        return { tabs, granted, page, worker, answer, free: () => { free(); }, activated: () => activations() - activatedBefore };
+      };
+
+      it.each([
+        ['its content script there', 1, { withScript: true }],
+        ['no content script yet, held at the first look for it', 1, {}],
+        ['no content script yet, held as its injection starts', 2, {}],
+        ['no content script yet, held at the second look for it', 3, {}],
+        ['no content script yet, held at the content script itself', 4, {}]
+      ])('starts once the page is free, rather than asking for a refresh: %s', async (_case, scripts, options) => {
+        const { page, worker, answer, free, activated } = await pickerOnPageHeldAfter(scripts, options);
+        await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS - 1_000);
+        expect(answer.response).toBeUndefined();
+
+        free();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
+        expect(activated()).toBe(1);
+        expect(page.injections).toEqual([CUSTOM_TAB.id]);
+      });
+
+      it.each([
+        ['at the first look for its content script', 1],
+        ['as its injection starts', 2],
+        ['at the second look for it', 3],
+        ['at the content script itself', 4]
+      ])('asks for a refresh of a page that stays held %s, and never starts', async (_step, scripts) => {
+        const { worker, answer, free, activated } = await pickerOnPageHeldAfter(scripts);
+
+        await vi.advanceTimersByTimeAsync(worker.PICKER_PAGE_WAIT_MS * 2);
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: false, error: expect.stringMatching(/refresh/) }); });
+        free();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(activated()).toBe(0);
+      });
+
+      it('never starts once the page that asked gives its pick up meanwhile, which answers no failure', async () => {
+        const { worker, answer, free, activated } = await pickerOnPageHeldAfter(1, { pickId: 'the-pick' });
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 3);
+
+        void worker.ask({ type: 'STOP_ELEMENT_PICKER', data: { pickId: 'the-pick' } }, {});
+        free();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(activated()).toBe(0);
+      });
+
+      // Its script then fails for that very reason: the user's own stop, which the form shows no error for
+      it.each([
+        ['the user takes the access to the page back', 'its content script there', { withScript: true }],
+        ['the user takes the access to the page back', 'no content script yet', {}],
+        ['the user closes the tab', 'its content script there', { withScript: true }],
+        ['the user closes the tab', 'no content script yet', {}]
+      ])('answers no failure when %s meanwhile (%s), and tells the page that asked its pick ended', async (stop, _script, options) => {
+        const { tabs, granted, worker, answer, free, activated } = await pickerOnPageHeldAfter(1, { pickId: 'the-pick', ...options });
+        await vi.advanceTimersByTimeAsync(worker.PAGE_PROBE_TIMEOUT_MS * 2);
+        expect(answer.response).toBeUndefined();
+
+        if (stop === 'the user closes the tab') {
+          tabs.length = 0;
+          worker.closed(CUSTOM_TAB);
+        } else {
+          granted.clear();
+          worker.revoked();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        free();
+
+        await vi.waitFor(() => { expect(answer.response).toEqual({ success: true, tabId: CUSTOM_TAB.id }); });
+        expect(vi.mocked(chrome.runtime.sendMessage).mock.calls.map(([message]) => message)).toEqual([{ type: 'ELEMENT_PICKER_CANCELLED', data: { tabId: CUSTOM_TAB.id, pickId: 'the-pick' } }]);
+        expect(activated()).toBe(0);
       });
     });
   });
